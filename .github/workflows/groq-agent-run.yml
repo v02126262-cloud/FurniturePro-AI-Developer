@@ -33,6 +33,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Run unit tests and dry-run validation
+        run: |
+          python -m unittest discover -s tests -v
+          python src/agent_runner.py --task "Validate the Furniture PRO AI developer dry-run"
+
       - name: Run read-only multi-role proposal
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
