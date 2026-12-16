@@ -52,8 +52,9 @@ class AgentRunnerTests(unittest.TestCase):
         error.read = lambda: b'{"error":"quota"}'
         urlopen.side_effect = error
 
-        with self.assertRaisesRegex(RuntimeError, "HTTP 429"):
+        with self.assertRaisesRegex(RuntimeError, "HTTP 429") as raised:
             call_groq("never-print-this-secret", DEFAULT_MODEL, "system", "task")
+        self.assertNotIn("never-print-this-secret", str(raised.exception))
 
     @patch("src.agent_runner.urllib.request.urlopen")
     def test_call_groq_converts_network_error(self, urlopen):
