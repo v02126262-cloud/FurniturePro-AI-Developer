@@ -37,8 +37,9 @@ jobs:
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GROQ_MODEL: ${{ inputs.model }}
+          TASK: ${{ inputs.task }}
         run: |
-          python src/agent_runner.py --task "${{ inputs.task }}" --model "$GROQ_MODEL" --run
+          python src/agent_runner.py --task "$TASK" --model "$GROQ_MODEL" --run
 
       - name: Upload run report
         if: always()
