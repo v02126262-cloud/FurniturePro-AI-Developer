@@ -62,7 +62,6 @@ def call_groq(api_key: str, model: str, system_prompt: str, user_prompt: str) ->
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
-        "temperature": 0.2,
         "max_completion_tokens": MAX_OUTPUT_TOKENS,
     }
     request = urllib.request.Request(
