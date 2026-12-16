@@ -1,0 +1,58 @@
+name: Groq AI Developer Run
+
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: "Bounded task for a read-only proposal (no repository edits)"
+        required: true
+        type: string
+      model:
+        description: "Groq model ID"
+        required: true
+        default: "openai/gpt-oss-120b"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: groq-agent-manual-run
+  cancel-in-progress: false
+
+jobs:
+  run-agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out AI developer repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Run unit tests and dry-run validation
+        run: |
+          python -m unittest discover -s tests -v
+          python src/agent_runner.py --task "Validate the Furniture PRO AI developer dry-run"
+
+      - name: Run read-only multi-role proposal
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GROQ_MODEL: ${{ inputs.model }}
+          TASK: ${{ inputs.task }}
+        run: |
+          python src/agent_runner.py --task "$TASK" --model "$GROQ_MODEL" --run
+
+      - name: Upload run report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: groq-agent-run-report
+          path: artifacts/run-report.json
+          if-no-files-found: ignore
+          retention-days: 7
