@@ -36,7 +36,7 @@ class BenchmarkAnalyticsTests(unittest.TestCase):
 
     def save_campaign(self, campaign_id, output):
         gateway = ProviderGateway(
-            ProviderConfig("analytics-provider", "analytics-model",
+            ProviderConfig(free_tier_only=False, "analytics-provider", "analytics-model",
                            max_requests_per_run=2, max_input_chars=20000,
                            max_output_chars=8000, max_total_chars_per_run=30000),
             Adapter(output),
