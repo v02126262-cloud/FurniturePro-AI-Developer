@@ -1,0 +1,116 @@
+"""Provider-neutral model adapter contracts and hard usage budgets.
+
+No vendor SDKs, network calls, credentials, or paid fallback are included.
+Concrete provider integrations must be opt-in and implement this interface.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Protocol
+
+
+class ProviderError(RuntimeError):
+    """Raised when an explicitly selected provider cannot serve a request."""
+
+
+@dataclass(frozen=True)
+class ProviderConfig:
+    provider_id: str
+    model_id: str
+    free_tier_only: bool = True
+    max_requests_per_run: int = 10
+    max_input_chars: int = 20_000
+    max_output_chars: int = 8_000
+    max_total_chars_per_run: int = 60_000
+
+    def __post_init__(self) -> None:
+        if not self.provider_id.strip() or not self.model_id.strip():
+            raise ValueError("Provider and model identifiers are required.")
+        for name in ("max_requests_per_run", "max_input_chars", "max_output_chars", "max_total_chars_per_run"):
+            value = getattr(self, name)
+            if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+                raise ValueError(f"{name} must be a positive integer.")
+
+
+@dataclass(frozen=True)
+class GenerationRequest:
+    role: str
+    prompt: str
+
+
+@dataclass(frozen=True)
+class GenerationResult:
+    provider_id: str
+    model_id: str
+    text: str
+    input_chars: int
+    output_chars: int
+
+
+class ModelAdapter(Protocol):
+    provider_id: str
+    model_id: str
+
+    def generate(self, request: GenerationRequest) -> str:
+        """Generate text or raise ProviderError. Never silently change providers."""
+        ...
+
+
+class UsageBudget:
+    """Per-run character/request budget; intentionally has no persistence or network."""
+
+    def __init__(self, config: ProviderConfig) -> None:
+        self.config = config
+        self.requests = 0
+        self.total_chars = 0
+
+    def reserve(self, prompt: str) -> None:
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ProviderError("Prompt must be non-empty text.")
+        size = len(prompt)
+        if size > self.config.max_input_chars:
+            raise ProviderError("Prompt exceeds the configured input limit.")
+        if self.requests + 1 > self.config.max_requests_per_run:
+            raise ProviderError("Per-run request limit reached.")
+        if self.total_chars + size > self.config.max_total_chars_per_run:
+            raise ProviderError("Per-run character budget would be exceeded.")
+        self.requests += 1
+        self.total_chars += size
+
+    def record_output(self, text: str) -> None:
+        if not isinstance(text, str):
+            raise ProviderError("Provider output must be text.")
+        size = len(text)
+        if size > self.config.max_output_chars:
+            raise ProviderError("Provider output exceeds the configured limit.")
+        if self.total_chars + size > self.config.max_total_chars_per_run:
+            raise ProviderError("Per-run character budget would be exceeded.")
+        self.total_chars += size
+
+
+class ProviderGateway:
+    """Calls exactly one explicitly selected adapter; no fallback or auto-selection."""
+
+    def __init__(self, config: ProviderConfig, adapter: ModelAdapter) -> None:
+        if adapter.provider_id != config.provider_id or adapter.model_id != config.model_id:
+            raise ProviderError("Adapter identity does not match explicit provider configuration.")
+        self.config = config
+        self.adapter = adapter
+        self.budget = UsageBudget(config)
+
+    def generate(self, request: GenerationRequest) -> GenerationResult:
+        if not isinstance(request, GenerationRequest):
+            raise ProviderError("A GenerationRequest is required.")
+        self.budget.reserve(request.prompt)
+        try:
+            output = self.adapter.generate(request)
+        except Exception as exc:
+            raise ProviderError(f"Selected provider failed: {type(exc).__name__}") from exc
+        self.budget.record_output(output)
+        return GenerationResult(
+            provider_id=self.config.provider_id,
+            model_id=self.config.model_id,
+            text=output,
+            input_chars=len(request.prompt),
+            output_chars=len(output),
+        )
