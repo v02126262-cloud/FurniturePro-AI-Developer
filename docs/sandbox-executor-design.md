@@ -1,6 +1,6 @@
 # Trusted sandbox executor — implementation contract
 
-Status: design specification only. No process launcher is implemented by this document.
+Status: the design specification and a fake-adapter-tested process supervision controller exist. No operating-system process adapter, Docker launcher, or daemon integration is implemented.
 
 ## Security objective
 
@@ -48,6 +48,6 @@ Private staging reduces source-tree races but is not sufficient if another host 
 
 ## Test requirements before enabling execution
 
-Use fake process/daemon adapters for deterministic tests; CI must not launch Docker or execute model-generated code. Cover approval revocation, stale fingerprints, image mismatch, daemon rootless checks, timeouts, stdout/stderr floods, child-process cleanup, orphan-container cleanup, cancellation, cleanup exceptions, file-count/size overflow, symlink/hard-link replacement, immutable-file mutation, and exact writable-file acceptance.
+A bounded process supervisor now owns the aggregate output budget, wall-clock deadline, terminate-then-kill escalation, and guaranteed adapter close. Its tests use fake process handles. The supervisor deliberately accepts an injected launcher and does not implement a real OS or Docker launcher. Use fake process/daemon adapters for deterministic tests; CI must not launch Docker or execute model-generated code. Cover approval revocation, stale fingerprints, image mismatch, daemon rootless checks, timeouts, stdout/stderr floods, child-process cleanup, orphan-container cleanup, cancellation, cleanup exceptions, file-count/size overflow, symlink/hard-link replacement, immutable-file mutation, and exact writable-file acceptance.
 
 A real executor must remain opt-in and disabled by default until every required test passes and the operator explicitly enables it on a trusted host.
