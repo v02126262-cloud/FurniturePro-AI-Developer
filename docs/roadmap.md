@@ -69,7 +69,7 @@
 - [x] Add data-only weighted human rubric scoring bound to task/output digests and reviewer identity.\n- [x] Add an explicit single-task benchmark runner through a caller-supplied bounded provider gateway.\n- [x] Add sequential multi-model campaign orchestration across the registered benchmark tasks.
 - [x] Add append-only SQLite storage for content-free campaign reports.
 - [x] Persist reviewer-attributed rubric scores bound to exact successful campaign outputs.
-- [x] Add read-only historical analytics by model and furniture-engineering category.\n- [x] Add read-only benchmark timelines and cautious candidate quality-regression signals requiring multiple reviewers.\n- [ ] Add provider-backed quality scoring with reproducible datasets and explicit cost accounting.
+- [x] Add read-only historical analytics by model and furniture-engineering category.\n- [x] Add read-only benchmark timelines and cautious candidate quality-regression signals requiring multiple reviewers.\n- [x] Add a unified read-only JSON report command for local benchmark history.\n- [ ] Add provider-backed quality scoring with reproducible datasets and explicit cost accounting.
 - [x] Add regression coverage for prompt injection, malformed outputs, missing approvals, and provider failures.
 - [ ] Measure task completion quality and cost with verified token/pricing data and independently reviewed benchmark outcomes.
 - [ ] Require independent review before a task is marked complete.
