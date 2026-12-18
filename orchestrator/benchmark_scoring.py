@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 import json
 
-from orchestrator.engineering_benchmark import BENCHMARK_TASKS, EngineeringBenchmarkTask
+from orchestrator.engineering_benchmark import BENCHMARK_TASKS, BENCHMARK_VERSION, EngineeringBenchmarkTask
 
 
 @dataclass(frozen=True)
@@ -57,7 +57,7 @@ def score_review(
             raise ValueError("Criterion scores must be integers from 0 to 5.")
         weighted += expected[item.criterion_id] * item.score / 5
     return HumanBenchmarkReview(
-        benchmark_version="furniture-engineering-v1",
+        benchmark_version=BENCHMARK_VERSION,
         task_id=task.task_id,
         task_digest=task.task_digest,
         provider_id=provider_id,
