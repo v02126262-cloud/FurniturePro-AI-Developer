@@ -16,9 +16,15 @@ class SandboxAuthorizationTests(unittest.TestCase):
         self.workspace = Path(self.temp.name) / "workspace"
         (self.workspace / "tests").mkdir(parents=True)
         (self.workspace / "tests" / "test_feature.py").write_text("# test\n", encoding="utf-8")
+        (self.workspace / "tests").chmod(0o755)
+        self.workspace.chmod(0o755)
+        (self.workspace / "tests" / "test_feature.py").chmod(0o666)
         self.other_workspace = Path(self.temp.name) / "other-workspace"
         (self.other_workspace / "tests").mkdir(parents=True)
         (self.other_workspace / "tests" / "test_feature.py").write_text("# test\n", encoding="utf-8")
+        (self.other_workspace / "tests").chmod(0o755)
+        self.other_workspace.chmod(0o755)
+        (self.other_workspace / "tests" / "test_feature.py").chmod(0o666)
         self.spec = TaskSpec("Run isolated tests", "AI Developer", ("tests/test_feature.py",))
         self.plan = build_sandbox_plan(
             self.spec, "auth-task", ("python", "-m", "unittest"),
