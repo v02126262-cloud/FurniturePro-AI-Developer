@@ -145,3 +145,11 @@ The OpenAI-compatible adapter now reads `usage.prompt_tokens` and `usage.complet
 
 
 The read-only cost report is available from the command line: `python -m orchestrator.pricing --db ./provider-usage.sqlite`. It prints JSON and requires an explicit database path. Price records are added through the `SQLiteModelPriceBook.add_price(...)` API only after a human verifies the provider's published rates; the report itself never fetches or invents prices.
+
+
+
+## Read-only operations dashboard
+
+`orchestrator.dashboard` provides a single metadata-only status report for components that share one explicitly supplied SQLite database. Run it with `python -m orchestrator.dashboard --db ./operations.sqlite`. It reports queue counts and journal size, persisted run counts by workflow phase, provider outcomes and exact token totals when those columns exist, latest recorded human decisions, price-record count, and benchmark campaign count. Missing component tables are marked unavailable.
+
+The command opens SQLite in read-only mode and does not create schema, claim tasks, call providers, change approvals, or execute generated code. It intentionally excludes task descriptions, artifact contents, prompts, completions, worker identities, provider/model identifiers and credentials. Approval ledgers record decisions rather than pending requests, so pending approval count is explicitly unavailable rather than guessed. Provider budget limits are not yet represented in this report.
