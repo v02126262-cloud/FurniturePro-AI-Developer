@@ -24,6 +24,8 @@ class BenchmarkObservation:
     elapsed_ms: int | None = None
     human_score: int | None = None
     reviewer_id: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
 
     def __post_init__(self) -> None:
         for name in ("benchmark_id", "task_digest", "provider_id", "model_id", "output_digest"):
@@ -40,6 +42,10 @@ class BenchmarkObservation:
             not isinstance(self.elapsed_ms, int) or isinstance(self.elapsed_ms, bool) or self.elapsed_ms < 0
         ):
             raise ValueError("elapsed_ms must be a non-negative integer when supplied.")
+        for name in ("input_tokens", "output_tokens"):
+            value = getattr(self, name)
+            if value is not None and (not isinstance(value, int) or isinstance(value, bool) or value < 0):
+                raise ValueError(f"{name} must be a non-negative integer when supplied.")
         if self.human_score is not None:
             if not isinstance(self.human_score, int) or isinstance(self.human_score, bool) or not 1 <= self.human_score <= 5:
                 raise ValueError("human_score must be an explicit integer from 1 to 5.")
