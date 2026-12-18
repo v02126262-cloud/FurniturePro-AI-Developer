@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: autonomous-maintenance-\${{ github.workflow }}-\${{ github.ref }}
+  group: autonomous-maintenance-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -41,7 +41,7 @@ jobs:
 
       - name: Verify patch whitespace
         if: github.event_name == 'pull_request'
-        run: git diff --check "\${{ github.event.pull_request.base.sha }}" "\${{ github.sha }}"
+        run: git diff --check "${{ github.event.pull_request.base.sha }}" "${{ github.sha }}"
 
       - name: Write health summary
         if: always()
@@ -49,8 +49,8 @@ jobs:
           {
             echo "## Furniture PRO AI Developer — health check"
             echo ""
-            echo "- Trigger: \`\${{ github.event_name }}\`"
-            echo "- Commit: \`\${{ github.sha }}\`"
+            echo "- Trigger: \`${{ github.event_name }}\`"
+            echo "- Commit: \`${{ github.sha }}\`"
             echo "- Python: 3.12"
             echo "- Offline tests and compile check: see job steps above"
             echo ""
