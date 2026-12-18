@@ -1,9 +1,11 @@
 import json
 import tempfile
+from dataclasses import replace
 import unittest
 from pathlib import Path
 
-from orchestrator.agents import Role
+from orchestrator.agents import Role, WorkflowState
+from orchestrator.approvals import ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
 from orchestrator.controller import ControllerError, build_run_report, execute_current_phase, resume_task
 from orchestrator.dispatcher import advance_run, create_run
 from orchestrator.agents import Phase
@@ -109,6 +111,30 @@ class ResumableControllerTests(unittest.TestCase):
         gateway, _ = make_gateway([])
         with self.assertRaises(ControllerError):
             resume_task("missing-task", gateway, self.store)
+
+    def test_specialist_phase_requires_scope_bound_durable_plan_approval(self):
+        approval_path = Path(self.temp.name) / "approvals.sqlite"
+        workflow = WorkflowState(
+            phase=Phase.SPECIALIST_WORK,
+            human_plan_approved=True,
+            history=("intake", "planning", "specialist_work"),
+        )
+        specialist_run = replace(self.run, workflow=workflow)
+        gateway, adapter = make_gateway([json.dumps({
+            "implementation_proposal": "Proposal",
+            "changed_file_list": "src/feature.py",
+        })])
+        with SQLiteApprovalLedger(approval_path) as ledger:
+            with self.assertRaises(ControllerError):
+                execute_current_phase(specialist_run, gateway, self.store, ledger)
+            self.assertEqual(adapter.calls, 0)
+            ledger.record_decision(
+                specialist_run.task_id, ApprovalStage.PLAN, "human-reviewer",
+                scope_fingerprint(specialist_run.spec), True,
+            )
+            result = execute_current_phase(specialist_run, gateway, self.store, ledger)
+            self.assertEqual(result.completed_roles, (Role.SPECIALIST_ENGINEER.value,))
+            self.assertEqual(adapter.calls, 1)
 
 
 if __name__ == "__main__":
