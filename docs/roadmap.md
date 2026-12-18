@@ -57,9 +57,10 @@
 - [x] Add private staging that copies only explicitly scoped files, rejects symlinks/hard links, checks source stability, and excludes unlisted files/secrets.
 - [x] Add a post-run audit that rejects unapproved file changes and unsafe workspace mutations.
 - [x] Write the trusted executor security contract and failure semantics.
+- [x] Add a bounded process supervisor with aggregate output accounting, wall-clock deadline, terminate/kill escalation, and fake-adapter tests.
 
 - [ ] Close host path TOCTOU races through private workspace staging or a trusted exclusive workspace lock.
-- Add an actual isolated backend with filesystem namespaces and enforced CPU, memory, time, file-count, and output limits, following [the executor contract](sandbox-executor-design.md).
+- Add a trusted OS process adapter and Docker launcher for the tested supervisor, with rootless-daemon/image preflight, container-ID tracking, and independently enforced filesystem/CPU/memory/network limits, following [the executor contract](sandbox-executor-design.md).
 - Add optional isolated workspaces for user-provided project files.
 - Apply CPU, memory, time, file-count, and output-size limits.
 - Deny network access by default.
