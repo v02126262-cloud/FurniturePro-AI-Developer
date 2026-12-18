@@ -186,9 +186,13 @@ class SQLiteTaskQueueTests(unittest.TestCase):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("task-requeue", TASK, now=self.now)
             queue.claim_next("worker-a", now=self.now)
-            queue.block("task-requeue", "worker-a", now=self.now + timedelta(seconds=1))
+            queue.block(
+                "task-requeue", "worker-a", now=self.now + timedelta(seconds=1),
+                reason="QA evidence is incomplete",
+            )
             pending = queue.requeue(
-                "task-requeue", "human-operator", now=self.now + timedelta(seconds=2)
+                "task-requeue", "human-operator", now=self.now + timedelta(seconds=2),
+                reason="Updated task evidence is ready for another review",
             )
             self.assertEqual(pending.status, QueueStatus.PENDING)
             claimed = queue.claim_next("worker-b", now=self.now + timedelta(seconds=3))
@@ -197,7 +201,12 @@ class SQLiteTaskQueueTests(unittest.TestCase):
                 [event.event_type for event in queue.events_for("task-requeue")],
                 ["enqueued", "claimed", "blocked", "requeued", "claimed"],
             )
+            self.assertEqual(queue.events_for("task-requeue")[2].reason, "QA evidence is incomplete")
             self.assertEqual(queue.events_for("task-requeue")[3].actor_id, "human-operator")
+            self.assertEqual(
+                queue.events_for("task-requeue")[3].reason,
+                "Updated task evidence is ready for another review",
+            )
 
     def test_only_blocked_tasks_can_be_requeued(self):
         with SQLiteTaskQueue(self.path) as queue:
