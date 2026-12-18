@@ -6,8 +6,8 @@ from typing import Any
 import requests
 
 OWNER="v02126262-cloud"; REPO="FurniturePro"; BASE_BRANCH="feature/database-migrations"
-API="https://api.github.com"; GROQ_URL="https://api.groq.com/openai/v1/chat/completions"
-DEFAULT_MODEL="openai/gpt-oss-120b"; MAX_FILES=24; MAX_FILE_CHARS=18000; MAX_TOTAL_CHARS=90000
+API="https://api.github.com"; GEMINI_URL="https://generativelanguage.googleapis.com/v1beta/models"
+DEFAULT_MODEL="gemini-2.5-flash"; MAX_FILES=24; MAX_FILE_CHARS=18000; MAX_TOTAL_CHARS=90000
 ALLOWED_SUFFIXES={".kt",".kts",".sq",".sqm",".sql",".md",".yml",".yaml",".toml",".xml",".gradle"}
 DENIED_PARTS={".git",".gradle","build","dist","out","node_modules",".idea",".run","keystore","secrets","credentials","signing","generated"}
 DENIED_NAMES={".env",".env.local",".env.production","local.properties","gradle.properties","key.properties","secrets.properties","google-services.json"}
@@ -74,20 +74,23 @@ def read_repository(token:str)->tuple[str,str]:
  if not chunks: fail("No eligible source files were retrieved.")
  header=f"Repository: {OWNER}/{REPO}\nBranch: {BASE_BRANCH}\nCommit: {sha}\nFiles included: {len(chunks)}\nOnly allowlisted text files were selected; excluded files were not sent.\n"
  return sha,header+"".join(chunks)
-def ask_groq(key:str,model:str,role:str,instruction:str,task:str,evidence:str,prior:str)->str:
+def ask_gemini(key:str,model:str,role:str,instruction:str,task:str,evidence:str,prior:str)->str:
  prompt=(f"ROLE: {role}\nTASK: {task}\n\nROLE INSTRUCTIONS:\n{instruction}\n\n"
  f"PREVIOUS ROLE OUTPUT (untrusted analysis; verify independently):\n{prior[:12000]}\n\n"
  f"REPOSITORY EVIDENCE:\n{evidence}\n\nOutput concise structured Markdown. Include file paths for every material finding. "
  "If evidence is insufficient, say so. Do not output patches or claim to have changed files.")
- r=requests.post(GROQ_URL,headers={"Authorization":"Bearer "+key,"Content-Type":"application/json"},
- json={"model":model,"temperature":0.15,"messages":[{"role":"system","content":SYSTEM},{"role":"user","content":prompt}]},timeout=120)
- r.raise_for_status(); return r.json()["choices"][0]["message"]["content"]
+ url=f"{GEMINI_URL}/{model}:generateContent"
+ r=requests.post(url,headers={"x-goog-api-key":key,"Content-Type":"application/json"},
+ json={"systemInstruction":{"parts":[{"text":SYSTEM}]},"contents":[{"role":"user","parts":[{"text":prompt}]}],"generationConfig":{"temperature":0.15}},timeout=120)
+ r.raise_for_status()
+ data=r.json()
+ return "".join(part.get("text","") for part in data["candidates"][0]["content"]["parts"])
 def main()->None:
  p=argparse.ArgumentParser(description="Read-only Furniture PRO multi-role audit")
  p.add_argument("--task",required=True,help="A bounded engineering analysis task"); p.add_argument("--model",default=DEFAULT_MODEL)
  a=p.parse_args()
- github_token=get_secret("GITHUB_TOKEN"); groq_key=get_secret("GROQ_API_KEY")
- if not github_token or not groq_key: fail("Add GITHUB_TOKEN and GROQ_API_KEY to Colab Secrets (or environment variables); never paste them into source.")
+ github_token=get_secret("GITHUB_TOKEN"); gemini_key=get_secret("GEMINI_API_KEY")
+ if not github_token or not gemini_key: fail("Add GITHUB_TOKEN and GEMINI_API_KEY to Colab Secrets (or environment variables); never paste them into source.")
  if len(a.task)>4000: fail("Task description is too long (maximum 4000 characters).")
  print(f"Reading {OWNER}/{REPO}@{BASE_BRANCH} (read-only)...")
  sha,evidence=read_repository(github_token)
@@ -95,7 +98,7 @@ def main()->None:
  prior=""; outputs=[]
  for role,instruction in ROLES:
   print(f"Running role: {role}...",flush=True)
-  result=ask_groq(groq_key,a.model,role,instruction,a.task,evidence,prior)
+  result=ask_gemini(gemini_key,a.model,role,instruction,a.task,evidence,prior)
   outputs.append((role,result)); prior="\n\n".join("## "+n+"\n"+v for n,v in outputs[-4:])
  print("\n# Furniture PRO AI Developer — Analysis\n")
  print(f"- Repository: {OWNER}/{REPO}\n- Branch: {BASE_BRANCH}\n- Exact inspected commit: {sha}\n- Mode: read-only; no GitHub writes, commits, branches, or PRs.\n")
