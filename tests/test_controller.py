@@ -23,9 +23,11 @@ class SequenceAdapter:
         self.outputs = list(outputs)
         self.calls = 0
         self.fail_at = fail_at
+        self.last_request = None
 
     def generate(self, request):
         self.calls += 1
+        self.last_request = request
         if self.calls == self.fail_at:
             raise RuntimeError("simulated interruption")
         return self.outputs.pop(0)
