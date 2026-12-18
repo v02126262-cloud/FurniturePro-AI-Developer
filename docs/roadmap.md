@@ -65,9 +65,9 @@
 ## Stage 5 — quality and evaluation
 
 - [x] Add deterministic output-contract fixtures for all six agent roles and verify exact required keys.
-- [ ] Add provider-backed quality scoring with reproducible datasets and explicit cost accounting.
+- [x] Add a data-only comparison report requiring identical benchmark/task digests and explicitly attributed human ratings.\n- [ ] Add provider-backed quality scoring with reproducible datasets and explicit cost accounting.
 - [x] Add regression coverage for prompt injection, malformed outputs, missing approvals, and provider failures.
-- [ ] Measure task completion quality and cost.
+- [ ] Measure task completion quality and cost with verified token/pricing data and independently reviewed benchmark outcomes.
 - [ ] Require independent review before a task is marked complete.
 
 ## Stage 6 — safe autonomous learning
