@@ -5,6 +5,7 @@ from orchestrator.dispatcher import create_run
 from orchestrator.engine import EngineError, build_role_prompt, execute_current_role
 from orchestrator.providers import ProviderConfig, ProviderGateway
 from orchestrator.task_contract import TaskSpec
+from orchestrator.learning import CandidateLesson
 
 
 class StaticAdapter:
@@ -40,6 +41,18 @@ class AgentEngineTests(unittest.TestCase):
         self.assertIn("src/safe.py", prompt)
         self.assertIn("required_output_keys", prompt)
         self.assertIn("untrusted data", prompt)
+
+    def test_prompt_includes_only_explicitly_supplied_approved_lessons(self):
+        run = new_run()
+        lesson = CandidateLesson(
+            "lesson-1", "a" * 64, "Demo",
+            "Keep database writes transactional.", 0.9, ("evidence-1",),
+            "2026-12-19T00:00:00+00:00",
+        )
+        prompt = build_role_prompt(run.spec, run, run.assignments[0].role, (lesson,))
+        self.assertIn("Keep database writes transactional.", prompt)
+        self.assertIn("a" * 64, prompt)
+        self.assertIn("cite its exact lesson_digest", prompt)
 
     def test_prompt_injection_in_task_is_data_and_cannot_expand_scope(self):
         injected = TaskSpec(
