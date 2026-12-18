@@ -63,7 +63,7 @@ The SQLite task queue is durable only when its database path is on storage that 
 
 ## Exact Docker sandbox authorization
 
-`require_docker_execution_approval` reconstructs the Docker invocation from the task, plan, image digest, workspace path, and runtime limits, recomputes its fingerprint, and requires a matching latest `sandbox_execution` approval in the explicit SQLite ledger. A changed image, workspace, command, writable mount, or resource limit produces a different fingerprint; a later rejection supersedes an earlier approval. The returned object contains the canonical argv and approval record but has no execution method. This prevents approval reuse across changed runtime configurations, but it does not prove host path identity or symlink safety and does not launch a container.
+`require_docker_execution_approval` reconstructs the Docker invocation from the task, plan, image digest, workspace path, and runtime limits, recomputes its fingerprint, and requires a matching latest `sandbox_execution` approval in the explicit SQLite ledger. A changed image, workspace, command, writable mount, or resource limit produces a different fingerprint; a later rejection supersedes an earlier approval. The returned object contains the canonical argv, approval record, and successful workspace preflight result but has no execution method. The verifier reruns the read-only host preflight immediately before returning. This still does not close time-of-check/time-of-use races or launch a container.
 
 
 ## Host workspace preflight
