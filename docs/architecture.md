@@ -104,3 +104,10 @@ The SQLite task queue is durable only when its database path is on storage that 
 5. Add reproducible evaluation and regression tests.
 
 See [Architecture](docs/architecture.md), [Roadmap](docs/roadmap.md), and [Agent rules](AGENTS.md).
+
+
+## Evidence-backed autonomous learning foundation
+
+`SQLiteLearningLedger` is an explicit-path, durable SQLite store for immutable evidence records, quarantined candidate lessons, and append-only human decisions. Evidence records bind a task and artifact to a source identifier, SHA-256 digest, evaluator version, provider/model identity, evidence kind, and UTC observation time. Candidate lessons bind a bounded scope and lesson text to a digest and one or more existing evidence IDs. Duplicate evidence IDs and identical lesson content cannot be silently overwritten.
+
+Candidate lessons are not returned by `approved_lessons()` unless their latest recorded decision is an explicit ACCEPT. A later REJECT removes the lesson from the approved view without deleting history. Model critiques may be stored as evidence but do not promote themselves. The ledger does not authenticate the actor string: the calling application must obtain actor identity from a trusted human-authentication boundary. Nor does the ledger independently verify that a claimed test command ran; trusted ingestion must capture the command, exit status, and output digest before recording test evidence. It does not fine-tune models, alter prompts automatically, execute generated code, schedule workers, or modify policy. Poisoning, contradiction, repeated-evidence thresholds, and conversion of approved lessons into regression tests remain future work.
