@@ -70,5 +70,14 @@ class DockerSandboxBuilderTests(unittest.TestCase):
         self.assertNotEqual(digest, docker_sandbox_fingerprint(self.spec, self.plan, other_image))
         self.assertNotEqual(digest, docker_sandbox_fingerprint(self.spec, self.plan, other_limits))
 
+    def test_rejects_noncanonical_writable_paths(self):
+        spec = TaskSpec("Task", "AI Developer", ("src/./feature.py",))
+        plan = build_sandbox_plan(
+            spec, "docker-task-2", ("python", "-m", "unittest"),
+            ("src/./feature.py",), timeout_seconds=60, memory_mb=128,
+        )
+        with self.assertRaises(DockerSandboxError):
+            build_docker_invocation(spec, plan, "/srv/work", self.image)
+
 if __name__ == "__main__":
     unittest.main()
