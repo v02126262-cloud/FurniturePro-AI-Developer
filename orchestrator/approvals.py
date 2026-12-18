@@ -29,6 +29,7 @@ class ApprovalStage(str, Enum):
     PLAN = "plan"
     IMPLEMENTATION = "implementation"
     FINAL_ACCEPTANCE = "final_acceptance"
+    SANDBOX_EXECUTION = "sandbox_execution"
 
 
 @dataclass(frozen=True)
@@ -79,7 +80,7 @@ class SQLiteApprovalLedger:
                 CREATE TABLE IF NOT EXISTS approval_events (
                     approval_id INTEGER PRIMARY KEY AUTOINCREMENT,
                     task_id TEXT NOT NULL,
-                    stage TEXT NOT NULL CHECK(stage IN ('intake','plan','implementation','final_acceptance')),
+                    stage TEXT NOT NULL CHECK(stage IN ('intake','plan','implementation','final_acceptance','sandbox_execution')),
                     actor_id TEXT NOT NULL,
                     scope_digest TEXT NOT NULL,
                     approved INTEGER NOT NULL CHECK(approved IN (0,1)),
@@ -90,7 +91,7 @@ class SQLiteApprovalLedger:
             schema_row = self._connection.execute(
                 "SELECT sql FROM sqlite_master WHERE type='table' AND name='approval_events'"
             ).fetchone()
-            if schema_row and "'intake'" not in schema_row["sql"]:
+            if schema_row and "'sandbox_execution'" not in schema_row["sql"]:
                 self._connection.execute("BEGIN IMMEDIATE")
                 self._connection.execute("DROP TRIGGER IF EXISTS approval_events_no_update")
                 self._connection.execute("DROP TRIGGER IF EXISTS approval_events_no_delete")
