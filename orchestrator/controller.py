@@ -44,6 +44,7 @@ def execute_current_phase(
         raise ControllerError("approval_ledger must be an SQLiteApprovalLedger when supplied.")
     if approval_ledger is not None:
         required_stage = {
+            Phase.INTAKE: ApprovalStage.INTAKE,
             Phase.SPECIALIST_WORK: ApprovalStage.PLAN,
             Phase.QA: ApprovalStage.IMPLEMENTATION,
         }.get(run.workflow.phase)
