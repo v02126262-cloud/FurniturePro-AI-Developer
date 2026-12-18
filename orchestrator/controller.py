@@ -14,6 +14,8 @@ from .engine import AgentExecution, execute_current_role
 from .providers import ProviderGateway
 from .storage import SQLiteRunStore
 from .learning import SQLiteLearningLedger
+from .learning_regression import build_approved_lesson_dataset
+from .learning_evaluator import evaluate_declared_lesson_use, report_to_json
 
 
 class ControllerError(RuntimeError):
@@ -127,3 +129,25 @@ def build_run_report(run: TaskRun) -> str:
         f"- Final human acceptance: {run.workflow.human_final_accepted}",
     ])
     return "\n".join(lines)
+
+
+
+def build_learning_report(
+    run: TaskRun, learning_ledger: SQLiteLearningLedger, scope: str,
+) -> str:
+    """Evaluate persisted role artifacts against the approved lesson dataset.
+
+    The report measures digest citations only; it is not semantic or behavioral
+    proof and never changes lesson decisions or task workflow state.
+    """
+    if not isinstance(learning_ledger, SQLiteLearningLedger):
+        raise ControllerError("An explicit SQLiteLearningLedger is required.")
+    if not isinstance(scope, str) or not scope.strip():
+        raise ControllerError("An explicit non-empty learning scope is required.")
+    dataset = build_approved_lesson_dataset(learning_ledger, scope)
+    artifact_text = "\n".join(
+        f"role={item.role.value} kind={item.kind}\n{item.content}"
+        for item in run.artifacts
+    )
+    report = evaluate_declared_lesson_use(dataset, artifact_text)
+    return report_to_json(report)
