@@ -36,7 +36,7 @@ class ProviderUsageLedgerTests(unittest.TestCase):
         completion = "private completion content"
         with SQLiteProviderUsageLedger(self.path) as ledger:
             gateway = ProviderGateway(
-                ProviderConfig(free_tier_only=False, "offline", "fixture"),
+                ProviderConfig("offline", "fixture", free_tier_only=False),
                 FixtureAdapter(completion), telemetry_ledger=ledger,
             )
             result = gateway.generate(GenerationRequest("COORDINATOR", prompt))
@@ -58,7 +58,7 @@ class ProviderUsageLedgerTests(unittest.TestCase):
     def test_persists_provider_reported_token_counts(self):
         with SQLiteProviderUsageLedger(self.path) as ledger:
             gateway = ProviderGateway(
-                ProviderConfig(free_tier_only=False, "offline", "fixture"),
+                ProviderConfig("offline", "fixture", free_tier_only=False),
                 FixtureAdapter(AdapterResponse("tokenized answer", 321, 87)),
                 telemetry_ledger=ledger,
             )
@@ -72,7 +72,7 @@ class ProviderUsageLedgerTests(unittest.TestCase):
     def test_rejects_non_text_adapter_output_cleanly(self):
         with SQLiteProviderUsageLedger(self.path) as ledger:
             gateway = ProviderGateway(
-                ProviderConfig(free_tier_only=False, "offline", "fixture"),
+                ProviderConfig("offline", "fixture", free_tier_only=False),
                 FixtureAdapter(output={"unexpected": "object"}),
                 telemetry_ledger=ledger,
             )
@@ -106,7 +106,7 @@ class ProviderUsageLedgerTests(unittest.TestCase):
     def test_provider_failure_is_recorded_without_error_message(self):
         with SQLiteProviderUsageLedger(self.path) as ledger:
             gateway = ProviderGateway(
-                ProviderConfig(free_tier_only=False, "offline", "fixture"),
+                ProviderConfig("offline", "fixture", free_tier_only=False),
                 FixtureAdapter(error=RuntimeError("secret-bearing error")),
                 telemetry_ledger=ledger,
             )
