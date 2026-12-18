@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .approvals import ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
+from .agents import Phase
 from .dispatcher import TaskRun, current_assignments, artifacts_for_role
 from .engine import AgentExecution, execute_current_role
 from .providers import ProviderGateway
@@ -28,6 +30,7 @@ def execute_current_phase(
     run: TaskRun,
     gateway: ProviderGateway,
     store: SQLiteRunStore,
+    approval_ledger: SQLiteApprovalLedger | None = None,
 ) -> PhaseExecution:
     """Execute missing role outputs in this phase and persist after every role.
 
@@ -37,6 +40,20 @@ def execute_current_phase(
     """
     if not isinstance(store, SQLiteRunStore):
         raise ControllerError("An explicit SQLiteRunStore is required for resumable execution.")
+    if approval_ledger is not None and not isinstance(approval_ledger, SQLiteApprovalLedger):
+        raise ControllerError("approval_ledger must be an SQLiteApprovalLedger when supplied.")
+    if approval_ledger is not None:
+        required_stage = {
+            Phase.SPECIALIST_WORK: ApprovalStage.PLAN,
+            Phase.QA: ApprovalStage.IMPLEMENTATION,
+        }.get(run.workflow.phase)
+        if required_stage is not None:
+            try:
+                approval_ledger.require_approved(
+                    run.task_id, required_stage, scope_fingerprint(run.spec)
+                )
+            except Exception as exc:
+                raise ControllerError("Current human approval for this exact task scope is required before this phase can call a provider.") from exc
 
     current = run
     completed: list[str] = []
@@ -56,14 +73,17 @@ def execute_current_phase(
     return PhaseExecution(current, tuple(completed), tuple(skipped))
 
 
-def resume_task(task_id: str, gateway: ProviderGateway, store: SQLiteRunStore) -> PhaseExecution:
+def resume_task(
+    task_id: str, gateway: ProviderGateway, store: SQLiteRunStore,
+    approval_ledger: SQLiteApprovalLedger | None = None,
+) -> PhaseExecution:
     """Reload a previously saved task and continue only missing current-phase work."""
     if not isinstance(task_id, str) or not task_id.strip():
         raise ControllerError("A non-empty task ID is required.")
     run = store.load(task_id)
     if run is None:
         raise ControllerError(f"No saved task exists with ID {task_id}.")
-    return execute_current_phase(run, gateway, store)
+    return execute_current_phase(run, gateway, store, approval_ledger)
 
 
 def build_run_report(run: TaskRun) -> str:
