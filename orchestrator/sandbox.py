@@ -7,6 +7,7 @@ quotas) before it can execute anything.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 
 from .task_contract import TaskSpec
 
@@ -16,6 +17,8 @@ MAX_TIMEOUT_SECONDS = 600
 MAX_MEMORY_MB = 4096
 MAX_OUTPUT_BYTES = 10_000_000
 MAX_FILES = 1000
+_TASK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_SHELL_EXECUTABLES = {"sh", "bash", "dash", "zsh", "cmd", "cmd.exe", "powershell", "pwsh"}
 
 
 class SandboxPolicyError(ValueError):
@@ -36,11 +39,13 @@ class SandboxPolicy:
     shell_enabled: bool = False
 
     def __post_init__(self) -> None:
-        if not self.allowed_argv_prefixes or any(
-            not prefix or any(not isinstance(part, str) or not part for part in prefix)
+        if not isinstance(self.allowed_argv_prefixes, tuple) or not self.allowed_argv_prefixes or any(
+            not isinstance(prefix, tuple) or not prefix
+            or any(not _safe_arg(part) for part in prefix)
+            or prefix[0].lower() in _SHELL_EXECUTABLES
             for prefix in self.allowed_argv_prefixes
         ):
-            raise SandboxPolicyError("At least one valid argv prefix must be configured.")
+            raise SandboxPolicyError("Allowed argv prefixes must be valid tuples and cannot invoke a shell.")
         _bounded_int(self.max_timeout_seconds, 1, MAX_TIMEOUT_SECONDS, "max_timeout_seconds")
         _bounded_int(self.max_memory_mb, 32, MAX_MEMORY_MB, "max_memory_mb")
         _bounded_int(self.max_output_bytes, 1024, MAX_OUTPUT_BYTES, "max_output_bytes")
@@ -87,8 +92,8 @@ def build_sandbox_plan(
     """Return a bounded, non-executable plan for an external isolated backend."""
     if not isinstance(spec, TaskSpec):
         raise SandboxPolicyError("A validated TaskSpec is required.")
-    if not isinstance(task_id, str) or not task_id or len(task_id) > 64:
-        raise SandboxPolicyError("A bounded task ID is required.")
+    if not isinstance(task_id, str) or not _TASK_ID.fullmatch(task_id):
+        raise SandboxPolicyError("task_id must be 1-64 safe ASCII letters, digits, dots, underscores, or hyphens.")
     active = policy or SandboxPolicy()
     if not isinstance(active, SandboxPolicy):
         raise SandboxPolicyError("A validated SandboxPolicy is required.")
@@ -96,14 +101,18 @@ def build_sandbox_plan(
         raise SandboxPolicyError("argv must be a non-empty bounded tuple.")
     if any(not _safe_arg(part) for part in argv):
         raise SandboxPolicyError("Every argv item must be bounded single-line text.")
+    if argv[0].lower() in _SHELL_EXECUTABLES:
+        raise SandboxPolicyError("Shell executables are never permitted.")
     if not any(argv[:len(prefix)] == prefix for prefix in active.allowed_argv_prefixes):
         raise SandboxPolicyError("Command does not match an explicitly allowed argv prefix.")
     if not isinstance(write_paths, tuple) or len(write_paths) > active.max_files:
         raise SandboxPolicyError("write_paths must be a bounded tuple.")
+    if any(not isinstance(path, str) for path in write_paths):
+        raise SandboxPolicyError("Every writable path must be text.")
     if len(set(write_paths)) != len(write_paths):
         raise SandboxPolicyError("write_paths must not contain duplicates.")
     allowed = set(spec.allowed_paths)
-    if any(not isinstance(path, str) or path not in allowed for path in write_paths):
+    if any(path not in allowed for path in write_paths):
         raise SandboxPolicyError("Every writable path must exactly match the approved task scope.")
     timeout = active.max_timeout_seconds if timeout_seconds is None else timeout_seconds
     memory = active.max_memory_mb if memory_mb is None else memory_mb
