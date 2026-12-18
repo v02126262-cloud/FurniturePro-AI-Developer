@@ -85,6 +85,25 @@ class SandboxPolicyTests(unittest.TestCase):
         self.assertFalse(hasattr(plan, "run"))
         self.assertFalse(hasattr(plan, "execute"))
 
+    def test_rejects_shell_executable_even_with_custom_allowlist(self):
+        with self.assertRaises(SandboxPolicyError):
+            SandboxPolicy(allowed_argv_prefixes=(("bash", "-c"),))
+        custom = SandboxPolicy(allowed_argv_prefixes=(("python", "-m", "unittest"),))
+        with self.assertRaises(SandboxPolicyError):
+            build_sandbox_plan(
+                self.spec, "sandbox-task-9", ("sh", "-c", "echo unsafe"), (), custom,
+            )
+
+    def test_rejects_unsafe_task_id_and_non_text_paths(self):
+        with self.assertRaises(SandboxPolicyError):
+            build_sandbox_plan(
+                self.spec, "../outside", ("python", "-m", "unittest"), (),
+            )
+        with self.assertRaises(SandboxPolicyError):
+            build_sandbox_plan(
+                self.spec, "sandbox-task-10", ("python", "-m", "unittest"), ([],),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
