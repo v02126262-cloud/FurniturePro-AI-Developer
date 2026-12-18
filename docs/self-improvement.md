@@ -51,3 +51,10 @@ The current repository is at the design/specification stage for this loop. Exist
 - No generated-code execution outside the separately approved sandbox.
 - No paid-provider fallback; usage limits remain externally configured.
 - Every proposed change is reviewable, attributable, reproducible, and reversible.
+
+
+## Implemented ledger foundation
+
+The repository now includes `orchestrator.learning.SQLiteLearningLedger`. It persists provenance-bound evidence, stores lessons in quarantine, and exposes only lessons with a latest explicit human ACCEPT decision through the approved-playbook view. Evidence, candidate content, and decision history are append-only at the SQLite trigger level. Rejection supersedes acceptance without erasing the earlier event. The ledger records metadata and source digests; it does not independently authenticate human identities or prove that test commands actually ran. Those guarantees belong to a trusted evidence-ingestion layer that is not yet implemented.
+
+This is a durable learning-memory foundation, not autonomous model training. The system can preserve reviewed lessons for future prompt context, but no background learner, automatic prompt mutation, self-training job, or unattended PR writer is active yet.
