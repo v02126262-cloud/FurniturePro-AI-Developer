@@ -52,7 +52,8 @@
 
 ## Stage 5 — quality and evaluation
 
-- [ ] Add role-specific evaluation fixtures.
+- [x] Add deterministic output-contract fixtures for all six agent roles and verify exact required keys.
+- [ ] Add provider-backed quality scoring with reproducible datasets and explicit cost accounting.
 - [x] Add regression coverage for prompt injection, malformed outputs, missing approvals, and provider failures.
 - Measure task completion quality and cost.
 - Require independent review before a task is marked complete.
