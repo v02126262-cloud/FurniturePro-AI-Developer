@@ -19,7 +19,7 @@ class Adapter:
 
 def gateway(provider, answer):
     adapter = Adapter(provider, "model-v1", answer)
-    config = ProviderConfig(provider_id=provider, model_id="model-v1",
+    config = ProviderConfig(free_tier_only=False, provider_id=provider, model_id="model-v1",
                             max_requests_per_run=10, max_input_chars=20000,
                             max_output_chars=8000, max_total_chars_per_run=60000)
     return ProviderGateway(config, adapter), adapter
