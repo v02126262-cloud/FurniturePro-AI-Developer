@@ -34,7 +34,9 @@ class DockerSandboxBuilderTests(unittest.TestCase):
         self.assertIn("fsize=1000000:1000000", result.argv)
         self.assertIn("--memory", result.argv)
         self.assertIn("--cpus", result.argv)
-        self.assertEqual(result.argv[-4:], ("python", "-m", "unittest", "tests.test_feature"))
+        entrypoint_index = result.argv.index("--entrypoint")
+        self.assertEqual(result.argv[entrypoint_index + 1], "python")
+        self.assertEqual(result.argv[-3:], ("-m", "unittest", "tests.test_feature"))
         self.assertEqual(len(result.writable_mounts), 1)
         self.assertIn("dst=/workspace/src/feature.py,rw", result.writable_mounts[0])
 
