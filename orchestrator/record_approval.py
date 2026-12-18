@@ -17,8 +17,7 @@ from pathlib import Path
 
 from .approvals import ApprovalError, ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
 from .sandbox import SandboxPolicyError, build_sandbox_plan
-from .docker_sandbox import DockerSandboxError, build_docker_invocation, docker_sandbox_fingerprint
-from .sandbox_workspace import WorkspaceValidationError, workspace_content_fingerprint
+from .sandbox_manifest import build_sandbox_manifest
 from .task_queue import QueueError, SQLiteTaskQueue
 
 
@@ -75,19 +74,14 @@ def record_approval(
                     timeout_seconds=sandbox_plan_data["timeout_seconds"],
                     memory_mb=sandbox_plan_data["memory_mb"],
                 )
-                invocation = build_docker_invocation(
+                manifest = build_sandbox_manifest(
                     queued.spec, plan, sandbox_plan_data["workspace_root"],
                     sandbox_plan_data["image_digest"],
                     cpu_count=sandbox_plan_data["cpu_count"],
                     pids_limit=sandbox_plan_data["pids_limit"],
                 )
-                content_digest = workspace_content_fingerprint(
-                    queued.spec, plan, sandbox_plan_data["workspace_root"]
-                )
-                digest = docker_sandbox_fingerprint(
-                    queued.spec, plan, invocation, content_digest
-                )
-            except (SandboxPolicyError, DockerSandboxError, WorkspaceValidationError, OSError, TypeError) as exc:
+                digest = manifest.approval_fingerprint
+            except (SandboxPolicyError, ValueError, OSError, TypeError) as exc:
                 raise ApprovalError(f"Sandbox runtime plan is not approvable: {exc}") from exc
         else:
             if sandbox_plan_data is not None:
