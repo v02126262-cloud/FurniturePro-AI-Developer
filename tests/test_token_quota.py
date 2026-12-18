@@ -23,7 +23,7 @@ class DailyTokenUsageLedgerTests(unittest.TestCase):
             state = ledger.check_available("p", "m", 200, self.now)
             self.assertEqual(state["total_tokens"], 150)
             self.assertEqual(state["remaining_tokens"], 50)
-            ledger.record("p", "m", 20, 10, self.now)
+            ledger.record("p", "m", 30, 20, self.now)
             with self.assertRaises(DailyTokenBudgetExceeded):
                 ledger.check_available("p", "m", 200, self.now)
 
@@ -41,6 +41,8 @@ class DailyTokenUsageLedgerTests(unittest.TestCase):
             self.assertEqual(ledger.usage("p", "m1", tomorrow)["total_tokens"], 0)
 
     def test_events_are_immutable(self):
+        with DailyTokenUsageLedger(self.path) as ledger:
+            ledger.record("p", "m", 1, 1, self.now)
         with DailyTokenUsageLedger(self.path):
             import sqlite3
             db = sqlite3.connect(self.path)
