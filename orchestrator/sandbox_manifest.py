@@ -18,6 +18,7 @@ class SandboxManifest:
     approval_fingerprint: str
     invocation: DockerSandboxInvocation
     workspace: VerifiedWorkspace
+    plan: SandboxPlan
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -27,6 +28,17 @@ class SandboxManifest:
             "workspace_content_sha256": self.workspace_content_digest,
             "approval_fingerprint": self.approval_fingerprint,
             "docker_argv": list(self.invocation.argv),
+            "command": list(self.plan.argv),
+            "write_paths": list(self.plan.write_paths),
+            "resource_limits": {
+                "timeout_seconds": self.plan.timeout_seconds,
+                "memory_mb": self.plan.memory_mb,
+                "output_limit_bytes": self.plan.output_limit_bytes,
+                "file_limit": self.plan.file_limit,
+                "file_size_limit_bytes": self.plan.file_size_limit_bytes,
+                "cpu_count": self.invocation.cpu_count,
+                "pids_limit": self.invocation.pids_limit,
+            },
             "writable_files": list(self.workspace.writable_files),
             "execution_started": False,
         }
@@ -52,5 +64,5 @@ def build_sandbox_manifest(
     return SandboxManifest(
         task_id=plan.task_id, image_digest=image_digest, workspace_root=invocation.workspace_root,
         workspace_content_digest=content_digest, approval_fingerprint=fingerprint,
-        invocation=invocation, workspace=workspace,
+        invocation=invocation, workspace=workspace, plan=plan,
     )
