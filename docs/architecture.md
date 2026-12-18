@@ -80,6 +80,11 @@ The SQLite task queue is durable only when its database path is on storage that 
 
 `build_sandbox_manifest` composes the Docker invocation, exact scoped-workspace preflight, file-content digest, and final approval fingerprint into one immutable manifest. `to_dict()` exposes the generated Docker argv, image digest, workspace identity, writable files, content digest, and approval fingerprint for a human review screen or future CLI. The manifest explicitly reports `execution_started: false`; building or viewing it does not write an approval or launch a container.
 
+
+## Prepared sandbox session
+
+`prepare_sandbox_session` combines scoped staging and manifest creation into one context-managed object. It copies only the task's explicit files into a private temporary directory, builds the content-bound manifest against that staged copy, and removes the directory on context exit or if preparation fails. The returned manifest contains the staging path needed for the separate human approval step. The session still does not launch Docker; a future executor must keep the staged path alive through approval and execution, then clean it up.
+
 ## Design principles
 
 - No private repository connection or application-source access.
