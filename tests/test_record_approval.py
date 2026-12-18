@@ -108,7 +108,7 @@ class RecordApprovalCliTests(unittest.TestCase):
                 "timeout_seconds": 90,
                 "memory_mb": 256,
                 "image_digest": "registry.example/ai-sandbox@sha256:" + "a" * 64,
-                "workspace_root": "/srv/workspaces/task-cli",
+                "workspace_root": str(self.workspace_root),
                 "cpu_count": 1,
                 "pids_limit": 64,
             }), encoding="utf-8")
@@ -129,13 +129,16 @@ class RecordApprovalCliTests(unittest.TestCase):
         self.assertFalse(result["execution_started"])
 
     def test_sandbox_approval_is_invalidated_by_image_or_workspace_change(self):
+        other_workspace = self.root / "other-workspace"
+        (other_workspace / "orchestrator").mkdir(parents=True)
+        (other_workspace / "orchestrator" / "review.py").write_text("# changed\n", encoding="utf-8")
         runtime = {
             "argv": ["python", "-m", "unittest"],
             "write_paths": ["orchestrator/review.py"],
             "timeout_seconds": 90,
             "memory_mb": 256,
             "image_digest": "registry.example/ai-sandbox@sha256:" + "a" * 64,
-            "workspace_root": "/srv/workspaces/task-cli",
+            "workspace_root": str(self.workspace_root),
             "cpu_count": 1,
             "pids_limit": 64,
         }
@@ -143,7 +146,7 @@ class RecordApprovalCliTests(unittest.TestCase):
             str(self.queue_path), str(self.approval_path), "task-cli",
             "sandbox_execution", "operator", "approve", runtime,
         )
-        changed = dict(runtime, workspace_root="/srv/workspaces/other-task")
+        changed = dict(runtime, workspace_root=str(other_workspace))
         reapproved = record_approval(
             str(self.queue_path), str(self.approval_path), "task-cli",
             "sandbox_execution", "operator", "approve", changed,
