@@ -87,6 +87,33 @@ class SQLiteApprovalLedger:
                 )
                 """
             )
+            schema_row = self._connection.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='approval_events'"
+            ).fetchone()
+            if schema_row and "'intake'" not in schema_row["sql"]:
+                self._connection.execute("BEGIN IMMEDIATE")
+                self._connection.execute("DROP TRIGGER IF EXISTS approval_events_no_update")
+                self._connection.execute("DROP TRIGGER IF EXISTS approval_events_no_delete")
+                self._connection.execute("DROP INDEX IF EXISTS approval_events_lookup_idx")
+                self._connection.execute("ALTER TABLE approval_events RENAME TO approval_events_legacy")
+                self._connection.execute(
+                    """
+                    CREATE TABLE approval_events (
+                        approval_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        task_id TEXT NOT NULL,
+                        stage TEXT NOT NULL CHECK(stage IN ('intake','plan','implementation','final_acceptance')),
+                        actor_id TEXT NOT NULL,
+                        scope_digest TEXT NOT NULL,
+                        approved INTEGER NOT NULL CHECK(approved IN (0,1)),
+                        decided_at TEXT NOT NULL
+                    )
+                    """
+                )
+                self._connection.execute(
+                    "INSERT INTO approval_events SELECT * FROM approval_events_legacy"
+                )
+                self._connection.execute("DROP TABLE approval_events_legacy")
+                self._connection.commit()
             self._connection.execute(
                 "CREATE INDEX IF NOT EXISTS approval_events_lookup_idx "
                 "ON approval_events(task_id, stage, approval_id)"
