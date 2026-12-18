@@ -101,7 +101,7 @@ Private repository credentials, automatic source inspection, application code ch
 - [x] Add a deterministic read-only operations report for queue state, run phases, provider outcomes/token totals, latest human decisions, pricing records, and benchmark campaigns.
 - [x] Require an explicit database path; use a read-only SQLite connection and report missing components as unavailable.
 - [x] Exclude task content, prompts, completions, credentials, and provider identities from the report.
-- [ ] Add persisted provider budget limits and safe remaining-budget reporting.
+- [x] Persist daily token limits and show exact usage, active reservations, and safe remaining aggregate budget in the read-only dashboard.
 - [ ] Build an interactive UI only after the underlying worker, executor, and budget controls are production-ready.
 
 
@@ -110,6 +110,7 @@ Private repository credentials, automatic source inspection, application code ch
 - [x] Add append-only exact-token daily usage ledger, separated by provider/model and UTC day.
 - [x] Require exact provider-reported token counts when a daily token limit is configured; unknown usage pauses further calls.
 - [x] Persist immutable daily token-budget policy history and expose deterministic remaining-usage metadata for future dashboard integration.
-- [ ] Add provider-side preflight and per-request token reservation so a single in-flight call cannot cross the daily token threshold.
+- [x] Add atomic SQLite per-request token reservations, exact settlement, fail-closed handling for unknown usage, and dashboard visibility of active reservations.
+- [ ] Integrate provider-specific hard output-token caps where each API supports them; local reservation is only as reliable as the declared per-request bound.
 - [x] Add an append-only, source-attributed free-tier verification registry with expiry/recheck dates and opt-in gateway enforcement.
 - [ ] Keep provider switching manual until duplicate-call, request-idempotency, and cross-provider cost semantics are explicitly reviewed.
