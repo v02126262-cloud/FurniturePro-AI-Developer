@@ -55,8 +55,8 @@ class DispatcherTests(unittest.TestCase):
         updated = record_role_outputs(run, Role.TECHNICAL_LEAD, {
             "technical_plan": "Plan v1", "acceptance_criteria": "All checks pass",
         })
-        self.assertEqual(len(run.artifacts), 0)
-        self.assertEqual(len(updated.artifacts), 2)
+        self.assertEqual(len(run.artifacts), 2)
+        self.assertEqual(len(updated.artifacts), 4)
         self.assertEqual(artifacts_for_role(updated, Role.TECHNICAL_LEAD)[0].content, "Plan v1")
 
     def test_duplicate_artifact_ids_are_rejected(self):
