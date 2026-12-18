@@ -146,10 +146,9 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             queue.enqueue("task-b", TASK, now=self.now)
             queue.claim_next("worker-a", now=self.now)
         with SQLiteTaskQueue(self.path) as reopened:
-            self.assertEqual(
-                [event.task_id for event in reopened.events_for("task-a")],
-                ["task-a"],
-            )
+            task_a_events = reopened.events_for("task-a")
+            self.assertEqual([event.task_id for event in task_a_events], ["task-a", "task-a"])
+            self.assertEqual([event.event_type for event in task_a_events], ["enqueued", "claimed"])
             self.assertEqual(len(reopened.events_for("task-b")), 1)
             self.assertEqual(reopened.events_for("missing"), ())
 
