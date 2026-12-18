@@ -4,6 +4,7 @@ import tempfile
 import unittest
 
 from orchestrator.agents import Phase, WorkflowState
+from orchestrator.approvals import ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
 from orchestrator.queue_acceptance import AcceptanceError, complete_accepted_task
 from orchestrator.task_queue import QueueError, QueueStatus, SQLiteTaskQueue
 
@@ -78,6 +79,27 @@ class QueueAcceptanceTests(unittest.TestCase):
         with self.assertRaises(QueueError):
             complete_accepted_task(self.queue, "task-1", "another-worker", state)
         self.assertEqual(self.queue.get("task-1").status, QueueStatus.CLAIMED)
+
+    def test_durable_final_approval_is_required_when_ledger_is_supplied(self):
+        state = WorkflowState(
+            phase=Phase.COMPLETE,
+            history=VALID_HISTORY,
+            human_plan_approved=True,
+            human_implementation_approved=True,
+            qa_passed=True,
+            independent_review_passed=True,
+            human_final_accepted=True,
+        )
+        with SQLiteApprovalLedger(Path(self.temp.name) / "approvals.sqlite") as ledger:
+            with self.assertRaises(Exception):
+                complete_accepted_task(self.queue, "task-1", "worker-1", state, ledger)
+            spec = self.queue.get("task-1").spec
+            ledger.record_decision(
+                "task-1", ApprovalStage.FINAL_ACCEPTANCE, "human-reviewer",
+                scope_fingerprint(spec), True, now=self.now,
+            )
+            result = complete_accepted_task(self.queue, "task-1", "worker-1", state, ledger)
+            self.assertEqual(result.status, QueueStatus.COMPLETED)
 
 
 if __name__ == "__main__":
