@@ -1,0 +1,98 @@
+"""Build a hardened Docker invocation without launching it.
+
+This is a command builder, not a sandbox runtime. A trusted launcher must still
+verify approval, inspect the workspace for symlinks, enforce wall-clock and
+output/file-count limits, and invoke Docker in a controlled environment.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+from pathlib import PurePosixPath
+
+from .sandbox import SandboxPlan
+from .task_contract import TaskSpec
+
+_IMAGE_DIGEST = re.compile(r"^[A-Za-z0-9._/-]+@sha256:[0-9a-f]{64}$")
+_SAFE_HOST_PATH = re.compile(r"^/[A-Za-z0-9_./ -]+$")
+
+
+class DockerSandboxError(ValueError):
+    """Raised when a Docker sandbox invocation cannot be safely constructed."""
+
+
+@dataclass(frozen=True)
+class DockerSandboxInvocation:
+    argv: tuple[str, ...]
+    image: str
+    workspace_mount: str
+    writable_mounts: tuple[str, ...]
+
+
+def _container_path(relative: str) -> str:
+    path = PurePosixPath(relative)
+    if path.is_absolute() or not path.parts or any(part in {"", ".", ".."} for part in path.parts):
+        raise DockerSandboxError("Writable paths must be normalized relative workspace paths.")
+    return "/workspace/" + path.as_posix()
+
+
+def build_docker_invocation(
+    spec: TaskSpec,
+    plan: SandboxPlan,
+    workspace_root: str,
+    image_digest: str,
+    *,
+    cpu_count: int = 1,
+    pids_limit: int = 64,
+) -> DockerSandboxInvocation:
+    """Create a hardened docker run argv tuple; never starts Docker."""
+    if not isinstance(spec, TaskSpec) or not isinstance(plan, SandboxPlan):
+        raise DockerSandboxError("A validated TaskSpec and SandboxPlan are required.")
+    if not _IMAGE_DIGEST.fullmatch(image_digest):
+        raise DockerSandboxError("The sandbox image must be pinned by an immutable sha256 digest.")
+    if (
+        not isinstance(workspace_root, str)
+        or not workspace_root.startswith("/")
+        or not _SAFE_HOST_PATH.fullmatch(workspace_root)
+        or ".." in PurePosixPath(workspace_root).parts
+    ):
+        raise DockerSandboxError("workspace_root must be a normalized absolute POSIX path without commas or special characters.")
+    if not isinstance(cpu_count, int) or isinstance(cpu_count, bool) or not 1 <= cpu_count <= 4:
+        raise DockerSandboxError("cpu_count must be an integer from 1 to 4.")
+    if not isinstance(pids_limit, int) or isinstance(pids_limit, bool) or not 16 <= pids_limit <= 256:
+        raise DockerSandboxError("pids_limit must be an integer from 16 to 256.")
+    if plan.network_enabled or plan.shell_enabled:
+        raise DockerSandboxError("Network and shell access must remain disabled.")
+    if any(path not in spec.allowed_paths for path in plan.write_paths):
+        raise DockerSandboxError("Every writable path must belong to the approved task scope.")
+
+    root = workspace_root.rstrip("/") or "/"
+    workspace_mount = f"type=bind,src={root},dst=/workspace,readonly"
+    writable_mounts: list[str] = []
+    for relative in plan.write_paths:
+        destination = _container_path(relative)
+        source = root.rstrip("/") + "/" + relative
+        if not _SAFE_HOST_PATH.fullmatch(source):
+            raise DockerSandboxError("A writable host path contains unsupported characters.")
+        writable_mounts.append(f"type=bind,src={source},dst={destination},rw")
+
+    memory = f"{plan.memory_mb}m"
+    args = [
+        "docker", "run", "--rm",
+        "--network=none", "--read-only", "--cap-drop=ALL",
+        "--security-opt=no-new-privileges:true",
+        "--pids-limit", str(pids_limit),
+        "--memory", memory, "--memory-swap", memory,
+        "--cpus", str(cpu_count), "--user", "65532:65532",
+        "--workdir", "/workspace",
+        "--tmpfs", f"/tmp:rw,noexec,nosuid,nodev,size={min(plan.memory_mb, 128)}m",
+        "--mount", workspace_mount,
+    ]
+    for mount in writable_mounts:
+        args.extend(("--mount", mount))
+    args.append(image_digest)
+    args.extend(plan.argv)
+    return DockerSandboxInvocation(
+        argv=tuple(args), image=image_digest, workspace_mount=workspace_mount,
+        writable_mounts=tuple(writable_mounts),
+    )
