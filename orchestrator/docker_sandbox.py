@@ -109,13 +109,14 @@ def build_docker_invocation(
         "--ulimit", "nofile=256:256",
         "--ulimit", f"fsize={plan.output_limit_bytes}:{plan.output_limit_bytes}",
         "--workdir", "/workspace",
+        "--entrypoint", plan.argv[0],
         "--tmpfs", f"/tmp:rw,noexec,nosuid,nodev,size={min(plan.memory_mb, 128)}m",
         "--mount", workspace_mount,
     ]
     for mount in writable_mounts:
         args.extend(("--mount", mount))
     args.append(image_digest)
-    args.extend(plan.argv)
+    args.extend(plan.argv[1:])
     return DockerSandboxInvocation(
         argv=tuple(args), image=image_digest, workspace_mount=workspace_mount,
         writable_mounts=tuple(writable_mounts), workspace_root=root,
