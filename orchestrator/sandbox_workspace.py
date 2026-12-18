@@ -6,12 +6,21 @@ a future executor must stage a private workspace or hold a trusted workspace loc
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
+import json
 import os
+import re
 import stat
 from pathlib import Path, PurePosixPath
 
 from .sandbox import SandboxPlan
 from .task_contract import TaskSpec
+
+
+MAX_WORKSPACE_FILES = 40
+MAX_WORKSPACE_FILE_BYTES = 10 * 1024 * 1024
+MAX_WORKSPACE_TOTAL_BYTES = 100 * 1024 * 1024
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 
 class WorkspaceValidationError(ValueError):
@@ -38,6 +47,8 @@ def _reject_symlink_components(path: Path) -> None:
 
 def _verify_exact_scoped_tree(root: Path, allowed_paths: tuple[str, ...]) -> None:
     """Reject every file or directory not needed by the explicit task file list."""
+    if not allowed_paths or len(allowed_paths) > MAX_WORKSPACE_FILES or len(set(allowed_paths)) != len(allowed_paths):
+        raise WorkspaceValidationError("Workspace scope must contain 1-40 unique file paths.")
     expected_files = set(allowed_paths)
     allowed_dirs: set[str] = set()
     for relative in expected_files:
@@ -120,3 +131,70 @@ def verify_workspace_mounts(
             raise WorkspaceValidationError("Hard-linked writable files are denied.")
         verified.append(str(target))
     return VerifiedWorkspace(root=str(root), writable_files=tuple(verified))
+
+
+def workspace_content_fingerprint(
+    spec: TaskSpec, plan: SandboxPlan, workspace_root: str
+) -> str:
+    """Hash every exact scoped file by content using no-follow file descriptors."""
+    verify_workspace_mounts(spec, plan, workspace_root)
+    root = Path(workspace_root)
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    entries: list[dict[str, object]] = []
+    total_bytes = 0
+    try:
+        for relative in sorted(spec.allowed_paths):
+            rel = PurePosixPath(relative)
+            parent_fd = os.dup(root_fd)
+            try:
+                for part in rel.parts[:-1]:
+                    next_fd = os.open(
+                        part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                        dir_fd=parent_fd,
+                    )
+                    os.close(parent_fd)
+                    parent_fd = next_fd
+                file_fd = os.open(rel.parts[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent_fd)
+                try:
+                    before = os.fstat(file_fd)
+                    if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+                        raise WorkspaceValidationError("Only single-link regular files can be fingerprinted.")
+                    if before.st_size > MAX_WORKSPACE_FILE_BYTES:
+                        raise WorkspaceValidationError("A scoped file exceeds the fingerprint size limit.")
+                    total_bytes += before.st_size
+                    if total_bytes > MAX_WORKSPACE_TOTAL_BYTES:
+                        raise WorkspaceValidationError("Scoped workspace content exceeds the total size limit.")
+                    digest = hashlib.sha256()
+                    read_bytes = 0
+                    while True:
+                        chunk = os.read(file_fd, 1024 * 1024)
+                        if not chunk:
+                            break
+                        read_bytes += len(chunk)
+                        digest.update(chunk)
+                    after = os.fstat(file_fd)
+                    if (
+                        read_bytes != before.st_size or before.st_size != after.st_size
+                        or before.st_mtime_ns != after.st_mtime_ns
+                        or before.st_ctime_ns != after.st_ctime_ns
+                        or before.st_ino != after.st_ino
+                        or before.st_nlink != after.st_nlink
+                    ):
+                        raise WorkspaceValidationError("A scoped file changed while being fingerprinted.")
+                    entries.append({
+                        "path": relative,
+                        "size": read_bytes,
+                        "sha256": digest.hexdigest(),
+                    })
+                finally:
+                    os.close(file_fd)
+            finally:
+                os.close(parent_fd)
+    except OSError as exc:
+        raise WorkspaceValidationError("A scoped file could not be fingerprinted safely.") from exc
+    finally:
+        os.close(root_fd)
+    payload = json.dumps(
+        {"files": entries}, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
