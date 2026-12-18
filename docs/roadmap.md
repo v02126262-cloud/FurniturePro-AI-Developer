@@ -50,6 +50,7 @@
 - [x] Bind the image digest and workspace identity into sandbox approvals before any executor exists.
 - [x] Add an explicit approval verifier that rebuilds the exact invocation and rejects stale or superseded decisions.
 - [x] Add read-only host workspace preflight for canonical paths, symlink components, regular-file-only mounts, and hard-link rejection.
+- [x] Add private staging that copies only explicitly scoped files, rejects symlinks/hard links, checks source stability, and excludes unlisted files/secrets.
 - [ ] Close host path TOCTOU races through private workspace staging or a trusted exclusive workspace lock.
 - Add an actual isolated backend with filesystem namespaces and enforced CPU, memory, time, file-count, and output limits.
 - Add optional isolated workspaces for user-provided project files.
