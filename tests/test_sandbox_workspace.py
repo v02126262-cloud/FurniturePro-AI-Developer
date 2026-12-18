@@ -17,6 +17,9 @@ class SandboxWorkspacePreflightTests(unittest.TestCase):
         self.root.mkdir()
         (self.root / "src").mkdir()
         (self.root / "src" / "feature.py").write_text("# safe\n", encoding="utf-8")
+        os.chmod(self.root, 0o755)
+        os.chmod(self.root / "src", 0o755)
+        os.chmod(self.root / "src" / "feature.py", 0o666)
         self.spec = TaskSpec("Edit a bounded file", "AI Developer", ("src/feature.py",))
         self.plan = build_sandbox_plan(
             self.spec, "workspace-task", ("python", "-m", "unittest"),
@@ -100,6 +103,13 @@ class SandboxWorkspacePreflightTests(unittest.TestCase):
         (self.root / "src" / "feature.py").write_text("# changed bytes\n", encoding="utf-8")
         second = workspace_content_fingerprint(self.spec, self.plan, str(self.root))
         self.assertNotEqual(first, second)
+
+
+    def test_rejects_unexpected_file_permissions(self):
+        target = self.root / "src" / "feature.py"
+        os.chmod(target, 0o600)
+        with self.assertRaises(WorkspaceValidationError):
+            verify_workspace_mounts(self.spec, self.plan, str(self.root))
 
 
 if __name__ == "__main__":
