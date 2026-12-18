@@ -12,6 +12,14 @@ def spec():
     return TaskSpec("Build a safe feature", "Demo", ("src/module.py",))
 
 
+def start_planning(task_id):
+    run = create_run(spec(), task_id)
+    run = record_role_outputs(run, Role.COORDINATOR, {
+        "task_record": "Scope recorded", "status_report": "Ready for planning",
+    })
+    return advance_run(run, Phase.PLANNING)
+
+
 class DispatcherTests(unittest.TestCase):
     def test_run_routes_coordinator_then_technical_lead(self):
         run = create_run(spec(), "run-001")
@@ -30,12 +38,12 @@ class DispatcherTests(unittest.TestCase):
             })
 
     def test_role_must_supply_complete_output_contract(self):
-        run = advance_run(create_run(spec(), "run-003"), Phase.PLANNING)
+        run = start_planning("run-003")
         with self.assertRaises(DispatchError):
             record_role_outputs(run, Role.TECHNICAL_LEAD, {"technical_plan": "Plan"})
 
     def test_unexpected_output_kinds_are_rejected(self):
-        run = advance_run(create_run(spec(), "run-extra"), Phase.PLANNING)
+        run = start_planning("run-extra")
         with self.assertRaises(DispatchError):
             record_role_outputs(run, Role.TECHNICAL_LEAD, {
                 "technical_plan": "Plan", "acceptance_criteria": "Criteria",
@@ -43,7 +51,7 @@ class DispatcherTests(unittest.TestCase):
             })
 
     def test_outputs_are_recorded_as_immutable_artifacts(self):
-        run = advance_run(create_run(spec(), "run-004"), Phase.PLANNING)
+        run = start_planning("run-004")
         updated = record_role_outputs(run, Role.TECHNICAL_LEAD, {
             "technical_plan": "Plan v1", "acceptance_criteria": "All checks pass",
         })
@@ -52,7 +60,7 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(artifacts_for_role(updated, Role.TECHNICAL_LEAD)[0].content, "Plan v1")
 
     def test_duplicate_artifact_ids_are_rejected(self):
-        run = advance_run(create_run(spec(), "run-005"), Phase.PLANNING)
+        run = start_planning("run-005")
         run = record_role_outputs(run, Role.TECHNICAL_LEAD, {
             "technical_plan": "Plan", "acceptance_criteria": "Criteria",
         })
@@ -62,7 +70,7 @@ class DispatcherTests(unittest.TestCase):
             })
 
     def test_artifact_text_must_be_bounded_and_nonempty(self):
-        run = advance_run(create_run(spec(), "run-006"), Phase.PLANNING)
+        run = start_planning("run-006")
         with self.assertRaises(DispatchError):
             record_role_outputs(run, Role.TECHNICAL_LEAD, {
                 "technical_plan": " ", "acceptance_criteria": "Criteria",
@@ -72,13 +80,21 @@ class DispatcherTests(unittest.TestCase):
                 "technical_plan": "x" * 20_001, "acceptance_criteria": "Criteria",
             })
 
+    def test_handoff_is_blocked_until_current_role_outputs_exist(self):
+        run = create_run(spec(), "run-handoff")
+        with self.assertRaises(DispatchError):
+            advance_run(run, Phase.PLANNING)
+
     def test_task_ids_are_validated(self):
         for task_id in ("../escape", "", "contains spaces"):
             with self.subTest(task_id=task_id), self.assertRaises(DispatchError):
                 create_run(spec(), task_id)
 
     def test_workflow_approval_gates_remain_enforced(self):
-        run = advance_run(create_run(spec(), "run-007"), Phase.PLANNING)
+        run = start_planning("run-007")
+        run = record_role_outputs(run, Role.TECHNICAL_LEAD, {
+            "technical_plan": "Plan", "acceptance_criteria": "Criteria",
+        })
         with self.assertRaises(WorkflowError):
             advance_run(run, Phase.SPECIALIST_WORK)
         run = advance_run(run, Phase.SPECIALIST_WORK, human_approval=True)
