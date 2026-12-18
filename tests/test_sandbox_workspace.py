@@ -83,5 +83,15 @@ class SandboxWorkspacePreflightTests(unittest.TestCase):
             verify_workspace_mounts(self.spec, self.plan, str(alias))
 
 
+    def test_rejects_unlisted_files_and_directories(self):
+        (self.root / ".env").write_text("SECRET=hidden", encoding="utf-8")
+        with self.assertRaises(WorkspaceValidationError):
+            verify_workspace_mounts(self.spec, self.plan, str(self.root))
+        (self.root / ".env").unlink()
+        (self.root / "unlisted").mkdir()
+        with self.assertRaises(WorkspaceValidationError):
+            verify_workspace_mounts(self.spec, self.plan, str(self.root))
+
+
 if __name__ == "__main__":
     unittest.main()
