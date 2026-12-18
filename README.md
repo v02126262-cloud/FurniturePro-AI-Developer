@@ -34,6 +34,6 @@ Build a coordinated team of AI roles that can understand a bounded task, plan a 
 1. Finish SQLite schema migration coverage and verify the full branch review.
 2. Connect the GitHub Issue Form to a durable cross-run queue and quota ledger for ephemeral GitHub Actions workers.
 3. Implement an actual isolated, opt-in sandbox backend that enforces the validated plan and explicit approval gates.
-4. Add reproducible evaluation fixtures and adversarial regression tests.
+4. Expand role-specific evaluation fixtures and adversarial regression tests; deterministic output-contract fixtures now cover all six roles.
 
 See [Architecture](docs/architecture.md), [Roadmap](docs/roadmap.md), [Provider setup](docs/provider-setup.md), [Autonomous operations](docs/autonomous-operations.md), and [Agent rules](AGENTS.md).
