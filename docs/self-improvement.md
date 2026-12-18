@@ -78,3 +78,8 @@ The data-only evaluator searches persisted role-artifact text for SHA-256 digest
 ## Provider usage telemetry
 
 An optional `SQLiteProviderUsageLedger` records each attempted provider call with UTC time, provider/model identity, agent role, input/output character counts, and a bounded outcome category. Events are append-only. Prompt text, completion text, credentials, and raw provider error messages are not stored. Failed provider calls and rejected outputs are counted as attempts when telemetry is enabled. The ledger does not estimate tokens or money: character counts are not token counts, and no price is inferred. A future cost report must use an explicitly versioned, verified provider pricing source and preserve the source timestamp. Telemetry is opt-in and requires the caller to provide a durable SQLite path.
+
+
+## Reproducible model comparisons
+
+The data-only `orchestrator.model_comparison` module compares observations only when they share the same benchmark identifier and exact task-text SHA-256 digest. Each observation records provider/model identity, output digest, outcome, input/output character counts, optional elapsed milliseconds, and an optional explicit human score (1–5) tied to a reviewer identifier. Reports contain no raw prompts or completions and serialize deterministically. Human scores are reported separately from operational measurements; no model self-score is treated as quality evidence. This is a reporting primitive, not a provider runner, blind-review system, statistical significance test, token estimator, or cost calculator. Comparable quality evaluation still needs a versioned task suite, independent rubric, multiple runs, and reviewer calibration.
