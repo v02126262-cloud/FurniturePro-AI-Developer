@@ -29,6 +29,10 @@ The adapter does not add labels, assign, comment, close, claim, enqueue, call an
 
 `ingest_issue_batch` maps each validated GitHub issue to a deterministic queue ID (`gh-<issue-number>`). Repeated polling of an unchanged issue is idempotent. If the stored task differs from the current issue body, the adapter reports a conflict and preserves the original task rather than silently rewriting it. Invalid form submissions remain in the rejection report and are not enqueued. The function requires an explicitly constructed SQLite queue and does not claim or modify the source issue.
 
+## Manual issue-ingestion command
+
+The optional CLI can be invoked explicitly with `python -m orchestrator.ingest_issues --database ./ai-developer-queue.sqlite`. It reads open task issues, validates them, performs idempotent queue ingestion, and prints counts only. A GitHub token is optional for public read access and, when used, is read only from the named environment variable (default `GITHUB_TOKEN`). The database argument is mandatory; the command never selects a hidden default path. It does not call a model or start task execution.
+
 ## Queue and durability boundary\n\nThe SQLite task queue is durable only when its database path is on storage that survives worker restarts and is shared by the workers. GitHub-hosted Actions runners are ephemeral, so a runner-local queue database is not a cross-run queue. The issue form currently stores requests in GitHub Issues but is not yet connected to an automatic worker. Do not enable scheduled model calls until issue intake, durable queue state, daily quota accounting, and human approval transitions are integrated and tested.\n\n## Design principles
 
 - No private repository connection or application-source access.
