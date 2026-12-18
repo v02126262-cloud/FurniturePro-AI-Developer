@@ -77,6 +77,14 @@ def current_assignments(run: TaskRun) -> tuple[Role, ...]:
 def advance_run(run: TaskRun, target: Phase, *, human_approval: bool = False,
                 qa_passed: bool = False, review_passed: bool = False) -> TaskRun:
     """Return a new run after a validated one-step workflow transition."""
+    if target != Phase.BLOCKED:
+        missing_roles = tuple(
+            role for role in current_assignments(run)
+            if not artifacts_for_role(run, role)
+        )
+        if missing_roles:
+            names = ", ".join(role.value for role in missing_roles)
+            raise DispatchError(f"Required role outputs must be recorded before handoff: {names}.")
     try:
         next_state = advance(
             run.workflow, target, human_approval=human_approval,
