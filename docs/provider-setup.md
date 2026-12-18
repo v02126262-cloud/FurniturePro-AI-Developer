@@ -29,34 +29,51 @@ The `:free` suffix is a local guard against accidentally selecting a paid model 
 
 ## Configuration pattern
 
-This is an opt-in example. It does not create an account or make a request until your application calls `generate()`.
+This is an opt-in example. It does not create an account or make a request until your application calls `generate()`. The free-tier verification record must be entered only after an operator manually checks the official model and pricing pages; the registry does not verify the source itself.
 
 ```python
+from datetime import datetime, timedelta, timezone
 from orchestrator.providers import ProviderConfig, ProviderGateway, GenerationRequest
 from orchestrator.openrouter import OpenRouterFreeAdapter
 from orchestrator.quota_ledger import DailyUsageLedger
+from orchestrator.token_quota import DailyTokenUsageLedger
+from orchestrator.free_tier_registry import SQLiteFreeTierRegistry
 
-adapter = OpenRouterFreeAdapter()
-ledger = DailyUsageLedger("/persistent-data/provider-quota.sqlite")
+db = "/persistent-data/provider-controls.sqlite"
+model = "nvidia/nemotron-3-ultra-550b-a55b:free"
+now = datetime.now(timezone.utc)
+
+# Do this only after manually confirming the current official terms.
+with SQLiteFreeTierRegistry(db) as registry:
+    registry.record_verification(
+        provider_id="openrouter", model_id=model, status="free",
+        verified_at=now, recheck_after=now + timedelta(days=7),
+        source_name="OpenRouter model and pricing pages",
+        source_url="https://openrouter.ai/pricing/",
+    )
+
+adapter = OpenRouterFreeAdapter(model_id=model, max_tokens=1024)
+request_ledger = DailyUsageLedger(db)
+token_ledger = DailyTokenUsageLedger(db)
 
 gateway = ProviderGateway(
     ProviderConfig(
-        provider_id="openrouter",
-        model_id="nvidia/nemotron-3-ultra-550b-a55b:free",
-        free_tier_only=True,
-        max_requests_per_run=5,
-        max_input_chars=12_000,
-        max_output_chars=4_000,
+        provider_id="openrouter", model_id=model, free_tier_only=True,
+        max_requests_per_run=5, max_requests_per_day=40,
+        max_input_chars=12_000, max_output_chars=4_000,
         max_total_chars_per_run=24_000,
+        max_tokens_per_day=25_000, max_tokens_per_request=5_000,
     ),
-    adapter,
-    usage_ledger=ledger,
+    adapter, usage_ledger=request_ledger,
+    token_usage_ledger=token_ledger, free_tier_registry=registry,
 )
 
-# Set OPENROUTER_API_KEY in the process environment.
+# Set OPENROUTER_API_KEY in the process environment before calling generate().
 result = gateway.generate(GenerationRequest("technical_lead", "Prepare a bounded plan."))
 print(result.provider_id, result.model_id, result.text)
 ```
+
+Keep the SQLite file on durable, access-controlled storage. The sample's 5,000-token per-request reservation is an operator-declared ceiling; the adapter's provider-side output cap is 1,024 tokens, and actual input usage still depends on the request. Tune the daily ceiling and input limits conservatively. The example uses one database file for all ledgers, but each ledger can also use its own explicit path.
 
 Do not commit credentials or paste them into chat. The core does not load a `.env` file, create accounts, or configure billing.
 
