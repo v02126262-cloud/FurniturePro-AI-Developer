@@ -12,12 +12,12 @@ import os
 import stat
 from pathlib import Path, PurePosixPath
 
-from .sandbox import SandboxPlan
+from .sandbox import MAX_FILE_BYTES, SandboxPlan
 from .task_contract import TaskSpec
 
 
 MAX_WORKSPACE_FILES = 40
-MAX_WORKSPACE_FILE_BYTES = 10 * 1024 * 1024
+MAX_WORKSPACE_FILE_BYTES = MAX_FILE_BYTES
 MAX_WORKSPACE_TOTAL_BYTES = 100 * 1024 * 1024
 
 
