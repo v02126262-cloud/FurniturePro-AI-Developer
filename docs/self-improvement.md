@@ -160,3 +160,10 @@ The command opens SQLite in read-only mode and does not create schema, claim tas
 `orchestrator.token_quota.DailyTokenUsageLedger` records only provider-reported input and output token counts, keyed by exact provider/model and UTC day. Configuring `ProviderConfig.max_tokens_per_day` requires this durable ledger. The gateway checks the accumulated total before a call, records the returned exact usage, and blocks later calls after the limit is reached. If a provider omits either token count or a request fails without usage metadata, that attempt is recorded as unmetered and further token-budgeted calls fail closed. No token estimates are substituted.
 
 This is a post-response accounting guard, not a strict per-request spend cap: the current in-flight request may cross the configured threshold before the provider reports its usage. Keep provider-side limits and bounded per-request output settings enabled. Token limits do not prove a provider's free tier is available, and they are not a USD budget. Paid fallback and automatic provider switching remain disabled; operators must explicitly select another verified free-tier configuration.
+
+
+## Verified free-tier model registry
+
+`orchestrator.free_tier_registry.SQLiteFreeTierRegistry` stores append-only operator-entered verification records for exact provider/model IDs. Each record requires a source name, credential-free HTTPS source URL, verification timestamp, and mandatory recheck deadline. A newer `not_free` or `unknown` record supersedes an older free record; expired records fail closed. No network probe or pricing inference is performed.
+
+Production gateways can opt into enforcement with `ProviderConfig(require_verified_free_tier=True)` and an explicit registry. This blocks calls when no current free-tier evidence exists. It does not guarantee that the provider will continue honoring the free tier after verification, so rechecks and provider-side controls remain necessary. Provider switching remains manual; the system never retries a failed request on another provider.
