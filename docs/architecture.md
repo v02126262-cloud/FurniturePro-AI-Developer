@@ -38,6 +38,10 @@ The optional CLI can be invoked explicitly with `python -m orchestrator.ingest_i
 
 The `complete_accepted_task` boundary is the only supported workflow-aware completion helper. It refuses to mark a queue item completed unless the workflow is in `COMPLETE` and records plan approval, implementation approval, passing QA, passing independent review, and final human acceptance. Queue lease ownership and expiry checks still apply after approval. This helper does not create approvals; it only verifies evidence already present in the workflow state.
 
+
+
+The queue supports lease renewal for long-running work. Only the current, unexpired lease owner can extend its lease; an expired or superseded worker must reclaim the task before continuing. This prevents a slow worker from silently extending ownership after another worker has reclaimed the task.
+
 ## Queue and durability boundary\n\nThe SQLite task queue is durable only when its database path is on storage that survives worker restarts and is shared by the workers. GitHub-hosted Actions runners are ephemeral, so a runner-local queue database is not a cross-run queue. The issue form currently stores requests in GitHub Issues but is not yet connected to an automatic worker. Do not enable scheduled model calls until issue intake, durable queue state, daily quota accounting, and human approval transitions are integrated and tested.\n\n## Design principles
 
 - No private repository connection or application-source access.
