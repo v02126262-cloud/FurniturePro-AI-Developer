@@ -87,5 +87,21 @@ class SandboxAuthorizationTests(unittest.TestCase):
                 )
 
 
+    def test_changed_file_content_invalidates_approval_at_same_path(self):
+        with SQLiteApprovalLedger(self.db) as ledger:
+            from orchestrator.docker_sandbox import build_docker_invocation, docker_sandbox_fingerprint
+            invocation = build_docker_invocation(self.spec, self.plan, str(self.workspace), self.image)
+            content_digest = workspace_content_fingerprint(self.spec, self.plan, str(self.workspace))
+            digest = docker_sandbox_fingerprint(self.spec, self.plan, invocation, content_digest)
+            ledger.record_decision(
+                "auth-task", ApprovalStage.SANDBOX_EXECUTION, "operator", digest, True,
+            )
+            (self.workspace / "tests" / "test_feature.py").write_text("# changed content\n", encoding="utf-8")
+            with self.assertRaises(ApprovalError):
+                require_docker_execution_approval(
+                    ledger, self.spec, self.plan, str(self.workspace), self.image,
+                )
+
+
 if __name__ == "__main__":
     unittest.main()
