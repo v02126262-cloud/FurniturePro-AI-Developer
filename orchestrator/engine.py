@@ -18,6 +18,15 @@ class EngineError(ValueError):
     """Raised when an agent response cannot be safely accepted."""
 
 
+def _unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
 @dataclass(frozen=True)
 class AgentExecution:
     run: TaskRun
@@ -68,8 +77,8 @@ def execute_current_role(run: TaskRun, role: Role, gateway: ProviderGateway) -> 
 
     result = gateway.generate(GenerationRequest(role.value, prompt))
     try:
-        outputs = json.loads(result.text)
-    except (json.JSONDecodeError, TypeError) as exc:
+        outputs = json.loads(result.text, object_pairs_hook=_unique_json_object)
+    except (json.JSONDecodeError, TypeError, ValueError) as exc:
         raise EngineError("Agent response must be one valid JSON object.") from exc
     if not isinstance(outputs, dict):
         raise EngineError("Agent response must be a JSON object.")
