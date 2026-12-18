@@ -42,6 +42,8 @@ The `complete_accepted_task` boundary is the only supported workflow-aware compl
 
 The queue supports lease renewal for long-running work. Only the current, unexpired lease owner can extend its lease; an expired or superseded worker must reclaim the task before continuing. This prevents a slow worker from silently extending ownership after another worker has reclaimed the task.
 
+Every queue state transition is recorded in an append-only `queue_events` journal in the same SQLite transaction as the task update. Events capture task ID, event type, actor ID, UTC timestamp, prior/new status, and attempt number; they deliberately exclude task bodies, prompts, and credentials. `events_for(task_id)` returns the ordered history for audit and recovery diagnostics. A failed state transition rolls back its event as well, so the journal cannot claim a change that did not commit.
+
 ## Queue and durability boundary\n\nThe SQLite task queue is durable only when its database path is on storage that survives worker restarts and is shared by the workers. GitHub-hosted Actions runners are ephemeral, so a runner-local queue database is not a cross-run queue. The issue form currently stores requests in GitHub Issues but is not yet connected to an automatic worker. Do not enable scheduled model calls until issue intake, durable queue state, daily quota accounting, and human approval transitions are integrated and tested.\n\n## Design principles
 
 - No private repository connection or application-source access.
