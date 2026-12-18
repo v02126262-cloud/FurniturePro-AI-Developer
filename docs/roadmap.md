@@ -46,8 +46,10 @@
 - [x] Add a non-executing sandbox-plan validator for explicit command allowlists, exact writable-path scope, and resource ceilings.
 - [x] Add a non-executing Docker argv builder with digest-pinned images and hardened container flags.
 - [x] Add a deterministic Docker runtime fingerprint covering image digest, workspace, command, mounts, and runtime limits.
-- [ ] Persist and verify the Docker runtime fingerprint in the approval ledger before execution.
-- [ ] Bind the image digest and workspace identity into sandbox approvals before any executor exists.
+- [x] Persist and verify the Docker runtime fingerprint in the approval ledger before execution.
+- [x] Bind the image digest and workspace identity into sandbox approvals before any executor exists.
+- [x] Add an explicit approval verifier that rebuilds the exact invocation and rejects stale or superseded decisions.
+- [ ] Add host-side canonical path and symlink verification before any executor exists.
 - Add an actual isolated backend with filesystem namespaces and enforced CPU, memory, time, file-count, and output limits.
 - Add optional isolated workspaces for user-provided project files.
 - Apply CPU, memory, time, file-count, and output-size limits.
