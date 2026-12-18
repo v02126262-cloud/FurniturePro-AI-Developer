@@ -143,7 +143,7 @@ class ProviderGateway:
     ) -> None:
         if adapter.provider_id != config.provider_id or adapter.model_id != config.model_id:
             raise ProviderError("Adapter identity does not match explicit provider configuration.")
-        if config.require_verified_free_tier and not isinstance(free_tier_registry, SQLiteFreeTierRegistry):
+        if (config.free_tier_only or config.require_verified_free_tier) and not isinstance(free_tier_registry, SQLiteFreeTierRegistry):
             raise ProviderError("An SQLiteFreeTierRegistry is required for verified free-tier mode.")
         if free_tier_registry is not None and not isinstance(free_tier_registry, SQLiteFreeTierRegistry):
             raise ProviderError("free_tier_registry must be an SQLiteFreeTierRegistry.")
@@ -189,7 +189,7 @@ class ProviderGateway:
         if not isinstance(request.role, str) or not request.role.strip():
             raise ProviderError("Request role must be non-empty text.")
         self.budget.reserve(request.prompt)
-        if self.config.require_verified_free_tier:
+        if self.config.free_tier_only or self.config.require_verified_free_tier:
             try:
                 self.free_tier_registry.require_current_free(self.config.provider_id, self.config.model_id)
             except FreeTierVerificationError as exc:
