@@ -103,3 +103,13 @@ Private repository credentials, automatic source inspection, application code ch
 - [x] Exclude task content, prompts, completions, credentials, and provider identities from the report.
 - [ ] Add persisted provider budget limits and safe remaining-budget reporting.
 - [ ] Build an interactive UI only after the underlying worker, executor, and budget controls are production-ready.
+
+
+## Daily token-budget controls
+
+- [x] Add append-only exact-token daily usage ledger, separated by provider/model and UTC day.
+- [x] Require exact provider-reported token counts when a daily token limit is configured; unknown usage pauses further calls.
+- [x] Persist immutable daily token-budget policy history and expose deterministic remaining-usage metadata for future dashboard integration.
+- [ ] Add provider-side preflight and per-request token reservation so a single in-flight call cannot cross the daily token threshold.
+- [ ] Add a verified free-tier provider registry with expiry/recheck dates; model availability and free status must never be assumed.
+- [ ] Keep provider switching manual until duplicate-call, request-idempotency, and cross-provider cost semantics are explicitly reviewed.
