@@ -11,6 +11,7 @@ from typing import Protocol
 from .quota_ledger import DailyQuotaExceeded, DailyUsageLedger
 from .provider_usage import SQLiteProviderUsageLedger, ProviderUsageLedgerError
 from .token_quota import DailyTokenUsageLedger, DailyTokenBudgetExceeded, TokenUsageUnavailable
+from .free_tier_registry import SQLiteFreeTierRegistry, FreeTierVerificationError
 
 
 class ProviderError(RuntimeError):
@@ -46,6 +47,7 @@ class ProviderConfig:
     max_output_chars: int = 8_000
     max_total_chars_per_run: int = 60_000
     max_tokens_per_day: int | None = None
+    require_verified_free_tier: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.provider_id, str) or not self.provider_id.strip() or not isinstance(self.model_id, str) or not self.model_id.strip():
@@ -58,6 +60,8 @@ class ProviderConfig:
                 raise ValueError(f"{name} must be a positive integer.")
         if self.max_tokens_per_day is not None and (not isinstance(self.max_tokens_per_day, int) or isinstance(self.max_tokens_per_day, bool) or self.max_tokens_per_day <= 0):
             raise ValueError("max_tokens_per_day must be a positive integer when supplied.")
+        if not isinstance(self.require_verified_free_tier, bool):
+            raise ValueError("require_verified_free_tier must be a boolean.")
 
 
 @dataclass(frozen=True)
@@ -128,9 +132,15 @@ class ProviderGateway:
         usage_ledger: DailyUsageLedger | None = None,
         telemetry_ledger: SQLiteProviderUsageLedger | None = None,
         token_usage_ledger: DailyTokenUsageLedger | None = None,
+        free_tier_registry: SQLiteFreeTierRegistry | None = None,
     ) -> None:
         if adapter.provider_id != config.provider_id or adapter.model_id != config.model_id:
             raise ProviderError("Adapter identity does not match explicit provider configuration.")
+        if config.require_verified_free_tier and not isinstance(free_tier_registry, SQLiteFreeTierRegistry):
+            raise ProviderError("An SQLiteFreeTierRegistry is required for verified free-tier mode.")
+        if free_tier_registry is not None and not isinstance(free_tier_registry, SQLiteFreeTierRegistry):
+            raise ProviderError("free_tier_registry must be an SQLiteFreeTierRegistry.")
+        self.free_tier_registry = free_tier_registry
         self.config = config
         self.adapter = adapter
         self.budget = UsageBudget(config)
@@ -172,6 +182,11 @@ class ProviderGateway:
         if not isinstance(request.role, str) or not request.role.strip():
             raise ProviderError("Request role must be non-empty text.")
         self.budget.reserve(request.prompt)
+        if self.config.require_verified_free_tier:
+            try:
+                self.free_tier_registry.require_current_free(self.config.provider_id, self.config.model_id)
+            except FreeTierVerificationError as exc:
+                raise ProviderError(str(exc)) from exc
         if self.token_usage_ledger is not None and self.config.max_tokens_per_day is not None:
             try:
                 self.token_usage_ledger.check_available(self.config.provider_id, self.config.model_id, self.config.max_tokens_per_day)
