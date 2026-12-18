@@ -27,7 +27,7 @@
 - [x] Add SQLite run-store schema compatibility tests (fresh, legacy-unversioned, and future-version rejection).
 - [x] Add an atomic SQLite daily quota ledger and gateway enforcement for deployments with durable shared storage.
 - [x] Add a lease-based SQLite task queue with atomic claims, lease expiry/reclaim, and worker ownership checks.
-- [x] Add an append-only SQLite lifecycle journal committed atomically with queue state transitions.
+- [x] Add an append-only SQLite lifecycle journal committed atomically with queue state transitions, including bounded stop/requeue reasons.
 - [x] Add explicit audited requeue of blocked tasks with backward-compatible event-journal migration.
 - [x] Add a bounded GitHub Issue Form for manual task intake.
 - [x] Add a read-only GitHub Issues adapter with strict issue-body validation and bounded responses.
