@@ -1,3 +1,4 @@
+from dataclasses import replace
 import tempfile
 import unittest
 from pathlib import Path
@@ -41,7 +42,6 @@ class SQLiteRunStoreTests(unittest.TestCase):
                 run = make_run()
                 store.save(run)
                 changed = run.artifacts[0]
-                from dataclasses import replace
                 altered = replace(run, artifacts=(replace(changed, content="tampered"), run.artifacts[1]))
                 with self.assertRaises(RunStoreError):
                     store.save(altered)
