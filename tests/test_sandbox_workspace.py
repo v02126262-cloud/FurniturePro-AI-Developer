@@ -4,7 +4,9 @@ import unittest
 from pathlib import Path
 
 from orchestrator.sandbox import build_sandbox_plan
-from orchestrator.sandbox_workspace import WorkspaceValidationError, verify_workspace_mounts
+from orchestrator.sandbox_workspace import (
+    WorkspaceValidationError, verify_workspace_mounts, workspace_content_fingerprint,
+)
 from orchestrator.task_contract import TaskSpec
 
 
@@ -91,6 +93,13 @@ class SandboxWorkspacePreflightTests(unittest.TestCase):
         (self.root / "unlisted").mkdir()
         with self.assertRaises(WorkspaceValidationError):
             verify_workspace_mounts(self.spec, self.plan, str(self.root))
+
+
+    def test_workspace_content_fingerprint_changes_when_file_bytes_change(self):
+        first = workspace_content_fingerprint(self.spec, self.plan, str(self.root))
+        (self.root / "src" / "feature.py").write_text("# changed bytes\n", encoding="utf-8")
+        second = workspace_content_fingerprint(self.spec, self.plan, str(self.root))
+        self.assertNotEqual(first, second)
 
 
 if __name__ == "__main__":
