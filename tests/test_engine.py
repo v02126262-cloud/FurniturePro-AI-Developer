@@ -78,6 +78,12 @@ class AgentEngineTests(unittest.TestCase):
             with self.assertRaises(EngineError):
                 execute_current_role(run, run.assignments[0].role, provider)
 
+    def test_rejects_duplicate_json_keys(self):
+        run = new_run()
+        provider, _ = gateway('{"task_record":"first","task_record":"second","status_report":"Ready"}')
+        with self.assertRaises(EngineError):
+            execute_current_role(run, run.assignments[0].role, provider)
+
     def test_rejects_non_text_or_empty_values(self):
         run = new_run()
         for output in (
