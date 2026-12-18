@@ -11,12 +11,13 @@
 
 ## Stage 2 — model adapters
 
-- Add a provider-neutral interface for text generation.
-- Support configurable providers and models without hard-coded vendor dependency.
-- Show provider/model identity on every run.
-- Enforce timeouts, retry limits, input/output limits, and usage ceilings.
-- Never silently switch to a paid provider.
-- Keep a deterministic offline mode for tests.
+- [x] Add a provider-neutral interface for text generation.
+- [x] Add an opt-in OpenAI-compatible HTTPS adapter with explicit provider/model/endpoint.
+- [x] Show provider/model identity in generation results.
+- [x] Enforce request, timeout, input/output, response-byte, and aggregate usage ceilings.
+- [x] Disable redirects, automatic retries, and provider fallback.
+- [x] Keep deterministic offline adapters for tests.
+- [ ] Verify and document current free-tier providers/models before enabling a real account.
 
 ## Stage 3 — coordinator and artifacts
 
