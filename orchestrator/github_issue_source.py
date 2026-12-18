@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 from .issue_intake import IssueIntakeError, parse_issue_body
 
 _REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-_TASK_TITLE = re.compile(r"^AI task:\\s*.+$", re.IGNORECASE)
+_TASK_TITLE = re.compile(r"^AI task:\s*.+$", re.IGNORECASE)
 _MAX_RESPONSE_BYTES = 1_000_000
 _MAX_ISSUES = 50
 
