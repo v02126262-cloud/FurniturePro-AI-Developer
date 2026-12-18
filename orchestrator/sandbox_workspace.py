@@ -46,29 +46,6 @@ def _verify_exact_scoped_tree(root: Path, allowed_paths: tuple[str, ...]) -> Non
             allowed_dirs.add("/".join(parts[:index]))
     found_files: set[str] = set()
 
-    def walk(directory: Path, prefix: str = "") -> None:
-        try:
-            entries = list(os.scandir(directory))
-        except OSError as exc:
-            raise WorkspaceValidationError("A staged workspace directory cannot be inspected.") from exc
-        for entry in entries:
-            relative = f"{prefix}/{entry.name}" if prefix else entry.name
-            try:
-                info = entry.stat(follow_symlinks=False)
-            except OSError as exc:
-                raise WorkspaceValidationError("A staged workspace entry cannot be inspected.") from exc
-            if stat.S_ISLNK(info.st_mode):
-                raise WorkspaceValidationError("Symlinks are forbidden anywhere in the staged workspace.")
-            if stat.S_ISDIR(info.st_mode):
-                if relative not in allowed_dirs:
-                    raise WorkspaceValidationError("The staged workspace contains an unapproved directory.")
-                walk(Path(entry.path), relative)
-            elif stat.S_ISREG(info.st_mode):
-                if relative not in expected_files or info.st_nlink != 1:
-                    raise WorkspaceValidationError("The staged workspace contains an unapproved or hard-linked file.")
-                found_files.add(relative)
-            else:
-                raise WorkspaceValidationError("Special files are forbidden in the staged workspace.")
     root_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
         root_fd = os.open(root, root_flags)
