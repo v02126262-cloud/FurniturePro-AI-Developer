@@ -41,7 +41,7 @@ The model may read approved lessons within the task's scope. It may propose chan
 - **Level 3 — prepare PR:** create a feature-branch proposal after explicit repository-write authorization.
 - **Level 4 — promote:** human-only merge and policy changes.
 
-The current repository is at the design/specification stage for this loop. Existing run storage and fixtures are useful foundations, but a durable learning ledger, evaluator, poisoning checks, and worker integration still need implementation. No scheduled AI learning worker is active.
+The repository has a durable learning ledger, approved-lesson dataset export, bounded citation evaluator, and optional prompt-context integration. The controller loads only explicitly approved lessons for an explicitly supplied scope; agents are asked to cite a digest when a lesson materially informs an output. No scheduled AI learning worker is active.
 
 ## Safety invariants
 
@@ -72,4 +72,4 @@ Human-approved lessons can now be exported into a deterministic, versioned JSON 
 
 ## Declared lesson-use evaluator
 
-The data-only evaluator checks whether an agent artifact explicitly lists the SHA-256 digests of approved lessons under `applied_lessons`. Its report records the dataset digest, output digest, evaluator version, per-case declaration flags, and a declaration rate. This is a narrow traceability metric: it can show that an agent claimed to apply a lesson, but cannot establish that the lesson was understood, correctly applied, or reflected in behavior. Never use this metric alone to approve a lesson, accept a task, or claim quality improvement. Behavioral evaluation still requires independent tests and human review.
+The data-only evaluator searches persisted role-artifact text for SHA-256 digests from the approved lesson dataset. Its report records the dataset digest, output digest, evaluator version, per-case citation flags, and a citation rate. The controller can optionally load only explicitly approved lessons for an explicitly supplied scope into agent prompts. Agents are asked to cite a lesson digest only when it materially informs an output. This is a narrow traceability metric: it cannot establish that a lesson was understood, correctly applied, or reflected in behavior. Never use this metric alone to approve a lesson, accept a task, or claim quality improvement. Behavioral evaluation still requires independent tests and human review.
