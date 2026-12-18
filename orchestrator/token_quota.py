@@ -58,6 +58,25 @@ class DailyTokenUsageLedger:
                 CREATE TRIGGER IF NOT EXISTS provider_token_budget_no_delete
                 BEFORE DELETE ON provider_token_budget_limits
                 BEGIN SELECT RAISE(ABORT, 'token budget policies are immutable'); END;
+                CREATE TABLE IF NOT EXISTS provider_token_reservations (
+                    reservation_id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, model_id TEXT NOT NULL,
+                    utc_date TEXT NOT NULL, reserved_tokens INTEGER NOT NULL CHECK (reserved_tokens > 0),
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS provider_token_reservation_events (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT, reservation_id TEXT NOT NULL,
+                    provider_id TEXT NOT NULL, model_id TEXT NOT NULL, utc_date TEXT NOT NULL,
+                    event_type TEXT NOT NULL CHECK (event_type IN ('reserved', 'settled', 'unknown')),
+                    token_count INTEGER NOT NULL CHECK (token_count >= 0), recorded_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS provider_token_reservations_lookup
+                ON provider_token_reservations(provider_id, model_id, utc_date);
+                CREATE TRIGGER IF NOT EXISTS provider_token_reservation_events_no_update
+                BEFORE UPDATE ON provider_token_reservation_events
+                BEGIN SELECT RAISE(ABORT, 'token reservation events are immutable'); END;
+                CREATE TRIGGER IF NOT EXISTS provider_token_reservation_events_no_delete
+                BEFORE DELETE ON provider_token_reservation_events
+                BEGIN SELECT RAISE(ABORT, 'token reservation events are immutable'); END;
                 CREATE TRIGGER IF NOT EXISTS provider_daily_token_no_update
                 BEFORE UPDATE ON provider_daily_token_events
                 BEGIN SELECT RAISE(ABORT, 'token usage events are immutable'); END;
@@ -102,6 +121,59 @@ class DailyTokenUsageLedger:
                 )
         except sqlite3.Error as exc:
             raise RuntimeError(f"Could not persist token budget policy: {type(exc).__name__}") from exc
+
+    def reserve(self, provider_id: str, model_id: str, daily_limit: int, max_tokens_per_request: int, now: datetime | None = None) -> str:
+        import uuid
+        utc_day, recorded_at = self._identity(provider_id, model_id, now)
+        for name, value in (("daily_limit", daily_limit), ("max_tokens_per_request", max_tokens_per_request)):
+            if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+                raise ValueError(f"{name} must be a positive integer.")
+        if max_tokens_per_request > daily_limit:
+            raise ValueError("max_tokens_per_request cannot exceed daily_limit.")
+        reservation_id = uuid.uuid4().hex
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            usage = self._connection.execute("SELECT COALESCE(SUM(input_tokens + output_tokens), 0) AS used, COALESCE(SUM(CASE WHEN metered = 0 THEN 1 ELSE 0 END), 0) AS unmetered FROM provider_daily_token_events WHERE provider_id = ? AND model_id = ? AND utc_date = ?", (provider_id, model_id, utc_day)).fetchone()
+            reserved = self._connection.execute("SELECT COALESCE(SUM(reserved_tokens), 0) AS total FROM provider_token_reservations WHERE provider_id = ? AND model_id = ? AND utc_date = ?", (provider_id, model_id, utc_day)).fetchone()["total"]
+            if int(usage["unmetered"] or 0):
+                raise TokenUsageUnavailable("A previous provider attempt had no exact token counts; token-budget enforcement is paused.")
+            if int(usage["used"] or 0) + int(reserved or 0) + max_tokens_per_request > daily_limit:
+                raise DailyTokenBudgetExceeded("Daily token budget cannot safely reserve the maximum for another request.")
+            self._connection.execute("INSERT INTO provider_token_reservations VALUES (?, ?, ?, ?, ?, ?)", (reservation_id, provider_id, model_id, utc_day, max_tokens_per_request, recorded_at))
+            self._connection.execute("INSERT INTO provider_token_reservation_events (reservation_id, provider_id, model_id, utc_date, event_type, token_count, recorded_at) VALUES (?, ?, ?, ?, 'reserved', ?, ?)", (reservation_id, provider_id, model_id, utc_day, max_tokens_per_request, recorded_at))
+            self._connection.commit()
+            return reservation_id
+        except (DailyTokenBudgetExceeded, TokenUsageUnavailable):
+            self._connection.rollback()
+            raise
+        except (sqlite3.Error, ValueError) as exc:
+            self._connection.rollback()
+            if isinstance(exc, ValueError): raise
+            raise RuntimeError(f"Could not reserve daily token budget: {type(exc).__name__}") from exc
+
+    def settle(self, reservation_id: str, input_tokens: int | None, output_tokens: int | None, now: datetime | None = None) -> dict:
+        if not isinstance(reservation_id, str) or not reservation_id: raise ValueError("reservation_id must be non-empty text.")
+        metered = input_tokens is not None and output_tokens is not None
+        if not metered and (input_tokens is not None or output_tokens is not None): raise ValueError("Both exact token counts are required.")
+        for name, value in (("input_tokens", input_tokens), ("output_tokens", output_tokens)):
+            if value is not None and (not isinstance(value, int) or isinstance(value, bool) or value < 0): raise ValueError(f"{name} must be a non-negative integer.")
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            reservation = self._connection.execute("SELECT * FROM provider_token_reservations WHERE reservation_id = ?", (reservation_id,)).fetchone()
+            if reservation is None: raise ValueError("Unknown or already settled token reservation.")
+            recorded_at = self._identity(reservation["provider_id"], reservation["model_id"], now)[1]
+            self._connection.execute("INSERT INTO provider_daily_token_events (provider_id, model_id, utc_date, input_tokens, output_tokens, metered, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?)", (reservation["provider_id"], reservation["model_id"], reservation["utc_date"], input_tokens, output_tokens, int(metered), recorded_at))
+            self._connection.execute("INSERT INTO provider_token_reservation_events (reservation_id, provider_id, model_id, utc_date, event_type, token_count, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?)", (reservation_id, reservation["provider_id"], reservation["model_id"], reservation["utc_date"], "settled" if metered else "unknown", input_tokens + output_tokens if metered else 0, recorded_at))
+            self._connection.execute("DELETE FROM provider_token_reservations WHERE reservation_id = ?", (reservation_id,))
+            self._connection.commit()
+        except ValueError:
+            self._connection.rollback()
+            raise
+        except sqlite3.Error as exc:
+            self._connection.rollback()
+            raise RuntimeError(f"Could not settle daily token reservation: {type(exc).__name__}") from exc
+        moment = datetime.fromisoformat(reservation["utc_date"]).replace(tzinfo=timezone.utc)
+        return self.usage(reservation["provider_id"], reservation["model_id"], moment)
 
     def usage(self, provider_id: str, model_id: str, now: datetime | None = None) -> dict:
         utc_day, _ = self._identity(provider_id, model_id, now)
