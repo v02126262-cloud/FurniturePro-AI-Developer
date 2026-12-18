@@ -1,0 +1,116 @@
+"""Validate sandbox execution plans without executing any command.
+
+This module is a policy boundary only. A real sandbox backend must independently
+enforce the returned limits (filesystem isolation, network denial, and resource
+quotas) before it can execute anything.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from .task_contract import TaskSpec
+
+MAX_COMMAND_ARGS = 64
+MAX_ARG_CHARS = 512
+MAX_TIMEOUT_SECONDS = 600
+MAX_MEMORY_MB = 4096
+MAX_OUTPUT_BYTES = 10_000_000
+MAX_FILES = 1000
+
+
+class SandboxPolicyError(ValueError):
+    """Raised when a proposed execution plan exceeds the sandbox policy."""
+
+
+@dataclass(frozen=True)
+class SandboxPolicy:
+    allowed_argv_prefixes: tuple[tuple[str, ...], ...] = (
+        ("python", "-m", "unittest"),
+        ("python", "-m", "compileall"),
+    )
+    max_timeout_seconds: int = 120
+    max_memory_mb: int = 512
+    max_output_bytes: int = 1_000_000
+    max_files: int = 100
+    network_enabled: bool = False
+    shell_enabled: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.allowed_argv_prefixes or any(
+            not prefix or any(not isinstance(part, str) or not part for part in prefix)
+            for prefix in self.allowed_argv_prefixes
+        ):
+            raise SandboxPolicyError("At least one valid argv prefix must be configured.")
+        _bounded_int(self.max_timeout_seconds, 1, MAX_TIMEOUT_SECONDS, "max_timeout_seconds")
+        _bounded_int(self.max_memory_mb, 32, MAX_MEMORY_MB, "max_memory_mb")
+        _bounded_int(self.max_output_bytes, 1024, MAX_OUTPUT_BYTES, "max_output_bytes")
+        _bounded_int(self.max_files, 1, MAX_FILES, "max_files")
+        if self.network_enabled or self.shell_enabled:
+            raise SandboxPolicyError("Network and shell execution must remain disabled.")
+
+
+@dataclass(frozen=True)
+class SandboxPlan:
+    task_id: str
+    argv: tuple[str, ...]
+    write_paths: tuple[str, ...]
+    timeout_seconds: int
+    memory_mb: int
+    output_limit_bytes: int
+    file_limit: int
+    network_enabled: bool = False
+    shell_enabled: bool = False
+
+
+def _bounded_int(value: int, minimum: int, maximum: int, name: str) -> None:
+    if not isinstance(value, int) or isinstance(value, bool) or not minimum <= value <= maximum:
+        raise SandboxPolicyError(f"{name} must be an integer from {minimum} to {maximum}.")
+
+
+def _safe_arg(value: str) -> bool:
+    return (
+        isinstance(value, str) and bool(value) and len(value) <= MAX_ARG_CHARS
+        and "\\x00" not in value and "\\n" not in value and "\\r" not in value
+    )
+
+
+def build_sandbox_plan(
+    spec: TaskSpec,
+    task_id: str,
+    argv: tuple[str, ...],
+    write_paths: tuple[str, ...],
+    policy: SandboxPolicy | None = None,
+    *,
+    timeout_seconds: int | None = None,
+    memory_mb: int | None = None,
+) -> SandboxPlan:
+    """Return a bounded, non-executable plan for an external isolated backend."""
+    if not isinstance(spec, TaskSpec):
+        raise SandboxPolicyError("A validated TaskSpec is required.")
+    if not isinstance(task_id, str) or not task_id or len(task_id) > 64:
+        raise SandboxPolicyError("A bounded task ID is required.")
+    active = policy or SandboxPolicy()
+    if not isinstance(active, SandboxPolicy):
+        raise SandboxPolicyError("A validated SandboxPolicy is required.")
+    if not isinstance(argv, tuple) or not 1 <= len(argv) <= MAX_COMMAND_ARGS:
+        raise SandboxPolicyError("argv must be a non-empty bounded tuple.")
+    if any(not _safe_arg(part) for part in argv):
+        raise SandboxPolicyError("Every argv item must be bounded single-line text.")
+    if not any(argv[:len(prefix)] == prefix for prefix in active.allowed_argv_prefixes):
+        raise SandboxPolicyError("Command does not match an explicitly allowed argv prefix.")
+    if not isinstance(write_paths, tuple) or len(write_paths) > active.max_files:
+        raise SandboxPolicyError("write_paths must be a bounded tuple.")
+    if len(set(write_paths)) != len(write_paths):
+        raise SandboxPolicyError("write_paths must not contain duplicates.")
+    allowed = set(spec.allowed_paths)
+    if any(not isinstance(path, str) or path not in allowed for path in write_paths):
+        raise SandboxPolicyError("Every writable path must exactly match the approved task scope.")
+    timeout = active.max_timeout_seconds if timeout_seconds is None else timeout_seconds
+    memory = active.max_memory_mb if memory_mb is None else memory_mb
+    _bounded_int(timeout, 1, active.max_timeout_seconds, "timeout_seconds")
+    _bounded_int(memory, 32, active.max_memory_mb, "memory_mb")
+    return SandboxPlan(
+        task_id=task_id, argv=argv, write_paths=write_paths,
+        timeout_seconds=timeout, memory_mb=memory,
+        output_limit_bytes=active.max_output_bytes, file_limit=active.max_files,
+    )
