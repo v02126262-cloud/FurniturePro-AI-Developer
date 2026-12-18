@@ -247,6 +247,35 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             )
             self.assertEqual(queue.events_for("legacy-task")[-1].event_type, "requeued")
 
+    def test_event_journal_adds_reason_column_without_rebuilding_current_schema(self):
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                """
+                CREATE TABLE queue_events (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id TEXT NOT NULL,
+                    event_type TEXT NOT NULL CHECK(event_type IN
+                        ('enqueued','claimed','reclaimed','lease_renewed','completed','blocked','requeued')),
+                    actor_id TEXT NOT NULL,
+                    occurred_at TEXT NOT NULL,
+                    previous_status TEXT,
+                    new_status TEXT NOT NULL,
+                    attempt INTEGER NOT NULL CHECK(attempt >= 0)
+                )
+                """
+            )
+            connection.execute(
+                "INSERT INTO queue_events(task_id,event_type,actor_id,occurred_at,previous_status,new_status,attempt) "
+                "VALUES('reason-task','enqueued','system',?,NULL,'pending',0)",
+                (self.now.isoformat(),),
+            )
+        with SQLiteTaskQueue(self.path) as queue:
+            self.assertIsNone(queue.events_for("reason-task")[0].reason)
+            columns = {
+                row["name"] for row in queue._connection.execute("PRAGMA table_info(queue_events)")
+            }
+            self.assertIn("reason", columns)
+
 
 if __name__ == "__main__":
     unittest.main()
