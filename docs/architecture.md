@@ -75,6 +75,11 @@ The SQLite task queue is durable only when its database path is on storage that 
 
 `stage_allowed_files` copies only the explicitly listed `TaskSpec.allowed_paths` into a temporary workspace; unlisted repository files such as `.env` are not copied. It opens source directories and files through directory file descriptors with no-follow semantics, rejects symlinks and hard links, accepts only existing regular files, checks for source changes during copying, and enforces 10 MiB per file, 100 MiB total, and 40 files maximum. Read-only staged files are mode `0444`; approved writable files are mode `0666`; staged directories are mode `0755`. The host verifier enforces those exact modes, rejecting permission drift before approval. The staging object is a context manager and deletes its temporary tree on exit. This is a staging primitive, not an executor; a future runner must use the staged root, verify the exact approval against that root, and clean it up on every exit path.
 
+
+## Reviewable sandbox approval manifest
+
+`build_sandbox_manifest` composes the Docker invocation, exact scoped-workspace preflight, file-content digest, and final approval fingerprint into one immutable manifest. `to_dict()` exposes the generated Docker argv, image digest, workspace identity, writable files, content digest, and approval fingerprint for a human review screen or future CLI. The manifest explicitly reports `execution_started: false`; building or viewing it does not write an approval or launch a container.
+
 ## Design principles
 
 - No private repository connection or application-source access.
