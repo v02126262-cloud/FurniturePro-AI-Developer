@@ -1,3 +1,4 @@
+import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -151,6 +152,21 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             )
             self.assertEqual(len(reopened.events_for("task-b")), 1)
             self.assertEqual(reopened.events_for("missing"), ())
+
+    def test_sqlite_triggers_prevent_journal_update_and_delete(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("task-immutable", TASK, now=self.now)
+        with sqlite3.connect(self.path) as connection:
+            with self.assertRaises(sqlite3.IntegrityError):
+                connection.execute(
+                    "UPDATE queue_events SET actor_id='tampered' WHERE task_id='task-immutable'"
+                )
+            with self.assertRaises(sqlite3.IntegrityError):
+                connection.execute(
+                    "DELETE FROM queue_events WHERE task_id='task-immutable'"
+                )
+        with SQLiteTaskQueue(self.path) as reopened:
+            self.assertEqual(reopened.events_for("task-immutable")[0].actor_id, "system")
 
 
 if __name__ == "__main__":
