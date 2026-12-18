@@ -7,6 +7,8 @@ output/file-count limits, and invoke Docker in a controlled environment.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
+import json
 import re
 from pathlib import PurePosixPath
 
@@ -28,6 +30,7 @@ class DockerSandboxInvocation:
     image: str
     workspace_mount: str
     writable_mounts: tuple[str, ...]
+    workspace_root: str
 
 
 def _container_path(relative: str) -> str:
@@ -109,5 +112,32 @@ def build_docker_invocation(
     args.extend(plan.argv)
     return DockerSandboxInvocation(
         argv=tuple(args), image=image_digest, workspace_mount=workspace_mount,
-        writable_mounts=tuple(writable_mounts),
+        writable_mounts=tuple(writable_mounts), workspace_root=root,
     )
+
+
+def docker_sandbox_fingerprint(
+    spec: TaskSpec, plan: SandboxPlan, invocation: DockerSandboxInvocation
+) -> str:
+    """Hash the task, command, image digest, workspace, and generated security args."""
+    if not isinstance(invocation, DockerSandboxInvocation):
+        raise DockerSandboxError("A DockerSandboxInvocation is required.")
+    expected = build_docker_invocation(
+        spec, plan, invocation.workspace_root, invocation.image,
+    )
+    if expected != invocation:
+        raise DockerSandboxError("Docker invocation differs from the canonical hardened command.")
+    payload = {
+        "project": spec.project,
+        "task": spec.task,
+        "allowed_paths": list(spec.allowed_paths),
+        "plan_argv": list(plan.argv),
+        "write_paths": list(plan.write_paths),
+        "timeout_seconds": plan.timeout_seconds,
+        "memory_mb": plan.memory_mb,
+        "image_digest": invocation.image,
+        "workspace_root": invocation.workspace_root,
+        "docker_argv": list(invocation.argv),
+    }
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
