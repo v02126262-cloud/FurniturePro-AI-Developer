@@ -91,7 +91,7 @@ class QueueAcceptanceTests(unittest.TestCase):
             human_final_accepted=True,
         )
         with SQLiteApprovalLedger(Path(self.temp.name) / "approvals.sqlite") as ledger:
-            with self.assertRaises(Exception):
+            with self.assertRaises(AcceptanceError):
                 complete_accepted_task(self.queue, "task-1", "worker-1", state, ledger)
             spec = self.queue.get("task-1").spec
             ledger.record_decision(
