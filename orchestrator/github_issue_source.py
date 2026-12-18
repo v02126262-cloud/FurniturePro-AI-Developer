@@ -14,6 +14,7 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 from .issue_intake import IssueIntakeError, parse_issue_body
+from .task_contract import TaskSpec
 
 _REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _TASK_TITLE = re.compile(r"^AI task:\s*.+$", re.IGNORECASE)
@@ -30,7 +31,7 @@ class IssueTask:
     issue_number: int
     title: str
     html_url: str
-    task: object
+    task: TaskSpec
 
 
 @dataclass(frozen=True)
@@ -113,7 +114,7 @@ class GitHubIssueSource:
                 continue
             body = item.get("body")
             html_url = item.get("html_url")
-            if not isinstance(html_url, str) or not html_url.startswith(
+            if not isinstance(html_url, str) or html_url != (
                 f"https://github.com/{self.repository}/issues/{number}"
             ):
                 rejected.append(RejectedIssue(number, title[:200], "Issue URL did not match the configured repository."))
