@@ -126,6 +126,20 @@ class SQLiteTaskQueue:
             self._connection.execute(
                 "CREATE INDEX IF NOT EXISTS queue_events_task_idx ON queue_events(task_id, event_id)"
             )
+            self._connection.executescript(
+                """
+                CREATE TRIGGER IF NOT EXISTS queue_events_no_update
+                BEFORE UPDATE ON queue_events
+                BEGIN
+                    SELECT RAISE(ABORT, 'queue event journal is append-only');
+                END;
+                CREATE TRIGGER IF NOT EXISTS queue_events_no_delete
+                BEFORE DELETE ON queue_events
+                BEGIN
+                    SELECT RAISE(ABORT, 'queue event journal is append-only');
+                END;
+                """
+            )
         except (sqlite3.Error, OSError) as exc:
             raise QueueError(f"Could not initialize task queue: {type(exc).__name__}") from exc
 
