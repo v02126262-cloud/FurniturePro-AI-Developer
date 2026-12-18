@@ -26,7 +26,9 @@
 - [x] Add recovery/resume policy: persist after each role and skip saved role outputs on restart.
 - [ ] Add SQLite schema migration tests.
 - [x] Add an atomic SQLite daily quota ledger and gateway enforcement for deployments with durable shared storage.\n- [x] Add a lease-based SQLite task queue with atomic claims, lease expiry/reclaim, and worker ownership checks.\n- [x] Add a bounded GitHub Issue Form for manual task intake.
-- [ ] Connect GitHub Issue intake to a durable cross-run queue and quota ledger for ephemeral GitHub Actions workers.
+- [x] Add a read-only GitHub Issues adapter with strict issue-body validation and bounded responses.
+- [ ] Integrate read-only issue intake with durable cross-run idempotency, queue leases, and quota storage for ephemeral GitHub Actions workers.
+- [ ] Add explicit approval/requeue lifecycle before any task can enter provider execution.
 - [x] Connect assigned agent roles to the provider gateway with strict JSON output validation.
 - Make every handoff explicit and auditable.
 - Validate structured agent outputs before accepting them.
