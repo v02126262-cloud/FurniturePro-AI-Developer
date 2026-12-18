@@ -25,6 +25,7 @@ class ApprovalError(RuntimeError):
 
 
 class ApprovalStage(str, Enum):
+    INTAKE = "intake"
     PLAN = "plan"
     IMPLEMENTATION = "implementation"
     FINAL_ACCEPTANCE = "final_acceptance"
@@ -78,7 +79,7 @@ class SQLiteApprovalLedger:
                 CREATE TABLE IF NOT EXISTS approval_events (
                     approval_id INTEGER PRIMARY KEY AUTOINCREMENT,
                     task_id TEXT NOT NULL,
-                    stage TEXT NOT NULL CHECK(stage IN ('plan','implementation','final_acceptance')),
+                    stage TEXT NOT NULL CHECK(stage IN ('intake','plan','implementation','final_acceptance')),
                     actor_id TEXT NOT NULL,
                     scope_digest TEXT NOT NULL,
                     approved INTEGER NOT NULL CHECK(approved IN (0,1)),
