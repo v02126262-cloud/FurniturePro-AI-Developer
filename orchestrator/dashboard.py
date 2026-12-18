@@ -115,25 +115,30 @@ def build_dashboard(db_path: str | Path) -> dict[str, Any]:
                     "SELECT p.provider_id, p.model_id, p.daily_limit, "
                     "COALESCE(SUM(CASE WHEN e.metered = 0 THEN 1 ELSE 0 END), 0) AS unmetered, "
                     "COALESCE(SUM(e.input_tokens), 0) AS input_tokens, "
-                    "COALESCE(SUM(e.output_tokens), 0) AS output_tokens "
+                    "COALESCE(SUM(e.output_tokens), 0) AS output_tokens, "
+                    "COALESCE((SELECT SUM(r.reserved_tokens) FROM provider_token_reservations r "
+                    "WHERE r.provider_id = p.provider_id AND r.model_id = p.model_id "
+                    "AND r.utc_date = ?), 0) AS reserved_tokens "
                     "FROM provider_token_budget_limits p "
                     "JOIN (SELECT provider_id, model_id, MAX(limit_id) AS latest_id "
                     "FROM provider_token_budget_limits GROUP BY provider_id, model_id) latest "
                     "ON latest.latest_id = p.limit_id "
                     "LEFT JOIN provider_daily_token_events e ON e.provider_id = p.provider_id "
                     "AND e.model_id = p.model_id AND e.utc_date = ? "
-                    "GROUP BY p.provider_id, p.model_id, p.daily_limit", (utc_day,)
+                    "GROUP BY p.provider_id, p.model_id, p.daily_limit", (utc_day, utc_day)
                 ).fetchall()
                 limit_total = sum(int(row["daily_limit"]) for row in rows)
                 used = sum(int(row["input_tokens"] or 0) + int(row["output_tokens"] or 0) for row in rows)
                 unmetered = sum(int(row["unmetered"] or 0) for row in rows)
+                reserved = sum(int(row["reserved_tokens"] or 0) for row in rows)
                 report["daily_token_budget"] = _component(
                     True, utc_date=utc_day, configured_provider_models=len(rows),
                     configured_limit_tokens=limit_total, used_exact_tokens=used,
-                    remaining_tokens=(max(0, limit_total - used) if not unmetered else None),
+                    reserved_tokens=reserved,
+                    remaining_tokens=(max(0, limit_total - used - reserved) if not unmetered else None),
                     unmetered_attempts=unmetered,
                     enforcement_state=("paused_unmetered_usage" if unmetered else "metered"),
-                    note="Aggregate only; one in-flight request may cross a limit before usage is reported.",
+                    note="Aggregate only. Active reservations are deducted; actual usage above an operator-declared per-request cap can still exceed the limit.",
                 )
             else:
                 report["daily_token_budget"] = _component(False)
