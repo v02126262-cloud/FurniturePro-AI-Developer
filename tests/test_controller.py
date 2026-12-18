@@ -11,6 +11,7 @@ from orchestrator.dispatcher import advance_run, create_run
 from orchestrator.agents import Phase
 from orchestrator.providers import ProviderConfig, ProviderGateway
 from orchestrator.storage import SQLiteRunStore
+from orchestrator.learning import SQLiteLearningLedger, EvidenceKind, LessonDecision
 from orchestrator.task_contract import TaskSpec
 
 
@@ -106,6 +107,42 @@ class ResumableControllerTests(unittest.TestCase):
         self.assertIn("Phase: intake", report)
         self.assertIn("coordinator: saved (2 artifacts)", report)
         self.assertIn("Plan approved: False", report)
+
+    def test_only_human_approved_lessons_for_explicit_scope_reach_agent(self):
+        learning_path = Path(self.temp.name) / "learning.sqlite"
+        gateway, adapter = make_gateway([coordinator_output()])
+        with SQLiteLearningLedger(learning_path) as ledger:
+            ledger.record_evidence(
+                "evidence-1", self.run.task_id, "artifact-1",
+                EvidenceKind.HUMAN_REVIEW, "review-1", "a" * 64,
+                "human-review-v1",
+            )
+            ledger.propose_lesson(
+                "lesson-1", "Demo", "Keep database writes transactional.",
+                0.9, ("evidence-1",),
+            )
+            self.assertEqual(ledger.approved_lessons("Demo"), ())
+            ledger.decide_human(
+                "lesson-1", "reviewer", LessonDecision.ACCEPT, "Reviewed and accepted."
+            )
+            result = execute_current_phase(
+                self.run, gateway, self.store,
+                learning_ledger=ledger, learning_scope="Demo",
+            )
+            self.assertEqual(result.completed_roles, (Role.COORDINATOR.value,))
+            self.assertIn("Keep database writes transactional.", adapter.last_request.prompt)
+            self.assertIn(ledger.approved_lessons("Demo")[0].lesson_digest,
+                          adapter.last_request.prompt)
+
+    def test_learning_ledger_requires_explicit_scope_before_provider_call(self):
+        learning_path = Path(self.temp.name) / "learning-scope.sqlite"
+        gateway, adapter = make_gateway([coordinator_output()])
+        with SQLiteLearningLedger(learning_path) as ledger:
+            with self.assertRaises(ControllerError):
+                execute_current_phase(
+                    self.run, gateway, self.store, learning_ledger=ledger
+                )
+            self.assertEqual(adapter.calls, 0)
 
     def test_missing_task_cannot_be_resumed(self):
         gateway, _ = make_gateway([])
