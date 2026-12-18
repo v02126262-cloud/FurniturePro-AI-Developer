@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from orchestrator.openai_compatible import OpenAICompatibleAdapter
-from orchestrator.providers import GenerationRequest, ProviderError
+from orchestrator.providers import AdapterResponse, GenerationRequest, ProviderError
 
 
 class FakeResponse:
@@ -32,8 +32,11 @@ class FakeOpener:
         return self.response
 
 
-def response(text="Hello from test"):
-    return json.dumps({"choices":[{"message":{"content":text}}]}).encode()
+def response(text="Hello from test", usage=None):
+    payload = {"choices":[{"message":{"content":text}}]}
+    if usage is not None:
+        payload["usage"] = usage
+    return json.dumps(payload).encode()
 
 
 class OpenAICompatibleAdapterTests(unittest.TestCase):
@@ -66,12 +69,39 @@ class OpenAICompatibleAdapterTests(unittest.TestCase):
         adapter._opener = opener
         with patch.dict(os.environ, {"TEST_AI_PROVIDER_KEY":"secret-value"}):
             result = adapter.generate(GenerationRequest("qa", "Check tests"))
-        self.assertEqual(result, "Hello from test")
+        self.assertEqual(result, AdapterResponse("Hello from test"))
         self.assertEqual(opener.timeout, 30.0)
         self.assertEqual(opener.request.get_header("Authorization"), "Bearer secret-value")
         sent = json.loads(opener.request.data.decode())
         self.assertEqual(sent["model"], "free-model")
         self.assertFalse(sent["stream"])
+
+    def test_returns_provider_reported_token_usage(self):
+        adapter = self.adapter()
+        adapter._opener = FakeOpener(FakeResponse(response(
+            usage={"prompt_tokens": 123, "completion_tokens": 45}
+        )))
+        with patch.dict(os.environ, {"TEST_AI_PROVIDER_KEY":"secret-value"}):
+            result = adapter.generate(GenerationRequest("qa", "Check tests"))
+        self.assertEqual(result.input_tokens, 123)
+        self.assertEqual(result.output_tokens, 45)
+
+    def test_missing_usage_is_not_estimated(self):
+        adapter = self.adapter()
+        adapter._opener = FakeOpener(FakeResponse(response()))
+        with patch.dict(os.environ, {"TEST_AI_PROVIDER_KEY":"secret-value"}):
+            result = adapter.generate(GenerationRequest("qa", "Check tests"))
+        self.assertIsNone(result.input_tokens)
+        self.assertIsNone(result.output_tokens)
+
+    def test_rejects_invalid_provider_token_usage(self):
+        adapter = self.adapter()
+        adapter._opener = FakeOpener(FakeResponse(response(
+            usage={"prompt_tokens": -1, "completion_tokens": 4}
+        )))
+        with patch.dict(os.environ, {"TEST_AI_PROVIDER_KEY":"secret-value"}):
+            with self.assertRaises(ProviderError):
+                adapter.generate(GenerationRequest("qa", "Check tests"))
 
     def test_rejects_oversized_response(self):
         adapter = self.adapter(max_response_bytes=20)
