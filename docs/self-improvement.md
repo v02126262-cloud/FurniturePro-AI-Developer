@@ -73,3 +73,8 @@ Human-approved lessons can now be exported into a deterministic, versioned JSON 
 ## Declared lesson-use evaluator
 
 The data-only evaluator searches persisted role-artifact text for SHA-256 digests from the approved lesson dataset. Its report records the dataset digest, output digest, evaluator version, per-case citation flags, and a citation rate. The controller can optionally load only explicitly approved lessons for an explicitly supplied scope into agent prompts. Agents are asked to cite a lesson digest only when it materially informs an output. This is a narrow traceability metric: it cannot establish that a lesson was understood, correctly applied, or reflected in behavior. Never use this metric alone to approve a lesson, accept a task, or claim quality improvement. Behavioral evaluation still requires independent tests and human review.
+
+
+## Provider usage telemetry
+
+An optional `SQLiteProviderUsageLedger` records each attempted provider call with UTC time, provider/model identity, agent role, input/output character counts, and a bounded outcome category. Events are append-only. Prompt text, completion text, credentials, and raw provider error messages are not stored. Failed provider calls and rejected outputs are counted as attempts when telemetry is enabled. The ledger does not estimate tokens or money: character counts are not token counts, and no price is inferred. A future cost report must use an explicitly versioned, verified provider pricing source and preserve the source timestamp. Telemetry is opt-in and requires the caller to provide a durable SQLite path.
