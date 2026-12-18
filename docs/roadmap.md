@@ -55,8 +55,11 @@
 - [x] Add a context-managed preparation session that stages exact files and builds the manifest against the staged copy.
 - [x] Add read-only host workspace preflight for canonical paths, symlink components, regular-file-only mounts, and hard-link rejection.
 - [x] Add private staging that copies only explicitly scoped files, rejects symlinks/hard links, checks source stability, and excludes unlisted files/secrets.
+- [x] Add a post-run audit that rejects unapproved file changes and unsafe workspace mutations.
+- [x] Write the trusted executor security contract and failure semantics.
+
 - [ ] Close host path TOCTOU races through private workspace staging or a trusted exclusive workspace lock.
-- Add an actual isolated backend with filesystem namespaces and enforced CPU, memory, time, file-count, and output limits.
+- Add an actual isolated backend with filesystem namespaces and enforced CPU, memory, time, file-count, and output limits, following [the executor contract](sandbox-executor-design.md).
 - Add optional isolated workspaces for user-provided project files.
 - Apply CPU, memory, time, file-count, and output-size limits.
 - Deny network access by default.
