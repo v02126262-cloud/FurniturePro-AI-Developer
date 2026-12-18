@@ -1,7 +1,7 @@
 import unittest
 
 from orchestrator.docker_sandbox import (
-    DockerSandboxError, build_docker_invocation,
+    DockerSandboxError, build_docker_invocation, docker_sandbox_fingerprint,
 )
 from orchestrator.sandbox import build_sandbox_plan
 from orchestrator.task_contract import TaskSpec
@@ -55,6 +55,20 @@ class DockerSandboxBuilderTests(unittest.TestCase):
         self.assertFalse(hasattr(result, "run"))
         self.assertFalse(hasattr(result, "execute"))
 
+    def test_runtime_fingerprint_binds_image_workspace_and_resource_limits(self):
+        first = build_docker_invocation(self.spec, self.plan, "/srv/work-a", self.image)
+        other_workspace = build_docker_invocation(self.spec, self.plan, "/srv/work-b", self.image)
+        other_image = build_docker_invocation(
+            self.spec, self.plan, "/srv/work-a",
+            "registry.example/ai-sandbox@sha256:" + "b" * 64,
+        )
+        other_limits = build_docker_invocation(
+            self.spec, self.plan, "/srv/work-a", self.image, cpu_count=2,
+        )
+        digest = docker_sandbox_fingerprint(self.spec, self.plan, first)
+        self.assertNotEqual(digest, docker_sandbox_fingerprint(self.spec, self.plan, other_workspace))
+        self.assertNotEqual(digest, docker_sandbox_fingerprint(self.spec, self.plan, other_image))
+        self.assertNotEqual(digest, docker_sandbox_fingerprint(self.spec, self.plan, other_limits))
 
 if __name__ == "__main__":
     unittest.main()
