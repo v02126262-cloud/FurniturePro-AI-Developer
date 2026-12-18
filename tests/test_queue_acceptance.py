@@ -20,7 +20,7 @@ class QueueAcceptanceTests(unittest.TestCase):
             "project": "demo", "task": "Build a bounded feature",
             "allowed_paths": ["src/feature.py"],
         }, now=self.now)
-        self.queue.claim_next("worker-1", now=self.now)
+        self.queue.claim_next("worker-1", lease_seconds=86_400, now=self.now)
 
     def tearDown(self):
         self.queue.close()
