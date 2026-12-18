@@ -1,3 +1,6 @@
+import contextlib
+import io
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -5,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from orchestrator.pricing import (
-    PricingError, SQLiteModelPriceBook, build_token_cost_report,
+    PricingError, SQLiteModelPriceBook, build_token_cost_report, main,
 )
 from orchestrator.provider_usage import SQLiteProviderUsageLedger
 
@@ -83,6 +86,24 @@ class TokenCostReportTests(unittest.TestCase):
         report = build_token_cost_report(self.path)
         self.assertEqual(report["unpriced_events"], 1)
         self.assertEqual(report["total_cost_usd"], "0.00000000")
+
+    def test_cli_prints_json_without_modifying_database(self):
+        before = self.path.read_bytes()
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            result = main(["--db", str(self.path)])
+        self.assertEqual(result, 0)
+        self.assertEqual(json.loads(output.getvalue())["event_count"], 0)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_cli_requires_explicit_database(self):
+        output = io.StringIO()
+        errors = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            result = main(["--db", str(self.path.parent / "not-found.sqlite")])
+        self.assertEqual(result, 2)
+        self.assertEqual(output.getvalue(), "")
+        self.assertIn("token cost report failed", errors.getvalue())
 
     def test_price_records_are_append_only(self):
         now = datetime(2026, 12, 19, tzinfo=timezone.utc)
