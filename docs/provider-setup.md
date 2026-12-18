@@ -44,13 +44,13 @@ model = "nvidia/nemotron-3-ultra-550b-a55b:free"
 now = datetime.now(timezone.utc)
 
 # Do this only after manually confirming the current official terms.
-with SQLiteFreeTierRegistry(db) as registry:
-    registry.record_verification(
-        provider_id="openrouter", model_id=model, status="free",
-        verified_at=now, recheck_after=now + timedelta(days=7),
-        source_name="OpenRouter model and pricing pages",
-        source_url="https://openrouter.ai/pricing/",
-    )
+registry = SQLiteFreeTierRegistry(db)
+registry.record_verification(
+    provider_id="openrouter", model_id=model, status="free",
+    verified_at=now, recheck_after=now + timedelta(days=7),
+    source_name="OpenRouter model and pricing pages",
+    source_url="https://openrouter.ai/pricing/",
+)
 
 adapter = OpenRouterFreeAdapter(model_id=model, max_tokens=1024)
 request_ledger = DailyUsageLedger(db)
@@ -71,6 +71,11 @@ gateway = ProviderGateway(
 # Set OPENROUTER_API_KEY in the process environment before calling generate().
 result = gateway.generate(GenerationRequest("technical_lead", "Prepare a bounded plan."))
 print(result.provider_id, result.model_id, result.text)
+
+# Close these ledgers during application shutdown.
+registry.close()
+request_ledger.close()
+token_ledger.close()
 ```
 
 Keep the SQLite file on durable, access-controlled storage. The sample's 5,000-token per-request reservation is an operator-declared ceiling; the adapter's provider-side output cap is 1,024 tokens, and actual input usage still depends on the request. Tune the daily ceiling and input limits conservatively. The example uses one database file for all ledgers, but each ledger can also use its own explicit path.
