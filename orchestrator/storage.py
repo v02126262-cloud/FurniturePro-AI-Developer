@@ -5,7 +5,6 @@ with an explicit path and close it when finished.
 """
 from __future__ import annotations
 
-from dataclasses import asdict
 from pathlib import Path
 import json
 import sqlite3
