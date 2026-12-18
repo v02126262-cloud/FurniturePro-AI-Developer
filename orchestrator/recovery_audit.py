@@ -59,7 +59,14 @@ def build_recovery_audit(db_path: str | Path, *, now: datetime | None = None) ->
             ).fetchall()
             expired = []
             for row in rows:
-                if row["status"] != "claimed" or not row["lease_until"]:
+                if row["status"] != "claimed":
+                    continue
+                if not row["lease_until"]:
+                    expired.append({
+                        "task_id": row["task_id"], "worker_id": row["worker_id"],
+                        "attempts": row["attempts"], "lease_until": None,
+                        "lease_state": "missing_timestamp",
+                    })
                     continue
                 try:
                     lease = datetime.fromisoformat(row["lease_until"])
