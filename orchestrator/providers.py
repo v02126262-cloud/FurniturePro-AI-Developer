@@ -1,7 +1,7 @@
 """Provider-neutral model adapter contracts and hard usage budgets.
 
-No vendor SDKs, network calls, credentials, or paid fallback are included.
-Concrete provider integrations must be opt-in and implement this interface.
+The provider-neutral gateway has no vendor dependency. Network adapters are opt-in,
+read credentials from environment variables, and never retry or switch providers.
 """
 from __future__ import annotations
 
