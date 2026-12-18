@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from orchestrator.dashboard import build_dashboard, dashboard_json
+from orchestrator.token_quota import DailyTokenUsageLedger
 
 
 class DashboardTests(unittest.TestCase):
@@ -93,6 +94,24 @@ class DashboardTests(unittest.TestCase):
                 db.execute("CREATE TABLE forbidden(value TEXT)")
         finally:
             db.close()
+
+    def test_dashboard_reports_aggregate_token_budget_and_fails_closed(self):
+        with DailyTokenUsageLedger(self.path) as ledger:
+            ledger.configure_limit("provider-a", "model-a", 100)
+            ledger.record("provider-a", "model-a", 30, 20)
+        report = build_dashboard(self.path)
+        budget = report["daily_token_budget"]
+        self.assertTrue(budget["available"])
+        self.assertEqual(budget["configured_limit_tokens"], 100)
+        self.assertEqual(budget["used_exact_tokens"], 50)
+        self.assertEqual(budget["remaining_tokens"], 50)
+        self.assertEqual(budget["enforcement_state"], "metered")
+
+        with DailyTokenUsageLedger(self.path) as ledger:
+            ledger.record("provider-a", "model-a", None, None)
+        report = build_dashboard(self.path)
+        self.assertIsNone(report["daily_token_budget"]["remaining_tokens"])
+        self.assertEqual(report["daily_token_budget"]["enforcement_state"], "paused_unmetered_usage")
 
 
 if __name__ == "__main__":
