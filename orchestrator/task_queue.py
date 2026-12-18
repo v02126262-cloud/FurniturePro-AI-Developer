@@ -40,6 +40,7 @@ class QueueEvent:
     previous_status: str | None
     new_status: str
     attempt: int
+    reason: str | None
 
 
 @dataclass(frozen=True)
@@ -119,7 +120,8 @@ class SQLiteTaskQueue:
                     occurred_at TEXT NOT NULL,
                     previous_status TEXT,
                     new_status TEXT NOT NULL,
-                    attempt INTEGER NOT NULL CHECK(attempt >= 0)
+                    attempt INTEGER NOT NULL CHECK(attempt >= 0),
+                    reason TEXT
                 )
                 """
             )
@@ -152,6 +154,11 @@ class SQLiteTaskQueue:
                 )
                 self._connection.execute("DROP TABLE queue_events_legacy")
                 self._connection.commit()
+            event_columns = {
+                row["name"] for row in self._connection.execute("PRAGMA table_info(queue_events)")
+            }
+            if "reason" not in event_columns:
+                self._connection.execute("ALTER TABLE queue_events ADD COLUMN reason TEXT")
             self._connection.execute(
                 "CREATE INDEX IF NOT EXISTS queue_events_task_idx ON queue_events(task_id, event_id)"
             )
@@ -175,13 +182,14 @@ class SQLiteTaskQueue:
     def _append_event(
         self, task_id: str, event_type: str, actor_id: str, occurred_at: str,
         previous_status: str | None, new_status: str, attempt: int,
+        reason: str | None = None,
     ) -> None:
         """Append a minimal lifecycle fact inside the caller's transaction."""
         self._connection.execute(
             """INSERT INTO queue_events(
-                task_id,event_type,actor_id,occurred_at,previous_status,new_status,attempt
-            ) VALUES(?,?,?,?,?,?,?)""",
-            (task_id, event_type, actor_id, occurred_at, previous_status, new_status, attempt),
+                task_id,event_type,actor_id,occurred_at,previous_status,new_status,attempt,reason
+            ) VALUES(?,?,?,?,?,?,?,?)""",
+            (task_id, event_type, actor_id, occurred_at, previous_status, new_status, attempt, reason),
         )
 
     def events_for(self, task_id: str) -> tuple[QueueEvent, ...]:
@@ -194,7 +202,7 @@ class SQLiteTaskQueue:
                 event_id=row["event_id"], task_id=row["task_id"],
                 event_type=row["event_type"], actor_id=row["actor_id"],
                 occurred_at=row["occurred_at"], previous_status=row["previous_status"],
-                new_status=row["new_status"], attempt=row["attempt"],
+                new_status=row["new_status"], attempt=row["attempt"], reason=row["reason"],
             ) for row in rows)
         except sqlite3.Error as exc:
             raise QueueError(f"Could not read queue event journal: {type(exc).__name__}") from exc
@@ -316,8 +324,10 @@ class SQLiteTaskQueue:
 
     def _finish(
         self, task_id: str, worker_id: str, status: QueueStatus,
-        *, now: datetime | None = None,
+        *, now: datetime | None = None, reason: str | None = None,
     ) -> QueuedTask:
+        if reason is not None and (not isinstance(reason, str) or not reason.strip() or len(reason) > 1000):
+            raise QueueError("reason must be non-empty text within 1000 characters when supplied.")
         stamp = _utc(now).isoformat()
         try:
             self._connection.execute("BEGIN IMMEDIATE")
@@ -338,7 +348,7 @@ class SQLiteTaskQueue:
             current = self._connection.execute(
                 "SELECT attempts FROM queued_tasks WHERE task_id=?", (task_id,)
             ).fetchone()
-            self._append_event(task_id, status.value, worker_id, stamp, "claimed", status.value, current["attempts"])
+            self._append_event(task_id, status.value, worker_id, stamp, "claimed", status.value, current["attempts"], reason)
             self._connection.commit()
             return self.get(task_id)
         except QueueError:
@@ -350,10 +360,13 @@ class SQLiteTaskQueue:
 
     def requeue(
         self, task_id: str, actor_id: str, *, now: datetime | None = None,
+        reason: str | None = None,
     ) -> QueuedTask:
         """Return a blocked task to pending through an explicit audited actor action."""
         if not isinstance(actor_id, str) or not actor_id.strip() or len(actor_id) > MAX_WORKER_ID_CHARS:
             raise QueueError("actor_id must be non-empty text within the length limit.")
+        if reason is not None and (not isinstance(reason, str) or not reason.strip() or len(reason) > 1000):
+            raise QueueError("reason must be non-empty text within 1000 characters when supplied.")
         stamp = _utc(now).isoformat()
         try:
             self._connection.execute("BEGIN IMMEDIATE")
@@ -369,7 +382,7 @@ class SQLiteTaskQueue:
                 (stamp, task_id),
             )
             self._append_event(
-                task_id, "requeued", actor_id, stamp, "blocked", "pending", row["attempts"],
+                task_id, "requeued", actor_id, stamp, "blocked", "pending", row["attempts"], reason,
             )
             self._connection.commit()
             return self.get(task_id)
@@ -383,8 +396,11 @@ class SQLiteTaskQueue:
     def complete(self, task_id: str, worker_id: str, *, now: datetime | None = None) -> QueuedTask:
         return self._finish(task_id, worker_id, QueueStatus.COMPLETED, now=now)
 
-    def block(self, task_id: str, worker_id: str, *, now: datetime | None = None) -> QueuedTask:
-        return self._finish(task_id, worker_id, QueueStatus.BLOCKED, now=now)
+    def block(
+        self, task_id: str, worker_id: str, *, now: datetime | None = None,
+        reason: str | None = None,
+    ) -> QueuedTask:
+        return self._finish(task_id, worker_id, QueueStatus.BLOCKED, now=now, reason=reason)
 
     def close(self) -> None:
         self._connection.close()
