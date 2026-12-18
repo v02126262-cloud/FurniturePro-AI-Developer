@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath
 from .sandbox import SandboxPlan, SandboxPolicyError, build_sandbox_plan
 from .task_contract import TaskSpec
 
+MAX_STAGED_FILES = 40
 MAX_STAGED_FILE_BYTES = 10 * 1024 * 1024
 MAX_STAGED_TOTAL_BYTES = 100 * 1024 * 1024
 _SAFE_RELATIVE_PATH = re.compile(r"^[A-Za-z0-9_./ -]+$")
@@ -115,12 +116,22 @@ def stage_allowed_files(
         raise WorkspaceStagingError("Sandbox plan is not canonical.") from exc
     if canonical != plan:
         raise WorkspaceStagingError("Sandbox plan differs from the canonical policy result.")
-    if not spec.allowed_paths or len(set(spec.allowed_paths)) != len(spec.allowed_paths):
-        raise WorkspaceStagingError("Task scope must contain unique explicit file paths.")
+    if (
+        not spec.allowed_paths or len(spec.allowed_paths) > MAX_STAGED_FILES
+        or len(set(spec.allowed_paths)) != len(spec.allowed_paths)
+    ):
+        raise WorkspaceStagingError("Task scope must contain 1-40 unique explicit file paths.")
     source_root_fd = _open_absolute_directory(source_root)
-    temporary = tempfile.TemporaryDirectory(prefix="ai-developer-sandbox-")
-    staged_root = Path(temporary.name) / "workspace"
-    staged_root.mkdir(mode=0o755)
+    temporary = None
+    try:
+        temporary = tempfile.TemporaryDirectory(prefix="ai-developer-sandbox-")
+        staged_root = Path(temporary.name) / "workspace"
+        staged_root.mkdir(mode=0o755)
+    except OSError as exc:
+        os.close(source_root_fd)
+        if temporary is not None:
+            temporary.cleanup()
+        raise WorkspaceStagingError("A private staging directory could not be created.") from exc
     total = 0
     success = False
     write_set = set(plan.write_paths)
