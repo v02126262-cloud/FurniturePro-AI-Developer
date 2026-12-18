@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import re
 from pathlib import PurePosixPath
 
-from .sandbox import SandboxPlan
+from .sandbox import SandboxPlan, SandboxPolicyError, build_sandbox_plan
 from .task_contract import TaskSpec
 
 _IMAGE_DIGEST = re.compile(r"^[A-Za-z0-9._/-]+@sha256:[0-9a-f]{64}$")
@@ -53,6 +53,15 @@ def build_docker_invocation(
     """Create a hardened docker run argv tuple; never starts Docker."""
     if not isinstance(spec, TaskSpec) or not isinstance(plan, SandboxPlan):
         raise DockerSandboxError("A validated TaskSpec and SandboxPlan are required.")
+    try:
+        canonical = build_sandbox_plan(
+            spec, plan.task_id, plan.argv, plan.write_paths,
+            timeout_seconds=plan.timeout_seconds, memory_mb=plan.memory_mb,
+        )
+    except (SandboxPolicyError, TypeError) as exc:
+        raise DockerSandboxError("SandboxPlan does not satisfy the canonical sandbox policy.") from exc
+    if canonical != plan:
+        raise DockerSandboxError("SandboxPlan differs from the canonical sandbox policy result.")
     if not _IMAGE_DIGEST.fullmatch(image_digest):
         raise DockerSandboxError("The sandbox image must be pinned by an immutable sha256 digest.")
     if (
@@ -60,6 +69,7 @@ def build_docker_invocation(
         or not workspace_root.startswith("/")
         or not _SAFE_HOST_PATH.fullmatch(workspace_root)
         or ".." in PurePosixPath(workspace_root).parts
+        or len(PurePosixPath(workspace_root).parts) < 2
     ):
         raise DockerSandboxError("workspace_root must be a normalized absolute POSIX path without commas or special characters.")
     if not isinstance(cpu_count, int) or isinstance(cpu_count, bool) or not 1 <= cpu_count <= 4:
