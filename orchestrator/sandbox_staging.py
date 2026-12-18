@@ -127,6 +127,7 @@ def stage_allowed_files(
         temporary = tempfile.TemporaryDirectory(prefix="ai-developer-sandbox-")
         staged_root = Path(temporary.name) / "workspace"
         staged_root.mkdir(mode=0o755)
+        os.chmod(staged_root, 0o755)
     except OSError as exc:
         os.close(source_root_fd)
         if temporary is not None:
@@ -162,6 +163,10 @@ def stage_allowed_files(
                         raise WorkspaceStagingError("The total staged content exceeds the size limit.")
                     target = staged_root.joinpath(*rel.parts)
                     _copy_file(source_fd, target, relative in write_set, before.st_size)
+                    for directory in target.parents:
+                        if directory == staged_root.parent:
+                            break
+                        os.chmod(directory, 0o755)
                 finally:
                     os.close(source_fd)
             finally:
