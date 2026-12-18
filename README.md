@@ -17,7 +17,7 @@ Build a coordinated team of AI roles that can understand a bounded task, plan a 
 
 ## Current implementation
 
-**Autonomous Core — foundation in progress.** The repository contains bounded task validation, a provider-neutral role catalog, a deterministic workflow state machine, a provider gateway contract with per-run request/character budgets, and an in-memory dispatcher with phase-based role handoffs and append-only artifact records. Human approval is required before specialist implementation, before QA stage, and before final completion. The provider gateway has no vendor integration or credentials; tests use fake offline adapters. Task runs are in-memory by default; an explicit SQLite store can persist run history and immutable artifacts when the caller supplies a database path. No database is opened automatically. No private repository access, shell execution, or Git operations are performed by the core.
+**Autonomous Core — foundation in progress.** The repository contains bounded task validation, a provider-neutral role catalog, a deterministic workflow state machine, a provider gateway contract with per-run request/character budgets, and an in-memory dispatcher with phase-based role handoffs and append-only artifact records. Human approval is required before specialist implementation, before QA stage, and before final completion. The provider gateway supports an opt-in OpenAI-compatible HTTPS adapter with environment-only credentials, bounded requests/responses, disabled redirects, and no retries or fallback; tests use fake offline adapters. Task runs are in-memory by default; an explicit SQLite store can persist run history and immutable artifacts when the caller supplies a database path. No database is opened automatically. No private repository access, shell execution, or Git operations are performed by the core.
 
 ## Design principles
 
@@ -37,4 +37,4 @@ Build a coordinated team of AI roles that can understand a bounded task, plan a 
 4. Add isolated, opt-in execution sandboxing.
 5. Add reproducible evaluation and regression tests.
 
-See [Architecture](docs/architecture.md), [Roadmap](docs/roadmap.md), and [Agent rules](AGENTS.md).
+See [Architecture](docs/architecture.md), [Roadmap](docs/roadmap.md), [Provider setup](docs/provider-setup.md), and [Agent rules](AGENTS.md).
