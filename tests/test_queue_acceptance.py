@@ -5,7 +5,7 @@ import unittest
 
 from orchestrator.agents import Phase, WorkflowState
 from orchestrator.queue_acceptance import AcceptanceError, complete_accepted_task
-from orchestrator.task_queue import QueueStatus, SQLiteTaskQueue
+from orchestrator.task_queue import QueueError, QueueStatus, SQLiteTaskQueue
 
 
 VALID_HISTORY = ("intake", "planning", "specialist_work", "qa", "independent_review", "human_acceptance", "complete")
@@ -68,13 +68,14 @@ class QueueAcceptanceTests(unittest.TestCase):
     def test_claim_owner_is_still_required_after_approval(self):
         state = WorkflowState(
             phase=Phase.COMPLETE,
+            history=VALID_HISTORY,
             human_plan_approved=True,
             human_implementation_approved=True,
             qa_passed=True,
             independent_review_passed=True,
             human_final_accepted=True,
         )
-        with self.assertRaises(Exception):
+        with self.assertRaises(QueueError):
             complete_accepted_task(self.queue, "task-1", "another-worker", state)
         self.assertEqual(self.queue.get("task-1").status, QueueStatus.CLAIMED)
 
