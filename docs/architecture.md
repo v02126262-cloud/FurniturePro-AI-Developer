@@ -54,7 +54,7 @@ The SQLite task queue is durable only when its database path is on storage that 
 
 ## Sandbox policy boundary
 
-`build_sandbox_plan` validates an explicit argv prefix, exact writable-path membership in the approved task scope, and bounded timeout, memory, output, and file limits. Shell and network access are hard-disabled in the policy object. The result is a data-only `SandboxPlan`; it has no execution method and does not launch a process. This is not yet an isolation boundary: a future backend must enforce filesystem namespaces, resource controls, process limits, and network denial independently before any generated command can run. Never treat a validated plan as proof that a command was safely executed.
+`build_sandbox_plan` validates an explicit argv prefix, exact writable-path membership in the approved task scope, and bounded timeout, memory, output, and file limits. Network access is hard-disabled in the policy object, and shell interpreters are rejected as the top-level argv executable. This does not prevent Python code from spawning subprocesses inside the container; stricter child-process denial requires a trusted minimal image/runtime or an additional host-enforced policy. The result is a data-only `SandboxPlan`; it has no execution method and does not launch a process. This is not yet a complete isolation boundary: a future backend must enforce filesystem namespaces, resource controls, process limits, network denial, and any required child-process policy independently before generated code can run. Never treat a validated plan as proof that a command was safely executed.
 
 ## Docker sandbox invocation builder
 
