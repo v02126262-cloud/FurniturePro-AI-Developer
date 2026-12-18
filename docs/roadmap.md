@@ -67,7 +67,8 @@
 - [x] Add deterministic output-contract fixtures for all six agent roles and verify exact required keys.
 - [x] Add a data-only comparison report requiring identical benchmark/task digests and explicitly attributed human ratings.\n- [x] Add a versioned synthetic furniture-engineering benchmark suite with task digests and weighted review rubrics.
 - [x] Add data-only weighted human rubric scoring bound to task/output digests and reviewer identity.\n- [x] Add an explicit single-task benchmark runner through a caller-supplied bounded provider gateway.\n- [x] Add sequential multi-model campaign orchestration across the registered benchmark tasks.
-- [x] Add append-only SQLite storage for content-free campaign reports.\n- [ ] Add provider-backed quality scoring with reproducible datasets and explicit cost accounting.
+- [x] Add append-only SQLite storage for content-free campaign reports.
+- [x] Persist reviewer-attributed rubric scores bound to exact successful campaign outputs.\n- [ ] Add provider-backed quality scoring with reproducible datasets and explicit cost accounting.
 - [x] Add regression coverage for prompt injection, malformed outputs, missing approvals, and provider failures.
 - [ ] Measure task completion quality and cost with verified token/pricing data and independently reviewed benchmark outcomes.
 - [ ] Require independent review before a task is marked complete.
