@@ -88,3 +88,8 @@ The data-only `orchestrator.model_comparison` module compares observations only 
 ## Versioned furniture engineering benchmark suite
 
 The repository includes `orchestrator.engineering_benchmark`, a synthetic, data-only suite covering cabinet dimensional reasoning, cut-list validation, offcut optimization, database migration reliability, offline synchronization conflicts, and archive-import security. Each task has a stable identifier, exact prompt digest, deliverable boundary, and rubric whose integer weights total 100. The suite contains no executable payloads and does not access the private Furniture PRO application repository. Rubrics are review aids, not hidden ground truth; dimensional tasks explicitly require assumptions and unresolved manufacturing questions to be surfaced. A benchmark run still requires an authorized runner, independently reviewed outputs, and repeated observations before model rankings are meaningful.
+
+
+## Weighted benchmark review scoring
+
+The data-only `orchestrator.benchmark_scoring` module validates complete, human-entered rubric scores for a registered benchmark task. Each criterion is scored from 0 to 5 and combined using the task's published integer weights into a 0–100 weighted result. The record binds the benchmark version, exact task digest, provider/model identity, output digest, and reviewer identifier. It stores no model answer text and does not infer, generate, or approve scores. Reviews from different reviewers remain separate; calibration and adjudication are still required before treating scores as comparable.
