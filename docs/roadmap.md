@@ -21,7 +21,8 @@
 ## Stage 3 — coordinator and artifacts
 
 - [x] Add structured in-memory task records, role assignments, and append-only role artifacts.
-- [ ] Add persistent run history and resumable workflow state.
+- [x] Add an explicit SQLite store for persistent run history and immutable artifacts.
+- [ ] Add recovery/resume policy and schema migration tests.
 - Make every handoff explicit and auditable.
 - Validate structured agent outputs before accepting them.
 
