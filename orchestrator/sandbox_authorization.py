@@ -8,6 +8,7 @@ from .docker_sandbox import (
     DockerSandboxInvocation, build_docker_invocation, docker_sandbox_fingerprint,
 )
 from .sandbox import SandboxPlan
+from .sandbox_workspace import VerifiedWorkspace, verify_workspace_mounts
 from .task_contract import TaskSpec
 
 
@@ -15,6 +16,7 @@ from .task_contract import TaskSpec
 class AuthorizedDockerInvocation:
     invocation: DockerSandboxInvocation
     approval: ApprovalRecord
+    workspace: VerifiedWorkspace
 
 
 def require_docker_execution_approval(
@@ -34,8 +36,9 @@ def require_docker_execution_approval(
         spec, plan, workspace_root, image_digest,
         cpu_count=cpu_count, pids_limit=pids_limit,
     )
+    workspace = verify_workspace_mounts(spec, plan, workspace_root)
     fingerprint = docker_sandbox_fingerprint(spec, plan, invocation)
     approval = ledger.require_approved(
         plan.task_id, ApprovalStage.SANDBOX_EXECUTION, fingerprint,
     )
-    return AuthorizedDockerInvocation(invocation=invocation, approval=approval)
+    return AuthorizedDockerInvocation(invocation=invocation, approval=approval, workspace=workspace)
