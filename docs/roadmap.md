@@ -111,5 +111,5 @@ Private repository credentials, automatic source inspection, application code ch
 - [x] Require exact provider-reported token counts when a daily token limit is configured; unknown usage pauses further calls.
 - [x] Persist immutable daily token-budget policy history and expose deterministic remaining-usage metadata for future dashboard integration.
 - [ ] Add provider-side preflight and per-request token reservation so a single in-flight call cannot cross the daily token threshold.
-- [ ] Add a verified free-tier provider registry with expiry/recheck dates; model availability and free status must never be assumed.
+- [x] Add an append-only, source-attributed free-tier verification registry with expiry/recheck dates and opt-in gateway enforcement.
 - [ ] Keep provider switching manual until duplicate-call, request-idempotency, and cross-provider cost semantics are explicitly reviewed.
