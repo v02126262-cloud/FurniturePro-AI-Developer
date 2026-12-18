@@ -53,8 +53,8 @@ def build_benchmark_trends(
         if "benchmark_campaigns" not in tables:
             raise BenchmarkTrendError("Database is missing campaign history.")
         campaigns = connection.execute(
-            "SELECT campaign_id, report_json, report_sha256, saved_at "
-            "FROM benchmark_campaigns ORDER BY saved_at, campaign_id"
+            "SELECT rowid AS insertion_order, campaign_id, report_json, report_sha256, saved_at "
+            "FROM benchmark_campaigns ORDER BY rowid"
         ).fetchall()
         review_rows = []
         if "benchmark_human_reviews" in tables:
@@ -127,6 +127,7 @@ def build_benchmark_trends(
             series[key].append({
                 "campaign_id": campaign["campaign_id"],
                 "saved_at": campaign["saved_at"],
+                "_insertion_order": campaign["insertion_order"],
                 "outcome": observation.get("outcome"),
                 "elapsed_ms": observation.get("elapsed_ms"),
                 "output_chars": observation.get("output_chars"),
@@ -138,7 +139,9 @@ def build_benchmark_trends(
     timelines = []
     regressions = []
     for identity, entries in sorted(series.items()):
-        entries.sort(key=lambda item: (item["saved_at"], item["campaign_id"]))
+        entries.sort(key=lambda item: (item["_insertion_order"], item["campaign_id"]))
+        for entry in entries:
+            entry.pop("_insertion_order", None)
         provider, model, task_id, task_digest, version = identity
         timeline = {
             "provider_id": provider,
