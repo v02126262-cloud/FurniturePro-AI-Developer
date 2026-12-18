@@ -6,6 +6,7 @@ queued work, changes approvals, or exposes task text, prompts, completions or se
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sqlite3
@@ -108,6 +109,34 @@ def build_dashboard(db_path: str | Path) -> dict[str, Any]:
             else:
                 report["providers"] = _component(False)
 
+            if "provider_daily_token_events" in tables and "provider_token_budget_limits" in tables:
+                utc_day = datetime.now(timezone.utc).date().isoformat()
+                rows = connection.execute(
+                    "SELECT p.provider_id, p.model_id, p.daily_limit, "
+                    "COALESCE(SUM(CASE WHEN e.metered = 0 THEN 1 ELSE 0 END), 0) AS unmetered, "
+                    "COALESCE(SUM(e.input_tokens), 0) AS input_tokens, "
+                    "COALESCE(SUM(e.output_tokens), 0) AS output_tokens "
+                    "FROM provider_token_budget_limits p "
+                    "JOIN (SELECT provider_id, model_id, MAX(limit_id) AS latest_id "
+                    "FROM provider_token_budget_limits GROUP BY provider_id, model_id) latest "
+                    "ON latest.latest_id = p.limit_id "
+                    "LEFT JOIN provider_daily_token_events e ON e.provider_id = p.provider_id "
+                    "AND e.model_id = p.model_id AND e.utc_date = ? "
+                    "GROUP BY p.provider_id, p.model_id, p.daily_limit", (utc_day,)
+                ).fetchall()
+                limit_total = sum(int(row["daily_limit"]) for row in rows)
+                used = sum(int(row["input_tokens"] or 0) + int(row["output_tokens"] or 0) for row in rows)
+                unmetered = sum(int(row["unmetered"] or 0) for row in rows)
+                report["daily_token_budget"] = _component(
+                    True, utc_date=utc_day, configured_provider_models=len(rows),
+                    configured_limit_tokens=limit_total, used_exact_tokens=used,
+                    remaining_tokens=(max(0, limit_total - used) if not unmetered else None),
+                    unmetered_attempts=unmetered,
+                    enforcement_state=("paused_unmetered_usage" if unmetered else "metered"),
+                    note="Aggregate only; one in-flight request may cross a limit before usage is reported.",
+                )
+            else:
+                report["daily_token_budget"] = _component(False)
             if "approval_events" in tables:
                 rows = connection.execute(
                     """
