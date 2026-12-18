@@ -90,20 +90,18 @@ class DailyTokenUsageLedgerTests(unittest.TestCase):
 
     def test_two_connections_cannot_overreserve_daily_budget(self):
         from concurrent.futures import ThreadPoolExecutor
-        first = DailyTokenUsageLedger(self.path)
-        second = DailyTokenUsageLedger(self.path)
-        try:
-            def attempt(ledger):
+        with DailyTokenUsageLedger(self.path):
+            pass
+        def attempt(_):
+            with DailyTokenUsageLedger(self.path) as ledger:
                 try:
                     return ledger.reserve("p", "m", 100, 60, self.now)
                 except DailyTokenBudgetExceeded:
                     return None
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                results = list(pool.map(attempt, (first, second)))
-            self.assertEqual(sum(value is not None for value in results), 1)
-            self.assertEqual(first._connection.execute("SELECT COUNT(*) FROM provider_token_reservations").fetchone()[0], 1)
-        finally:
-            first.close()
-            second.close()
-if __name__ == "__main__":
-    unittest.main()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(attempt, (1, 2)))
+        self.assertEqual(sum(value is not None for value in results), 1)
+        with DailyTokenUsageLedger(self.path) as ledger:
+            count = ledger._connection.execute("SELECT COUNT(*) FROM provider_token_reservations").fetchone()[0]
+        self.assertEqual(count, 1)
+
