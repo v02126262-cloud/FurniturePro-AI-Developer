@@ -5,7 +5,8 @@ from pathlib import Path
 
 from orchestrator.agents import Role
 from orchestrator.controller import ControllerError, build_run_report, execute_current_phase, resume_task
-from orchestrator.dispatcher import create_run
+from orchestrator.dispatcher import advance_run, create_run
+from orchestrator.agents import Phase
 from orchestrator.providers import ProviderConfig, ProviderGateway
 from orchestrator.storage import SQLiteRunStore
 from orchestrator.task_contract import TaskSpec
@@ -67,6 +68,8 @@ class ResumableControllerTests(unittest.TestCase):
     def test_resume_skips_already_saved_roles(self):
         gateway, _ = make_gateway([coordinator_output()])
         first = execute_current_phase(self.run, gateway, self.store)
+        next_phase = advance_run(first.run, Phase.PLANNING)
+        self.store.save(next_phase)
         second_gateway, second_adapter = make_gateway([lead_output()])
         resumed = resume_task(self.run.task_id, second_gateway, self.store)
         self.assertEqual(first.completed_roles, (Role.COORDINATOR.value,))
@@ -75,12 +78,17 @@ class ResumableControllerTests(unittest.TestCase):
         self.assertEqual(second_adapter.calls, 1)
 
     def test_interruption_preserves_completed_role_for_resume(self):
-        gateway, adapter = make_gateway([coordinator_output(), lead_output()], fail_at=2)
-        with self.assertRaises(Exception):
-            execute_current_phase(self.run, gateway, self.store)
+        gateway, adapter = make_gateway([coordinator_output()])
+        first = execute_current_phase(self.run, gateway, self.store)
+        next_phase = advance_run(first.run, Phase.PLANNING)
+        self.store.save(next_phase)
+        interrupted_gateway, interrupted_adapter = make_gateway([lead_output()], fail_at=1)
+        from orchestrator.providers import ProviderError
+        with self.assertRaises(ProviderError):
+            execute_current_phase(next_phase, interrupted_gateway, self.store)
         saved = self.store.load(self.run.task_id)
         self.assertEqual(len(saved.artifacts), 2)
-        self.assertEqual(adapter.calls, 2)
+        self.assertEqual(interrupted_adapter.calls, 1)
         next_gateway, next_adapter = make_gateway([lead_output()])
         resumed = resume_task(self.run.task_id, next_gateway, self.store)
         self.assertEqual(resumed.skipped_roles, (Role.COORDINATOR.value,))
