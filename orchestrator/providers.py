@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from .quota_ledger import DailyQuotaExceeded, DailyUsageLedger
+from .provider_usage import SQLiteProviderUsageLedger, ProviderUsageLedgerError
 
 
 class ProviderError(RuntimeError):
@@ -101,6 +102,7 @@ class ProviderGateway:
         config: ProviderConfig,
         adapter: ModelAdapter,
         usage_ledger: DailyUsageLedger | None = None,
+        telemetry_ledger: SQLiteProviderUsageLedger | None = None,
     ) -> None:
         if adapter.provider_id != config.provider_id or adapter.model_id != config.model_id:
             raise ProviderError("Adapter identity does not match explicit provider configuration.")
@@ -108,6 +110,21 @@ class ProviderGateway:
         self.adapter = adapter
         self.budget = UsageBudget(config)
         self.usage_ledger = usage_ledger
+        if telemetry_ledger is not None and not isinstance(telemetry_ledger, SQLiteProviderUsageLedger):
+            raise ProviderError("telemetry_ledger must be an SQLiteProviderUsageLedger.")
+        self.telemetry_ledger = telemetry_ledger
+
+    def _record_attempt(self, request: GenerationRequest, output_chars: int, outcome: str, error_type: str | None = None) -> None:
+        if self.telemetry_ledger is None:
+            return
+        try:
+            self.telemetry_ledger.record_attempt(
+                provider_id=self.config.provider_id, model_id=self.config.model_id,
+                role=request.role, input_chars=len(request.prompt),
+                output_chars=output_chars, outcome=outcome, error_type=error_type,
+            )
+        except (ProviderUsageLedgerError, ValueError) as exc:
+            raise ProviderError("Provider usage telemetry could not be persisted.") from exc
 
     def generate(self, request: GenerationRequest) -> GenerationResult:
         if not isinstance(request, GenerationRequest):
@@ -125,8 +142,17 @@ class ProviderGateway:
         try:
             output = self.adapter.generate(request)
         except Exception as exc:
+            self._record_attempt(request, 0, "provider_error", type(exc).__name__)
             raise ProviderError(f"Selected provider failed: {type(exc).__name__}") from exc
-        self.budget.record_output(output)
+        if not isinstance(output, str):
+            self._record_attempt(request, 0, "output_rejected", "OutputTypeError")
+            self.budget.record_output(output)
+        try:
+            self.budget.record_output(output)
+        except ProviderError:
+            self._record_attempt(request, len(output), "output_rejected", "OutputBudgetError")
+            raise
+        self._record_attempt(request, len(output), "success")
         return GenerationResult(
             provider_id=self.config.provider_id,
             model_id=self.config.model_id,
