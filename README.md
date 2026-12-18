@@ -37,4 +37,4 @@ Build a coordinated team of AI roles that can understand a bounded task, plan a 
 4. Add isolated, opt-in execution sandboxing.
 5. Add reproducible evaluation and regression tests.
 
-See [Architecture](docs/architecture.md), [Roadmap](docs/roadmap.md), [Provider setup](docs/provider-setup.md), and [Agent rules](AGENTS.md).
+See [Architecture](docs/architecture.md), [Roadmap](docs/roadmap.md), [Provider setup](docs/provider-setup.md), [Autonomous operations](docs/autonomous-operations.md), and [Agent rules](AGENTS.md).
