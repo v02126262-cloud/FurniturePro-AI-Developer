@@ -35,7 +35,7 @@ class SequenceAdapter:
 
 def make_gateway(outputs, fail_at=None):
     adapter = SequenceAdapter(outputs, fail_at=fail_at)
-    return ProviderGateway(ProviderConfig(
+    return ProviderGateway(ProviderConfig(free_tier_only=False, 
         "offline", "fixture", max_requests_per_run=10,
         max_input_chars=20_000, max_output_chars=8_000,
         max_total_chars_per_run=60_000,
