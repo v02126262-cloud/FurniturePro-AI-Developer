@@ -9,7 +9,6 @@ from dataclasses import dataclass
 import hashlib
 import json
 import os
-import re
 import stat
 from pathlib import Path, PurePosixPath
 
@@ -20,7 +19,6 @@ from .task_contract import TaskSpec
 MAX_WORKSPACE_FILES = 40
 MAX_WORKSPACE_FILE_BYTES = 10 * 1024 * 1024
 MAX_WORKSPACE_TOTAL_BYTES = 100 * 1024 * 1024
-_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 
 class WorkspaceValidationError(ValueError):
