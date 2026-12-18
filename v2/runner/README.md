@@ -33,3 +33,7 @@ Default model: openai/gpt-oss-120b. Override with --model if the Groq account su
 ## Safety boundary
 
 The runner is intentionally read-only. No application source is modified. main is never targeted. Database schemas, migrations, persistence contracts and factories are analyzed only. Any future patch-writing feature must be a separate phase with a distinct task branch and explicit approval gates.
+
+## Local safety tests
+
+From the `v2/runner` directory, run `python -m unittest -v`. These tests cover source/database file inclusion, local-secret and generated-file exclusion, basic credential redaction, and the expected seven-role pipeline. They are added to the repository but have not yet been executed in this environment.
