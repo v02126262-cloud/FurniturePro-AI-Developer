@@ -44,7 +44,8 @@
 ## Stage 4 — isolated execution sandbox
 
 - [x] Add a non-executing sandbox-plan validator for explicit command allowlists, exact writable-path scope, and resource ceilings.
-- [x] Add a non-executing Docker argv builder with digest-pinned images and hardened container flags.
+- [x] Add a non-executing Docker argv builder with digest-pinned images, exact entrypoint override, no image pulls, and hardened container flags.
+- [x] Enforce a 10 MiB per-file write ceiling plus file-descriptor, memory, CPU, PID, and temporary-filesystem limits.
 - [x] Add a deterministic Docker runtime fingerprint covering image digest, workspace, command, mounts, and runtime limits.
 - [x] Bind approval to SHA-256 content digests for every explicitly scoped workspace file; edits invalidate prior approval.
 - [x] Persist and verify the Docker runtime fingerprint in the approval ledger before execution.
