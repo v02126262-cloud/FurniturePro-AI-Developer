@@ -32,7 +32,7 @@ class FreeTierRegistryTests(unittest.TestCase):
 
     def test_expired_unknown_or_not_free_records_fail_closed(self):
         with SQLiteFreeTierRegistry(self.path) as registry:
-            self.record(registry, recheck=self.now - timedelta(seconds=1))
+            self.record(registry, verified=self.now - timedelta(days=2), recheck=self.now - timedelta(days=1))
             with self.assertRaises(FreeTierVerificationError):
                 registry.require_current_free("provider", "model", self.now)
             self.record(registry, status="not_free")
