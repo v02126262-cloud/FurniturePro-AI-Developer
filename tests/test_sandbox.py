@@ -1,7 +1,7 @@
 import unittest
 
 from orchestrator.sandbox import (
-    SandboxPolicy, SandboxPolicyError, build_sandbox_plan,
+    SandboxPolicy, SandboxPolicyError, build_sandbox_plan, sandbox_plan_fingerprint,
 )
 from orchestrator.task_contract import TaskSpec
 
@@ -103,6 +103,28 @@ class SandboxPolicyTests(unittest.TestCase):
             build_sandbox_plan(
                 self.spec, "sandbox-task-10", ("python", "-m", "unittest"), ([],),
             )
+
+    def test_execution_approval_fingerprint_changes_with_command_or_limits(self):
+        first = build_sandbox_plan(
+            self.spec, "sandbox-task-11",
+            ("python", "-m", "unittest", "tests.test_feature"), (),
+        )
+        changed_command = build_sandbox_plan(
+            self.spec, "sandbox-task-11",
+            ("python", "-m", "unittest", "tests.test_other"), (),
+        )
+        changed_limit = build_sandbox_plan(
+            self.spec, "sandbox-task-11",
+            ("python", "-m", "unittest", "tests.test_feature"), (),
+            timeout_seconds=60,
+        )
+        first_digest = sandbox_plan_fingerprint(self.spec, first)
+        self.assertNotEqual(
+            first_digest, sandbox_plan_fingerprint(self.spec, changed_command)
+        )
+        self.assertNotEqual(
+            first_digest, sandbox_plan_fingerprint(self.spec, changed_limit)
+        )
 
 
 if __name__ == "__main__":
