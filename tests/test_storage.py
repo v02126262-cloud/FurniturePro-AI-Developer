@@ -1,4 +1,5 @@
 from dataclasses import replace
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -65,6 +66,41 @@ class SQLiteRunStoreTests(unittest.TestCase):
             with SQLiteRunStore(Path(directory) / "runs.sqlite3") as store:
                 with self.assertRaises(RunStoreError):
                     store.save("not a run")
+
+    def test_fresh_database_installs_expected_schema_version_and_tables(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fresh.sqlite3"
+            with SQLiteRunStore(path):
+                pass
+            with sqlite3.connect(path) as connection:
+                version = connection.execute("PRAGMA user_version").fetchone()[0]
+                tables = {
+                    row[0] for row in connection.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    )
+                }
+            self.assertEqual(version, 1)
+            self.assertTrue({"task_runs", "artifacts"}.issubset(tables))
+
+    def test_database_from_newer_schema_is_rejected_without_downgrade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "future.sqlite3"
+            with sqlite3.connect(path) as connection:
+                connection.execute("PRAGMA user_version = 99")
+            with self.assertRaises(RunStoreError):
+                SQLiteRunStore(path)
+            with sqlite3.connect(path) as connection:
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 99)
+
+    def test_legacy_unversioned_database_is_initialized(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "legacy.sqlite3"
+            with sqlite3.connect(path):
+                pass
+            with SQLiteRunStore(path):
+                pass
+            with sqlite3.connect(path) as connection:
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 1)
 
 
 if __name__ == "__main__":
