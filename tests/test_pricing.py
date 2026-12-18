@@ -121,7 +121,7 @@ class TokenCostReportTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 book.add_price(
                     provider_id="p", model_id="m", input_usd_per_million="1",
-                    output_usd_per_million="1", effective_from=now, 
+                    output_usd_per_million="1", effective_from=now,
                     verified_at=datetime(2026, 12, 18, tzinfo=timezone.utc),
                     source_name="Pricing", source_url="https://provider.example/pricing",
                 )
