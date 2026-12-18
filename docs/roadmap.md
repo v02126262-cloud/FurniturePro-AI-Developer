@@ -17,7 +17,7 @@
 - [x] Enforce request, timeout, input/output, response-byte, and aggregate usage ceilings.
 - [x] Disable redirects, automatic retries, and provider fallback.
 - [x] Keep deterministic offline adapters for tests.
-- [ ] Verify and document current free-tier providers/models before enabling a real account.
+- [x] Document and pin an OpenRouter :free model profile with current free-tier limits; re-verify pricing/availability before live use.
 
 ## Stage 3 — coordinator and artifacts
 
