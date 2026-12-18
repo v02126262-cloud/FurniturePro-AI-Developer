@@ -113,3 +113,8 @@ The data-only suite can now be executed one task at a time through a caller-supp
 ## Human review history bound to exact outputs
 
 `orchestrator.benchmark_review_store` persists a `HumanBenchmarkReview` only when its benchmark version, task ID and digest, provider/model identity, and output digest match a successful observation in the named saved campaign. Reviewer identity and weighted rubric scores are retained in an append-only SQLite table. A reviewer cannot submit a duplicate review for the same campaign output. This records attributed human judgment; it does not authenticate the reviewer identity, prove reviewer competence, or turn a subjective score into objective truth. Initialize the campaign store first so the referenced campaign table exists, then use the review store against the same explicit database path.
+
+
+## Historical benchmark analytics
+
+`orchestrator.benchmark_analytics` opens the explicitly supplied SQLite history in read-only mode and verifies each campaign report digest before aggregation. It reports per-model and per-engineering-category attempt counts, success rates, average latency and output length, human review counts and average scores, score dispersion, and the number of tasks with differing successful output digests. It never writes to the database or stores raw completions. Metrics are descriptive only: reviewer identity is not authenticated, subjective scores are not ground truth, and output variation does not by itself mean instability or regression. Comparisons are meaningful only when benchmark version and task digests match.
