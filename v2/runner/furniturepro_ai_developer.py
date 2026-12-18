@@ -9,7 +9,7 @@ OWNER="v02126262-cloud"; REPO="FurniturePro"; BASE_BRANCH="feature/database-migr
 API="https://api.github.com"; GROQ_URL="https://api.groq.com/openai/v1/chat/completions"
 DEFAULT_MODEL="openai/gpt-oss-120b"; MAX_FILES=24; MAX_FILE_CHARS=18000; MAX_TOTAL_CHARS=90000
 ALLOWED_SUFFIXES={".kt",".kts",".sq",".sqm",".sql",".md",".yml",".yaml",".toml",".xml",".gradle"}
-DENIED_PARTS={".git",".gradle","build","dist","out","node_modules",".idea",".run","keystore","secrets","credentials","signing","generated","schemas"}
+DENIED_PARTS={".git",".gradle","build","dist","out","node_modules",".idea",".run","keystore","secrets","credentials","signing","generated"}
 DENIED_NAMES={".env",".env.local",".env.production","local.properties","gradle.properties","key.properties","secrets.properties","google-services.json"}
 SECRET_PATTERNS=[
  re.compile(r'(?i)(api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|client_secret)\s*[:=]\s*["\']?[^"\'\s,}]+'),
