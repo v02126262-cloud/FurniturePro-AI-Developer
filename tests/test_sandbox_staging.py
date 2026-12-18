@@ -5,6 +5,7 @@ from pathlib import Path
 
 from orchestrator.sandbox import build_sandbox_plan
 from orchestrator.sandbox_staging import WorkspaceStagingError, stage_allowed_files
+from orchestrator.sandbox_workspace import verify_workspace_mounts
 from orchestrator.task_contract import TaskSpec
 
 
@@ -35,6 +36,8 @@ class ScopedWorkspaceStagingTests(unittest.TestCase):
             self.assertFalse((root / ".env").exists())
             self.assertEqual((root / "src" / "app.py").stat().st_mode & 0o777, 0o666)
             self.assertEqual((root / "src" / "helper.py").stat().st_mode & 0o777, 0o444)
+            verified = verify_workspace_mounts(self.spec, self.plan, staged.root)
+            self.assertEqual(verified.writable_files, (str(root / "src" / "app.py"),))
 
     def test_rejects_symlink_source_file(self):
         linked = self.source / "src" / "linked.py"
