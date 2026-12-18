@@ -30,11 +30,14 @@ class RecoveryAuditTests(unittest.TestCase):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("expired-task", TASK, now=self.now - timedelta(minutes=5))
             queue.claim_next(
-                "worker-a", lease_seconds=30,
+                "worker-a", lease_seconds=300,
                 now=self.now - timedelta(minutes=4),
             )
             queue.enqueue("live-task", TASK, now=self.now)
-            queue.claim_next("worker-b", lease_seconds=300, now=self.now)
+            queue.claim_next(
+                "worker-b", lease_seconds=300,
+                now=self.now - timedelta(minutes=3),
+            )
         with DailyTokenUsageLedger(self.path) as ledger:
             reservation = ledger.reserve("provider", "model", 1000, 250, self.now)
 
@@ -51,7 +54,7 @@ class RecoveryAuditTests(unittest.TestCase):
         self.assertEqual(
             report["queue"]["expired_or_invalid_leases"][0]["lease_state"], "expired"
         )
-        self.assertEqual(report["queue"]["expired_or_invalid_leases"][0]["expired_seconds"], 210)
+        self.assertEqual(report["queue"]["expired_or_invalid_leases"][0]["expired_seconds"], 60)
         self.assertEqual(report["token_reservations"]["open_count"], 1)
         self.assertEqual(report["token_reservations"]["reserved_tokens"], 250)
         self.assertEqual(
