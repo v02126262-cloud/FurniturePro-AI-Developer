@@ -19,6 +19,7 @@ MAX_TIMEOUT_SECONDS = 600
 MAX_MEMORY_MB = 4096
 MAX_OUTPUT_BYTES = 10_000_000
 MAX_FILES = 1000
+MAX_FILE_BYTES = 10 * 1024 * 1024
 _TASK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _SHELL_EXECUTABLES = {"sh", "bash", "dash", "zsh", "cmd", "cmd.exe", "powershell", "pwsh"}
 
@@ -37,6 +38,7 @@ class SandboxPolicy:
     max_memory_mb: int = 512
     max_output_bytes: int = 1_000_000
     max_files: int = 100
+    max_file_bytes: int = MAX_FILE_BYTES
     network_enabled: bool = False
     shell_enabled: bool = False
 
@@ -52,6 +54,7 @@ class SandboxPolicy:
         _bounded_int(self.max_memory_mb, 32, MAX_MEMORY_MB, "max_memory_mb")
         _bounded_int(self.max_output_bytes, 1024, MAX_OUTPUT_BYTES, "max_output_bytes")
         _bounded_int(self.max_files, 1, MAX_FILES, "max_files")
+        _bounded_int(self.max_file_bytes, 1024, MAX_FILE_BYTES, "max_file_bytes")
         if self.network_enabled or self.shell_enabled:
             raise SandboxPolicyError("Network and shell execution must remain disabled.")
 
@@ -65,6 +68,7 @@ class SandboxPlan:
     memory_mb: int
     output_limit_bytes: int
     file_limit: int
+    file_size_limit_bytes: int
     network_enabled: bool = False
     shell_enabled: bool = False
 
@@ -124,6 +128,7 @@ def build_sandbox_plan(
         task_id=task_id, argv=argv, write_paths=write_paths,
         timeout_seconds=timeout, memory_mb=memory,
         output_limit_bytes=active.max_output_bytes, file_limit=active.max_files,
+        file_size_limit_bytes=active.max_file_bytes,
     )
 
 def sandbox_plan_fingerprint(spec: TaskSpec, plan: SandboxPlan) -> str:
@@ -147,6 +152,7 @@ def sandbox_plan_fingerprint(spec: TaskSpec, plan: SandboxPlan) -> str:
         "memory_mb": plan.memory_mb,
         "output_limit_bytes": plan.output_limit_bytes,
         "file_limit": plan.file_limit,
+        "file_size_limit_bytes": plan.file_size_limit_bytes,
         "network_enabled": plan.network_enabled,
         "shell_enabled": plan.shell_enabled,
     }
