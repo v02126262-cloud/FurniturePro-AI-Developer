@@ -98,3 +98,8 @@ The data-only `orchestrator.benchmark_scoring` module validates complete, human-
 ## Explicit benchmark task runner
 
 The data-only suite can now be executed one task at a time through a caller-supplied `ProviderGateway`. The runner does not select a provider, retry, fall back, access a repository, execute generated code, or persist raw outputs. It records the exact task digest, provider/model identity, output digest, character counts, elapsed milliseconds, and outcome. Successful output text is returned to the caller for separate human review; provider failures produce a metadata-only observation. This is a bounded single-task primitive, not yet a multi-model scheduler, durable benchmark campaign, token-cost meter, or unattended evaluator.
+
+
+## Sequential multi-model benchmark campaigns
+
+`orchestrator.benchmark_campaign` accepts an explicit ordered collection of configured gateways and a non-empty subset of registered tasks. It executes each task once per supplied gateway in stable sequential order, then builds a separate same-task comparison across the supplied models. Duplicate provider/model identities and unregistered tasks are rejected. Provider failures are retained as failed observations rather than retried or silently replaced. The caller remains responsible for configuring free-tier policies, request/day quotas, durable telemetry ledgers, and safe output handling. Campaign results are returned in memory; no unattended scheduling or automatic human scoring is performed.
