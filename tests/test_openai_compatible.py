@@ -1,0 +1,102 @@
+import json
+import os
+import unittest
+from unittest.mock import patch
+
+from orchestrator.openai_compatible import OpenAICompatibleAdapter
+from orchestrator.providers import GenerationRequest, ProviderError
+
+
+class FakeResponse:
+    def __init__(self, data):
+        self.data = data
+    def __enter__(self):
+        return self
+    def __exit__(self, *args):
+        return False
+    def read(self, size=-1):
+        return self.data[:size]
+
+
+class FakeOpener:
+    def __init__(self, response=None, error=None):
+        self.response = response
+        self.error = error
+        self.request = None
+        self.timeout = None
+    def open(self, request, timeout):
+        self.request = request
+        self.timeout = timeout
+        if self.error:
+            raise self.error
+        return self.response
+
+
+def response(text="Hello from test"):
+    return json.dumps({"choices":[{"message":{"content":text}}]}).encode()
+
+
+class OpenAICompatibleAdapterTests(unittest.TestCase):
+    def adapter(self, **kwargs):
+        options = dict(
+            provider_id="test-provider", model_id="free-model",
+            endpoint="https://api.example.test/v1/chat/completions",
+            api_key_env="TEST_AI_PROVIDER_KEY",
+        )
+        options.update(kwargs)
+        return OpenAICompatibleAdapter(**options)
+
+    def test_requires_https_and_rejects_embedded_credentials(self):
+        for endpoint in ("http://api.example.test/chat/completions",
+                         "https://user:pass@api.example.test/chat/completions",
+                         "https://api.example.test/chat?token=x"):
+            with self.subTest(endpoint=endpoint), self.assertRaises(ValueError):
+                self.adapter(endpoint=endpoint)
+
+    def test_requires_environment_credential_without_echoing_it(self):
+        adapter = self.adapter()
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(ProviderError) as caught:
+                adapter.generate(GenerationRequest("qa", "Check tests"))
+        self.assertNotIn("secret", str(caught.exception))
+
+    def test_sends_explicit_model_and_returns_completion(self):
+        adapter = self.adapter()
+        opener = FakeOpener(FakeResponse(response()))
+        adapter._opener = opener
+        with patch.dict(os.environ, {"TEST_AI_PROVIDER_KEY":"secret-value"}):
+            result = adapter.generate(GenerationRequest("qa", "Check tests"))
+        self.assertEqual(result, "Hello from test")
+        self.assertEqual(opener.timeout, 30.0)
+        self.assertEqual(opener.request.get_header("Authorization"), "Bearer secret-value")
+        sent = json.loads(opener.request.data.decode())
+        self.assertEqual(sent["model"], "free-model")
+        self.assertFalse(sent["stream"])
+
+    def test_rejects_oversized_response(self):
+        adapter = self.adapter(max_response_bytes=20)
+        adapter._opener = FakeOpener(FakeResponse(b"x" * 30))
+        with patch.dict(os.environ, {"TEST_AI_PROVIDER_KEY":"secret-value"}):
+            with self.assertRaises(ProviderError):
+                adapter.generate(GenerationRequest("qa", "test"))
+
+    def test_provider_errors_do_not_leak_response_body(self):
+        import urllib.error
+        adapter = self.adapter()
+        adapter._opener = FakeOpener(error=urllib.error.HTTPError(
+            "https://api.example.test", 401, "unauthorized", {}, None
+        ))
+        with patch.dict(os.environ, {"TEST_AI_PROVIDER_KEY":"secret-value"}):
+            with self.assertRaises(ProviderError) as caught:
+                adapter.generate(GenerationRequest("qa", "test"))
+        self.assertNotIn("secret-value", str(caught.exception))
+
+    def test_invalid_limits_are_rejected(self):
+        with self.assertRaises(ValueError):
+            self.adapter(timeout_seconds=0)
+        with self.assertRaises(ValueError):
+            self.adapter(max_tokens=0)
+
+
+if __name__ == "__main__":
+    unittest.main()
