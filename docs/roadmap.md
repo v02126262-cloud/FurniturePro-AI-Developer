@@ -24,7 +24,7 @@
 - [x] Add structured in-memory task records, role assignments, and append-only role artifacts.
 - [x] Add an explicit SQLite store for persistent run history and immutable artifacts.
 - [x] Add recovery/resume policy: persist after each role and skip saved role outputs on restart.
-- [ ] Add SQLite schema migration tests and cross-run/daily provider quota accounting.
+- [ ] Add SQLite schema migration tests.\n- [x] Add an atomic SQLite daily quota ledger and gateway enforcement for deployments with durable shared storage.\n- [ ] Connect a durable cross-run ledger and validated task queue for ephemeral GitHub Actions workers.
 - [x] Connect assigned agent roles to the provider gateway with strict JSON output validation.
 - Make every handoff explicit and auditable.
 - Validate structured agent outputs before accepting them.
