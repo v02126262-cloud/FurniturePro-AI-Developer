@@ -30,7 +30,7 @@ class RecoveryAuditTests(unittest.TestCase):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("expired-task", TASK, now=self.now - timedelta(minutes=5))
             queue.claim_next(
-                "worker-a", lease_seconds=300,
+                "worker-a", lease_seconds=180,
                 now=self.now - timedelta(minutes=4),
             )
             queue.enqueue("live-task", TASK, now=self.now)
