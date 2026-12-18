@@ -29,7 +29,7 @@ class FakeAdapter:
 
 class ProviderGatewayTests(unittest.TestCase):
     def config(self, **kwargs):
-        return ProviderConfig("offline-test", "deterministic-v1", **kwargs)
+        return ProviderConfig("offline-test", "deterministic-v1", free_tier_only=False, **kwargs)
 
     def test_explicit_adapter_identity_and_result_metadata(self):
         adapter = FakeAdapter()
@@ -184,5 +184,9 @@ class ProviderGatewayTests(unittest.TestCase):
             self.assertEqual(adapter.calls, 1)
 
 
+    def test_free_tier_only_is_fail_closed_by_default(self):
+        config = ProviderConfig("offline-test", "deterministic-v1")
+        with self.assertRaises(ProviderError):
+            ProviderGateway(config, FakeAdapter())
 if __name__ == "__main__":
     unittest.main()
