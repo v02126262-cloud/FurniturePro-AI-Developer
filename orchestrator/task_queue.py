@@ -167,6 +167,43 @@ class SQLiteTaskQueue:
             self._connection.rollback()
             raise QueueError(f"Could not claim queued task: {type(exc).__name__}") from exc
 
+    def renew_lease(
+        self, task_id: str, worker_id: str, *, lease_seconds: int = 900,
+        now: datetime | None = None,
+    ) -> QueuedTask:
+        """Extend a live claim; an expired or superseded worker cannot renew it."""
+        if not isinstance(worker_id, str) or not worker_id.strip() or len(worker_id) > MAX_WORKER_ID_CHARS:
+            raise QueueError("worker_id must be non-empty text within the length limit.")
+        if not isinstance(lease_seconds, int) or isinstance(lease_seconds, bool) or not 30 <= lease_seconds <= 86_400:
+            raise QueueError("lease_seconds must be between 30 and 86400.")
+        moment = _utc(now)
+        stamp = moment.isoformat()
+        lease = (moment + timedelta(seconds=lease_seconds)).isoformat()
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            row = self._connection.execute(
+                "SELECT status,worker_id,lease_until FROM queued_tasks WHERE task_id=?",
+                (task_id,),
+            ).fetchone()
+            if row is None:
+                raise QueueError("Unknown task ID.")
+            if row["status"] != QueueStatus.CLAIMED.value or row["worker_id"] != worker_id:
+                raise QueueError("Only the current lease owner may renew a claim.")
+            if row["lease_until"] is None or row["lease_until"] <= stamp:
+                raise QueueError("The task lease expired; reclaim it before renewing.")
+            self._connection.execute(
+                "UPDATE queued_tasks SET lease_until=?,updated_at=? WHERE task_id=?",
+                (lease, stamp, task_id),
+            )
+            self._connection.commit()
+            return self.get(task_id)
+        except QueueError:
+            self._connection.rollback()
+            raise
+        except sqlite3.Error as exc:
+            self._connection.rollback()
+            raise QueueError(f"Could not renew task lease: {type(exc).__name__}") from exc
+
     def _finish(
         self, task_id: str, worker_id: str, status: QueueStatus,
         *, now: datetime | None = None,
