@@ -81,6 +81,10 @@ class RecordApprovalCliTests(unittest.TestCase):
                 "write_paths": ["orchestrator/review.py"],
                 "timeout_seconds": 90,
                 "memory_mb": 256,
+                "image_digest": "registry.example/ai-sandbox@sha256:" + "a" * 64,
+                "workspace_root": "/srv/workspaces/task-cli",
+                "cpu_count": 1,
+                "pids_limit": 64,
             },
         )
         self.assertEqual(result["stage"], "sandbox_execution")
@@ -96,11 +100,15 @@ class RecordApprovalCliTests(unittest.TestCase):
     def test_cli_loads_bounded_plan_file_for_sandbox_execution_approval(self):
         plan_path = self.root / "sandbox-plan.json"
         plan_path.write_text(json.dumps({
-            "argv": ["python", "-m", "unittest"],
-            "write_paths": ["orchestrator/review.py"],
-            "timeout_seconds": 90,
-            "memory_mb": 256,
-        }), encoding="utf-8")
+                "argv": ["python", "-m", "unittest"],
+                "write_paths": ["orchestrator/review.py"],
+                "timeout_seconds": 90,
+                "memory_mb": 256,
+                "image_digest": "registry.example/ai-sandbox@sha256:" + "a" * 64,
+                "workspace_root": "/srv/workspaces/task-cli",
+                "cpu_count": 1,
+                "pids_limit": 64,
+            }), encoding="utf-8")
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             code = main([
@@ -114,7 +122,7 @@ class RecordApprovalCliTests(unittest.TestCase):
             ])
         self.assertEqual(code, 0)
         result = json.loads(output.getvalue())
-        self.assertEqual(result["approval_fingerprint_kind"], "sandbox_plan")
+        self.assertEqual(result["approval_fingerprint_kind"], "docker_runtime")
         self.assertFalse(result["execution_started"])
 
 
