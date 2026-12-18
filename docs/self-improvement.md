@@ -118,3 +118,10 @@ The data-only suite can now be executed one task at a time through a caller-supp
 ## Historical benchmark analytics
 
 `orchestrator.benchmark_analytics` opens the explicitly supplied SQLite history in read-only mode and verifies each campaign report digest before aggregation. It reports per-model and per-engineering-category attempt counts, success rates, average latency and output length, human review counts and average scores, score dispersion, and the number of tasks with differing successful output digests. It never writes to the database or stores raw completions. Metrics are descriptive only: reviewer identity is not authenticated, subjective scores are not ground truth, and output variation does not by itself mean instability or regression. Comparisons are meaningful only when benchmark version and task digests match.
+
+
+## Benchmark trends and candidate regression signals
+
+`orchestrator.benchmark_trends` builds read-only timelines from immutable campaign and optional human-review history. It verifies campaign report digests, the registered benchmark version, and exact task digests. A candidate score regression is emitted only between adjacent observations for the same provider/model and exact task when both observations have the configured minimum number of distinct reviewer IDs (two by default), and the average weighted score falls by at least the configured threshold (10 points by default). Campaign-only databases are supported and simply produce timelines without score-regression signals.
+
+These are triage signals, not proof of a model regression: reviewer IDs are not authenticated, rubric scores are subjective, and the report is not a statistical significance test. Output digest changes, latency, output length, and provider success/failure are deliberately not classified as quality regressions. The module opens the database read-only and stores no model completions.
