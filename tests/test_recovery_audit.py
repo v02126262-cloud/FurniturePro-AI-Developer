@@ -1,0 +1,101 @@
+import json
+import sqlite3
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from orchestrator.recovery_audit import build_recovery_audit, recovery_audit_json
+from orchestrator.task_queue import SQLiteTaskQueue
+from orchestrator.token_quota import DailyTokenUsageLedger
+
+
+TASK = {
+    "task": "Review a bounded change",
+    "project": "AI Developer",
+    "allowed_paths": ["orchestrator/recovery_audit.py"],
+}
+
+
+class RecoveryAuditTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.path = Path(self.temp.name) / "operations.sqlite"
+        self.now = datetime(2026, 12, 19, 12, tzinfo=timezone.utc)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_reports_expired_lease_and_open_token_reservation(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("expired-task", TASK, now=self.now - timedelta(minutes=5))
+            queue.claim_next(
+                "worker-a", lease_seconds=30,
+                now=self.now - timedelta(minutes=4),
+            )
+            queue.enqueue("live-task", TASK, now=self.now)
+            queue.claim_next("worker-b", lease_seconds=300, now=self.now)
+        with DailyTokenUsageLedger(self.path) as ledger:
+            reservation = ledger.reserve("provider", "model", 1000, 250, self.now)
+
+        before = self.path.read_bytes()
+        report = build_recovery_audit(self.path, now=self.now)
+        after = self.path.read_bytes()
+
+        self.assertEqual(before, after)
+        self.assertTrue(report["read_only"])
+        self.assertEqual(
+            [item["task_id"] for item in report["queue"]["expired_or_invalid_leases"]],
+            ["expired-task"],
+        )
+        self.assertEqual(
+            report["queue"]["expired_or_invalid_leases"][0]["lease_state"], "expired"
+        )
+        self.assertEqual(report["queue"]["expired_or_invalid_leases"][0]["expired_seconds"], 210)
+        self.assertEqual(report["token_reservations"]["open_count"], 1)
+        self.assertEqual(report["token_reservations"]["reserved_tokens"], 250)
+        self.assertEqual(
+            report["token_reservations"]["items"][0]["reservation_id"], reservation
+        )
+        self.assertEqual(report["actions_taken"], [])
+
+    def test_missing_components_are_reported_as_unavailable(self):
+        with sqlite3.connect(self.path):
+            pass
+        report = build_recovery_audit(self.path, now=self.now)
+        self.assertFalse(report["queue"]["available"])
+        self.assertFalse(report["token_reservations"]["available"])
+
+    def test_json_output_is_deterministic(self):
+        with SQLiteTaskQueue(self.path):
+            pass
+        first = recovery_audit_json(self.path, now=self.now)
+        second = recovery_audit_json(self.path, now=self.now)
+        self.assertEqual(first, second)
+        self.assertEqual(json.loads(first)["read_only"], True)
+
+    def test_report_database_cannot_be_mutated(self):
+        with SQLiteTaskQueue(self.path):
+            pass
+        from urllib.parse import quote
+        uri = f"file:{quote(str(self.path.resolve()), safe='/')}?mode=ro"
+        connection = sqlite3.connect(uri, uri=True)
+        try:
+            connection.execute("PRAGMA query_only=ON")
+            with self.assertRaises(sqlite3.OperationalError):
+                connection.execute(
+                    "CREATE TABLE forbidden_write (value TEXT)"
+                )
+        finally:
+            connection.close()
+
+    def test_rejects_missing_database_and_naive_time(self):
+        with self.assertRaises(FileNotFoundError):
+            build_recovery_audit(self.path, now=self.now)
+        self.path.touch()
+        with self.assertRaises(ValueError):
+            build_recovery_audit(self.path, now=datetime(2026, 12, 19))
+
+
+if __name__ == "__main__":
+    unittest.main()
