@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Mapping, Sequence
 
 from orchestrator.benchmark_runner import BenchmarkExecution, execute_benchmark_task
-from orchestrator.engineering_benchmark import BENCHMARK_TASKS, EngineeringBenchmarkTask
+from orchestrator.engineering_benchmark import BENCHMARK_TASKS, BENCHMARK_VERSION, EngineeringBenchmarkTask
 from orchestrator.model_comparison import ModelComparison, compare_models
 from orchestrator.providers import ProviderGateway
 
@@ -53,7 +53,7 @@ def run_benchmark_campaign(
         for task in selected_tasks
     )
     return BenchmarkCampaign(
-        benchmark_version=selected_tasks[0].task_digest and "furniture-engineering-v1",
+        benchmark_version=BENCHMARK_VERSION,
         executions=tuple(executions),
         comparisons_by_task=comparisons,
         requested_task_count=len(selected_tasks),
