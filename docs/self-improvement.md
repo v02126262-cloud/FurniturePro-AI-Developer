@@ -103,3 +103,8 @@ The data-only suite can now be executed one task at a time through a caller-supp
 ## Sequential multi-model benchmark campaigns
 
 `orchestrator.benchmark_campaign` accepts an explicit ordered collection of configured gateways and a non-empty subset of registered tasks. It executes each task once per supplied gateway in stable sequential order, then builds a separate same-task comparison across the supplied models. Duplicate provider/model identities and unregistered tasks are rejected. Provider failures are retained as failed observations rather than retried or silently replaced. The caller remains responsible for configuring free-tier policies, request/day quotas, durable telemetry ledgers, and safe output handling. Campaign results are returned in memory; no unattended scheduling or automatic human scoring is performed.
+
+
+## Persistent benchmark campaign history
+
+`orchestrator.benchmark_campaign_store` stores immutable SQLite campaign reports when the caller supplies an explicit database path and campaign ID. Reports contain task digests, provider/model identity, outcomes, character counts, elapsed time and per-task comparison summaries. Raw prompts and model completions are excluded. Existing campaign IDs cannot be overwritten; report digests are checked on load. This is local metadata history, not cloud synchronization, automatic scheduling, cost accounting or proof of answer quality. Human scoring remains a separate explicit review step.
