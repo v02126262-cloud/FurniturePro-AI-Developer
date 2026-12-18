@@ -114,6 +114,44 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             with self.assertRaises(QueueError):
                 queue.renew_lease("task-009", "worker-a", now=self.now + timedelta(seconds=31))
 
+    def test_lifecycle_journal_records_claim_renew_reclaim_and_completion(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("task-journal", TASK, now=self.now)
+            queue.claim_next("worker-a", lease_seconds=30, now=self.now)
+            queue.renew_lease(
+                "task-journal", "worker-a", lease_seconds=60,
+                now=self.now + timedelta(seconds=10),
+            )
+            queue.claim_next("worker-b", now=self.now + timedelta(seconds=71))
+            queue.complete("task-journal", "worker-b", now=self.now + timedelta(seconds=72))
+            events = queue.events_for("task-journal")
+
+        self.assertEqual(
+            [event.event_type for event in events],
+            ["enqueued", "claimed", "lease_renewed", "reclaimed", "completed"],
+        )
+        self.assertEqual(
+            [event.actor_id for event in events],
+            ["system", "worker-a", "worker-a", "worker-b", "worker-b"],
+        )
+        self.assertEqual([event.attempt for event in events], [0, 1, 1, 2, 2])
+        self.assertEqual(events[0].previous_status, None)
+        self.assertEqual(events[-1].new_status, "completed")
+        self.assertEqual(sorted(event.event_id for event in events), [e.event_id for e in events])
+
+    def test_journal_is_persistent_and_task_scoped(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("task-a", TASK, now=self.now)
+            queue.enqueue("task-b", TASK, now=self.now)
+            queue.claim_next("worker-a", now=self.now)
+        with SQLiteTaskQueue(self.path) as reopened:
+            self.assertEqual(
+                [event.task_id for event in reopened.events_for("task-a")],
+                ["task-a"],
+            )
+            self.assertEqual(len(reopened.events_for("task-b")), 1)
+            self.assertEqual(reopened.events_for("missing"), ())
+
 
 if __name__ == "__main__":
     unittest.main()
