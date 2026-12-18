@@ -12,6 +12,9 @@ from orchestrator.task_contract import TaskSpec
 def make_run():
     spec = TaskSpec("Build safe storage", "Demo", ("src/storage.py",))
     run = create_run(spec, "persist-001")
+    run = record_role_outputs(run, Role.COORDINATOR, {
+        "task_record": "Task accepted", "status_report": "Ready for planning",
+    })
     run = advance_run(run, Phase.PLANNING)
     run = record_role_outputs(run, Role.TECHNICAL_LEAD, {
         "technical_plan": "Use transactional storage",
