@@ -51,32 +51,42 @@ class SandboxWorkspacePreflightTests(unittest.TestCase):
             verify_workspace_mounts(directory_spec, directory_plan, str(self.root))
 
     def test_rejects_symlink_writable_file(self):
-        target = self.root / "src" / "linked.py"
+        isolated = Path(self.temp.name) / "symlink-workspace"
+        (isolated / "src").mkdir(parents=True)
+        outside = Path(self.temp.name) / "outside.py"
+        outside.write_text("# outside\n", encoding="utf-8")
         try:
-            target.symlink_to(self.root / "src" / "feature.py")
+            (isolated / "src" / "linked.py").symlink_to(outside)
         except (OSError, NotImplementedError):
             self.skipTest("Symlinks are unavailable on this platform")
+        isolated.chmod(0o755)
+        (isolated / "src").chmod(0o755)
         spec = TaskSpec("Edit linked file", "AI Developer", ("src/linked.py",))
         plan = build_sandbox_plan(
             spec, "workspace-task", ("python", "-m", "unittest"),
             ("src/linked.py",), timeout_seconds=60, memory_mb=128,
         )
         with self.assertRaises(WorkspaceValidationError):
-            verify_workspace_mounts(spec, plan, str(self.root))
+            verify_workspace_mounts(spec, plan, str(isolated))
 
     def test_rejects_hardlinked_writable_file(self):
-        target = self.root / "src" / "hardlink.py"
+        isolated = Path(self.temp.name) / "hardlink-workspace"
+        (isolated / "src").mkdir(parents=True)
+        outside = Path(self.temp.name) / "outside-hardlink.py"
+        outside.write_text("# outside\n", encoding="utf-8")
         try:
-            os.link(self.root / "src" / "feature.py", target)
+            os.link(outside, isolated / "src" / "hardlink.py")
         except OSError:
             self.skipTest("Hard links are unavailable on this platform")
+        isolated.chmod(0o755)
+        (isolated / "src").chmod(0o755)
         spec = TaskSpec("Edit hardlinked file", "AI Developer", ("src/hardlink.py",))
         plan = build_sandbox_plan(
             spec, "workspace-task", ("python", "-m", "unittest"),
             ("src/hardlink.py",), timeout_seconds=60, memory_mb=128,
         )
         with self.assertRaises(WorkspaceValidationError):
-            verify_workspace_mounts(spec, plan, str(self.root))
+            verify_workspace_mounts(spec, plan, str(isolated))
 
     def test_rejects_symlink_workspace_root(self):
         alias = self.root.parent / "workspace-link"
