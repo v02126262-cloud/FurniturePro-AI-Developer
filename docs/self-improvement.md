@@ -68,3 +68,8 @@ The ledger now exposes deterministic review flags for thin or correlated evidenc
 ## Regression dataset export
 
 Human-approved lessons can now be exported into a deterministic, versioned JSON evaluation dataset. The export includes only candidates whose latest decision is ACCEPT, binds the canonical dataset with SHA-256, and preserves evidence references. Rejection removes a lesson from subsequent exports without erasing its decision history. This produces reviewable test material, not executable test code or an evaluation result; a separate evaluator is still required.
+
+
+## Declared lesson-use evaluator
+
+The data-only evaluator checks whether an agent artifact explicitly lists the SHA-256 digests of approved lessons under `applied_lessons`. Its report records the dataset digest, output digest, evaluator version, per-case declaration flags, and a declaration rate. This is a narrow traceability metric: it can show that an agent claimed to apply a lesson, but cannot establish that the lesson was understood, correctly applied, or reflected in behavior. Never use this metric alone to approve a lesson, accept a task, or claim quality improvement. Behavioral evaluation still requires independent tests and human review.
