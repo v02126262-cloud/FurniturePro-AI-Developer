@@ -3,7 +3,7 @@ import unittest
 
 from orchestrator.benchmark_runner import build_benchmark_prompt, execute_benchmark_task
 from orchestrator.engineering_benchmark import BENCHMARK_TASKS
-from orchestrator.providers import ProviderConfig, ProviderError, ProviderGateway
+from orchestrator.providers import AdapterResponse, ProviderConfig, ProviderError, ProviderGateway
 
 
 class FakeAdapter:
@@ -45,6 +45,17 @@ class BenchmarkRunnerTests(unittest.TestCase):
                          hashlib.sha256(b"reviewable result").hexdigest())
         self.assertEqual(result.output_text, "reviewable result")
         self.assertEqual(result.observation.provider_id, "fake")
+
+    def test_observation_includes_provider_reported_tokens(self):
+        class TokenAdapter(FakeAdapter):
+            def generate(self, request):
+                self.calls += 1
+                return AdapterResponse("reviewable result", 55, 13)
+        result = execute_benchmark_task(
+            BENCHMARK_TASKS[0], self.gateway(TokenAdapter())
+        )
+        self.assertEqual(result.observation.input_tokens, 55)
+        self.assertEqual(result.observation.output_tokens, 13)
 
     def test_provider_error_is_recorded_without_leaking_details(self):
         task = BENCHMARK_TASKS[0]
