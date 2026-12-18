@@ -15,6 +15,7 @@ from .task_contract import TaskSpec
 
 _IMAGE_DIGEST = re.compile(r"^[A-Za-z0-9._/-]+@sha256:[0-9a-f]{64}$")
 _SAFE_HOST_PATH = re.compile(r"^/[A-Za-z0-9_./ -]+$")
+_SAFE_RELATIVE_PATH = re.compile(r"^[A-Za-z0-9_./ -]+$")
 
 
 class DockerSandboxError(ValueError):
@@ -31,7 +32,11 @@ class DockerSandboxInvocation:
 
 def _container_path(relative: str) -> str:
     path = PurePosixPath(relative)
-    if path.is_absolute() or not path.parts or any(part in {"", ".", ".."} for part in path.parts):
+    if (
+        path.is_absolute() or not path.parts
+        or any(part in {"", ".", ".."} for part in path.parts)
+        or not _SAFE_RELATIVE_PATH.fullmatch(relative)
+    ):
         raise DockerSandboxError("Writable paths must be normalized relative workspace paths.")
     return "/workspace/" + path.as_posix()
 
