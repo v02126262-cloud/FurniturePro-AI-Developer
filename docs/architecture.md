@@ -44,6 +44,10 @@ The queue supports lease renewal for long-running work. Only the current, unexpi
 
 Every queue state transition is recorded in an append-only `queue_events` journal in the same SQLite transaction as the task update. Events capture task ID, event type, actor ID, UTC timestamp, prior/new status, and attempt number; they deliberately exclude task bodies, prompts, and credentials. `events_for(task_id)` returns the ordered history for audit and recovery diagnostics. A failed state transition rolls back its event as well, so the journal cannot claim a change that did not commit.
 
+## Durable human approval ledger
+
+`SQLiteApprovalLedger` stores append-only decisions for plan approval, implementation approval, and final acceptance. Each decision is bound to a SHA-256 fingerprint of the exact project, task text, and allowed-path list. A later rejection supersedes an earlier approval, and any task-scope change invalidates the previous decision. SQLite triggers prevent update/deletion of approval records. When supplied to the resumable controller, the ledger blocks specialist and QA provider calls until the matching stage is approved; when supplied to `complete_accepted_task`, it also requires durable final acceptance. The ledger is opt-in and requires an explicit database path. It records human decisions but does not itself authenticate the actor; the calling application must establish actor identity securely.
+
 ## Queue and durability boundary
 
 The SQLite task queue is durable only when its database path is on storage that survives worker restarts and is shared by the workers. GitHub-hosted Actions runners are ephemeral, so a runner-local queue database is not a cross-run queue. The issue form currently stores requests in GitHub Issues but is not yet connected to an automatic worker. Do not enable scheduled model calls until issue intake, durable queue state, daily quota accounting, and human approval transitions are integrated and tested.
