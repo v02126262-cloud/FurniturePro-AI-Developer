@@ -104,4 +104,3 @@ class DailyTokenUsageLedgerTests(unittest.TestCase):
         with DailyTokenUsageLedger(self.path) as ledger:
             count = ledger._connection.execute("SELECT COUNT(*) FROM provider_token_reservations").fetchone()[0]
         self.assertEqual(count, 1)
-
