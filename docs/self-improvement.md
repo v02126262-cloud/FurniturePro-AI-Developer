@@ -63,3 +63,8 @@ This is a durable learning-memory foundation, not autonomous model training. The
 ## Candidate risk signals
 
 The ledger now exposes deterministic review flags for thin or correlated evidence, model-only critiques, repeated source content, common secret/PII patterns, instruction-injection-like lesson text, and same-scope approved lessons requiring a conflict check. These are conservative triage signals only: they do not prove poisoning, detect semantic contradictions reliably, or guarantee privacy scrubbing. A warning does not automatically reject a lesson, and absence of warnings does not make it safe. Human review remains required.
+
+
+## Regression dataset export
+
+Human-approved lessons can now be exported into a deterministic, versioned JSON evaluation dataset. The export includes only candidates whose latest decision is ACCEPT, binds the canonical dataset with SHA-256, and preserves evidence references. Rejection removes a lesson from subsequent exports without erasing its decision history. This produces reviewable test material, not executable test code or an evaluation result; a separate evaluator is still required.
