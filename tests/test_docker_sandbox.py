@@ -31,7 +31,7 @@ class DockerSandboxBuilderTests(unittest.TestCase):
         self.assertIn("--security-opt=no-new-privileges:true", result.argv)
         self.assertIn("--pull=never", result.argv)
         self.assertIn("nofile=256:256", result.argv)
-        self.assertIn("fsize=1000000:1000000", result.argv)
+        self.assertIn("fsize=10485760:10485760", result.argv)
         self.assertIn("--memory", result.argv)
         self.assertIn("--cpus", result.argv)
         entrypoint_index = result.argv.index("--entrypoint")
