@@ -94,3 +94,12 @@ Prefer free/local options when available, but never assume free tiers are unlimi
 ## Out of scope for this core
 
 Private repository credentials, automatic source inspection, application code changes, Git pushes, pull requests, and automatic merges without explicit authorization.
+
+
+## Operational visibility
+
+- [x] Add a deterministic read-only operations report for queue state, run phases, provider outcomes/token totals, latest human decisions, pricing records, and benchmark campaigns.
+- [x] Require an explicit database path; use a read-only SQLite connection and report missing components as unavailable.
+- [x] Exclude task content, prompts, completions, credentials, and provider identities from the report.
+- [ ] Add persisted provider budget limits and safe remaining-budget reporting.
+- [ ] Build an interactive UI only after the underlying worker, executor, and budget controls are production-ready.
