@@ -30,12 +30,13 @@ class SandboxWorkspacePreflightTests(unittest.TestCase):
         self.assertEqual(result.writable_files, (str(self.root / "src" / "feature.py"),))
 
     def test_rejects_missing_file_and_directory_mounts(self):
+        missing_spec = TaskSpec("Edit missing file", "AI Developer", ("src/missing.py",))
         missing_plan = build_sandbox_plan(
-            self.spec, "workspace-task", ("python", "-m", "unittest"),
+            missing_spec, "workspace-task", ("python", "-m", "unittest"),
             ("src/missing.py",), timeout_seconds=60, memory_mb=128,
         )
         with self.assertRaises(WorkspaceValidationError):
-            verify_workspace_mounts(self.spec, missing_plan, str(self.root))
+            verify_workspace_mounts(missing_spec, missing_plan, str(self.root))
         directory_spec = TaskSpec("Edit directory", "AI Developer", ("src",))
         directory_plan = build_sandbox_plan(
             directory_spec, "workspace-task", ("python", "-m", "unittest"),
