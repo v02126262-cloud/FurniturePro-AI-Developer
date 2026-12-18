@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import os
-import os
 import stat
 from pathlib import Path, PurePosixPath
 
@@ -35,8 +34,6 @@ def _reject_symlink_components(path: Path) -> None:
             raise WorkspaceValidationError("Workspace path component is missing or inaccessible.") from exc
         if stat.S_ISLNK(info.st_mode):
             raise WorkspaceValidationError("Symlinks are forbidden in workspace and writable path components.")
-
-
 
 
 def _verify_exact_scoped_tree(root: Path, allowed_paths: tuple[str, ...]) -> None:
@@ -72,7 +69,38 @@ def _verify_exact_scoped_tree(root: Path, allowed_paths: tuple[str, ...]) -> Non
                 found_files.add(relative)
             else:
                 raise WorkspaceValidationError("Special files are forbidden in the staged workspace.")
-    walk(root)
+    root_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        root_fd = os.open(root, root_flags)
+    except OSError as exc:
+        raise WorkspaceValidationError("The staged workspace root cannot be opened without following links.") from exc
+    try:
+        def walk_fd(directory_fd: int, prefix: str = "") -> None:
+            with os.scandir(directory_fd) as entries:
+                for entry in entries:
+                    relative = f"{prefix}/{entry.name}" if prefix else entry.name
+                    info = entry.stat(follow_symlinks=False)
+                    if stat.S_ISLNK(info.st_mode):
+                        raise WorkspaceValidationError("Symlinks are forbidden anywhere in the staged workspace.")
+                    if stat.S_ISDIR(info.st_mode):
+                        if relative not in allowed_dirs:
+                            raise WorkspaceValidationError("The staged workspace contains an unapproved directory.")
+                        child_fd = os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory_fd)
+                        try:
+                            walk_fd(child_fd, relative)
+                        finally:
+                            os.close(child_fd)
+                    elif stat.S_ISREG(info.st_mode):
+                        if relative not in expected_files or info.st_nlink != 1:
+                            raise WorkspaceValidationError("The staged workspace contains an unapproved or hard-linked file.")
+                        found_files.add(relative)
+                    else:
+                        raise WorkspaceValidationError("Special files are forbidden in the staged workspace.")
+        walk_fd(root_fd)
+    except OSError as exc:
+        raise WorkspaceValidationError("The staged workspace changed or could not be inspected safely.") from exc
+    finally:
+        os.close(root_fd)
     if found_files != expected_files:
         raise WorkspaceValidationError("The staged workspace must contain every approved file and no other files.")
 
