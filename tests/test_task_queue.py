@@ -62,6 +62,25 @@ class SQLiteTaskQueueTests(unittest.TestCase):
                 QueueStatus.COMPLETED,
             )
 
+    def test_claimed_task_with_missing_lease_can_be_reclaimed(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("task-missing-lease", TASK, now=self.now)
+            queue.claim_next("worker-a", lease_seconds=30, now=self.now)
+            queue._connection.execute(
+                "UPDATE queued_tasks SET lease_until=NULL WHERE task_id=?",
+                ("task-missing-lease",),
+            )
+            reclaimed = queue.claim_next(
+                "worker-b", now=self.now + timedelta(seconds=1)
+            )
+            self.assertEqual(reclaimed.worker_id, "worker-b")
+            self.assertEqual(reclaimed.attempts, 2)
+            events = queue.events_for("task-missing-lease")
+            self.assertEqual(
+                [event.event_type for event in events],
+                ["enqueued", "claimed", "reclaimed"],
+            )
+
     def test_expired_worker_cannot_finish_without_reclaim(self):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("task-004", TASK, now=self.now)
