@@ -22,12 +22,18 @@ def campaign_report(campaign: BenchmarkCampaign) -> dict[str, Any]:
     """Build a content-free report; never serialize transient completion text."""
     if not isinstance(campaign, BenchmarkCampaign):
         raise ValueError("campaign_report requires a BenchmarkCampaign.")
+    task_by_digest = {
+        comparison.task_digest: task_id
+        for task_id, comparison in campaign.comparisons_by_task
+    }
     return {
         "benchmark_version": campaign.benchmark_version,
         "requested_task_count": campaign.requested_task_count,
         "requested_model_count": campaign.requested_model_count,
         "executions": [
-            asdict(item.observation) for item in campaign.executions
+            {"task_id": task_by_digest[item.observation.task_digest],
+             **asdict(item.observation)}
+            for item in campaign.executions
         ],
         "comparisons_by_task": [
             {
