@@ -1,0 +1,105 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from orchestrator.agents import Role
+from orchestrator.controller import ControllerError, build_run_report, execute_current_phase, resume_task
+from orchestrator.dispatcher import create_run
+from orchestrator.providers import ProviderConfig, ProviderGateway
+from orchestrator.storage import SQLiteRunStore
+from orchestrator.task_contract import TaskSpec
+
+
+class SequenceAdapter:
+    provider_id = "offline"
+    model_id = "fixture"
+
+    def __init__(self, outputs, fail_at=None):
+        self.outputs = list(outputs)
+        self.calls = 0
+        self.fail_at = fail_at
+
+    def generate(self, request):
+        self.calls += 1
+        if self.calls == self.fail_at:
+            raise RuntimeError("simulated interruption")
+        return self.outputs.pop(0)
+
+
+def make_gateway(outputs, fail_at=None):
+    adapter = SequenceAdapter(outputs, fail_at=fail_at)
+    return ProviderGateway(ProviderConfig(
+        "offline", "fixture", max_requests_per_run=10,
+        max_input_chars=20_000, max_output_chars=8_000,
+        max_total_chars_per_run=60_000,
+    ), adapter), adapter
+
+
+def coordinator_output():
+    return json.dumps({"task_record": "Scope captured", "status_report": "Ready"})
+
+
+def lead_output():
+    return json.dumps({"technical_plan": "Plan", "acceptance_criteria": "Criteria"})
+
+
+class ResumableControllerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = SQLiteRunStore(Path(self.temp.name) / "runs.sqlite")
+        self.run = create_run(
+            TaskSpec("Create a bounded feature", "Demo", ("src/feature.py",)),
+            "resume-run-001",
+        )
+
+    def tearDown(self):
+        self.store.close()
+        self.temp.cleanup()
+
+    def test_runs_current_phase_and_persists_role_output(self):
+        gateway, adapter = make_gateway([coordinator_output()])
+        result = execute_current_phase(self.run, gateway, self.store)
+        self.assertEqual(result.completed_roles, (Role.COORDINATOR.value,))
+        self.assertEqual(len(self.store.load(self.run.task_id).artifacts), 2)
+        self.assertEqual(adapter.calls, 1)
+
+    def test_resume_skips_already_saved_roles(self):
+        gateway, _ = make_gateway([coordinator_output()])
+        first = execute_current_phase(self.run, gateway, self.store)
+        second_gateway, second_adapter = make_gateway([lead_output()])
+        resumed = resume_task(self.run.task_id, second_gateway, self.store)
+        self.assertEqual(first.completed_roles, (Role.COORDINATOR.value,))
+        self.assertEqual(resumed.completed_roles, (Role.TECHNICAL_LEAD.value,))
+        self.assertEqual(resumed.skipped_roles, (Role.COORDINATOR.value,))
+        self.assertEqual(second_adapter.calls, 1)
+
+    def test_interruption_preserves_completed_role_for_resume(self):
+        gateway, adapter = make_gateway([coordinator_output(), lead_output()], fail_at=2)
+        with self.assertRaises(Exception):
+            execute_current_phase(self.run, gateway, self.store)
+        saved = self.store.load(self.run.task_id)
+        self.assertEqual(len(saved.artifacts), 2)
+        self.assertEqual(adapter.calls, 2)
+        next_gateway, next_adapter = make_gateway([lead_output()])
+        resumed = resume_task(self.run.task_id, next_gateway, self.store)
+        self.assertEqual(resumed.skipped_roles, (Role.COORDINATOR.value,))
+        self.assertEqual(resumed.completed_roles, (Role.TECHNICAL_LEAD.value,))
+        self.assertEqual(next_adapter.calls, 1)
+
+    def test_report_shows_phase_and_approval_state(self):
+        gateway, _ = make_gateway([coordinator_output()])
+        result = execute_current_phase(self.run, gateway, self.store)
+        report = build_run_report(result.run)
+        self.assertIn("Phase: intake", report)
+        self.assertIn("coordinator: saved (2 artifacts)", report)
+        self.assertIn("Plan approved: False", report)
+
+    def test_missing_task_cannot_be_resumed(self):
+        gateway, _ = make_gateway([])
+        with self.assertRaises(ControllerError):
+            resume_task("missing-task", gateway, self.store)
+
+
+if __name__ == "__main__":
+    unittest.main()
