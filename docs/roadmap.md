@@ -1,48 +1,47 @@
 # Roadmap
 
-## Stage 1 — Safe foundation (this PR)
+## Stage 1 — deterministic team core
 
-- [x] Define immutable repository and database boundaries.
-- [x] Define the agent architecture and approval gates.
-- [x] Add strict task contract validation.
-- [x] Add secret-free Python CI.
-- [ ] Human review and merge of this foundation PR.
+- [x] Define provider-neutral agent roles.
+- [x] Define explicit workflow phases and human approval gates.
+- [x] Validate bounded task metadata and explicit path scope.
+- [x] Add regression tests for policy boundaries.
+- [ ] Verify CI on the current branch and review the implementation.
 
-## Stage 2 — Read-only audit
+## Stage 2 — model adapters
 
-- Add a narrowly scoped read-only credential through GitHub Actions secrets.
-- Restrict execution to trusted manual dispatch and protected branch context.
-- Inspect allowlisted text files from `feature/database-migrations`.
-- Redact secrets and enforce file/byte limits before model submission.
-- Produce evidence-backed findings without code changes.
+- Add a provider-neutral interface for text generation.
+- Support configurable providers and models without hard-coded vendor dependency.
+- Show provider/model identity on every run.
+- Enforce timeouts, retry limits, input/output limits, and usage ceilings.
+- Never silently switch to a paid provider.
+- Keep a deterministic offline mode for tests.
 
-## Stage 3 — Model provider and cost controls
+## Stage 3 — coordinator and artifacts
 
-- Add provider interface and explicit model router.
-- Add request, token, timeout, retry, and spend limits.
-- Do not silently fall back to paid models.
-- Confirm provider data handling before transmitting private source.
+- Add structured task records, role assignments, plans, QA evidence, and review reports.
+- Add run history and resumable workflow state.
+- Make every handoff explicit and auditable.
+- Validate structured agent outputs before accepting them.
 
-## Stage 4 — Human-gated implementation
+## Stage 4 — isolated execution sandbox
 
-- Require task-specific approval and an explicit file allowlist.
-- Create isolated task branches only.
-- Keep database paths blocked unless separate database approval is granted.
-- Never write to the application base branch.
+- Add optional isolated workspaces for user-provided project files.
+- Apply CPU, memory, time, file-count, and output-size limits.
+- Deny network access by default.
+- Require explicit user approval before executing generated code or commands.
 
-## Stage 5 — Tests and independent review
+## Stage 5 — quality and evaluation
 
-- Run relevant common, Android, and desktop tests where supported.
-- Capture exact commands, environments, exit codes, and logs.
-- Review the actual diff independently.
-- Block publication on failed tests, missing evidence, or policy violations.
-
-## Stage 6 — Draft PR delivery
-
-- Open a draft PR against `feature/database-migrations` only after separate approval.
-- Include changed files, test evidence, risks, and rollback notes.
-- Require human review and merge.
+- Add role-specific evaluation fixtures.
+- Test prompt injection, malformed outputs, missing approvals, and provider failures.
+- Measure task completion quality and cost.
+- Require independent review before a task is marked complete.
 
 ## Cost policy
 
-Prefer public-repository GitHub-hosted Linux runners and free model tiers where available. Free tiers and quotas can change; the system must enforce limits rather than assume unlimited usage. Avoid Windows runners unless a Windows-specific test is required.
+Prefer free/local options when available, but never assume free tiers are unlimited or permanent. Enforce configured usage ceilings. No paid fallback without explicit user configuration.
+
+## Out of scope for this core
+
+Private repository credentials, automatic source inspection, application code changes, Git pushes, pull requests, and automatic merges.
