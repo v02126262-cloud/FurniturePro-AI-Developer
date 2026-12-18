@@ -1,42 +1,29 @@
 import unittest
 
-from orchestrator.task_contract import (
-    ALLOWED_BASE_BRANCH,
-    TARGET_REPOSITORY,
-    TaskContractError,
-    parse_task,
-)
+from orchestrator.task_contract import TaskContractError, parse_task
 
 
 def valid_request():
     return {
-        "task": "Audit the database migration tests.",
-        "target_repository": TARGET_REPOSITORY,
-        "base_branch": ALLOWED_BASE_BRANCH,
-        "allowed_paths": ["shared/src/commonTest", "shared/src/commonMain"],
+        "task": "Design a reliable data import module.",
+        "project": "Sample Project",
+        "allowed_paths": ["src", "tests"],
     }
 
 
 class TaskContractTests(unittest.TestCase):
-    def test_accepts_bounded_task_with_explicit_paths(self):
+    def test_accepts_bounded_project_task(self):
         spec = parse_task(valid_request())
-        self.assertEqual(spec.target_repository, TARGET_REPOSITORY)
-        self.assertEqual(spec.base_branch, ALLOWED_BASE_BRANCH)
-        self.assertEqual(len(spec.allowed_paths), 2)
+        self.assertEqual(spec.project, "Sample Project")
+        self.assertEqual(spec.allowed_paths, ("src", "tests"))
 
     def test_rejects_non_object(self):
         with self.assertRaises(TaskContractError):
             parse_task("not an object")
 
-    def test_rejects_wrong_repository(self):
+    def test_rejects_missing_project(self):
         request = valid_request()
-        request["target_repository"] = "someone/else"
-        with self.assertRaises(TaskContractError):
-            parse_task(request)
-
-    def test_rejects_main_as_base(self):
-        request = valid_request()
-        request["base_branch"] = "main"
+        request.pop("project")
         with self.assertRaises(TaskContractError):
             parse_task(request)
 
@@ -48,13 +35,13 @@ class TaskContractTests(unittest.TestCase):
 
     def test_rejects_parent_directory_traversal(self):
         request = valid_request()
-        request["allowed_paths"] = ["shared/../../.git/config"]
+        request["allowed_paths"] = ["src/../../.git/config"]
         with self.assertRaises(TaskContractError):
             parse_task(request)
 
     def test_rejects_wildcards(self):
         request = valid_request()
-        request["allowed_paths"] = ["shared/**/*.kt"]
+        request["allowed_paths"] = ["src/**/*.py"]
         with self.assertRaises(TaskContractError):
             parse_task(request)
 
