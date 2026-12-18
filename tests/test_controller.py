@@ -92,7 +92,8 @@ class ResumableControllerTests(unittest.TestCase):
         self.assertEqual(interrupted_adapter.calls, 1)
         next_gateway, next_adapter = make_gateway([lead_output()])
         resumed = resume_task(self.run.task_id, next_gateway, self.store)
-        self.assertEqual(resumed.skipped_roles, (Role.COORDINATOR.value,))
+        self.assertEqual(resumed.skipped_roles, ())
+        self.assertEqual(len([a for a in self.store.load(self.run.task_id).artifacts if a.role == Role.COORDINATOR]), 2)
         self.assertEqual(resumed.completed_roles, (Role.TECHNICAL_LEAD.value,))
         self.assertEqual(next_adapter.calls, 1)
 
