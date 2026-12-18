@@ -47,6 +47,7 @@ class ProviderConfig:
     max_output_chars: int = 8_000
     max_total_chars_per_run: int = 60_000
     max_tokens_per_day: int | None = None
+    max_tokens_per_request: int | None = None
     require_verified_free_tier: bool = False
 
     def __post_init__(self) -> None:
@@ -60,6 +61,12 @@ class ProviderConfig:
                 raise ValueError(f"{name} must be a positive integer.")
         if self.max_tokens_per_day is not None and (not isinstance(self.max_tokens_per_day, int) or isinstance(self.max_tokens_per_day, bool) or self.max_tokens_per_day <= 0):
             raise ValueError("max_tokens_per_day must be a positive integer when supplied.")
+        if self.max_tokens_per_request is not None and (not isinstance(self.max_tokens_per_request, int) or isinstance(self.max_tokens_per_request, bool) or self.max_tokens_per_request <= 0):
+            raise ValueError("max_tokens_per_request must be a positive integer when supplied.")
+        if (self.max_tokens_per_day is None) != (self.max_tokens_per_request is None):
+            raise ValueError("Daily and per-request token limits must be configured together.")
+        if self.max_tokens_per_day is not None and self.max_tokens_per_request > self.max_tokens_per_day:
+            raise ValueError("max_tokens_per_request cannot exceed max_tokens_per_day.")
         if not isinstance(self.require_verified_free_tier, bool):
             raise ValueError("require_verified_free_tier must be a boolean.")
 
@@ -187,13 +194,17 @@ class ProviderGateway:
                 self.free_tier_registry.require_current_free(self.config.provider_id, self.config.model_id)
             except FreeTierVerificationError as exc:
                 raise ProviderError(str(exc)) from exc
+        token_reservation = None
         if self.token_usage_ledger is not None and self.config.max_tokens_per_day is not None:
             try:
-                self.token_usage_ledger.check_available(self.config.provider_id, self.config.model_id, self.config.max_tokens_per_day)
+                token_reservation = self.token_usage_ledger.reserve(
+                    self.config.provider_id, self.config.model_id,
+                    self.config.max_tokens_per_day, self.config.max_tokens_per_request,
+                )
             except (DailyTokenBudgetExceeded, TokenUsageUnavailable) as exc:
                 raise ProviderError(str(exc)) from exc
             except (RuntimeError, ValueError) as exc:
-                raise ProviderError("Persistent daily token budget could not be checked.") from exc
+                raise ProviderError("Persistent daily token budget could not be reserved.") from exc
         if self.usage_ledger is not None:
             try:
                 self.usage_ledger.reserve(self.config.provider_id, self.config.max_requests_per_day)
@@ -204,11 +215,11 @@ class ProviderGateway:
         try:
             raw_output = self.adapter.generate(request)
         except Exception as exc:
-            if self.token_usage_ledger is not None and self.config.max_tokens_per_day is not None:
+            if token_reservation is not None:
                 try:
-                    self.token_usage_ledger.record(self.config.provider_id, self.config.model_id, None, None)
+                    self.token_usage_ledger.settle(token_reservation, None, None)
                 except (RuntimeError, ValueError) as ledger_exc:
-                    raise ProviderError("Token usage could not be recorded after provider failure.") from ledger_exc
+                    raise ProviderError("Token reservation could not be settled after provider failure.") from ledger_exc
             self._record_attempt(request, 0, "provider_error", type(exc).__name__)
             raise ProviderError(f"Selected provider failed: {type(exc).__name__}") from exc
 
@@ -220,17 +231,17 @@ class ProviderGateway:
             output = raw_output
             input_tokens = output_tokens = None
         else:
-            if self.token_usage_ledger is not None and self.config.max_tokens_per_day is not None:
+            if token_reservation is not None:
                 try:
-                    self.token_usage_ledger.record(self.config.provider_id, self.config.model_id, None, None)
+                    self.token_usage_ledger.settle(token_reservation, None, None)
                 except (RuntimeError, ValueError) as exc:
-                    raise ProviderError("Token usage could not be recorded after invalid provider output.") from exc
+                    raise ProviderError("Token reservation could not be settled after invalid provider output.") from exc
             self._record_attempt(request, 0, "output_rejected", "OutputTypeError")
             raise ProviderError("Provider output must be text or AdapterResponse.")
 
-        if self.token_usage_ledger is not None and self.config.max_tokens_per_day is not None:
+        if token_reservation is not None:
             try:
-                token_state = self.token_usage_ledger.record(self.config.provider_id, self.config.model_id, input_tokens, output_tokens)
+                token_state = self.token_usage_ledger.settle(token_reservation, input_tokens, output_tokens)
             except (RuntimeError, ValueError) as exc:
                 raise ProviderError("Exact token usage could not be persisted; further token-budgeted calls are unsafe.") from exc
             if token_state["unmetered_attempts"]:
