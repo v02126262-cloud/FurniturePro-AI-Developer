@@ -8,6 +8,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
+from .quota_ledger import DailyQuotaExceeded, DailyUsageLedger
+
 
 class ProviderError(RuntimeError):
     """Raised when an explicitly selected provider cannot serve a request."""
@@ -19,6 +21,7 @@ class ProviderConfig:
     model_id: str
     free_tier_only: bool = True
     max_requests_per_run: int = 10
+    max_requests_per_day: int = 40
     max_input_chars: int = 20_000
     max_output_chars: int = 8_000
     max_total_chars_per_run: int = 60_000
@@ -28,7 +31,7 @@ class ProviderConfig:
             raise ValueError("Provider and model identifiers must be non-empty text.")
         if not isinstance(self.free_tier_only, bool):
             raise ValueError("free_tier_only must be a boolean policy flag.")
-        for name in ("max_requests_per_run", "max_input_chars", "max_output_chars", "max_total_chars_per_run"):
+        for name in ("max_requests_per_run", "max_requests_per_day", "max_input_chars", "max_output_chars", "max_total_chars_per_run"):
             value = getattr(self, name)
             if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
                 raise ValueError(f"{name} must be a positive integer.")
@@ -93,12 +96,18 @@ class UsageBudget:
 class ProviderGateway:
     """Calls exactly one explicitly selected adapter; no fallback or auto-selection."""
 
-    def __init__(self, config: ProviderConfig, adapter: ModelAdapter) -> None:
+    def __init__(
+        self,
+        config: ProviderConfig,
+        adapter: ModelAdapter,
+        usage_ledger: DailyUsageLedger | None = None,
+    ) -> None:
         if adapter.provider_id != config.provider_id or adapter.model_id != config.model_id:
             raise ProviderError("Adapter identity does not match explicit provider configuration.")
         self.config = config
         self.adapter = adapter
         self.budget = UsageBudget(config)
+        self.usage_ledger = usage_ledger
 
     def generate(self, request: GenerationRequest) -> GenerationResult:
         if not isinstance(request, GenerationRequest):
@@ -106,6 +115,13 @@ class ProviderGateway:
         if not isinstance(request.role, str) or not request.role.strip():
             raise ProviderError("Request role must be non-empty text.")
         self.budget.reserve(request.prompt)
+        if self.usage_ledger is not None:
+            try:
+                self.usage_ledger.reserve(self.config.provider_id, self.config.max_requests_per_day)
+            except DailyQuotaExceeded as exc:
+                raise ProviderError("Persistent daily provider request limit reached.") from exc
+            except (RuntimeError, ValueError) as exc:
+                raise ProviderError("Persistent daily provider quota could not be reserved.") from exc
         try:
             output = self.adapter.generate(request)
         except Exception as exc:
