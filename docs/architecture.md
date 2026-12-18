@@ -1,60 +1,50 @@
 # Architecture
 
-## Target operating model
+## Product boundary
 
-The AI Developer is an orchestrator with specialist roles, not a collection of agents with unrestricted repository access.
+Furniture PRO AI Developer is an independent AI engineering workbench. It does not require, discover, or connect to a private application repository. A project may be described through user-provided task context and explicitly supplied files; external repository integrations are separate optional future work and are not part of the current core.
 
-### Components
+## Agent roles
 
-- **Task intake:** accepts one bounded engineering task and a declared file scope.
-- **Policy gate:** validates repository identity, base branch, risk classification, and trusted human approvals.
-- **Repository reader:** read-only access to the private application repository; allowlisted text files only.
-- **Coordinator:** creates a plan, tracks evidence, and assigns specialist reviews.
-- **Specialists:** Kotlin Multiplatform, Android, Windows Desktop, SQLDelight/database, QA/CI, security, and independent reviewer.
-- **Model router:** provider abstraction with explicit model selection, timeouts, token limits, and no silent paid fallback.
-- **Sandbox:** isolated runner with bounded CPU/time, no persistent credentials, and controlled network access.
-- **Change manager:** creates a task branch only after approval and prepares a diff for review.
-- **Reporter:** records commit SHA, changed paths, test commands/results, risks, and PR URL.
-- **Cost guard:** enforces per-run limits and stops when a configured budget is reached.
+- **Coordinator:** owns intake, task scope, state, and handoffs.
+- **Technical Lead:** produces architecture, plan, and acceptance criteria.
+- **Specialist Engineer:** prepares domain-specific implementation proposals.
+- **QA Engineer:** defines reproducible checks and records evidence.
+- **Security Reviewer:** checks secret handling, permissions, and unsafe assumptions.
+- **Independent Reviewer:** checks the result independently and identifies blockers.
 
-## Trust boundaries
-
-1. Public AI Developer repository and its Actions workflows.
-2. Private Furniture PRO repository.
-3. External model provider.
-4. Ephemeral CI runner.
-5. Human approval and GitHub pull-request review.
-
-No boundary is implicitly trusted. Public workflow triggers must not expose private-repository credentials to untrusted code or fork pull requests.
-
-## Intended application workflow
-
-- Read target: `v02126262-cloud/FurniturePro`.
-- Read-only base: `feature/database-migrations`.
-- Proposed write branch: `ai/task-<short-id>`.
-- PR base: `feature/database-migrations`.
-- Forbidden automated target: `main`.
-- Merge: human only.
-
-## Execution sequence
+## Execution flow
 
 ```text
-Task
-  -> Contract validation
-  -> Human approval of scope
-  -> Read-only evidence collection
+Task intake
+  -> Bounded task validation
   -> Technical Lead plan
-  -> Specialist analysis
+  -> Human plan approval
+  -> Specialist engineering
   -> Human implementation approval
-  -> Isolated task branch
-  -> Code changes
-  -> Tests
-  -> Independent diff review
-  -> Human approval to publish
-  -> Draft Pull Request
-  -> Human review and merge
+  -> QA evidence
+  -> Independent review
+  -> Human final acceptance
+  -> Complete
 ```
 
-## Current stage
+The current state machine enforces these transitions deterministically. It does not execute agent prompts or call a model. Each stage's outputs are structured artifacts to be consumed by a future model adapter or human operator.
 
-Stage 1 is intentionally offline and secret-free. No workflow in this stage can access the private application repository or invoke a model. Private-repository access and model execution are later, separately reviewed milestones.
+## Core modules
+
+- `orchestrator/task_contract.py`: validates project label, task length, and explicit path scope.
+- `orchestrator/agents.py`: role catalog, workflow phases, approval gates, and required-output validation.
+- `tests/`: regression tests for task validation and workflow policy.
+
+## Provider boundary
+
+Model providers are not part of the core. Future adapters must implement a common interface, expose model identity, enforce timeouts and usage limits, and fail closed when a provider is unavailable. Paid fallback is prohibited unless a user explicitly configures it.
+
+## Security and reliability
+
+- Treat all model and user-supplied content as untrusted.
+- Do not place API keys or personal data in source files or logs.
+- Keep task inputs bounded and reject traversal paths and wildcards.
+- Separate planning approval, implementation approval, and final acceptance.
+- Never claim a test passed unless its actual run result is available.
+- No repository writes, shell execution, or deployments are performed by this orchestration core.
