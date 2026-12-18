@@ -1,0 +1,115 @@
+"""Append-only, content-free telemetry for model provider attempts.
+
+Records provider/model identity, role, character counts, outcome and UTC time.
+Prompts, completions, credentials and prices are deliberately never stored.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+import sqlite3
+
+
+class ProviderUsageLedgerError(RuntimeError):
+    """Raised when provider usage telemetry cannot be safely persisted."""
+
+
+class SQLiteProviderUsageLedger:
+    """Explicit SQLite ledger with immutable attempt records."""
+
+    def __init__(self, db_path: str | Path):
+        if not isinstance(db_path, (str, Path)) or not str(db_path).strip():
+            raise ValueError("An explicit non-empty usage database path is required.")
+        self.db_path = str(db_path)
+        try:
+            self._connection = sqlite3.connect(self.db_path, timeout=10)
+            self._connection.row_factory = sqlite3.Row
+            self._connection.execute("PRAGMA busy_timeout = 10000")
+            self._connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS provider_usage_events (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    occurred_at TEXT NOT NULL,
+                    provider_id TEXT NOT NULL,
+                    model_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    input_chars INTEGER NOT NULL CHECK (input_chars >= 0),
+                    output_chars INTEGER NOT NULL CHECK (output_chars >= 0),
+                    outcome TEXT NOT NULL CHECK (outcome IN ('success', 'provider_error', 'output_rejected')),
+                    error_type TEXT
+                );
+                CREATE TRIGGER IF NOT EXISTS provider_usage_no_update
+                BEFORE UPDATE ON provider_usage_events
+                BEGIN SELECT RAISE(ABORT, 'provider usage events are immutable'); END;
+                CREATE TRIGGER IF NOT EXISTS provider_usage_no_delete
+                BEFORE DELETE ON provider_usage_events
+                BEGIN SELECT RAISE(ABORT, 'provider usage events are immutable'); END;
+                """
+            )
+        except (sqlite3.Error, OSError) as exc:
+            raise ProviderUsageLedgerError(
+                f"Could not initialize provider usage ledger: {type(exc).__name__}"
+            ) from exc
+
+    def record_attempt(
+        self, *, provider_id: str, model_id: str, role: str,
+        input_chars: int, output_chars: int, outcome: str,
+        error_type: str | None = None, now: datetime | None = None,
+    ) -> int:
+        for name, value in (("provider_id", provider_id), ("model_id", model_id), ("role", role)):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be non-empty text.")
+        for name, value in (("input_chars", input_chars), ("output_chars", output_chars)):
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise ValueError(f"{name} must be a non-negative integer.")
+        if outcome not in ("success", "provider_error", "output_rejected"):
+            raise ValueError("Unsupported provider usage outcome.")
+        if error_type is not None and (
+            not isinstance(error_type, str) or not error_type.strip() or len(error_type) > 100
+        ):
+            raise ValueError("error_type must be short non-empty text when supplied.")
+        moment = now or datetime.now(timezone.utc)
+        if not isinstance(moment, datetime) or moment.tzinfo is None:
+            raise ValueError("now must be a timezone-aware datetime.")
+        occurred_at = moment.astimezone(timezone.utc).isoformat()
+        try:
+            with self._connection:
+                cursor = self._connection.execute(
+                    """INSERT INTO provider_usage_events
+                    (occurred_at, provider_id, model_id, role, input_chars,
+                     output_chars, outcome, error_type)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (occurred_at, provider_id, model_id, role, input_chars,
+                     output_chars, outcome, error_type),
+                )
+                return int(cursor.lastrowid)
+        except sqlite3.Error as exc:
+            raise ProviderUsageLedgerError(
+                f"Could not persist provider usage event: {type(exc).__name__}"
+            ) from exc
+
+    def list_events(self, *, provider_id: str | None = None) -> tuple[dict, ...]:
+        try:
+            if provider_id is None:
+                rows = self._connection.execute(
+                    "SELECT * FROM provider_usage_events ORDER BY event_id"
+                ).fetchall()
+            else:
+                rows = self._connection.execute(
+                    "SELECT * FROM provider_usage_events WHERE provider_id = ? ORDER BY event_id",
+                    (provider_id,),
+                ).fetchall()
+            return tuple(dict(row) for row in rows)
+        except sqlite3.Error as exc:
+            raise ProviderUsageLedgerError(
+                f"Could not read provider usage events: {type(exc).__name__}"
+            ) from exc
+
+    def close(self) -> None:
+        self._connection.close()
+
+    def __enter__(self) -> "SQLiteProviderUsageLedger":
+        return self
+
+    def __exit__(self, exc_type, exc, traceback) -> None:
+        self.close()
