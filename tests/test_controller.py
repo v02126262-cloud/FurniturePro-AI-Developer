@@ -6,7 +6,7 @@ from pathlib import Path
 
 from orchestrator.agents import Role, WorkflowState
 from orchestrator.approvals import ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
-from orchestrator.controller import ControllerError, build_run_report, execute_current_phase, resume_task
+from orchestrator.controller import ControllerError, build_run_report, build_learning_report, execute_current_phase, resume_task
 from orchestrator.dispatcher import advance_run, create_run
 from orchestrator.agents import Phase
 from orchestrator.providers import ProviderConfig, ProviderGateway
@@ -133,6 +133,10 @@ class ResumableControllerTests(unittest.TestCase):
             self.assertIn("Keep database writes transactional.", adapter.last_request.prompt)
             self.assertIn(ledger.approved_lessons("Demo")[0].lesson_digest,
                           adapter.last_request.prompt)
+            report = json.loads(build_learning_report(result.run, ledger, "Demo"))
+            self.assertEqual(report["total_cases"], 1)
+            self.assertEqual(report["declared_cases"], 1)
+            self.assertEqual(report["evaluator_version"], "declared-lesson-use-v2")
 
     def test_learning_ledger_requires_explicit_scope_before_provider_call(self):
         learning_path = Path(self.temp.name) / "learning-scope.sqlite"
