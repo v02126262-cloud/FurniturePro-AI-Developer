@@ -52,6 +52,10 @@ Every queue state transition is recorded in an append-only `queue_events` journa
 
 The SQLite task queue is durable only when its database path is on storage that survives worker restarts and is shared by the workers. GitHub-hosted Actions runners are ephemeral, so a runner-local queue database is not a cross-run queue. The issue form currently stores requests in GitHub Issues but is not yet connected to an automatic worker. Do not enable scheduled model calls until issue intake, durable queue state, daily quota accounting, and human approval transitions are integrated and tested.
 
+## Sandbox policy boundary
+
+`build_sandbox_plan` validates an explicit argv prefix, exact writable-path membership in the approved task scope, and bounded timeout, memory, output, and file limits. Shell and network access are hard-disabled in the policy object. The result is a data-only `SandboxPlan`; it has no execution method and does not launch a process. This is not yet an isolation boundary: a future backend must enforce filesystem namespaces, resource controls, process limits, and network denial independently before any generated command can run. Never treat a validated plan as proof that a command was safely executed.
+
 ## Design principles
 
 - No private repository connection or application-source access.
