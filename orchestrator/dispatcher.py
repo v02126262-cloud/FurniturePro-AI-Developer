@@ -46,18 +46,11 @@ class TaskRun:
     artifacts: tuple[Artifact, ...] = ()
 
 
-_PHASE_ROLES = {
-    Phase.INTAKE: (Role.COORDINATOR,),
-    Phase.PLANNING: (Role.TECHNICAL_LEAD,),
-    Phase.SPECIALIST_WORK: (Role.SPECIALIST_ENGINEER,),
-    Phase.QA: (Role.QA_ENGINEER,),
-    Phase.INDEPENDENT_REVIEW: (Role.SECURITY_REVIEWER, Role.INDEPENDENT_REVIEWER),
-}
-
-
 def create_run(spec: TaskSpec, task_id: str, *, needs_code: bool = True,
                needs_security: bool = True) -> TaskRun:
     """Create an isolated in-memory run with a stable role-to-phase plan."""
+    if not isinstance(spec, TaskSpec):
+        raise DispatchError("spec must be a validated TaskSpec.")
     if not isinstance(task_id, str) or not _TASK_ID.fullmatch(task_id):
         raise DispatchError("task_id must be 1-64 safe ASCII letters, digits, dots, underscores, or hyphens.")
     roles = roles_for_task(needs_code=needs_code, needs_security=needs_security)
@@ -105,6 +98,9 @@ def record_role_outputs(run: TaskRun, role: Role,
         required = validate_outputs(role, outputs.keys())
     except WorkflowError as exc:
         raise DispatchError(str(exc)) from exc
+    unexpected = set(outputs) - set(required)
+    if unexpected:
+        raise DispatchError('Unexpected output kinds: ' + ', '.join(sorted(unexpected)))
 
     if len(run.artifacts) + len(required) > MAX_ARTIFACTS_PER_RUN:
         raise DispatchError(f"A run may contain at most {MAX_ARTIFACTS_PER_RUN} artifacts.")
