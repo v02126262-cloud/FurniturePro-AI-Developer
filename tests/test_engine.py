@@ -23,7 +23,7 @@ class StaticAdapter:
 
 def gateway(output):
     adapter = StaticAdapter(output)
-    config = ProviderConfig("offline", "fixture")
+    config = ProviderConfig(free_tier_only=False, "offline", "fixture")
     return ProviderGateway(config, adapter), adapter
 
 
