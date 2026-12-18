@@ -44,6 +44,8 @@
 ## Stage 4 — isolated execution sandbox
 
 - [x] Add a non-executing sandbox-plan validator for explicit command allowlists, exact writable-path scope, and resource ceilings.
+- [x] Add a non-executing Docker argv builder with digest-pinned images and hardened container flags.
+- [ ] Bind the image digest and workspace identity into sandbox approvals before any executor exists.
 - Add an actual isolated backend with filesystem namespaces and enforced CPU, memory, time, file-count, and output limits.
 - Add optional isolated workspaces for user-provided project files.
 - Apply CPU, memory, time, file-count, and output-size limits.
