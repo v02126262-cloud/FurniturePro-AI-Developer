@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 from orchestrator.quota_ledger import DailyUsageLedger
+from orchestrator.token_quota import DailyTokenUsageLedger
 
 from orchestrator.providers import (
     AdapterResponse, GenerationRequest, ProviderConfig, ProviderError, ProviderGateway,
@@ -124,6 +125,39 @@ class ProviderGatewayTests(unittest.TestCase):
                 )
                 with self.assertRaises(ProviderError):
                     next_gateway.generate(GenerationRequest("qa", "second"))
+
+    def test_exact_daily_token_budget_blocks_after_limit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "tokens.sqlite"
+            adapter = FakeAdapter(AdapterResponse("answer", 60, 40))
+            with DailyTokenUsageLedger(path) as ledger:
+                gateway = ProviderGateway(
+                    self.config(max_tokens_per_day=100), adapter,
+                    token_usage_ledger=ledger,
+                )
+                gateway.generate(GenerationRequest("qa", "first"))
+                with self.assertRaises(ProviderError):
+                    gateway.generate(GenerationRequest("qa", "second"))
+            self.assertEqual(adapter.calls, 1)
+
+    def test_token_budget_requires_exact_usage_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "tokens.sqlite"
+            adapter = FakeAdapter("unmetered answer")
+            with DailyTokenUsageLedger(path) as ledger:
+                gateway = ProviderGateway(
+                    self.config(max_tokens_per_day=100), adapter,
+                    token_usage_ledger=ledger,
+                )
+                with self.assertRaises(ProviderError):
+                    gateway.generate(GenerationRequest("qa", "first"))
+                with self.assertRaises(ProviderError):
+                    gateway.generate(GenerationRequest("qa", "second"))
+            self.assertEqual(adapter.calls, 1)
+
+    def test_token_budget_requires_ledger(self):
+        with self.assertRaises(ProviderError):
+            ProviderGateway(self.config(max_tokens_per_day=100), FakeAdapter())
 
 
 if __name__ == "__main__":
