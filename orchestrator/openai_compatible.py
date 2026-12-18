@@ -11,7 +11,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlparse
 
-from .providers import GenerationRequest, ProviderError
+from .providers import AdapterResponse, GenerationRequest, ProviderError
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -59,7 +59,7 @@ class OpenAICompatibleAdapter:
         self.max_tokens = max_tokens
         self._opener = urllib.request.build_opener(_NoRedirect)
 
-    def generate(self, request: GenerationRequest) -> str:
+    def generate(self, request: GenerationRequest) -> AdapterResponse:
         if not isinstance(request, GenerationRequest) or not request.prompt.strip():
             raise ProviderError("A non-empty GenerationRequest is required.")
         api_key = os.environ.get(self.api_key_env)
@@ -94,11 +94,23 @@ class OpenAICompatibleAdapter:
             text = data["choices"][0]["message"]["content"]
             if not isinstance(text, str) or not text.strip():
                 raise ProviderError("Provider returned an empty or non-text completion.")
-            return text
+            usage = data.get("usage")
+            input_tokens = output_tokens = None
+            if usage is not None:
+                if not isinstance(usage, dict):
+                    raise ProviderError("Provider returned invalid token usage metadata.")
+                input_tokens = usage.get("prompt_tokens")
+                output_tokens = usage.get("completion_tokens")
+                for name, value in (("prompt_tokens", input_tokens),
+                                    ("completion_tokens", output_tokens)):
+                    if value is not None and (
+                        not isinstance(value, int) or isinstance(value, bool) or value < 0
+                    ):
+                        raise ProviderError("Provider returned invalid token usage metadata.")
+            return AdapterResponse(text, input_tokens, output_tokens)
         except ProviderError:
             raise
         except urllib.error.HTTPError as exc:
-            # Do not expose response bodies, headers, or credentials in exception text.
             raise ProviderError(f"Provider returned HTTP status {exc.code}.") from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise ProviderError(f"Provider request failed: {type(exc).__name__}.") from exc
