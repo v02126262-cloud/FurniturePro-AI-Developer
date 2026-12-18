@@ -6,6 +6,7 @@
 - [x] Define explicit workflow phases and human approval gates.
 - [x] Validate bounded task metadata and explicit path scope.
 - [x] Add regression tests for policy boundaries.
+- [x] Add deterministic phase-based role dispatch and in-memory append-only artifacts.
 - [ ] Verify CI on the current branch and review the implementation.
 
 ## Stage 2 — model adapters
@@ -19,8 +20,8 @@
 
 ## Stage 3 — coordinator and artifacts
 
-- Add structured task records, role assignments, plans, QA evidence, and review reports.
-- Add run history and resumable workflow state.
+- [x] Add structured in-memory task records, role assignments, and append-only role artifacts.
+- [ ] Add persistent run history and resumable workflow state.
 - Make every handoff explicit and auditable.
 - Validate structured agent outputs before accepting them.
 
