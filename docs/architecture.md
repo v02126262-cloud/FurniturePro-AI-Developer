@@ -70,6 +70,11 @@ The SQLite task queue is durable only when its database path is on storage that 
 
 `verify_workspace_mounts` performs a read-only preflight before a future Docker launch. It rejects symlink components in the workspace path, non-canonical writable paths, missing targets, writable directories/special files, and hard-linked writable files; only pre-existing regular files can be mounted read-write. This reduces the writable surface but does not close time-of-check/time-of-use races. A real executor should stage a private workspace copy or hold an exclusive trusted workspace lock, rerun validation immediately before launch, and avoid mounting user-controlled host paths directly.
 
+
+## Private scoped workspace staging
+
+`stage_allowed_files` copies only the explicitly listed `TaskSpec.allowed_paths` into a temporary workspace; unlisted repository files such as `.env` are not copied. It opens source directories and files through directory file descriptors with no-follow semantics, rejects symlinks and hard links, accepts only existing regular files, checks for source changes during copying, and enforces 10 MiB per file, 100 MiB total, and 40 files maximum. Read-only staged files are mode `0444`; approved writable files are mode `0666` inside the private temporary tree so the non-root container user can write them. The staging object is a context manager and deletes its temporary tree on exit. This is a staging primitive, not an executor; a future runner must use the staged root, verify the exact approval against that root, and clean it up on every exit path.
+
 ## Design principles
 
 - No private repository connection or application-source access.
