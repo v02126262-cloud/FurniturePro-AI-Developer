@@ -62,5 +62,31 @@ class DailyTokenUsageLedgerTests(unittest.TestCase):
                 ledger.usage("p", "m", datetime(2026, 12, 19))
 
 
+    def test_reservations_are_atomic_and_settlement_uses_exact_usage(self):
+        with DailyTokenUsageLedger(self.path) as ledger:
+            first = ledger.reserve("p", "m", 100, 60, self.now)
+            with self.assertRaises(DailyTokenBudgetExceeded):
+                ledger.reserve("p", "m", 100, 50, self.now)
+            state = ledger.settle(first, 20, 10, self.now)
+            self.assertEqual(state["total_tokens"], 30)
+            second = ledger.reserve("p", "m", 100, 60, self.now)
+            ledger.settle(second, 30, 30, self.now)
+            with self.assertRaises(DailyTokenBudgetExceeded):
+                ledger.reserve("p", "m", 100, 50, self.now)
+
+    def test_unknown_settlement_pauses_later_reservations(self):
+        with DailyTokenUsageLedger(self.path) as ledger:
+            reservation = ledger.reserve("p", "m", 100, 80, self.now)
+            ledger.settle(reservation, None, None, self.now)
+            with self.assertRaises(TokenUsageUnavailable):
+                ledger.reserve("p", "m", 100, 10, self.now)
+
+    def test_unsettled_reservation_remains_reserved_after_reopen(self):
+        with DailyTokenUsageLedger(self.path) as ledger:
+            ledger.reserve("p", "m", 100, 80, self.now)
+        with DailyTokenUsageLedger(self.path) as ledger:
+            with self.assertRaises(DailyTokenBudgetExceeded):
+                ledger.reserve("p", "m", 100, 30, self.now)
+
 if __name__ == "__main__":
     unittest.main()
