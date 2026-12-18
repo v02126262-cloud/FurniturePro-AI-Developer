@@ -46,6 +46,7 @@
 - [x] Add a non-executing sandbox-plan validator for explicit command allowlists, exact writable-path scope, and resource ceilings.
 - [x] Add a non-executing Docker argv builder with digest-pinned images and hardened container flags.
 - [x] Add a deterministic Docker runtime fingerprint covering image digest, workspace, command, mounts, and runtime limits.
+- [x] Bind approval to SHA-256 content digests for every explicitly scoped workspace file; edits invalidate prior approval.
 - [x] Persist and verify the Docker runtime fingerprint in the approval ledger before execution.
 - [x] Bind the image digest and workspace identity into sandbox approvals before any executor exists.
 - [x] Add an explicit approval verifier that rebuilds the exact invocation and rejects stale or superseded decisions.
