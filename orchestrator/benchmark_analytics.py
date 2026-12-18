@@ -40,14 +40,17 @@ def build_benchmark_analytics(db_path: str | Path) -> dict[str, Any]:
         tables = {row["name"] for row in connection.execute(
             "SELECT name FROM sqlite_master WHERE type='table'"
         )}
-        if not {"benchmark_campaigns", "benchmark_human_reviews"}.issubset(tables):
-            raise BenchmarkAnalyticsError("Database is missing campaign or human-review history.")
+        if "benchmark_campaigns" not in tables:
+            raise BenchmarkAnalyticsError("Database is missing campaign history.")
         campaign_rows = connection.execute(
             "SELECT campaign_id, report_json, report_sha256 FROM benchmark_campaigns ORDER BY rowid"
         ).fetchall()
-        review_rows = connection.execute(
-            "SELECT campaign_id, review_json FROM benchmark_human_reviews ORDER BY rowid"
-        ).fetchall()
+        review_rows = (
+            connection.execute(
+                "SELECT campaign_id, review_json FROM benchmark_human_reviews ORDER BY rowid"
+            ).fetchall()
+            if "benchmark_human_reviews" in tables else []
+        )
     except BenchmarkAnalyticsError:
         raise
     except sqlite3.Error as exc:
