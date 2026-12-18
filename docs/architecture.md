@@ -17,7 +17,7 @@ Build a coordinated team of AI roles that can understand a bounded task, plan a 
 
 ## Current implementation
 
-**Autonomous Core — foundation in progress.** The repository contains bounded task validation, a provider-neutral role catalog, and a deterministic workflow state machine. Human approval is required before specialist implementation, before QA stage, and before final completion. These modules do not call models, access external repositories, execute shell commands, or perform Git operations.
+**Autonomous Core — foundation in progress.** The repository contains bounded task validation, a provider-neutral role catalog, a deterministic workflow state machine, a provider gateway contract with per-run request/character budgets, and an in-memory dispatcher with phase-based role handoffs and append-only artifacts. Human approval is required before specialist implementation, before QA stage, and before final completion. The dispatcher validates role ownership, complete output contracts, artifact size, and duplicate IDs. Run state and artifacts are ephemeral and are not persisted. These modules do not call models, access external repositories, execute shell commands, or perform Git operations.
 
 ## Design principles
 
