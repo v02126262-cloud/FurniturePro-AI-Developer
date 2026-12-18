@@ -18,6 +18,7 @@ from pathlib import Path
 from .approvals import ApprovalError, ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
 from .sandbox import SandboxPolicyError, build_sandbox_plan
 from .docker_sandbox import DockerSandboxError, build_docker_invocation, docker_sandbox_fingerprint
+from .sandbox_workspace import WorkspaceValidationError, workspace_content_fingerprint
 from .task_queue import QueueError, SQLiteTaskQueue
 
 
@@ -80,8 +81,13 @@ def record_approval(
                     cpu_count=sandbox_plan_data["cpu_count"],
                     pids_limit=sandbox_plan_data["pids_limit"],
                 )
-                digest = docker_sandbox_fingerprint(queued.spec, plan, invocation)
-            except (SandboxPolicyError, DockerSandboxError, TypeError) as exc:
+                content_digest = workspace_content_fingerprint(
+                    queued.spec, plan, sandbox_plan_data["workspace_root"]
+                )
+                digest = docker_sandbox_fingerprint(
+                    queued.spec, plan, invocation, content_digest
+                )
+            except (SandboxPolicyError, DockerSandboxError, WorkspaceValidationError, TypeError) as exc:
                 raise ApprovalError(f"Sandbox runtime plan is not approvable: {exc}") from exc
         else:
             if sandbox_plan_data is not None:
