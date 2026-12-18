@@ -73,8 +73,14 @@
 ## Stage 6 — safe autonomous learning
 
 - [x] Specify an evidence-based self-improvement loop and autonomy levels in [Self-improvement](self-improvement.md).
-- [ ] Build a durable, provenance-bound evaluation and feedback ledger.
-- [ ] Separate quarantined candidate lessons from the human-approved playbook.
+- [x] Add a durable, provenance-bound SQLite evidence and feedback ledger.
+- [x] Separate quarantined candidate lessons from the explicitly human-approved playbook.
+- [ ] Add poisoning, contradiction, privacy, and overfitting checks for candidate lessons.
+- [ ] Convert accepted lessons into deterministic regression tests and versioned evaluation cases.
+- [ ] Generate bounded feature-branch proposals with evidence, cost, and rollback notes.
+- [ ] Integrate the learning loop with a durable worker and explicit provider budgets.
+- [ ] Keep policy changes, permission changes, merges, and deployments human-only.
+
 - [ ] Add poisoning, contradiction, privacy, and overfitting checks for candidate lessons.
 - [ ] Convert accepted lessons into deterministic regression tests and versioned evaluation cases.
 - [ ] Generate bounded feature-branch proposals with evidence, cost, and rollback notes.
