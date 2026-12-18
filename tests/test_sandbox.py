@@ -21,6 +21,7 @@ class SandboxPolicyTests(unittest.TestCase):
         )
         self.assertEqual(plan.timeout_seconds, 120)
         self.assertEqual(plan.memory_mb, 512)
+        self.assertEqual(plan.file_size_limit_bytes, 10 * 1024 * 1024)
         self.assertFalse(plan.network_enabled)
         self.assertFalse(plan.shell_enabled)
         self.assertEqual(plan.argv[0], "python")
