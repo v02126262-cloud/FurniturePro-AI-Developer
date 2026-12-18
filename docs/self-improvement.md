@@ -125,3 +125,8 @@ The data-only suite can now be executed one task at a time through a caller-supp
 `orchestrator.benchmark_trends` builds read-only timelines from immutable campaign and optional human-review history. It verifies campaign report digests, the registered benchmark version, and exact task digests. A candidate score regression is emitted only between adjacent observations for the same provider/model and exact task when both observations have the configured minimum number of distinct reviewer IDs (two by default), and the average weighted score falls by at least the configured threshold (10 points by default). Campaign-only databases are supported and simply produce timelines without score-regression signals.
 
 These are triage signals, not proof of a model regression: reviewer IDs are not authenticated, rubric scores are subjective, and the report is not a statistical significance test. Output digest changes, latency, output length, and provider success/failure are deliberately not classified as quality regressions. The module opens the database read-only and stores no model completions.
+
+
+## Unified quality report command
+
+The read-only command `python -m orchestrator.benchmark_report --db ./benchmark-history.sqlite` combines model/category analytics with per-task timelines and candidate score-regression signals into one JSON document on standard output. The database path is mandatory. Optional flags are `--regression-threshold` (default 10 points on the 0–100 scale) and `--minimum-reviewers` (default two distinct reviewer IDs per observation). The command does not create or modify the database, call providers, or store report output. It can analyze campaign-only history before any human reviews have been recorded.
