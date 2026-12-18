@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import os
-import shutil
+import re
 import stat
 import tempfile
 from pathlib import Path, PurePosixPath
@@ -17,6 +17,7 @@ from .task_contract import TaskSpec
 
 MAX_STAGED_FILE_BYTES = 10 * 1024 * 1024
 MAX_STAGED_TOTAL_BYTES = 100 * 1024 * 1024
+_SAFE_RELATIVE_PATH = re.compile(r"^[A-Za-z0-9_./ -]+$")
 
 
 class WorkspaceStagingError(ValueError):
@@ -81,6 +82,8 @@ def _copy_file(source_fd: int, destination: Path, writable: bool, expected_size:
             view = memoryview(chunk)
             while view:
                 written = os.write(target_fd, view)
+                if written <= 0:
+                    raise WorkspaceStagingError("Staged file write made no progress.")
                 view = view[written:]
         source_after = os.fstat(source_fd)
         if (
@@ -88,6 +91,7 @@ def _copy_file(source_fd: int, destination: Path, writable: bool, expected_size:
             or source_before.st_mtime_ns != source_after.st_mtime_ns
             or source_before.st_ctime_ns != source_after.st_ctime_ns
             or source_before.st_ino != source_after.st_ino
+            or source_before.st_nlink != source_after.st_nlink
         ):
             raise WorkspaceStagingError("A source file changed while it was being staged.")
         os.fchmod(target_fd, 0o666 if writable else 0o444)
@@ -122,6 +126,8 @@ def stage_allowed_files(
     write_set = set(plan.write_paths)
     try:
         for relative in spec.allowed_paths:
+            if not isinstance(relative, str) or not _SAFE_RELATIVE_PATH.fullmatch(relative):
+                raise WorkspaceStagingError("Allowed paths contain unsupported characters.")
             rel = PurePosixPath(relative)
             if (
                 rel.is_absolute() or rel.as_posix() != relative
