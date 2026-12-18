@@ -56,6 +56,10 @@ The SQLite task queue is durable only when its database path is on storage that 
 
 `build_sandbox_plan` validates an explicit argv prefix, exact writable-path membership in the approved task scope, and bounded timeout, memory, output, and file limits. Shell and network access are hard-disabled in the policy object. The result is a data-only `SandboxPlan`; it has no execution method and does not launch a process. This is not yet an isolation boundary: a future backend must enforce filesystem namespaces, resource controls, process limits, and network denial independently before any generated command can run. Never treat a validated plan as proof that a command was safely executed.
 
+## Docker sandbox invocation builder
+
+`build_docker_invocation` creates a data-only Docker argv tuple for a digest-pinned image. The proposed container uses no network, a read-only root filesystem, dropped Linux capabilities, `no-new-privileges`, a non-root UID, bounded memory/CPU/PIDs, and a bounded temporary filesystem. The workspace is mounted read-only and only individually approved paths are over-mounted read-write. The builder does not call Docker and does not prove that the host paths are safe: a future trusted launcher must verify the exact sandbox approval, resolve the workspace without symlink escapes, confirm each writable source exists and is inside the workspace, enforce wall-clock/output/file-count limits, and control the Docker daemon. The current approval fingerprint does not yet include the image digest or workspace identity, so this builder must not be used to execute tasks. Docker flags are defense-in-depth, not a substitute for a hardened host or rootless/isolated daemon.
+
 ## Design principles
 
 - No private repository connection or application-source access.
