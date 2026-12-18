@@ -17,7 +17,7 @@ Build a coordinated team of AI roles that can understand a bounded task, plan a 
 
 ## Current implementation
 
-**Autonomous Core — foundation in progress.** The repository contains bounded task validation, a provider-neutral role catalog, a deterministic workflow state machine, a provider gateway contract with per-run request/character budgets, and an in-memory dispatcher with phase-based role handoffs and append-only artifact records. Human approval is required before specialist implementation, before QA stage, and before final completion. The provider gateway supports an opt-in OpenAI-compatible HTTPS adapter with environment-only credentials, bounded requests/responses, disabled redirects, and no retries or fallback; tests use fake offline adapters. Task runs are in-memory by default; an explicit SQLite store can persist run history and immutable artifacts when the caller supplies a database path. The resumable controller persists after each role, skips already-saved role outputs after restart, and produces a deterministic progress report. It never advances workflow phases or grants human approvals automatically. No database is opened automatically. No private repository access, shell execution, or Git operations are performed by the core.
+**Autonomous Core — foundation in progress.** The repository contains bounded task validation, a provider-neutral role catalog, a deterministic workflow state machine, a provider gateway contract with per-run request/character budgets plus an optional persistent SQLite daily quota ledger, and an in-memory dispatcher with phase-based role handoffs and append-only artifact records. Human approval is required before specialist implementation, before QA stage, and before final completion. The provider gateway supports an opt-in OpenAI-compatible HTTPS adapter with environment-only credentials, bounded requests/responses, disabled redirects, and no retries or fallback; tests use fake offline adapters. Task runs are in-memory by default; an explicit SQLite store can persist run history and immutable artifacts when the caller supplies a database path. The resumable controller persists after each role, skips already-saved role outputs after restart, and produces a deterministic progress report. The optional SQLite daily quota ledger atomically limits provider requests across gateway instances when they share durable storage; GitHub-hosted runners still need a separate durable cross-run store before scheduled AI calls can be enabled. It never advances workflow phases or grants human approvals automatically. No database is opened automatically. No private repository access, shell execution, or Git operations are performed by the core.
 
 ## Design principles
 
@@ -31,10 +31,9 @@ Build a coordinated team of AI roles that can understand a bounded task, plan a 
 
 ## Next milestones
 
-1. Complete deterministic orchestration and role handoffs.
-2. Add pluggable model adapters with explicit free-tier configuration and hard usage limits.
-3. Add a task board, run history, and structured artifacts.
-4. Add isolated, opt-in execution sandboxing.
-5. Add reproducible evaluation and regression tests.
+1. Finish SQLite schema migration coverage and verify the full branch review.
+2. Connect a durable cross-run quota ledger and validated task queue for ephemeral GitHub Actions workers.
+3. Add isolated, opt-in execution sandboxing with explicit approval gates.
+4. Add reproducible evaluation fixtures and adversarial regression tests.
 
 See [Architecture](docs/architecture.md), [Roadmap](docs/roadmap.md), [Provider setup](docs/provider-setup.md), [Autonomous operations](docs/autonomous-operations.md), and [Agent rules](AGENTS.md).
