@@ -112,6 +112,21 @@ class ResumableControllerTests(unittest.TestCase):
         with self.assertRaises(ControllerError):
             resume_task("missing-task", gateway, self.store)
 
+    def test_intake_phase_requires_human_authorization_before_any_provider_call(self):
+        approval_path = Path(self.temp.name) / "intake-approvals.sqlite"
+        gateway, adapter = make_gateway([coordinator_output()])
+        with SQLiteApprovalLedger(approval_path) as ledger:
+            with self.assertRaises(ControllerError):
+                execute_current_phase(self.run, gateway, self.store, ledger)
+            self.assertEqual(adapter.calls, 0)
+            ledger.record_decision(
+                self.run.task_id, ApprovalStage.INTAKE, "human-reviewer",
+                scope_fingerprint(self.run.spec), True,
+            )
+            result = execute_current_phase(self.run, gateway, self.store, ledger)
+            self.assertEqual(result.completed_roles, (Role.COORDINATOR.value,))
+            self.assertEqual(adapter.calls, 1)
+
     def test_specialist_phase_requires_scope_bound_durable_plan_approval(self):
         approval_path = Path(self.temp.name) / "approvals.sqlite"
         workflow = WorkflowState(
