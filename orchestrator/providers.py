@@ -179,6 +179,11 @@ class ProviderGateway:
             output = raw_output
             input_tokens = output_tokens = None
         else:
+            if self.token_usage_ledger is not None and self.config.max_tokens_per_day is not None:
+                try:
+                    self.token_usage_ledger.record(self.config.provider_id, self.config.model_id, None, None)
+                except (RuntimeError, ValueError) as exc:
+                    raise ProviderError("Token usage could not be recorded after invalid provider output.") from exc
             self._record_attempt(request, 0, "output_rejected", "OutputTypeError")
             raise ProviderError("Provider output must be text or AdapterResponse.")
 
