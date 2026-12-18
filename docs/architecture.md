@@ -1,50 +1,40 @@
-# Architecture
+# Furniture PRO AI Developer
 
-## Product boundary
+A standalone, provider-neutral AI engineering team. It can be used for Furniture PRO or any other software project, but it does not connect to any application repository by default.
 
-Furniture PRO AI Developer is an independent AI engineering workbench. It does not require, discover, or connect to a private application repository. A project may be described through user-provided task context and explicitly supplied files; external repository integrations are separate optional future work and are not part of the current core.
+## Mission
 
-## Agent roles
+Build a coordinated team of AI roles that can understand a bounded task, plan a solution, delegate specialist work, validate tests, perform independent review, and report a result. The orchestration core is developed independently of any target application's source code.
 
-- **Coordinator:** owns intake, task scope, state, and handoffs.
-- **Technical Lead:** produces architecture, plan, and acceptance criteria.
-- **Specialist Engineer:** prepares domain-specific implementation proposals.
-- **QA Engineer:** defines reproducible checks and records evidence.
-- **Security Reviewer:** checks secret handling, permissions, and unsafe assumptions.
-- **Independent Reviewer:** checks the result independently and identifies blockers.
+## Agent team
 
-## Execution flow
+- **Coordinator:** task intake, scope, handoffs, and status.
+- **Technical Lead:** architecture, implementation plan, and acceptance criteria.
+- **Specialist Engineer:** domain-specific design and implementation proposal.
+- **QA Engineer:** reproducible test plan and evidence.
+- **Security Reviewer:** secrets, data handling, and permission boundaries.
+- **Independent Reviewer:** separate review and blocker report.
 
-```text
-Task intake
-  -> Bounded task validation
-  -> Technical Lead plan
-  -> Human plan approval
-  -> Specialist engineering
-  -> Human implementation approval
-  -> QA evidence
-  -> Independent review
-  -> Human final acceptance
-  -> Complete
-```
+## Current implementation
 
-The current state machine enforces these transitions deterministically. It does not execute agent prompts or call a model. Each stage's outputs are structured artifacts to be consumed by a future model adapter or human operator.
+**Autonomous Core — foundation in progress.** The repository contains bounded task validation, a provider-neutral role catalog, and a deterministic workflow state machine. Human approval is required before specialist implementation, before QA stage, and before final completion. These modules do not call models, access external repositories, execute shell commands, or perform Git operations.
 
-## Core modules
+## Design principles
 
-- `orchestrator/task_contract.py`: validates project label, task length, and explicit path scope.
-- `orchestrator/agents.py`: role catalog, workflow phases, approval gates, and required-output validation.
-- `tests/`: regression tests for task validation and workflow policy.
+- No private repository connection or application-source access.
+- No provider API key is required for the orchestration core.
+- Provider adapters must be optional and must never silently fall back to paid models.
+- Every task has an explicit scope and bounded input.
+- Model outputs are untrusted data and require validation.
+- Test claims require actual commands and recorded results.
+- No automatic merge or unreviewed deployment.
 
-## Provider boundary
+## Next milestones
 
-Model providers are not part of the core. Future adapters must implement a common interface, expose model identity, enforce timeouts and usage limits, and fail closed when a provider is unavailable. Paid fallback is prohibited unless a user explicitly configures it.
+1. Complete deterministic orchestration and role handoffs.
+2. Add pluggable model adapters with explicit free-tier configuration and hard usage limits.
+3. Add a task board, run history, and structured artifacts.
+4. Add isolated, opt-in execution sandboxing.
+5. Add reproducible evaluation and regression tests.
 
-## Security and reliability
-
-- Treat all model and user-supplied content as untrusted.
-- Do not place API keys or personal data in source files or logs.
-- Keep task inputs bounded and reject traversal paths and wildcards.
-- Separate planning approval, implementation approval, and final acceptance.
-- Never claim a test passed unless its actual run result is available.
-- No repository writes, shell execution, or deployments are performed by this orchestration core.
+See [Architecture](docs/architecture.md), [Roadmap](docs/roadmap.md), and [Agent rules](AGENTS.md).
