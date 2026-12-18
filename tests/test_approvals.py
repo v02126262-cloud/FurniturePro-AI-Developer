@@ -103,6 +103,40 @@ class SQLiteApprovalLedgerTests(unittest.TestCase):
             self.assertEqual(intake.stage, ApprovalStage.INTAKE)
             self.assertTrue(ledger.is_approved("legacy-task", ApprovalStage.INTAKE, self.digest))
 
+    def test_current_approval_schema_migrates_to_sandbox_execution_stage(self):
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                """
+                CREATE TABLE approval_events (
+                    approval_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id TEXT NOT NULL,
+                    stage TEXT NOT NULL CHECK(stage IN
+                        ('intake','plan','implementation','final_acceptance')),
+                    actor_id TEXT NOT NULL,
+                    scope_digest TEXT NOT NULL,
+                    approved INTEGER NOT NULL CHECK(approved IN (0,1)),
+                    decided_at TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                "INSERT INTO approval_events(task_id,stage,actor_id,scope_digest,approved,decided_at) "
+                "VALUES('existing-task','intake','reviewer',?,1,?)",
+                (self.digest, self.now.isoformat()),
+            )
+        with SQLiteApprovalLedger(self.path) as ledger:
+            self.assertTrue(ledger.is_approved("existing-task", ApprovalStage.INTAKE, self.digest))
+            execution = ledger.record_decision(
+                "existing-task", ApprovalStage.SANDBOX_EXECUTION,
+                "operator", self.digest, True, now=self.now,
+            )
+            self.assertEqual(execution.stage, ApprovalStage.SANDBOX_EXECUTION)
+            self.assertTrue(
+                ledger.is_approved(
+                    "existing-task", ApprovalStage.SANDBOX_EXECUTION, self.digest
+                )
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
