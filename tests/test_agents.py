@@ -57,7 +57,8 @@ class AgentWorkflowTests(unittest.TestCase):
         with self.assertRaises(WorkflowError):
             validate_outputs(Role.TECHNICAL_LEAD, ("technical_plan",))
         self.assertEqual(
-            len(validate_outputs(Role.TECHNICAL_LEAD, ("technical_plan", "acceptance_criteria")))
+            validate_outputs(Role.TECHNICAL_LEAD, ("technical_plan", "acceptance_criteria")),
+            ("technical_plan", "acceptance_criteria"),
         )
 
 
