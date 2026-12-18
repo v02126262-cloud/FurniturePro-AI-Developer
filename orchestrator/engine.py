@@ -51,7 +51,11 @@ def build_role_prompt(
         "role": role.value,
         "purpose": catalog.purpose,
         "required_output_keys": list(catalog.required_outputs),
-        "approved_lessons": [\n            {"scope": item.scope, "lesson": item.lesson, "lesson_digest": item.lesson_digest}\n            for item in approved_lessons\n        ],\n        "previous_artifacts": [
+        "approved_lessons": [
+            {"scope": item.scope, "lesson": item.lesson, "lesson_digest": item.lesson_digest}
+            for item in approved_lessons
+        ],
+        "previous_artifacts": [
             {
                 "role": artifact.role.value,
                 "kind": artifact.kind,
