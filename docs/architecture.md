@@ -25,6 +25,10 @@ Build a coordinated team of AI roles that can understand a bounded task, plan a 
 
 The adapter does not add labels, assign, comment, close, claim, enqueue, call an AI provider, or run code. It is intentionally a read-only ingestion boundary. A future worker must add durable cross-run idempotency, claim/lease semantics, and human approval transitions before it may execute any task. GitHub Actions' ephemeral local filesystem is not a suitable shared queue.
 
+## Idempotent issue ingestion
+
+`ingest_issue_batch` maps each validated GitHub issue to a deterministic queue ID (`gh-<issue-number>`). Repeated polling of an unchanged issue is idempotent. If the stored task differs from the current issue body, the adapter reports a conflict and preserves the original task rather than silently rewriting it. Invalid form submissions remain in the rejection report and are not enqueued. The function requires an explicitly constructed SQLite queue and does not claim or modify the source issue.
+
 ## Queue and durability boundary\n\nThe SQLite task queue is durable only when its database path is on storage that survives worker restarts and is shared by the workers. GitHub-hosted Actions runners are ephemeral, so a runner-local queue database is not a cross-run queue. The issue form currently stores requests in GitHub Issues but is not yet connected to an automatic worker. Do not enable scheduled model calls until issue intake, durable queue state, daily quota accounting, and human approval transitions are integrated and tested.\n\n## Design principles
 
 - No private repository connection or application-source access.
