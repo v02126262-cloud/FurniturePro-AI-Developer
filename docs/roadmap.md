@@ -78,7 +78,7 @@
 - [x] Add deterministic candidate-risk signals for low evidence diversity, model-only evidence, repeated content, sensitive-data patterns, injection-like instructions, and same-scope approved lessons.
 - [ ] Add semantic contradiction detection, calibrated poisoning thresholds, and broader privacy/overfitting evaluation; current signals are conservative warnings, not proof.
 - [x] Export only latest-human-accepted lessons as deterministic, digest-bound, data-only regression datasets.
-- [ ] Add an evaluator that measures agent adherence against versioned cases without treating text matching as sufficient proof.
+- [x] Add a deterministic declaration-coverage evaluator for versioned cases; it checks explicit lesson-digest references only and is not semantic or behavioral proof.
 - [ ] Generate bounded feature-branch proposals with evidence, cost, and rollback notes.
 - [ ] Integrate the learning loop with a durable worker and explicit provider budgets.
 - [ ] Keep policy changes, permission changes, merges, and deployments human-only.
