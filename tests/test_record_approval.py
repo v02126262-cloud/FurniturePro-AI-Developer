@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from orchestrator.approvals import ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
+from orchestrator.approvals import ApprovalError, ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
 from orchestrator.record_approval import main, record_approval
 from orchestrator.task_queue import SQLiteTaskQueue
 
@@ -36,8 +36,9 @@ class RecordApprovalCliTests(unittest.TestCase):
         )
         self.assertEqual(result["decision"], "approved")
         self.assertFalse(result["execution_started"])
+        with SQLiteTaskQueue(self.queue_path) as queue:
+            queued_spec = queue.get("task-cli").spec
         with SQLiteApprovalLedger(self.approval_path) as ledger:
-            queued_spec = SQLiteTaskQueue(self.queue_path).get("task-cli").spec
             self.assertTrue(
                 ledger.is_approved(
                     "task-cli", ApprovalStage.INTAKE, scope_fingerprint(queued_spec)
@@ -59,7 +60,7 @@ class RecordApprovalCliTests(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue())["decision"], "rejected")
 
     def test_missing_task_is_not_approved(self):
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ApprovalError):
             record_approval(
                 str(self.queue_path), str(self.approval_path),
                 "missing", "intake", "reviewer", "approve",
