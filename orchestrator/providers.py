@@ -194,6 +194,13 @@ class ProviderGateway:
                 self.free_tier_registry.require_current_free(self.config.provider_id, self.config.model_id)
             except FreeTierVerificationError as exc:
                 raise ProviderError(str(exc)) from exc
+        if self.usage_ledger is not None:
+            try:
+                self.usage_ledger.reserve(self.config.provider_id, self.config.max_requests_per_day)
+            except DailyQuotaExceeded as exc:
+                raise ProviderError("Persistent daily provider request limit reached.") from exc
+            except (RuntimeError, ValueError) as exc:
+                raise ProviderError("Persistent daily provider quota could not be reserved.") from exc
         token_reservation = None
         if self.token_usage_ledger is not None and self.config.max_tokens_per_day is not None:
             try:
@@ -205,13 +212,6 @@ class ProviderGateway:
                 raise ProviderError(str(exc)) from exc
             except (RuntimeError, ValueError) as exc:
                 raise ProviderError("Persistent daily token budget could not be reserved.") from exc
-        if self.usage_ledger is not None:
-            try:
-                self.usage_ledger.reserve(self.config.provider_id, self.config.max_requests_per_day)
-            except DailyQuotaExceeded as exc:
-                raise ProviderError("Persistent daily provider request limit reached.") from exc
-            except (RuntimeError, ValueError) as exc:
-                raise ProviderError("Persistent daily provider quota could not be reserved.") from exc
         try:
             raw_output = self.adapter.generate(request)
         except Exception as exc:
