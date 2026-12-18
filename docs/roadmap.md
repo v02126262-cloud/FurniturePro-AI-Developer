@@ -75,7 +75,8 @@
 - [x] Specify an evidence-based self-improvement loop and autonomy levels in [Self-improvement](self-improvement.md).
 - [x] Add a durable, provenance-bound SQLite evidence and feedback ledger.
 - [x] Separate quarantined candidate lessons from the explicitly human-approved playbook.
-- [ ] Add poisoning, contradiction, privacy, and overfitting checks for candidate lessons.
+- [x] Add deterministic candidate-risk signals for low evidence diversity, model-only evidence, repeated content, sensitive-data patterns, injection-like instructions, and same-scope approved lessons.
+- [ ] Add semantic contradiction detection, calibrated poisoning thresholds, and broader privacy/overfitting evaluation; current signals are conservative warnings, not proof.
 - [ ] Convert accepted lessons into deterministic regression tests and versioned evaluation cases.
 - [ ] Generate bounded feature-branch proposals with evidence, cost, and rollback notes.
 - [ ] Integrate the learning loop with a durable worker and explicit provider budgets.
