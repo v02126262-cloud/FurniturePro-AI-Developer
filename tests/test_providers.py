@@ -4,6 +4,7 @@ from pathlib import Path
 
 from orchestrator.quota_ledger import DailyUsageLedger
 from orchestrator.token_quota import DailyTokenUsageLedger
+from orchestrator.free_tier_registry import SQLiteFreeTierRegistry
 
 from orchestrator.providers import (
     AdapterResponse, GenerationRequest, ProviderConfig, ProviderError, ProviderGateway,
@@ -158,6 +159,29 @@ class ProviderGatewayTests(unittest.TestCase):
     def test_token_budget_requires_ledger(self):
         with self.assertRaises(ProviderError):
             ProviderGateway(self.config(max_tokens_per_day=100), FakeAdapter())
+
+
+    def test_verified_free_tier_mode_blocks_unverified_model(self):
+        from datetime import datetime, timedelta, timezone
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "free.sqlite"
+            adapter = FakeAdapter()
+            with SQLiteFreeTierRegistry(path) as registry:
+                gateway = ProviderGateway(
+                    self.config(require_verified_free_tier=True), adapter,
+                    free_tier_registry=registry,
+                )
+                with self.assertRaises(ProviderError):
+                    gateway.generate(GenerationRequest("qa", "task"))
+                registry.record_verification(
+                    provider_id="offline-test", model_id="deterministic-v1",
+                    status="free", verified_at=datetime.now(timezone.utc),
+                    recheck_after=datetime.now(timezone.utc) + timedelta(days=1),
+                    source_name="official provider pricing",
+                    source_url="https://provider.example/pricing",
+                )
+                gateway.generate(GenerationRequest("qa", "task"))
+            self.assertEqual(adapter.calls, 1)
 
 
 if __name__ == "__main__":
