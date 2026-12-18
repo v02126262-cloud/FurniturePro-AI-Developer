@@ -5,7 +5,7 @@ from pathlib import Path
 from orchestrator.quota_ledger import DailyUsageLedger
 
 from orchestrator.providers import (
-    GenerationRequest, ProviderConfig, ProviderError, ProviderGateway,
+    AdapterResponse, GenerationRequest, ProviderConfig, ProviderError, ProviderGateway,
 )
 
 
@@ -36,6 +36,14 @@ class ProviderGatewayTests(unittest.TestCase):
         self.assertEqual(result.provider_id, "offline-test")
         self.assertEqual(result.model_id, "deterministic-v1")
         self.assertEqual(result.text, "test result")
+
+    def test_gateway_exposes_provider_token_counts(self):
+        gateway = ProviderGateway(self.config(), FakeAdapter(
+            AdapterResponse("answer", 12, 7)
+        ))
+        result = gateway.generate(GenerationRequest("qa", "task"))
+        self.assertEqual(result.input_tokens, 12)
+        self.assertEqual(result.output_tokens, 7)
 
     def test_rejects_adapter_identity_mismatch(self):
         adapter = FakeAdapter()
