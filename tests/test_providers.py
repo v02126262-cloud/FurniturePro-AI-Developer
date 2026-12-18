@@ -60,6 +60,13 @@ class ProviderGatewayTests(unittest.TestCase):
         with self.assertRaises(ProviderError):
             gateway.generate(GenerationRequest("qa", "ok"))
 
+    def test_total_character_budget_counts_input_and_output(self):
+        adapter = FakeAdapter(output="1234")
+        gateway = ProviderGateway(self.config(max_total_chars_per_run=7), adapter)
+        with self.assertRaises(ProviderError):
+            gateway.generate(GenerationRequest("qa", "four"))
+        self.assertEqual(adapter.calls, 1)
+
     def test_provider_failure_does_not_trigger_fallback(self):
         adapter = FakeAdapter(error=TimeoutError())
         gateway = ProviderGateway(self.config(), adapter)
