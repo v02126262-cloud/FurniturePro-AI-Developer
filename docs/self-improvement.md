@@ -108,3 +108,8 @@ The data-only suite can now be executed one task at a time through a caller-supp
 ## Persistent benchmark campaign history
 
 `orchestrator.benchmark_campaign_store` stores immutable SQLite campaign reports when the caller supplies an explicit database path and campaign ID. Reports contain task digests, provider/model identity, outcomes, character counts, elapsed time and per-task comparison summaries. Raw prompts and model completions are excluded. Existing campaign IDs cannot be overwritten; report digests are checked on load. This is local metadata history, not cloud synchronization, automatic scheduling, cost accounting or proof of answer quality. Human scoring remains a separate explicit review step.
+
+
+## Human review history bound to exact outputs
+
+`orchestrator.benchmark_review_store` persists a `HumanBenchmarkReview` only when its benchmark version, task ID and digest, provider/model identity, and output digest match a successful observation in the named saved campaign. Reviewer identity and weighted rubric scores are retained in an append-only SQLite table. A reviewer cannot submit a duplicate review for the same campaign output. This records attributed human judgment; it does not authenticate the reviewer identity, prove reviewer competence, or turn a subjective score into objective truth. Initialize the campaign store first so the referenced campaign table exists, then use the review store against the same explicit database path.
