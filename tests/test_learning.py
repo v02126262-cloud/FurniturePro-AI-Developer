@@ -117,6 +117,63 @@ class SQLiteLearningLedgerTests(unittest.TestCase):
                 with self.assertRaises(sqlite3.IntegrityError):
                     connection.execute(f"DELETE FROM {table}")
 
+    def test_single_evidence_is_flagged_as_low_diversity_and_overfitting(self):
+        with SQLiteLearningLedger(self.path) as ledger:
+            self.add_evidence(ledger)
+            self.propose(ledger)
+            review = ledger.review_candidate("lesson-1")
+            self.assertIn("single_evidence_item", review.flags)
+            self.assertIn("insufficient_source_diversity", review.flags)
+            self.assertIn("single_task_overfitting_risk", review.flags)
+            self.assertTrue(review.needs_human_attention)
+
+    def test_multiple_independent_sources_and_tasks_reduce_risk_flags(self):
+        with SQLiteLearningLedger(self.path) as ledger:
+            ledger.record_evidence("ev-1", "task-1", "artifact-1", EvidenceKind.TEST_RESULT,
+                                   "ci-1", "a" * 64, "pytest-v1", "local", observed_at=NOW)
+            ledger.record_evidence("ev-2", "task-2", "artifact-2", EvidenceKind.HUMAN_REVIEW,
+                                   "review-2", "b" * 64, "review-v1", "human", observed_at=NOW)
+            ledger.propose_lesson("lesson-1", "python.testing", "Keep regression tests deterministic.",
+                                  0.9, ("ev-1", "ev-2"), created_at=NOW)
+            review = ledger.review_candidate("lesson-1")
+            self.assertEqual(review.flags, ())
+            self.assertFalse(review.needs_human_attention)
+
+    def test_sensitive_data_and_instruction_injection_patterns_are_flagged(self):
+        with SQLiteLearningLedger(self.path) as ledger:
+            self.add_evidence(ledger)
+            ledger.propose_lesson("lesson-secret", "security", "Example api_key=sk-abcdefghijklmnopqrstuvwxyz",
+                                  0.9, ("test-run-1",), created_at=NOW)
+            review = ledger.review_candidate("lesson-secret")
+            self.assertIn("possible_sensitive_data", review.flags)
+            self.assertIn("instruction_injection_pattern", review.flags)
+
+    def test_model_only_evidence_is_flagged(self):
+        with SQLiteLearningLedger(self.path) as ledger:
+            self.add_evidence(ledger, kind=EvidenceKind.MODEL_CRITIQUE)
+            self.propose(ledger)
+            self.assertIn("model_only_evidence", ledger.review_candidate("lesson-1").flags)
+
+    def test_same_scope_as_approved_lesson_requires_conflict_review(self):
+        with SQLiteLearningLedger(self.path) as ledger:
+            self.add_evidence(ledger, "evidence-1")
+            first = ledger.propose_lesson("lesson-1", "python.testing", "Prefer deterministic tests.",
+                                          0.8, ("evidence-1",), created_at=NOW)
+            ledger.decide_human(first.lesson_id, "reviewer", LessonDecision.ACCEPT, "Reviewed")
+            ledger.record_evidence("evidence-2", "task-2", "artifact-2", EvidenceKind.TEST_RESULT,
+                                   "ci-2", "b" * 64, "pytest-v1", "local", observed_at=NOW)
+            ledger.propose_lesson("lesson-2", "python.testing", "Use random tests for all cases.",
+                                  0.8, ("evidence-2",), created_at=NOW)
+            self.assertIn(
+                "same_scope_existing_approved_lessons_require_conflict_review",
+                ledger.review_candidate("lesson-2").flags,
+            )
+
+    def test_unknown_candidate_review_is_rejected(self):
+        with SQLiteLearningLedger(self.path) as ledger:
+            with self.assertRaises(LearningError):
+                ledger.review_candidate("missing-lesson")
+
 
 if __name__ == "__main__":
     unittest.main()
