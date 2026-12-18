@@ -72,6 +72,14 @@ class RecordApprovalCliTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 main(["--task-id", "task-cli"])
 
+    def test_cli_accepts_explicit_sandbox_execution_approval(self):
+        result = record_approval(
+            str(self.queue_path), str(self.approval_path),
+            "task-cli", "sandbox_execution", "local-operator", "approve",
+        )
+        self.assertEqual(result["stage"], "sandbox_execution")
+        self.assertFalse(result["execution_started"])
+
 
 if __name__ == "__main__":
     unittest.main()
