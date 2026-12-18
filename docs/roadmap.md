@@ -47,8 +47,8 @@
 
 ## Stage 5 — quality and evaluation
 
-- Add role-specific evaluation fixtures.
-- Test prompt injection, malformed outputs, missing approvals, and provider failures.
+- [ ] Add role-specific evaluation fixtures.
+- [x] Add regression coverage for prompt injection, malformed outputs, missing approvals, and provider failures.
 - Measure task completion quality and cost.
 - Require independent review before a task is marked complete.
 
