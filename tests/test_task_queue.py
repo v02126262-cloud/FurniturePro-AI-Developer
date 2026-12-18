@@ -182,6 +182,62 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             self.assertIsNone(queue.get("task-atomic"))
             self.assertEqual(queue.events_for("task-atomic"), ())
 
+    def test_blocked_task_can_be_requeued_by_an_audited_actor(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("task-requeue", TASK, now=self.now)
+            queue.claim_next("worker-a", now=self.now)
+            queue.block("task-requeue", "worker-a", now=self.now + timedelta(seconds=1))
+            pending = queue.requeue(
+                "task-requeue", "human-operator", now=self.now + timedelta(seconds=2)
+            )
+            self.assertEqual(pending.status, QueueStatus.PENDING)
+            claimed = queue.claim_next("worker-b", now=self.now + timedelta(seconds=3))
+            self.assertEqual(claimed.worker_id, "worker-b")
+            self.assertEqual(
+                [event.event_type for event in queue.events_for("task-requeue")],
+                ["enqueued", "claimed", "blocked", "requeued", "claimed"],
+            )
+            self.assertEqual(queue.events_for("task-requeue")[3].actor_id, "human-operator")
+
+    def test_only_blocked_tasks_can_be_requeued(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("task-not-blocked", TASK, now=self.now)
+            with self.assertRaises(QueueError):
+                queue.requeue("task-not-blocked", "operator", now=self.now)
+
+    def test_legacy_queue_event_schema_migrates_without_losing_history(self):
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                """
+                CREATE TABLE queue_events (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id TEXT NOT NULL,
+                    event_type TEXT NOT NULL CHECK(event_type IN
+                        ('enqueued','claimed','reclaimed','lease_renewed','completed','blocked')),
+                    actor_id TEXT NOT NULL,
+                    occurred_at TEXT NOT NULL,
+                    previous_status TEXT,
+                    new_status TEXT NOT NULL,
+                    attempt INTEGER NOT NULL CHECK(attempt >= 0)
+                )
+                """
+            )
+            connection.execute(
+                "INSERT INTO queue_events(task_id,event_type,actor_id,occurred_at,previous_status,new_status,attempt) "
+                "VALUES('legacy-task','enqueued','system',? ,NULL,'pending',0)",
+                (self.now.isoformat(),),
+            )
+        with SQLiteTaskQueue(self.path) as queue:
+            events = queue.events_for("legacy-task")
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0].event_type, "enqueued")
+            queue._connection.execute(
+                "INSERT INTO queue_events(task_id,event_type,actor_id,occurred_at,previous_status,new_status,attempt) "
+                "VALUES('legacy-task','requeued','operator',?,'blocked','pending',0)",
+                ((self.now + timedelta(seconds=1)).isoformat(),),
+            )
+            self.assertEqual(queue.events_for("legacy-task")[-1].event_type, "requeued")
+
 
 if __name__ == "__main__":
     unittest.main()
