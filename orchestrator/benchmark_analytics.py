@@ -115,6 +115,8 @@ def build_benchmark_analytics(db_path: str | Path) -> dict[str, Any]:
         output_chars = [float(row["output_chars"]) for row in successful
                         if isinstance(row.get("output_chars"), int) and row["output_chars"] >= 0]
         human_scores = [float(score) for row in rows for score in row["human_scores"]]
+        input_tokens = [row["input_tokens"] for row in rows if isinstance(row.get("input_tokens"), int) and not isinstance(row.get("input_tokens"), bool) and row["input_tokens"] >= 0]
+        output_tokens = [row["output_tokens"] for row in rows if isinstance(row.get("output_tokens"), int) and not isinstance(row.get("output_tokens"), bool) and row["output_tokens"] >= 0]
         digest_by_task: dict[str, set[str]] = defaultdict(set)
         for row in successful:
             digest_by_task[row["task_id"]].add(row["output_digest"])
@@ -126,6 +128,9 @@ def build_benchmark_analytics(db_path: str | Path) -> dict[str, Any]:
             "success_rate_pct": round(100 * len(successful) / len(rows), 2) if rows else None,
             "average_elapsed_ms": _average(elapsed),
             "average_output_chars": _average(output_chars),
+            "token_usage_observations": min(len(input_tokens), len(output_tokens)),
+            "average_input_tokens": _average([float(value) for value in input_tokens]),
+            "average_output_tokens": _average([float(value) for value in output_tokens]),
             "human_review_count": len(human_scores),
             "average_human_score": _average(human_scores),
             "human_score_population_stddev": round(pstdev(human_scores), 2) if len(human_scores) > 1 else None,
