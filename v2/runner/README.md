@@ -21,7 +21,7 @@ The initial implementation caps the source bundle at 24 files, 18,000 characters
 
 1. Install dependencies from requirements.txt.
 2. Store GITHUB_TOKEN and GROQ_API_KEY in environment secrets/Colab Secrets. Never put keys in notebook cells, repository files, or chat messages.
-3. Use a fine-grained GitHub token restricted to this repository with Contents: Read-only and Metadata read access.
+3. Use a fine-grained GitHub token restricted to both `v02126262-cloud/FurniturePro` and `v02126262-cloud/FurniturePro-AI-Developer`, with Contents: Read-only and Metadata read access on each.
 4. Run:
 
 ~~~bash
