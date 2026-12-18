@@ -1,7 +1,7 @@
 """Append-only, content-free telemetry for model provider attempts.
 
-Records provider/model identity, role, character counts, outcome and UTC time.
-Prompts, completions, credentials and prices are deliberately never stored.
+Stores provider-reported token counts when available; never estimates tokens.
+Prompts, completions, credentials, raw errors and prices are never stored.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ class ProviderUsageLedgerError(RuntimeError):
 
 
 class SQLiteProviderUsageLedger:
-    """Explicit SQLite ledger with immutable attempt records."""
+    """Explicit SQLite ledger with immutable attempt records and additive schema migration."""
 
     def __init__(self, db_path: str | Path):
         if not isinstance(db_path, (str, Path)) or not str(db_path).strip():
@@ -36,8 +36,27 @@ class SQLiteProviderUsageLedger:
                     input_chars INTEGER NOT NULL CHECK (input_chars >= 0),
                     output_chars INTEGER NOT NULL CHECK (output_chars >= 0),
                     outcome TEXT NOT NULL CHECK (outcome IN ('success', 'provider_error', 'output_rejected')),
-                    error_type TEXT
+                    error_type TEXT,
+                    input_tokens INTEGER CHECK (input_tokens IS NULL OR input_tokens >= 0),
+                    output_tokens INTEGER CHECK (output_tokens IS NULL OR output_tokens >= 0)
                 );
+                """
+            )
+            columns = {row["name"] for row in self._connection.execute(
+                "PRAGMA table_info(provider_usage_events)"
+            )}
+            if "input_tokens" not in columns:
+                self._connection.execute(
+                    "ALTER TABLE provider_usage_events ADD COLUMN input_tokens INTEGER "
+                    "CHECK (input_tokens IS NULL OR input_tokens >= 0)"
+                )
+            if "output_tokens" not in columns:
+                self._connection.execute(
+                    "ALTER TABLE provider_usage_events ADD COLUMN output_tokens INTEGER "
+                    "CHECK (output_tokens IS NULL OR output_tokens >= 0)"
+                )
+            self._connection.executescript(
+                """
                 CREATE TRIGGER IF NOT EXISTS provider_usage_no_update
                 BEFORE UPDATE ON provider_usage_events
                 BEGIN SELECT RAISE(ABORT, 'provider usage events are immutable'); END;
@@ -54,7 +73,8 @@ class SQLiteProviderUsageLedger:
     def record_attempt(
         self, *, provider_id: str, model_id: str, role: str,
         input_chars: int, output_chars: int, outcome: str,
-        error_type: str | None = None, now: datetime | None = None,
+        error_type: str | None = None, input_tokens: int | None = None,
+        output_tokens: int | None = None, now: datetime | None = None,
     ) -> int:
         for name, value in (("provider_id", provider_id), ("model_id", model_id), ("role", role)):
             if not isinstance(value, str) or not value.strip():
@@ -62,6 +82,11 @@ class SQLiteProviderUsageLedger:
         for name, value in (("input_chars", input_chars), ("output_chars", output_chars)):
             if not isinstance(value, int) or isinstance(value, bool) or value < 0:
                 raise ValueError(f"{name} must be a non-negative integer.")
+        for name, value in (("input_tokens", input_tokens), ("output_tokens", output_tokens)):
+            if value is not None and (
+                not isinstance(value, int) or isinstance(value, bool) or value < 0
+            ):
+                raise ValueError(f"{name} must be a non-negative integer when supplied.")
         if outcome not in ("success", "provider_error", "output_rejected"):
             raise ValueError("Unsupported provider usage outcome.")
         if error_type is not None and (
@@ -77,10 +102,10 @@ class SQLiteProviderUsageLedger:
                 cursor = self._connection.execute(
                     """INSERT INTO provider_usage_events
                     (occurred_at, provider_id, model_id, role, input_chars,
-                     output_chars, outcome, error_type)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                     output_chars, outcome, error_type, input_tokens, output_tokens)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (occurred_at, provider_id, model_id, role, input_chars,
-                     output_chars, outcome, error_type),
+                     output_chars, outcome, error_type, input_tokens, output_tokens),
                 )
                 return int(cursor.lastrowid)
         except sqlite3.Error as exc:
