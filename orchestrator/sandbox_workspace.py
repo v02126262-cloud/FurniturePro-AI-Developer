@@ -43,7 +43,9 @@ def _reject_symlink_components(path: Path) -> None:
             raise WorkspaceValidationError("Symlinks are forbidden in workspace and writable path components.")
 
 
-def _verify_exact_scoped_tree(root: Path, allowed_paths: tuple[str, ...]) -> None:
+def _verify_exact_scoped_tree(
+    root: Path, allowed_paths: tuple[str, ...], write_paths: tuple[str, ...]
+) -> None:
     """Reject every file or directory not needed by the explicit task file list."""
     if not allowed_paths or len(allowed_paths) > MAX_WORKSPACE_FILES or len(set(allowed_paths)) != len(allowed_paths):
         raise WorkspaceValidationError("Workspace scope must contain 1-40 unique file paths.")
@@ -69,6 +71,8 @@ def _verify_exact_scoped_tree(root: Path, allowed_paths: tuple[str, ...]) -> Non
                     if stat.S_ISLNK(info.st_mode):
                         raise WorkspaceValidationError("Symlinks are forbidden anywhere in the staged workspace.")
                     if stat.S_ISDIR(info.st_mode):
+                        if info.st_mode & 0o777 != 0o755:
+                            raise WorkspaceValidationError("Staged directories must be mode 0755.")
                         if relative not in allowed_dirs:
                             raise WorkspaceValidationError("The staged workspace contains an unapproved directory.")
                         child_fd = os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory_fd)
@@ -77,8 +81,11 @@ def _verify_exact_scoped_tree(root: Path, allowed_paths: tuple[str, ...]) -> Non
                         finally:
                             os.close(child_fd)
                     elif stat.S_ISREG(info.st_mode):
+                        expected_mode = 0o666 if relative in write_paths else 0o444
                         if relative not in expected_files or info.st_nlink != 1:
                             raise WorkspaceValidationError("The staged workspace contains an unapproved or hard-linked file.")
+                        if info.st_mode & 0o777 != expected_mode:
+                            raise WorkspaceValidationError("Staged file permissions do not match the read/write scope.")
                         found_files.add(relative)
                     else:
                         raise WorkspaceValidationError("Special files are forbidden in the staged workspace.")
@@ -111,7 +118,7 @@ def verify_workspace_mounts(
         raise WorkspaceValidationError("Workspace root is missing or inaccessible.") from exc
     if not stat.S_ISDIR(root_info.st_mode):
         raise WorkspaceValidationError("Workspace root must be a real directory.")
-    _verify_exact_scoped_tree(root, spec.allowed_paths)
+    _verify_exact_scoped_tree(root, spec.allowed_paths, plan.write_paths)
     verified: list[str] = []
     for relative in plan.write_paths:
         rel = PurePosixPath(relative)
