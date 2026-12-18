@@ -114,7 +114,7 @@ class SQLiteTaskQueue:
                     event_id INTEGER PRIMARY KEY AUTOINCREMENT,
                     task_id TEXT NOT NULL,
                     event_type TEXT NOT NULL CHECK(event_type IN
-                        ('enqueued','claimed','reclaimed','lease_renewed','completed','blocked')),
+                        ('enqueued','claimed','reclaimed','lease_renewed','completed','blocked','requeued')),
                     actor_id TEXT NOT NULL,
                     occurred_at TEXT NOT NULL,
                     previous_status TEXT,
@@ -123,6 +123,35 @@ class SQLiteTaskQueue:
                 )
                 """
             )
+            schema_row = self._connection.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='queue_events'"
+            ).fetchone()
+            if schema_row and "'requeued'" not in schema_row["sql"]:
+                self._connection.execute("BEGIN IMMEDIATE")
+                self._connection.execute("DROP TRIGGER IF EXISTS queue_events_no_update")
+                self._connection.execute("DROP TRIGGER IF EXISTS queue_events_no_delete")
+                self._connection.execute("DROP INDEX IF EXISTS queue_events_task_idx")
+                self._connection.execute("ALTER TABLE queue_events RENAME TO queue_events_legacy")
+                self._connection.execute(
+                    """
+                    CREATE TABLE queue_events (
+                        event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        task_id TEXT NOT NULL,
+                        event_type TEXT NOT NULL CHECK(event_type IN
+                            ('enqueued','claimed','reclaimed','lease_renewed','completed','blocked','requeued')),
+                        actor_id TEXT NOT NULL,
+                        occurred_at TEXT NOT NULL,
+                        previous_status TEXT,
+                        new_status TEXT NOT NULL,
+                        attempt INTEGER NOT NULL CHECK(attempt >= 0)
+                    )
+                    """
+                )
+                self._connection.execute(
+                    "INSERT INTO queue_events SELECT * FROM queue_events_legacy"
+                )
+                self._connection.execute("DROP TABLE queue_events_legacy")
+                self._connection.commit()
             self._connection.execute(
                 "CREATE INDEX IF NOT EXISTS queue_events_task_idx ON queue_events(task_id, event_id)"
             )
@@ -318,6 +347,38 @@ class SQLiteTaskQueue:
         except sqlite3.Error as exc:
             self._connection.rollback()
             raise QueueError(f"Could not update queued task: {type(exc).__name__}") from exc
+
+    def requeue(
+        self, task_id: str, actor_id: str, *, now: datetime | None = None,
+    ) -> QueuedTask:
+        """Return a blocked task to pending through an explicit audited actor action."""
+        if not isinstance(actor_id, str) or not actor_id.strip() or len(actor_id) > MAX_WORKER_ID_CHARS:
+            raise QueueError("actor_id must be non-empty text within the length limit.")
+        stamp = _utc(now).isoformat()
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            row = self._connection.execute(
+                "SELECT status,attempts FROM queued_tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+            if row is None:
+                raise QueueError("Unknown task ID.")
+            if row["status"] != QueueStatus.BLOCKED.value:
+                raise QueueError("Only a blocked task can be requeued.")
+            self._connection.execute(
+                "UPDATE queued_tasks SET status='pending',updated_at=?,worker_id=NULL,lease_until=NULL WHERE task_id=?",
+                (stamp, task_id),
+            )
+            self._append_event(
+                task_id, "requeued", actor_id, stamp, "blocked", "pending", row["attempts"],
+            )
+            self._connection.commit()
+            return self.get(task_id)
+        except QueueError:
+            self._connection.rollback()
+            raise
+        except sqlite3.Error as exc:
+            self._connection.rollback()
+            raise QueueError(f"Could not requeue task: {type(exc).__name__}") from exc
 
     def complete(self, task_id: str, worker_id: str, *, now: datetime | None = None) -> QueuedTask:
         return self._finish(task_id, worker_id, QueueStatus.COMPLETED, now=now)
