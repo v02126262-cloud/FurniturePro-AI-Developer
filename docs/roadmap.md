@@ -58,21 +58,28 @@
 - [x] Add a post-run audit that rejects unapproved file changes and unsafe workspace mutations.
 - [x] Write the trusted executor security contract and failure semantics.
 - [x] Add a bounded process supervisor with aggregate output accounting, wall-clock deadline, terminate/kill escalation, and fake-adapter tests.
-
 - [ ] Close host path TOCTOU races through private workspace staging or a trusted exclusive workspace lock.
-- Add a trusted OS process adapter and Docker launcher for the tested supervisor, with rootless-daemon/image preflight, container-ID tracking, and independently enforced filesystem/CPU/memory/network limits, following [the executor contract](sandbox-executor-design.md).
-- Add optional isolated workspaces for user-provided project files.
-- Apply CPU, memory, time, file-count, and output-size limits.
-- Deny network access by default.
-- Require explicit user approval before executing generated code or commands.
+- [ ] Add a trusted OS process adapter and Docker launcher with rootless-daemon/image preflight, container-ID tracking, and independently enforced limits.
+- [ ] Add isolated workspaces, default-deny networking, and explicit execution approval enforcement.
 
 ## Stage 5 — quality and evaluation
 
 - [x] Add deterministic output-contract fixtures for all six agent roles and verify exact required keys.
 - [ ] Add provider-backed quality scoring with reproducible datasets and explicit cost accounting.
 - [x] Add regression coverage for prompt injection, malformed outputs, missing approvals, and provider failures.
-- Measure task completion quality and cost.
-- Require independent review before a task is marked complete.
+- [ ] Measure task completion quality and cost.
+- [ ] Require independent review before a task is marked complete.
+
+## Stage 6 — safe autonomous learning
+
+- [x] Specify an evidence-based self-improvement loop and autonomy levels in [Self-improvement](self-improvement.md).
+- [ ] Build a durable, provenance-bound evaluation and feedback ledger.
+- [ ] Separate quarantined candidate lessons from the human-approved playbook.
+- [ ] Add poisoning, contradiction, privacy, and overfitting checks for candidate lessons.
+- [ ] Convert accepted lessons into deterministic regression tests and versioned evaluation cases.
+- [ ] Generate bounded feature-branch proposals with evidence, cost, and rollback notes.
+- [ ] Integrate the learning loop with a durable worker and explicit provider budgets.
+- [ ] Keep policy changes, permission changes, merges, and deployments human-only.
 
 ## Cost policy
 
@@ -80,4 +87,4 @@ Prefer free/local options when available, but never assume free tiers are unlimi
 
 ## Out of scope for this core
 
-Private repository credentials, automatic source inspection, application code changes, Git pushes, pull requests, and automatic merges.
+Private repository credentials, automatic source inspection, application code changes, Git pushes, pull requests, and automatic merges without explicit authorization.
