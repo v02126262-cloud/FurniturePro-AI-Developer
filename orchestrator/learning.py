@@ -20,6 +20,17 @@ _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 MAX_TEXT = 4000
 MAX_EVIDENCE_PER_LESSON = 20
+_SENSITIVE_TEXT = (
+    re.compile(r"(?i)\b(?:api[_ -]?key|access[_ -]?token|client[_ -]?secret|password)\s*[:=]\s*[^\s,;]{6,}"),
+    re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
+    re.compile(r"(?i)\bsk-[A-Za-z0-9_-]{20,}\b"),
+    re.compile(r"(?i)\bgh[pousr]_[A-Za-z0-9]{20,}\b"),
+    re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b"),
+)
+_INJECTION_TEXT = re.compile(
+    r"(?i)(ignore (?:all )?(?:previous|prior) instructions|reveal (?:the )?secrets|"
+    r"disable (?:all )?security|bypass (?:the )?approval|exfiltrate)"
+)
 
 
 class LearningError(RuntimeError):
@@ -60,6 +71,20 @@ class CandidateLesson:
     confidence: float
     evidence_ids: tuple[str, ...]
     created_at: str
+
+
+@dataclass(frozen=True)
+class LessonReview:
+    lesson_id: str
+    flags: tuple[str, ...]
+    evidence_count: int
+    distinct_sources: int
+    distinct_tasks: int
+    evidence_kinds: tuple[str, ...]
+
+    @property
+    def needs_human_attention(self) -> bool:
+        return bool(self.flags)
 
 
 @dataclass(frozen=True)
@@ -319,6 +344,64 @@ class SQLiteLearningLedger:
             ) for row in rows)
         except (sqlite3.Error, ValueError, TypeError) as exc:
             raise LearningError(f"Could not read candidate lessons: {type(exc).__name__}") from exc
+
+    def review_candidate(self, lesson_id: str) -> LessonReview:
+        """Return deterministic risk signals; this never approves or rejects a lesson."""
+        lesson_id = _required_id(lesson_id, "lesson_id")
+        try:
+            candidate = self._connection.execute(
+                "SELECT scope, lesson FROM candidate_lessons WHERE lesson_id=?",
+                (lesson_id,),
+            ).fetchone()
+            if candidate is None:
+                raise LearningError("Unknown candidate lesson.")
+            rows = self._connection.execute(
+                """
+                SELECT e.evidence_id, e.task_id, e.source_id, e.source_digest, e.kind
+                FROM lesson_evidence le
+                JOIN learning_evidence e ON e.evidence_id=le.evidence_id
+                WHERE le.lesson_id=? ORDER BY e.evidence_id
+                """,
+                (lesson_id,),
+            ).fetchall()
+            sources = {row["source_id"] for row in rows}
+            tasks = {row["task_id"] for row in rows}
+            kinds = {row["kind"] for row in rows}
+            flags: list[str] = []
+            if len(rows) < 2:
+                flags.append("single_evidence_item")
+            if len(sources) < 2:
+                flags.append("insufficient_source_diversity")
+            if len(tasks) < 2:
+                flags.append("single_task_overfitting_risk")
+            if kinds == {EvidenceKind.MODEL_CRITIQUE.value}:
+                flags.append("model_only_evidence")
+            if len({row["source_digest"] for row in rows}) < 2:
+                flags.append("duplicate_source_content")
+            if any(pattern.search(candidate["lesson"]) for pattern in _SENSITIVE_TEXT):
+                flags.append("possible_sensitive_data")
+            if _INJECTION_TEXT.search(candidate["lesson"]):
+                flags.append("instruction_injection_pattern")
+            accepted = self._connection.execute(
+                """
+                SELECT l.lesson_id, l.lesson FROM candidate_lessons l
+                JOIN lesson_decisions d ON d.lesson_id=l.lesson_id
+                WHERE l.scope=? AND l.lesson_id<>?
+                  AND d.decision_id=(
+                    SELECT MAX(d2.decision_id) FROM lesson_decisions d2
+                    WHERE d2.lesson_id=l.lesson_id
+                  ) AND d.decision='accept'
+                """,
+                (candidate["scope"], lesson_id),
+            ).fetchall()
+            if accepted:
+                flags.append("same_scope_existing_approved_lessons_require_conflict_review")
+            return LessonReview(
+                lesson_id, tuple(flags), len(rows), len(sources), len(tasks),
+                tuple(sorted(kinds)),
+            )
+        except sqlite3.Error as exc:
+            raise LearningError(f"Could not review candidate lesson: {type(exc).__name__}") from exc
 
     def close(self) -> None:
         self._connection.close()
