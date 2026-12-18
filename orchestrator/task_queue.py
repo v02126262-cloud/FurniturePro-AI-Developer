@@ -31,6 +31,18 @@ class QueueStatus(str, Enum):
 
 
 @dataclass(frozen=True)
+class QueueEvent:
+    event_id: int
+    task_id: str
+    event_type: str
+    actor_id: str
+    occurred_at: str
+    previous_status: str | None
+    new_status: str
+    attempt: int
+
+
+@dataclass(frozen=True)
 class QueuedTask:
     task_id: str
     spec: TaskSpec
@@ -96,8 +108,53 @@ class SQLiteTaskQueue:
             self._connection.execute(
                 "CREATE INDEX IF NOT EXISTS queued_tasks_status_idx ON queued_tasks(status, created_at)"
             )
+            self._connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS queue_events (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id TEXT NOT NULL,
+                    event_type TEXT NOT NULL CHECK(event_type IN
+                        ('enqueued','claimed','reclaimed','lease_renewed','completed','blocked')),
+                    actor_id TEXT NOT NULL,
+                    occurred_at TEXT NOT NULL,
+                    previous_status TEXT,
+                    new_status TEXT NOT NULL,
+                    attempt INTEGER NOT NULL CHECK(attempt >= 0)
+                )
+                """
+            )
+            self._connection.execute(
+                "CREATE INDEX IF NOT EXISTS queue_events_task_idx ON queue_events(task_id, event_id)"
+            )
         except (sqlite3.Error, OSError) as exc:
             raise QueueError(f"Could not initialize task queue: {type(exc).__name__}") from exc
+
+    def _append_event(
+        self, task_id: str, event_type: str, actor_id: str, occurred_at: str,
+        previous_status: str | None, new_status: str, attempt: int,
+    ) -> None:
+        """Append a minimal lifecycle fact inside the caller's transaction."""
+        self._connection.execute(
+            """INSERT INTO queue_events(
+                task_id,event_type,actor_id,occurred_at,previous_status,new_status,attempt
+            ) VALUES(?,?,?,?,?,?,?)""",
+            (task_id, event_type, actor_id, occurred_at, previous_status, new_status, attempt),
+        )
+
+    def events_for(self, task_id: str) -> tuple[QueueEvent, ...]:
+        """Return the immutable lifecycle journal in append order."""
+        try:
+            rows = self._connection.execute(
+                "SELECT * FROM queue_events WHERE task_id=? ORDER BY event_id", (task_id,)
+            ).fetchall()
+            return tuple(QueueEvent(
+                event_id=row["event_id"], task_id=row["task_id"],
+                event_type=row["event_type"], actor_id=row["actor_id"],
+                occurred_at=row["occurred_at"], previous_status=row["previous_status"],
+                new_status=row["new_status"], attempt=row["attempt"],
+            ) for row in rows)
+        except sqlite3.Error as exc:
+            raise QueueError(f"Could not read queue event journal: {type(exc).__name__}") from exc
 
     def enqueue(self, task_id: str, data: dict, *, now: datetime | None = None) -> QueuedTask:
         """Validate and enqueue a new task. Duplicate IDs are rejected, never overwritten."""
@@ -114,6 +171,7 @@ class SQLiteTaskQueue:
                     "INSERT INTO queued_tasks(task_id,spec_json,status,created_at,updated_at,worker_id,lease_until,attempts) VALUES(?,?, 'pending',?,?,NULL,NULL,0)",
                     (task_id, _encode_spec(spec), timestamp, timestamp),
                 )
+                self._append_event(task_id, "enqueued", "system", timestamp, None, "pending", 0)
             return self.get(task_id)
         except sqlite3.IntegrityError as exc:
             raise QueueError("A task with this ID already exists.") from exc
@@ -161,6 +219,11 @@ class SQLiteTaskQueue:
                 WHERE task_id=?
                 """, (worker_id, lease, stamp, row["task_id"]),
             )
+            was_expired_claim = row["status"] == QueueStatus.CLAIMED.value
+            self._append_event(
+                row["task_id"], "reclaimed" if was_expired_claim else "claimed",
+                worker_id, stamp, row["status"], "claimed", row["attempts"] + 1,
+            )
             self._connection.commit()
             return self.get(row["task_id"])
         except sqlite3.Error as exc:
@@ -195,6 +258,10 @@ class SQLiteTaskQueue:
                 "UPDATE queued_tasks SET lease_until=?,updated_at=? WHERE task_id=?",
                 (lease, stamp, task_id),
             )
+            current = self._connection.execute(
+                "SELECT attempts FROM queued_tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+            self._append_event(task_id, "lease_renewed", worker_id, stamp, "claimed", "claimed", current["attempts"])
             self._connection.commit()
             return self.get(task_id)
         except QueueError:
@@ -225,6 +292,10 @@ class SQLiteTaskQueue:
                 "UPDATE queued_tasks SET status=?,updated_at=?,worker_id=NULL,lease_until=NULL WHERE task_id=?",
                 (status.value, stamp, task_id),
             )
+            current = self._connection.execute(
+                "SELECT attempts FROM queued_tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+            self._append_event(task_id, status.value, worker_id, stamp, "claimed", status.value, current["attempts"])
             self._connection.commit()
             return self.get(task_id)
         except QueueError:
