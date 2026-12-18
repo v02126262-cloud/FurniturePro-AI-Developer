@@ -34,6 +34,14 @@ class DispatcherTests(unittest.TestCase):
         with self.assertRaises(DispatchError):
             record_role_outputs(run, Role.TECHNICAL_LEAD, {"technical_plan": "Plan"})
 
+    def test_unexpected_output_kinds_are_rejected(self):
+        run = advance_run(create_run(spec(), "run-extra"), Phase.PLANNING)
+        with self.assertRaises(DispatchError):
+            record_role_outputs(run, Role.TECHNICAL_LEAD, {
+                "technical_plan": "Plan", "acceptance_criteria": "Criteria",
+                "unrequested_extra": "Extra",
+            })
+
     def test_outputs_are_recorded_as_immutable_artifacts(self):
         run = advance_run(create_run(spec(), "run-004"), Phase.PLANNING)
         updated = record_role_outputs(run, Role.TECHNICAL_LEAD, {
