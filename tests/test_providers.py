@@ -147,7 +147,7 @@ class ProviderGatewayTests(unittest.TestCase):
             adapter = FakeAdapter("unmetered answer")
             with DailyTokenUsageLedger(path) as ledger:
                 gateway = ProviderGateway(
-                    self.config(max_tokens_per_day=100), adapter,
+                    self.config(max_tokens_per_day=100, max_tokens_per_request=100), adapter,
                     token_usage_ledger=ledger,
                 )
                 with self.assertRaises(ProviderError):
