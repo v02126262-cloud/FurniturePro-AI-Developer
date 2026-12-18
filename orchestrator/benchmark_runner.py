@@ -71,5 +71,7 @@ def execute_benchmark_task(
         input_chars=result.input_chars,
         output_chars=result.output_chars,
         elapsed_ms=elapsed,
+        input_tokens=result.input_tokens,
+        output_tokens=result.output_tokens,
     )
     return BenchmarkExecution(observation=observation, output_text=result.text)
