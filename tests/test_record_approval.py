@@ -125,6 +125,34 @@ class RecordApprovalCliTests(unittest.TestCase):
         self.assertEqual(result["approval_fingerprint_kind"], "docker_runtime")
         self.assertFalse(result["execution_started"])
 
+    def test_sandbox_approval_is_invalidated_by_image_or_workspace_change(self):
+        runtime = {
+            "argv": ["python", "-m", "unittest"],
+            "write_paths": ["orchestrator/review.py"],
+            "timeout_seconds": 90,
+            "memory_mb": 256,
+            "image_digest": "registry.example/ai-sandbox@sha256:" + "a" * 64,
+            "workspace_root": "/srv/workspaces/task-cli",
+            "cpu_count": 1,
+            "pids_limit": 64,
+        }
+        approved = record_approval(
+            str(self.queue_path), str(self.approval_path), "task-cli",
+            "sandbox_execution", "operator", "approve", runtime,
+        )
+        changed = dict(runtime, workspace_root="/srv/workspaces/other-task")
+        reapproved = record_approval(
+            str(self.queue_path), str(self.approval_path), "task-cli",
+            "sandbox_execution", "operator", "approve", changed,
+        )
+        self.assertNotEqual(approved["scope_digest"], reapproved["scope_digest"])
+        with SQLiteApprovalLedger(self.approval_path) as ledger:
+            self.assertFalse(ledger.is_approved(
+                "task-cli", ApprovalStage.SANDBOX_EXECUTION, approved["scope_digest"]
+            ))
+            self.assertTrue(ledger.is_approved(
+                "task-cli", ApprovalStage.SANDBOX_EXECUTION, reapproved["scope_digest"]
+            ))
 
 if __name__ == "__main__":
     unittest.main()
