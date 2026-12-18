@@ -68,7 +68,7 @@ The SQLite task queue is durable only when its database path is on storage that 
 
 ## Host workspace preflight
 
-`verify_workspace_mounts` performs a read-only preflight before a future Docker launch. It rejects symlink components in the workspace path, non-canonical writable paths, missing targets, writable directories/special files, and hard-linked writable files; only pre-existing regular files can be mounted read-write. This reduces the writable surface but does not close time-of-check/time-of-use races. A real executor should stage a private workspace copy or hold an exclusive trusted workspace lock, rerun validation immediately before launch, and avoid mounting user-controlled host paths directly.
+`verify_workspace_mounts` performs a read-only preflight before a future Docker launch. It requires the workspace tree to contain exactly the files listed in `TaskSpec.allowed_paths` (and only their required parent directories), rejecting unlisted files such as `.env`, symlinks, hard links, special files, non-canonical writable paths, missing targets, and writable directories; only pre-existing regular files can be mounted read-write. This reduces the writable surface but does not close time-of-check/time-of-use races. A real executor should stage a private workspace copy or hold an exclusive trusted workspace lock, rerun validation immediately before launch, and avoid mounting user-controlled host paths directly.
 
 
 ## Private scoped workspace staging
