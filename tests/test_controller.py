@@ -127,6 +127,11 @@ class ResumableControllerTests(unittest.TestCase):
             ledger.decide_human(
                 "lesson-1", "reviewer", LessonDecision.ACCEPT, "Reviewed and accepted."
             )
+            lesson_digest = ledger.approved_lessons("Demo")[0].lesson_digest
+            adapter.outputs[0] = json.dumps({
+                "task_record": "Scope captured",
+                "status_report": "Ready; applied lesson " + lesson_digest,
+            })
             result = execute_current_phase(
                 self.run, gateway, self.store,
                 learning_ledger=ledger, learning_scope="Demo",
