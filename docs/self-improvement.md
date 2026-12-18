@@ -93,3 +93,8 @@ The repository includes `orchestrator.engineering_benchmark`, a synthetic, data-
 ## Weighted benchmark review scoring
 
 The data-only `orchestrator.benchmark_scoring` module validates complete, human-entered rubric scores for a registered benchmark task. Each criterion is scored from 0 to 5 and combined using the task's published integer weights into a 0–100 weighted result. The record binds the benchmark version, exact task digest, provider/model identity, output digest, and reviewer identifier. It stores no model answer text and does not infer, generate, or approve scores. Reviews from different reviewers remain separate; calibration and adjudication are still required before treating scores as comparable.
+
+
+## Explicit benchmark task runner
+
+The data-only suite can now be executed one task at a time through a caller-supplied `ProviderGateway`. The runner does not select a provider, retry, fall back, access a repository, execute generated code, or persist raw outputs. It records the exact task digest, provider/model identity, output digest, character counts, elapsed milliseconds, and outcome. Successful output text is returned to the caller for separate human review; provider failures produce a metadata-only observation. This is a bounded single-task primitive, not yet a multi-model scheduler, durable benchmark campaign, token-cost meter, or unattended evaluator.
