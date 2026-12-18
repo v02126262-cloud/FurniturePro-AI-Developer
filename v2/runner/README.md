@@ -37,3 +37,7 @@ The runner is intentionally read-only. No application source is modified. main i
 ## Local safety tests
 
 From the `v2/runner` directory, run `python -m unittest -v`. These tests cover source/database file inclusion, local-secret and generated-file exclusion, basic credential redaction, and the expected seven-role pipeline. They are added to the repository but have not yet been executed in this environment.
+
+## Google Colab notebook
+
+Open [FurniturePro_AI_Developer_v2.ipynb](./FurniturePro_AI_Developer_v2.ipynb) in GitHub and choose **Open in Colab**, or import the notebook into Colab. The notebook downloads this runner from the v2 branch using the read-only GitHub token stored in Colab Secrets, then starts the analysis. It supports Colab Secrets directly; environment variables are also supported.
