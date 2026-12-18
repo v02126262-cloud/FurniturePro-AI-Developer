@@ -74,6 +74,35 @@ class SQLiteApprovalLedgerTests(unittest.TestCase):
                     now=datetime(2026, 12, 18),
                 )
 
+    def test_legacy_approval_journal_migrates_and_preserves_decisions(self):
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                """
+                CREATE TABLE approval_events (
+                    approval_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id TEXT NOT NULL,
+                    stage TEXT NOT NULL CHECK(stage IN ('plan','implementation','final_acceptance')),
+                    actor_id TEXT NOT NULL,
+                    scope_digest TEXT NOT NULL,
+                    approved INTEGER NOT NULL CHECK(approved IN (0,1)),
+                    decided_at TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                "INSERT INTO approval_events(task_id,stage,actor_id,scope_digest,approved,decided_at) "
+                "VALUES('legacy-task','plan','reviewer',?,1,?)",
+                (self.digest, self.now.isoformat()),
+            )
+        with SQLiteApprovalLedger(self.path) as ledger:
+            self.assertTrue(ledger.is_approved("legacy-task", ApprovalStage.PLAN, self.digest))
+            intake = ledger.record_decision(
+                "legacy-task", ApprovalStage.INTAKE, "reviewer", self.digest, True,
+                now=self.now,
+            )
+            self.assertEqual(intake.stage, ApprovalStage.INTAKE)
+            self.assertTrue(ledger.is_approved("legacy-task", ApprovalStage.INTAKE, self.digest))
+
 
 if __name__ == "__main__":
     unittest.main()
