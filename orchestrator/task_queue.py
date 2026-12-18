@@ -150,7 +150,9 @@ class SQLiteTaskQueue:
                     """
                 )
                 self._connection.execute(
-                    "INSERT INTO queue_events SELECT * FROM queue_events_legacy"
+                    "INSERT INTO queue_events(event_id,task_id,event_type,actor_id,occurred_at,previous_status,new_status,attempt) "
+                    "SELECT event_id,task_id,event_type,actor_id,occurred_at,previous_status,new_status,attempt "
+                    "FROM queue_events_legacy"
                 )
                 self._connection.execute("DROP TABLE queue_events_legacy")
                 self._connection.commit()
