@@ -137,7 +137,10 @@ def workspace_content_fingerprint(
     """Hash every exact scoped file by content using no-follow file descriptors."""
     verify_workspace_mounts(spec, plan, workspace_root)
     root = Path(workspace_root)
-    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise WorkspaceValidationError("Workspace root could not be opened safely for fingerprinting.") from exc
     entries: list[dict[str, object]] = []
     total_bytes = 0
     try:
