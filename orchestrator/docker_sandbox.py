@@ -31,6 +31,8 @@ class DockerSandboxInvocation:
     workspace_mount: str
     writable_mounts: tuple[str, ...]
     workspace_root: str
+    cpu_count: int
+    pids_limit: int
 
 
 def _container_path(relative: str) -> str:
@@ -113,6 +115,7 @@ def build_docker_invocation(
     return DockerSandboxInvocation(
         argv=tuple(args), image=image_digest, workspace_mount=workspace_mount,
         writable_mounts=tuple(writable_mounts), workspace_root=root,
+        cpu_count=cpu_count, pids_limit=pids_limit,
     )
 
 
@@ -124,6 +127,7 @@ def docker_sandbox_fingerprint(
         raise DockerSandboxError("A DockerSandboxInvocation is required.")
     expected = build_docker_invocation(
         spec, plan, invocation.workspace_root, invocation.image,
+        cpu_count=invocation.cpu_count, pids_limit=invocation.pids_limit,
     )
     if expected != invocation:
         raise DockerSandboxError("Docker invocation differs from the canonical hardened command.")
