@@ -258,7 +258,7 @@ class SQLiteTaskQueue:
                 """
                 SELECT * FROM queued_tasks
                 WHERE status='pending'
-                   OR (status='claimed' AND (lease_until IS NULL OR lease_until <= ?))
+                   OR (status='claimed' AND (lease_until IS NULL OR julianday(lease_until) IS NULL OR lease_until <= ?))
                 ORDER BY created_at, task_id LIMIT 1
                 """, (stamp,),
             ).fetchone()
