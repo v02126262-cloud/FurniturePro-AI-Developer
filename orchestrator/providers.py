@@ -246,6 +246,8 @@ class ProviderGateway:
                 raise ProviderError("Exact token usage could not be persisted; further token-budgeted calls are unsafe.") from exc
             if token_state["unmetered_attempts"]:
                 raise ProviderError("Provider omitted exact token counts; token-budgeted calls are paused.")
+            if input_tokens + output_tokens > self.config.max_tokens_per_request:
+                raise ProviderError("Provider exceeded the configured per-request token reservation.")
             if token_state["total_tokens"] > self.config.max_tokens_per_day:
                 raise ProviderError("Daily token budget was exceeded by this completed request; further calls are blocked.")
         try:
