@@ -17,6 +17,24 @@ class ProviderError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class AdapterResponse:
+    """Completion plus optional token counts reported by the provider itself."""
+    text: str
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.text, str):
+            raise ValueError("Adapter response text must be a string.")
+        for name, value in (("input_tokens", self.input_tokens),
+                            ("output_tokens", self.output_tokens)):
+            if value is not None and (
+                not isinstance(value, int) or isinstance(value, bool) or value < 0
+            ):
+                raise ValueError(f"{name} must be a non-negative integer when supplied.")
+
+
+@dataclass(frozen=True)
 class ProviderConfig:
     provider_id: str
     model_id: str
@@ -51,14 +69,16 @@ class GenerationResult:
     text: str
     input_chars: int
     output_chars: int
+    input_tokens: int | None = None
+    output_tokens: int | None = None
 
 
 class ModelAdapter(Protocol):
     provider_id: str
     model_id: str
 
-    def generate(self, request: GenerationRequest) -> str:
-        """Generate text or raise ProviderError. Never silently change providers."""
+    def generate(self, request: GenerationRequest) -> str | AdapterResponse:
+        """Generate text/usage metadata or raise ProviderError. Never switch providers."""
         ...
 
 
@@ -114,7 +134,11 @@ class ProviderGateway:
             raise ProviderError("telemetry_ledger must be an SQLiteProviderUsageLedger.")
         self.telemetry_ledger = telemetry_ledger
 
-    def _record_attempt(self, request: GenerationRequest, output_chars: int, outcome: str, error_type: str | None = None) -> None:
+    def _record_attempt(
+        self, request: GenerationRequest, output_chars: int, outcome: str,
+        error_type: str | None = None, input_tokens: int | None = None,
+        output_tokens: int | None = None,
+    ) -> None:
         if self.telemetry_ledger is None:
             return
         try:
@@ -122,6 +146,7 @@ class ProviderGateway:
                 provider_id=self.config.provider_id, model_id=self.config.model_id,
                 role=request.role, input_chars=len(request.prompt),
                 output_chars=output_chars, outcome=outcome, error_type=error_type,
+                input_tokens=input_tokens, output_tokens=output_tokens,
             )
         except (ProviderUsageLedgerError, ValueError) as exc:
             raise ProviderError("Provider usage telemetry could not be persisted.") from exc
@@ -140,23 +165,36 @@ class ProviderGateway:
             except (RuntimeError, ValueError) as exc:
                 raise ProviderError("Persistent daily provider quota could not be reserved.") from exc
         try:
-            output = self.adapter.generate(request)
+            raw_output = self.adapter.generate(request)
         except Exception as exc:
             self._record_attempt(request, 0, "provider_error", type(exc).__name__)
             raise ProviderError(f"Selected provider failed: {type(exc).__name__}") from exc
-        if not isinstance(output, str):
+
+        if isinstance(raw_output, AdapterResponse):
+            output = raw_output.text
+            input_tokens = raw_output.input_tokens
+            output_tokens = raw_output.output_tokens
+        elif isinstance(raw_output, str):
+            output = raw_output
+            input_tokens = output_tokens = None
+        else:
             self._record_attempt(request, 0, "output_rejected", "OutputTypeError")
-            self.budget.record_output(output)
+            raise ProviderError("Provider output must be text or AdapterResponse.")
+
         try:
             self.budget.record_output(output)
         except ProviderError:
-            self._record_attempt(request, len(output), "output_rejected", "OutputBudgetError")
+            self._record_attempt(request, len(output), "output_rejected",
+                                 "OutputBudgetError", input_tokens, output_tokens)
             raise
-        self._record_attempt(request, len(output), "success")
+        self._record_attempt(request, len(output), "success", None,
+                             input_tokens, output_tokens)
         return GenerationResult(
             provider_id=self.config.provider_id,
             model_id=self.config.model_id,
             text=output,
             input_chars=len(request.prompt),
             output_chars=len(output),
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
         )
