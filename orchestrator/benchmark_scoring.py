@@ -71,4 +71,4 @@ def score_review(
 
 def review_to_json(review: HumanBenchmarkReview) -> str:
     """Serialize review metadata and scores without storing the model output."""
-    return json.dumps(asdict(review), ensure_ascii=False, sort_keys=True, indent=2) + "\\n"
+    return json.dumps(asdict(review), ensure_ascii=False, sort_keys=True, indent=2) + "\n"
