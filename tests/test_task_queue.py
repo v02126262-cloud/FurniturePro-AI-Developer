@@ -167,6 +167,21 @@ class SQLiteTaskQueueTests(unittest.TestCase):
         with SQLiteTaskQueue(self.path) as reopened:
             self.assertEqual(reopened.events_for("task-immutable")[0].actor_id, "system")
 
+    def test_task_insert_and_journal_append_are_one_transaction(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue._connection.execute(
+                """
+                CREATE TRIGGER reject_test_event BEFORE INSERT ON queue_events
+                BEGIN
+                    SELECT RAISE(ABORT, 'forced journal failure');
+                END
+                """
+            )
+            with self.assertRaises(QueueError):
+                queue.enqueue("task-atomic", TASK, now=self.now)
+            self.assertIsNone(queue.get("task-atomic"))
+            self.assertEqual(queue.events_for("task-atomic"), ())
+
 
 if __name__ == "__main__":
     unittest.main()
