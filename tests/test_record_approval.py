@@ -26,6 +26,9 @@ class RecordApprovalCliTests(unittest.TestCase):
         self.workspace_root = self.root / "workspace"
         (self.workspace_root / "orchestrator").mkdir(parents=True)
         (self.workspace_root / "orchestrator" / "review.py").write_text("# review\\n", encoding="utf-8")
+        self.workspace_root.chmod(0o755)
+        (self.workspace_root / "orchestrator").chmod(0o755)
+        (self.workspace_root / "orchestrator" / "review.py").chmod(0o666)
         with SQLiteTaskQueue(self.queue_path) as queue:
             queue.enqueue("task-cli", TASK)
 
