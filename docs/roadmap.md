@@ -81,12 +81,6 @@
 - [ ] Integrate the learning loop with a durable worker and explicit provider budgets.
 - [ ] Keep policy changes, permission changes, merges, and deployments human-only.
 
-- [ ] Add poisoning, contradiction, privacy, and overfitting checks for candidate lessons.
-- [ ] Convert accepted lessons into deterministic regression tests and versioned evaluation cases.
-- [ ] Generate bounded feature-branch proposals with evidence, cost, and rollback notes.
-- [ ] Integrate the learning loop with a durable worker and explicit provider budgets.
-- [ ] Keep policy changes, permission changes, merges, and deployments human-only.
-
 ## Cost policy
 
 Prefer free/local options when available, but never assume free tiers are unlimited or permanent. Enforce configured usage ceilings. No paid fallback without explicit user configuration.
