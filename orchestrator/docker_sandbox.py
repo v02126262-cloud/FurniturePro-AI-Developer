@@ -121,11 +121,14 @@ def build_docker_invocation(
 
 
 def docker_sandbox_fingerprint(
-    spec: TaskSpec, plan: SandboxPlan, invocation: DockerSandboxInvocation
+    spec: TaskSpec, plan: SandboxPlan, invocation: DockerSandboxInvocation,
+    workspace_content_digest: str,
 ) -> str:
     """Hash the task, command, image digest, workspace, and generated security args."""
     if not isinstance(invocation, DockerSandboxInvocation):
         raise DockerSandboxError("A DockerSandboxInvocation is required.")
+    if not isinstance(workspace_content_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", workspace_content_digest):
+        raise DockerSandboxError("A workspace content SHA-256 digest is required.")
     expected = build_docker_invocation(
         spec, plan, invocation.workspace_root, invocation.image,
         cpu_count=invocation.cpu_count, pids_limit=invocation.pids_limit,
@@ -146,6 +149,7 @@ def docker_sandbox_fingerprint(
         "shell_enabled": plan.shell_enabled,
         "image_digest": invocation.image,
         "workspace_root": invocation.workspace_root,
+        "workspace_content_digest": workspace_content_digest,
         "docker_argv": list(invocation.argv),
     }
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
