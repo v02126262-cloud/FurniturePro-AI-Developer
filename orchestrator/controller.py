@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .approvals import ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
+from .approvals import ApprovalError, ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
 from .agents import Phase
 from .dispatcher import TaskRun, current_assignments, artifacts_for_role
 from .engine import AgentExecution, execute_current_role
@@ -52,7 +52,7 @@ def execute_current_phase(
                 approval_ledger.require_approved(
                     run.task_id, required_stage, scope_fingerprint(run.spec)
                 )
-            except Exception as exc:
+            except ApprovalError as exc:
                 raise ControllerError("Current human approval for this exact task scope is required before this phase can call a provider.") from exc
 
     current = run
