@@ -116,3 +116,8 @@ Candidate lessons are not returned by `approved_lessons()` unless their latest r
 ## Candidate lesson risk review
 
 `SQLiteLearningLedger.review_candidate` computes deterministic warning signals without changing candidate state or decisions. It flags single-item evidence, insufficient source diversity, single-task overfitting risk, model-critique-only evidence, repeated source digests, common credential/PII patterns, instruction-injection-like text, and the existence of already-approved lessons in the same scope. The method is a triage aid, not a semantic truth detector: same-scope lessons may be compatible, and pattern checks cannot guarantee detection of all secrets or personal data. It never auto-approves, auto-rejects, or removes evidence. Human review remains mandatory, and actor authentication remains the responsibility of the calling application.
+
+
+## Approved-lesson regression datasets
+
+`orchestrator.learning_regression` exports a deterministic JSON dataset containing only lessons whose latest ledger decision is human ACCEPT. Each case includes a stable ID, scope, expected lesson text, lesson digest, and evidence IDs. The dataset includes a SHA-256 digest over its canonical content and a format version for review and version control. Rejected and pending lessons are excluded. This is data-only: it does not generate executable tests, run model evaluations, or prove that an agent follows the lesson. A future evaluator must assess behavior against the versioned cases and report its method and limitations.
