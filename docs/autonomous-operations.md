@@ -26,3 +26,9 @@ The AI task executor is deliberately not enabled by this workflow yet. Enabling 
 ## Activation
 
 Scheduled GitHub Actions workflows run from the default branch. Therefore this workflow must be reviewed and merged into \`main\` before its schedule becomes active. Until then, it can be tested from its pull request or started manually where GitHub permits it.
+
+## Daily quota and task queue readiness
+
+The core now includes an atomic SQLite daily usage ledger. A gateway can reserve requests against a provider-specific UTC-day cap, defaulting to 40 requests/day, and separate processes share the counter when they use the same durable database file. A failed provider call still consumes its reserved slot.
+
+This does **not** make the current GitHub-hosted schedule safe for live AI calls: each hosted runner is ephemeral, so its local SQLite file disappears after the job. A durable shared ledger plus a validated task queue must be connected and tested before enabling provider calls in scheduled workflows. The workflow intentionally remains offline and read-only.
