@@ -118,6 +118,7 @@ def stage_allowed_files(
     staged_root = Path(temporary.name) / "workspace"
     staged_root.mkdir(mode=0o755)
     total = 0
+    success = False
     write_set = set(plan.write_paths)
     try:
         for relative in spec.allowed_paths:
@@ -150,7 +151,9 @@ def stage_allowed_files(
                 os.close(parent_fd)
         os.close(source_root_fd)
         source_root_fd = -1
-        return StagedWorkspace(str(staged_root), tuple(plan.write_paths), temporary)
+        result = StagedWorkspace(str(staged_root), tuple(plan.write_paths), temporary)
+        success = True
+        return result
     except (OSError, WorkspaceStagingError) as exc:
         if isinstance(exc, WorkspaceStagingError):
             raise
@@ -158,5 +161,5 @@ def stage_allowed_files(
     finally:
         if source_root_fd >= 0:
             os.close(source_root_fd)
-        if source_root_fd >= 0 or not staged_root.exists():
+        if not success:
             temporary.cleanup()
