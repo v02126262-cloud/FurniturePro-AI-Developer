@@ -1,0 +1,53 @@
+# Safe autonomous learning and self-improvement
+
+## Goal
+
+The AI Developer may improve its own engineering process from recorded evidence. It must not silently rewrite its policies, grant itself permissions, execute unreviewed code, or promote its own changes to the default branch.
+
+## Learning loop
+
+1. **Observe:** collect completed task artifacts, test results, reviewer findings, provider/model identity, elapsed time, and measured usage. Never collect credentials or unrelated workspace files.
+2. **Evaluate:** compare outputs against versioned role contracts and deterministic regression fixtures. Keep model-generated self-scores separate from test evidence and human ratings.
+3. **Extract candidate lessons:** identify recurring failure patterns and propose a small, source-linked rule, prompt, fixture, or test change. Every lesson records its evidence IDs, confidence, scope, and creation time.
+4. **Deduplicate and challenge:** check for contradictory lessons, prompt injection, poisoned examples, and overfitting. A single model assertion is not sufficient evidence for a durable lesson.
+5. **Validate offline:** turn accepted candidates into deterministic tests or evaluation cases. Run the existing suite and the new regression cases without making provider calls.
+6. **Propose:** create a bounded change on a feature branch and open/update a pull request. Include before/after evidence, cost, limitations, and rollback notes.
+7. **Human promotion:** a human reviews and merges. No learning result may alter approval policy, allowed paths, secrets handling, provider budgets, sandbox policy, or branch protections on its own.
+
+## Evidence quality
+
+- Test outcomes are evidence only when produced by an identified test command and captured exit status.
+- Human ratings must identify the reviewer and the artifact being rated; they are not inferred from silence.
+- Model-generated critiques are hypotheses, not ground truth.
+- A lesson should require repeated independent evidence or explicit human confirmation.
+- Preserve negative examples and failed approaches; do not train only on successes.
+- Store provenance: task ID, artifact ID, role, model/provider, contract version, evaluator version, and evidence digest.
+- Keep secrets, personal data, and unrelated source content out of the learning corpus.
+
+## Separation of memory
+
+Use three separate stores:
+- **Run history:** immutable task artifacts and execution evidence.
+- **Candidate lessons:** quarantined suggestions that have not been accepted.
+- **Approved playbook:** human-approved, versioned lessons and evaluation cases.
+
+The model may read approved lessons within the task's scope. It may propose changes to the playbook, but cannot approve or publish them.
+
+## Autonomy levels
+
+- **Level 0 — observe:** collect metrics and test evidence.
+- **Level 1 — propose:** draft lessons and regression tests.
+- **Level 2 — validate:** run deterministic offline checks in an isolated, approved environment.
+- **Level 3 — prepare PR:** create a feature-branch proposal after explicit repository-write authorization.
+- **Level 4 — promote:** human-only merge and policy changes.
+
+The current repository is at the design/specification stage for this loop. Existing run storage and fixtures are useful foundations, but a durable learning ledger, evaluator, poisoning checks, and worker integration still need implementation. No scheduled AI learning worker is active.
+
+## Safety invariants
+
+- No private application repository access by default.
+- No self-granted permissions, approvals, or quota increases.
+- No automatic merge, deployment, or change to protected policy.
+- No generated-code execution outside the separately approved sandbox.
+- No paid-provider fallback; usage limits remain externally configured.
+- Every proposed change is reviewable, attributable, reproducible, and reversible.
