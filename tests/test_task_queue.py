@@ -81,6 +81,24 @@ class SQLiteTaskQueueTests(unittest.TestCase):
                 ["enqueued", "claimed", "reclaimed"],
             )
 
+    def test_claimed_task_with_malformed_lease_can_be_reclaimed(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("task-bad-lease", TASK, now=self.now)
+            queue.claim_next("worker-a", lease_seconds=30, now=self.now)
+            queue._connection.execute(
+                "UPDATE queued_tasks SET lease_until='not-a-date' WHERE task_id=?",
+                ("task-bad-lease",),
+            )
+            reclaimed = queue.claim_next(
+                "worker-b", now=self.now + timedelta(seconds=1)
+            )
+            self.assertEqual(reclaimed.worker_id, "worker-b")
+            self.assertEqual(reclaimed.attempts, 2)
+            self.assertEqual(
+                [event.event_type for event in queue.events_for("task-bad-lease")],
+                ["enqueued", "claimed", "reclaimed"],
+            )
+
     def test_expired_worker_cannot_finish_without_reclaim(self):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("task-004", TASK, now=self.now)
