@@ -6,6 +6,9 @@ and are matched to exact provider/model IDs and effective timestamps.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import argparse
+import json
+import sys
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 import sqlite3
@@ -221,3 +224,24 @@ def build_token_cost_report(db_path: str | Path) -> dict[str, Any]:
             "are outside this report."
         ),
     }
+
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Print a read-only token cost report as JSON."""
+    parser = argparse.ArgumentParser(
+        description="Calculate token-based USD costs from verified usage and price records."
+    )
+    parser.add_argument("--db", required=True, help="Explicit usage/pricing SQLite database.")
+    args = parser.parse_args(argv)
+    try:
+        report = build_token_cost_report(args.db)
+    except (ValueError, OSError, PricingError) as exc:
+        print(f"token cost report failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
