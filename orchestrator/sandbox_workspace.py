@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import os
+import os
 import stat
 from pathlib import Path, PurePosixPath
 
@@ -36,6 +37,45 @@ def _reject_symlink_components(path: Path) -> None:
             raise WorkspaceValidationError("Symlinks are forbidden in workspace and writable path components.")
 
 
+
+
+def _verify_exact_scoped_tree(root: Path, allowed_paths: tuple[str, ...]) -> None:
+    """Reject every file or directory not needed by the explicit task file list."""
+    expected_files = set(allowed_paths)
+    allowed_dirs: set[str] = set()
+    for relative in expected_files:
+        parts = PurePosixPath(relative).parts
+        for index in range(1, len(parts)):
+            allowed_dirs.add("/".join(parts[:index]))
+    found_files: set[str] = set()
+
+    def walk(directory: Path, prefix: str = "") -> None:
+        try:
+            entries = list(os.scandir(directory))
+        except OSError as exc:
+            raise WorkspaceValidationError("A staged workspace directory cannot be inspected.") from exc
+        for entry in entries:
+            relative = f"{prefix}/{entry.name}" if prefix else entry.name
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError as exc:
+                raise WorkspaceValidationError("A staged workspace entry cannot be inspected.") from exc
+            if stat.S_ISLNK(info.st_mode):
+                raise WorkspaceValidationError("Symlinks are forbidden anywhere in the staged workspace.")
+            if stat.S_ISDIR(info.st_mode):
+                if relative not in allowed_dirs:
+                    raise WorkspaceValidationError("The staged workspace contains an unapproved directory.")
+                walk(Path(entry.path), relative)
+            elif stat.S_ISREG(info.st_mode):
+                if relative not in expected_files or info.st_nlink != 1:
+                    raise WorkspaceValidationError("The staged workspace contains an unapproved or hard-linked file.")
+                found_files.add(relative)
+            else:
+                raise WorkspaceValidationError("Special files are forbidden in the staged workspace.")
+    walk(root)
+    if found_files != expected_files:
+        raise WorkspaceValidationError("The staged workspace must contain every approved file and no other files.")
+
 def verify_workspace_mounts(
     spec: TaskSpec, plan: SandboxPlan, workspace_root: str
 ) -> VerifiedWorkspace:
@@ -57,6 +97,7 @@ def verify_workspace_mounts(
         raise WorkspaceValidationError("Workspace root is missing or inaccessible.") from exc
     if not stat.S_ISDIR(root_info.st_mode):
         raise WorkspaceValidationError("Workspace root must be a real directory.")
+    _verify_exact_scoped_tree(root, spec.allowed_paths)
     verified: list[str] = []
     for relative in plan.write_paths:
         rel = PurePosixPath(relative)
