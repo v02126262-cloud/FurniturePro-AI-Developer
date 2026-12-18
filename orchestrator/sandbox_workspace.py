@@ -1,0 +1,76 @@
+"""Read-only preflight for exact Docker workspace bind mounts.
+
+This checks the current filesystem state only. It does not prevent TOCTOU races;
+a future executor must stage a private workspace or hold a trusted workspace lock.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import os
+import stat
+from pathlib import Path, PurePosixPath
+
+from .sandbox import SandboxPlan
+from .task_contract import TaskSpec
+
+
+class WorkspaceValidationError(ValueError):
+    """Raised when a workspace or writable mount is unsafe."""
+
+
+@dataclass(frozen=True)
+class VerifiedWorkspace:
+    root: str
+    writable_files: tuple[str, ...]
+
+
+def _reject_symlink_components(path: Path) -> None:
+    current = Path(path.anchor)
+    for part in path.parts[1:]:
+        current = current / part
+        try:
+            info = current.lstat()
+        except OSError as exc:
+            raise WorkspaceValidationError("Workspace path component is missing or inaccessible.") from exc
+        if stat.S_ISLNK(info.st_mode):
+            raise WorkspaceValidationError("Symlinks are forbidden in workspace and writable path components.")
+
+
+def verify_workspace_mounts(
+    spec: TaskSpec, plan: SandboxPlan, workspace_root: str
+) -> VerifiedWorkspace:
+    """Require a real workspace and pre-existing single-link regular writable files."""
+    if not isinstance(spec, TaskSpec) or not isinstance(plan, SandboxPlan):
+        raise WorkspaceValidationError("A validated TaskSpec and SandboxPlan are required.")
+    if plan.task_id == "" or any(path not in spec.allowed_paths for path in plan.write_paths):
+        raise WorkspaceValidationError("The plan writable paths exceed the approved task scope.")
+    if not isinstance(workspace_root, str) or not workspace_root.startswith("/"):
+        raise WorkspaceValidationError("workspace_root must be an absolute POSIX path.")
+    raw_parts = workspace_root.split("/")[1:]
+    if not raw_parts or any(part in {"", ".", ".."} for part in raw_parts):
+        raise WorkspaceValidationError("workspace_root must be normalized.")
+    root = Path(workspace_root)
+    _reject_symlink_components(root)
+    try:
+        root_info = root.lstat()
+    except OSError as exc:
+        raise WorkspaceValidationError("Workspace root is missing or inaccessible.") from exc
+    if not stat.S_ISDIR(root_info.st_mode):
+        raise WorkspaceValidationError("Workspace root must be a real directory.")
+    verified: list[str] = []
+    for relative in plan.write_paths:
+        rel = PurePosixPath(relative)
+        if rel.is_absolute() or any(part in {"", ".", ".."} for part in relative.split("/")) or rel.as_posix() != relative:
+            raise WorkspaceValidationError("Writable paths must be canonical relative paths.")
+        target = root.joinpath(*rel.parts)
+        _reject_symlink_components(target)
+        try:
+            info = target.lstat()
+        except OSError as exc:
+            raise WorkspaceValidationError("Writable file is missing or inaccessible.") from exc
+        if not stat.S_ISREG(info.st_mode):
+            raise WorkspaceValidationError("Only existing regular files may be mounted writable; directories and special files are denied.")
+        if info.st_nlink != 1:
+            raise WorkspaceValidationError("Hard-linked writable files are denied.")
+        verified.append(str(target))
+    return VerifiedWorkspace(root=str(root), writable_files=tuple(verified))
