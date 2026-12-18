@@ -135,3 +135,10 @@ The read-only command `python -m orchestrator.benchmark_report --db ./benchmark-
 ## Provider-reported token telemetry
 
 The OpenAI-compatible adapter now reads `usage.prompt_tokens` and `usage.completion_tokens` when the selected endpoint returns valid usage metadata. These exact provider-reported counts flow through the gateway, append-only usage ledger, benchmark observations, campaign history and analytics. Missing counts remain null; the system never estimates tokens from characters. Existing usage databases receive additive nullable token columns. No prices or cost estimates are produced yet: cost accounting still requires a verified, timestamped price source tied to the exact provider/model and billing rules.
+
+
+## Source-attributed token cost accounting
+
+`orchestrator.pricing.SQLiteModelPriceBook` stores append-only USD rates in the same explicit SQLite database as provider usage telemetry. Every rate must include exact provider/model IDs, input and output USD per million tokens, an effective timestamp, a verification timestamp, a source name and an HTTPS source URL. There are no bundled/default prices, and a zero price is accepted only as an explicitly entered, source-attributed rate.
+
+`build_token_cost_report(db_path)` calculates costs from provider-reported token counts only, selecting the latest rate effective at each event timestamp. Missing token counts or missing applicable rates remain unpriced instead of being estimated. Reports separate priced and unpriced events and use decimal arithmetic. Source records are not independently verified by the software; the operator must confirm the source and its billing conditions. Taxes, credits, discounts, cache rates, tool charges and other provider-specific adjustments are not modeled. Do not treat this as an invoice or billing guarantee.
