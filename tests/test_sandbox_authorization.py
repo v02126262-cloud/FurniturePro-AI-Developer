@@ -12,6 +12,12 @@ class SandboxAuthorizationTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.db = Path(self.temp.name) / "approvals.sqlite"
+        self.workspace = Path(self.temp.name) / "workspace"
+        (self.workspace / "tests").mkdir(parents=True)
+        (self.workspace / "tests" / "test_feature.py").write_text("# test\n", encoding="utf-8")
+        self.other_workspace = Path(self.temp.name) / "other-workspace"
+        (self.other_workspace / "tests").mkdir(parents=True)
+        (self.other_workspace / "tests" / "test_feature.py").write_text("# test\n", encoding="utf-8")
         self.spec = TaskSpec("Run isolated tests", "AI Developer", ("tests/test_feature.py",))
         self.plan = build_sandbox_plan(
             self.spec, "auth-task", ("python", "-m", "unittest"),
@@ -25,13 +31,13 @@ class SandboxAuthorizationTests(unittest.TestCase):
     def test_requires_matching_approval_and_returns_rebuilt_invocation(self):
         with SQLiteApprovalLedger(self.db) as ledger:
             from orchestrator.docker_sandbox import build_docker_invocation, docker_sandbox_fingerprint
-            invocation = build_docker_invocation(self.spec, self.plan, "/srv/work/auth-task", self.image)
+            invocation = build_docker_invocation(self.spec, self.plan, str(self.workspace), self.image)
             digest = docker_sandbox_fingerprint(self.spec, self.plan, invocation)
             ledger.record_decision(
                 "auth-task", ApprovalStage.SANDBOX_EXECUTION, "operator", digest, True,
             )
             authorized = require_docker_execution_approval(
-                ledger, self.spec, self.plan, "/srv/work/auth-task", self.image,
+                ledger, self.spec, self.plan, str(self.workspace), self.image,
             )
             self.assertEqual(authorized.invocation, invocation)
             self.assertTrue(authorized.approval.approved)
@@ -39,25 +45,25 @@ class SandboxAuthorizationTests(unittest.TestCase):
     def test_changed_workspace_or_image_is_not_authorized(self):
         with SQLiteApprovalLedger(self.db) as ledger:
             from orchestrator.docker_sandbox import build_docker_invocation, docker_sandbox_fingerprint
-            invocation = build_docker_invocation(self.spec, self.plan, "/srv/work/auth-task", self.image)
+            invocation = build_docker_invocation(self.spec, self.plan, str(self.workspace), self.image)
             digest = docker_sandbox_fingerprint(self.spec, self.plan, invocation)
             ledger.record_decision(
                 "auth-task", ApprovalStage.SANDBOX_EXECUTION, "operator", digest, True,
             )
             with self.assertRaises(ApprovalError):
                 require_docker_execution_approval(
-                    ledger, self.spec, self.plan, "/srv/work/other-task", self.image,
+                    ledger, self.spec, self.plan, str(self.other_workspace), self.image,
                 )
             other_image = "registry.example/ai-sandbox@sha256:" + "b" * 64
             with self.assertRaises(ApprovalError):
                 require_docker_execution_approval(
-                    ledger, self.spec, self.plan, "/srv/work/auth-task", other_image,
+                    ledger, self.spec, self.plan, str(self.workspace), other_image,
                 )
 
     def test_rejection_supersedes_approval(self):
         with SQLiteApprovalLedger(self.db) as ledger:
             from orchestrator.docker_sandbox import build_docker_invocation, docker_sandbox_fingerprint
-            invocation = build_docker_invocation(self.spec, self.plan, "/srv/work/auth-task", self.image)
+            invocation = build_docker_invocation(self.spec, self.plan, str(self.workspace), self.image)
             digest = docker_sandbox_fingerprint(self.spec, self.plan, invocation)
             ledger.record_decision(
                 "auth-task", ApprovalStage.SANDBOX_EXECUTION, "operator", digest, True,
@@ -67,7 +73,7 @@ class SandboxAuthorizationTests(unittest.TestCase):
             )
             with self.assertRaises(ApprovalError):
                 require_docker_execution_approval(
-                    ledger, self.spec, self.plan, "/srv/work/auth-task", self.image,
+                    ledger, self.spec, self.plan, str(self.workspace), self.image,
                 )
 
 
