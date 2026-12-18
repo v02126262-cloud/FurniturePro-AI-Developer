@@ -8,6 +8,9 @@ from orchestrator.queue_acceptance import AcceptanceError, complete_accepted_tas
 from orchestrator.task_queue import QueueStatus, SQLiteTaskQueue
 
 
+VALID_HISTORY = ("intake", "planning", "specialist_work", "qa", "independent_review", "human_acceptance", "complete")
+
+
 class QueueAcceptanceTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -37,6 +40,7 @@ class QueueAcceptanceTests(unittest.TestCase):
     def test_all_gates_and_final_acceptance_allow_completion(self):
         state = WorkflowState(
             phase=Phase.COMPLETE,
+            history=VALID_HISTORY,
             human_plan_approved=True,
             human_implementation_approved=True,
             qa_passed=True,
@@ -46,6 +50,20 @@ class QueueAcceptanceTests(unittest.TestCase):
         result = complete_accepted_task(self.queue, "task-1", "worker-1", state)
         self.assertEqual(result.status, QueueStatus.COMPLETED)
         self.assertIsNone(result.worker_id)
+
+
+    def test_complete_phase_with_forged_or_incomplete_history_is_rejected(self):
+        state = WorkflowState(
+            phase=Phase.COMPLETE,
+            human_plan_approved=True,
+            human_implementation_approved=True,
+            qa_passed=True,
+            independent_review_passed=True,
+            human_final_accepted=True,
+        )
+        with self.assertRaises(AcceptanceError):
+            complete_accepted_task(self.queue, "task-1", "worker-1", state)
+        self.assertEqual(self.queue.get("task-1").status, QueueStatus.CLAIMED)
 
     def test_claim_owner_is_still_required_after_approval(self):
         state = WorkflowState(
