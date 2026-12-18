@@ -7,6 +7,8 @@ quotas) before it can execute anything.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
+import json
 import re
 
 from .task_contract import TaskSpec
@@ -123,3 +125,32 @@ def build_sandbox_plan(
         timeout_seconds=timeout, memory_mb=memory,
         output_limit_bytes=active.max_output_bytes, file_limit=active.max_files,
     )
+
+def sandbox_plan_fingerprint(spec: TaskSpec, plan: SandboxPlan) -> str:
+    """Hash the exact validated command and limits so approval cannot be reused after edits."""
+    if not isinstance(spec, TaskSpec) or not isinstance(plan, SandboxPlan):
+        raise SandboxPolicyError("A TaskSpec and SandboxPlan are required.")
+    validated = build_sandbox_plan(
+        spec, plan.task_id, plan.argv, plan.write_paths,
+        timeout_seconds=plan.timeout_seconds, memory_mb=plan.memory_mb,
+    )
+    if validated != plan:
+        raise SandboxPolicyError("Sandbox plan differs from the canonical policy result.")
+    payload = {
+        "project": spec.project,
+        "task": spec.task,
+        "allowed_paths": list(spec.allowed_paths),
+        "task_id": plan.task_id,
+        "argv": list(plan.argv),
+        "write_paths": list(plan.write_paths),
+        "timeout_seconds": plan.timeout_seconds,
+        "memory_mb": plan.memory_mb,
+        "output_limit_bytes": plan.output_limit_bytes,
+        "file_limit": plan.file_limit,
+        "network_enabled": plan.network_enabled,
+        "shell_enabled": plan.shell_enabled,
+    }
+    encoded = json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
