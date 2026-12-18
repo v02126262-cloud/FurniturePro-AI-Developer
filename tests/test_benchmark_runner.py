@@ -25,8 +25,8 @@ class FakeAdapter:
 class BenchmarkRunnerTests(unittest.TestCase):
     def gateway(self, adapter):
         return ProviderGateway(
-            ProviderConfig(free_tier_only=False, provider_id="fake", model_id="model-v1",
-                           max_input_chars=20000, max_output_chars=8000),
+            ProviderConfig(provider_id="fake", model_id="model-v1",
+                           max_input_chars=20000, max_output_chars=8000, free_tier_only=False),
             adapter,
         )
 
