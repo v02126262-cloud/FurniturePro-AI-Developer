@@ -158,7 +158,7 @@ class ProviderGatewayTests(unittest.TestCase):
 
     def test_token_budget_requires_ledger(self):
         with self.assertRaises(ProviderError):
-            ProviderGateway(self.config(max_tokens_per_day=100), FakeAdapter())
+            ProviderGateway(self.config(max_tokens_per_day=100, max_tokens_per_request=100), FakeAdapter())
 
 
     def test_verified_free_tier_mode_blocks_unverified_model(self):
