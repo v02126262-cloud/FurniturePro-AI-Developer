@@ -1,0 +1,213 @@
+"""Persistent, lease-based task queue backed by SQLite.
+
+The queue is safe for multiple workers sharing one durable database file.
+It validates task metadata before enqueueing and never executes task content.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from enum import Enum
+from pathlib import Path
+import json
+import re
+import sqlite3
+
+from .task_contract import TaskSpec, parse_task
+
+_TASK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+MAX_WORKER_ID_CHARS = 100
+
+
+class QueueError(RuntimeError):
+    """Raised when a queue operation violates ownership or state rules."""
+
+
+class QueueStatus(str, Enum):
+    PENDING = "pending"
+    CLAIMED = "claimed"
+    COMPLETED = "completed"
+    BLOCKED = "blocked"
+
+
+@dataclass(frozen=True)
+class QueuedTask:
+    task_id: str
+    spec: TaskSpec
+    status: QueueStatus
+    created_at: str
+    updated_at: str
+    worker_id: str | None
+    lease_until: str | None
+    attempts: int
+
+
+def _utc(value: datetime | None = None) -> datetime:
+    moment = value or datetime.now(timezone.utc)
+    if not isinstance(moment, datetime) or moment.tzinfo is None:
+        raise ValueError("Queue timestamps must be timezone-aware.")
+    return moment.astimezone(timezone.utc)
+
+
+def _encode_spec(spec: TaskSpec) -> str:
+    return json.dumps(
+        {"task": spec.task, "project": spec.project, "allowed_paths": list(spec.allowed_paths)},
+        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    )
+
+
+def _decode(row: sqlite3.Row) -> QueuedTask:
+    data = json.loads(row["spec_json"])
+    spec = parse_task(data)
+    return QueuedTask(
+        task_id=row["task_id"], spec=spec, status=QueueStatus(row["status"]),
+        created_at=row["created_at"], updated_at=row["updated_at"],
+        worker_id=row["worker_id"], lease_until=row["lease_until"],
+        attempts=row["attempts"],
+    )
+
+
+class SQLiteTaskQueue:
+    """Transactional queue with expiring worker leases and immutable task payloads."""
+
+    def __init__(self, db_path: str | Path):
+        if not isinstance(db_path, (str, Path)) or not str(db_path).strip():
+            raise QueueError("An explicit non-empty queue database path is required.")
+        self.db_path = str(db_path)
+        try:
+            self._connection = sqlite3.connect(self.db_path, timeout=10)
+            self._connection.row_factory = sqlite3.Row
+            self._connection.execute("PRAGMA busy_timeout = 10000")
+            self._connection.execute("PRAGMA journal_mode = WAL")
+            self._connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS queued_tasks (
+                    task_id TEXT PRIMARY KEY,
+                    spec_json TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('pending','claimed','completed','blocked')),
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    worker_id TEXT,
+                    lease_until TEXT,
+                    attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0)
+                )
+                """
+            )
+            self._connection.execute(
+                "CREATE INDEX IF NOT EXISTS queued_tasks_status_idx ON queued_tasks(status, created_at)"
+            )
+        except (sqlite3.Error, OSError) as exc:
+            raise QueueError(f"Could not initialize task queue: {type(exc).__name__}") from exc
+
+    def enqueue(self, task_id: str, data: dict, *, now: datetime | None = None) -> QueuedTask:
+        """Validate and enqueue a new task. Duplicate IDs are rejected, never overwritten."""
+        if not isinstance(task_id, str) or not _TASK_ID.fullmatch(task_id):
+            raise QueueError("task_id must be 1-64 safe ASCII letters, digits, dots, underscores, or hyphens.")
+        try:
+            spec = parse_task(data)
+        except (TypeError, ValueError) as exc:
+            raise QueueError(f"Invalid task contract: {exc}") from exc
+        timestamp = _utc(now).isoformat()
+        try:
+            with self._connection:
+                self._connection.execute(
+                    "INSERT INTO queued_tasks(task_id,spec_json,status,created_at,updated_at,worker_id,lease_until,attempts) VALUES(?,?, 'pending',?,?,NULL,NULL,0)",
+                    (task_id, _encode_spec(spec), timestamp, timestamp),
+                )
+            return self.get(task_id)
+        except sqlite3.IntegrityError as exc:
+            raise QueueError("A task with this ID already exists.") from exc
+        except sqlite3.Error as exc:
+            raise QueueError(f"Could not enqueue task: {type(exc).__name__}") from exc
+
+    def get(self, task_id: str) -> QueuedTask | None:
+        try:
+            row = self._connection.execute(
+                "SELECT * FROM queued_tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+            return _decode(row) if row else None
+        except (sqlite3.Error, ValueError, KeyError, TypeError) as exc:
+            raise QueueError(f"Could not read queued task: {type(exc).__name__}") from exc
+
+    def claim_next(
+        self, worker_id: str, *, lease_seconds: int = 900,
+        now: datetime | None = None,
+    ) -> QueuedTask | None:
+        """Atomically claim oldest pending or expired task for one worker."""
+        if not isinstance(worker_id, str) or not worker_id.strip() or len(worker_id) > MAX_WORKER_ID_CHARS:
+            raise QueueError("worker_id must be non-empty text within the length limit.")
+        if not isinstance(lease_seconds, int) or isinstance(lease_seconds, bool) or not 30 <= lease_seconds <= 86_400:
+            raise QueueError("lease_seconds must be between 30 and 86400.")
+        moment = _utc(now)
+        stamp = moment.isoformat()
+        lease = (moment + timedelta(seconds=lease_seconds)).isoformat()
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            row = self._connection.execute(
+                """
+                SELECT * FROM queued_tasks
+                WHERE status='pending'
+                   OR (status='claimed' AND lease_until <= ?)
+                ORDER BY created_at, task_id LIMIT 1
+                """, (stamp,),
+            ).fetchone()
+            if row is None:
+                self._connection.commit()
+                return None
+            self._connection.execute(
+                """
+                UPDATE queued_tasks
+                SET status='claimed', worker_id=?, lease_until=?, updated_at=?, attempts=attempts+1
+                WHERE task_id=?
+                """, (worker_id, lease, stamp, row["task_id"]),
+            )
+            self._connection.commit()
+            return self.get(row["task_id"])
+        except sqlite3.Error as exc:
+            self._connection.rollback()
+            raise QueueError(f"Could not claim queued task: {type(exc).__name__}") from exc
+
+    def _finish(
+        self, task_id: str, worker_id: str, status: QueueStatus,
+        *, now: datetime | None = None,
+    ) -> QueuedTask:
+        stamp = _utc(now).isoformat()
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            row = self._connection.execute(
+                "SELECT status,worker_id,lease_until FROM queued_tasks WHERE task_id=?",
+                (task_id,),
+            ).fetchone()
+            if row is None:
+                raise QueueError("Unknown task ID.")
+            if row["status"] != QueueStatus.CLAIMED.value or row["worker_id"] != worker_id:
+                raise QueueError("Only the current lease owner may finish a claimed task.")
+            if row["lease_until"] is None or row["lease_until"] <= stamp:
+                raise QueueError("The task lease expired; reclaim it before finishing.")
+            self._connection.execute(
+                "UPDATE queued_tasks SET status=?,updated_at=?,worker_id=NULL,lease_until=NULL WHERE task_id=?",
+                (status.value, stamp, task_id),
+            )
+            self._connection.commit()
+            return self.get(task_id)
+        except QueueError:
+            self._connection.rollback()
+            raise
+        except sqlite3.Error as exc:
+            self._connection.rollback()
+            raise QueueError(f"Could not update queued task: {type(exc).__name__}") from exc
+
+    def complete(self, task_id: str, worker_id: str, *, now: datetime | None = None) -> QueuedTask:
+        return self._finish(task_id, worker_id, QueueStatus.COMPLETED, now=now)
+
+    def block(self, task_id: str, worker_id: str, *, now: datetime | None = None) -> QueuedTask:
+        return self._finish(task_id, worker_id, QueueStatus.BLOCKED, now=now)
+
+    def close(self) -> None:
+        self._connection.close()
+
+    def __enter__(self) -> "SQLiteTaskQueue":
+        return self
+
+    def __exit__(self, exc_type, exc, traceback) -> None:
+        self.close()
