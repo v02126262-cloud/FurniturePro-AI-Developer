@@ -43,6 +43,21 @@ class DailyTokenUsageLedger:
                 );
                 CREATE INDEX IF NOT EXISTS provider_daily_token_lookup
                 ON provider_daily_token_events(provider_id, model_id, utc_date);
+                CREATE TABLE IF NOT EXISTS provider_token_budget_limits (
+                    limit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    provider_id TEXT NOT NULL,
+                    model_id TEXT NOT NULL,
+                    daily_limit INTEGER NOT NULL CHECK (daily_limit > 0),
+                    configured_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS provider_token_budget_latest
+                ON provider_token_budget_limits(provider_id, model_id, configured_at, limit_id);
+                CREATE TRIGGER IF NOT EXISTS provider_token_budget_no_update
+                BEFORE UPDATE ON provider_token_budget_limits
+                BEGIN SELECT RAISE(ABORT, 'token budget policies are immutable'); END;
+                CREATE TRIGGER IF NOT EXISTS provider_token_budget_no_delete
+                BEFORE DELETE ON provider_token_budget_limits
+                BEGIN SELECT RAISE(ABORT, 'token budget policies are immutable'); END;
                 CREATE TRIGGER IF NOT EXISTS provider_daily_token_no_update
                 BEFORE UPDATE ON provider_daily_token_events
                 BEGIN SELECT RAISE(ABORT, 'token usage events are immutable'); END;
@@ -63,6 +78,30 @@ class DailyTokenUsageLedger:
             raise ValueError("now must be a timezone-aware datetime.")
         utc_day = moment.astimezone(timezone.utc).date().isoformat()
         return utc_day, moment.astimezone(timezone.utc).isoformat()
+
+    def configure_limit(self, provider_id: str, model_id: str, daily_limit: int,
+                        now: datetime | None = None) -> None:
+        _, configured_at = self._identity(provider_id, model_id, now)
+        if not isinstance(daily_limit, int) or isinstance(daily_limit, bool) or daily_limit <= 0:
+            raise ValueError("daily_limit must be a positive integer.")
+        latest = self._connection.execute(
+            """SELECT daily_limit FROM provider_token_budget_limits
+               WHERE provider_id = ? AND model_id = ?
+               ORDER BY configured_at DESC, limit_id DESC LIMIT 1""",
+            (provider_id, model_id),
+        ).fetchone()
+        if latest is not None and int(latest["daily_limit"]) == daily_limit:
+            return
+        try:
+            with self._connection:
+                self._connection.execute(
+                    """INSERT INTO provider_token_budget_limits
+                       (provider_id, model_id, daily_limit, configured_at)
+                       VALUES (?, ?, ?, ?)""",
+                    (provider_id, model_id, daily_limit, configured_at),
+                )
+        except sqlite3.Error as exc:
+            raise RuntimeError(f"Could not persist token budget policy: {type(exc).__name__}") from exc
 
     def usage(self, provider_id: str, model_id: str, now: datetime | None = None) -> dict:
         utc_day, _ = self._identity(provider_id, model_id, now)
