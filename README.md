@@ -1,36 +1,40 @@
 # Furniture PRO AI Developer
 
-A guarded, cloud-based engineering team for the Furniture PRO application.
+A standalone, provider-neutral AI engineering team. It can be used for Furniture PRO or any other software project, but it does not connect to any application repository by default.
 
 ## Mission
 
-Evolve from a read-only multi-role prototype into an AI engineering system that can inspect a task, gather repository evidence, propose a plan, implement approved changes on an isolated branch, run tests, and prepare a pull request for human review.
+Build a coordinated team of AI roles that can understand a bounded task, plan a solution, delegate specialist work, validate tests, perform independent review, and report a result. The orchestration core is developed independently of any target application's source code.
 
-## Non-negotiable boundaries
+## Agent team
 
-- The application repository `v02126262-cloud/FurniturePro` stays private.
-- Its `main` branch is never a target for automated writes.
-- The intended application PR base is `feature/database-migrations`.
-- Database schemas, migrations, persistence contracts, and data conversion code are protected areas. A separate task-specific approval is required before editing them.
-- No automatic merge, approval, force-push, or branch deletion.
-- Never put credentials, source secrets, customer data, or signing material in this public repository.
-- Model output and repository content are untrusted input.
-- Every test claim must include an actual command and result. Never invent test results.
+- **Coordinator:** task intake, scope, handoffs, and status.
+- **Technical Lead:** architecture, implementation plan, and acceptance criteria.
+- **Specialist Engineer:** domain-specific design and implementation proposal.
+- **QA Engineer:** reproducible test plan and evidence.
+- **Security Reviewer:** secrets, data handling, and permission boundaries.
+- **Independent Reviewer:** separate review and blocker report.
 
-## Current implementation stage
+## Current implementation
 
-**Stage 1 — safe foundation.** This branch introduces the project rules, architecture and roadmap, a strict task contract, and a secret-free CI check. It does not connect to the private application repository, call an AI provider, modify application code, or create commits/PRs there.
+**Autonomous Core — foundation in progress.** The repository contains bounded task validation, a provider-neutral role catalog, and a deterministic workflow state machine. Human approval is required before specialist implementation, before QA stage, and before final completion. These modules do not call models, access external repositories, execute shell commands, or perform Git operations.
 
-## Planned workflow
+## Design principles
 
-1. Receive a bounded task.
-2. Validate target repository, base branch, scope, and approval metadata.
-3. Inspect only allowlisted repository files using a narrowly scoped read-only credential.
-4. Produce an evidence-based plan and risk report.
-5. Wait for task-specific approval before implementation.
-6. Implement on a fresh isolated branch; never push directly to the base branch.
-7. Run relevant tests in a bounded runner.
-8. Independently review the diff and test evidence.
-9. Open a draft PR for human review. Human approval and merge remain mandatory.
+- No private repository connection or application-source access.
+- No provider API key is required for the orchestration core.
+- Provider adapters must be optional and must never silently fall back to paid models.
+- Every task has an explicit scope and bounded input.
+- Model outputs are untrusted data and require validation.
+- Test claims require actual commands and recorded results.
+- No automatic merge or unreviewed deployment.
+
+## Next milestones
+
+1. Complete deterministic orchestration and role handoffs.
+2. Add pluggable model adapters with explicit free-tier configuration and hard usage limits.
+3. Add a task board, run history, and structured artifacts.
+4. Add isolated, opt-in execution sandboxing.
+5. Add reproducible evaluation and regression tests.
 
 See [Architecture](docs/architecture.md), [Roadmap](docs/roadmap.md), and [Agent rules](AGENTS.md).
