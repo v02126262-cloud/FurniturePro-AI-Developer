@@ -25,9 +25,9 @@ class BenchmarkReportTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.path = Path(self.temp.name) / "history.sqlite"
         gateway = ProviderGateway(
-            ProviderConfig(free_tier_only=False, "report-provider", "report-model", max_requests_per_run=2,
+            ProviderConfig("report-provider", "report-model", max_requests_per_run=2,
                            max_input_chars=20000, max_output_chars=8000,
-                           max_total_chars_per_run=30000),
+                           max_total_chars_per_run=30000, free_tier_only=False),
             Adapter(),
         )
         campaign = run_benchmark_campaign((gateway,), tasks=(BENCHMARK_TASKS[0],))
