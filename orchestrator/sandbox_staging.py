@@ -12,11 +12,11 @@ import stat
 import tempfile
 from pathlib import Path, PurePosixPath
 
-from .sandbox import SandboxPlan, SandboxPolicyError, build_sandbox_plan
+from .sandbox import MAX_FILE_BYTES, SandboxPlan, SandboxPolicyError, build_sandbox_plan
 from .task_contract import TaskSpec
 
 MAX_STAGED_FILES = 40
-MAX_STAGED_FILE_BYTES = 10 * 1024 * 1024
+MAX_STAGED_FILE_BYTES = MAX_FILE_BYTES
 MAX_STAGED_TOTAL_BYTES = 100 * 1024 * 1024
 _SAFE_RELATIVE_PATH = re.compile(r"^[A-Za-z0-9_./ -]+$")
 
