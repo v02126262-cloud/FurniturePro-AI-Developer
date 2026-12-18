@@ -49,7 +49,8 @@
 - [x] Persist and verify the Docker runtime fingerprint in the approval ledger before execution.
 - [x] Bind the image digest and workspace identity into sandbox approvals before any executor exists.
 - [x] Add an explicit approval verifier that rebuilds the exact invocation and rejects stale or superseded decisions.
-- [ ] Add host-side canonical path and symlink verification before any executor exists.
+- [x] Add read-only host workspace preflight for canonical paths, symlink components, regular-file-only mounts, and hard-link rejection.
+- [ ] Close host path TOCTOU races through private workspace staging or a trusted exclusive workspace lock.
 - Add an actual isolated backend with filesystem namespaces and enforced CPU, memory, time, file-count, and output limits.
 - Add optional isolated workspaces for user-provided project files.
 - Apply CPU, memory, time, file-count, and output-size limits.
