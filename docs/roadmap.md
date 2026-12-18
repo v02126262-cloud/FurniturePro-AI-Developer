@@ -80,7 +80,7 @@
 - [x] Export only latest-human-accepted lessons as deterministic, digest-bound, data-only regression datasets.
 - [x] Add a deterministic declaration-coverage evaluator for versioned cases; it checks explicit lesson-digest references only and is not semantic or behavioral proof.
 - [ ] Generate bounded feature-branch proposals with evidence, cost, and rollback notes.
-- [x] Make approved lessons available to agent prompts through an explicit ledger and scope supplied to the controller; record digest citations in persisted role artifacts for traceability.\n- [ ] Integrate the learning loop with a durable worker and explicit provider budgets.
+- [x] Make approved lessons available to agent prompts through an explicit ledger and scope supplied to the controller; record digest citations in persisted role artifacts for traceability.\n- [x] Generate deterministic citation-coverage reports from persisted role artifacts against the approved lesson dataset.\n- [ ] Integrate the learning loop with a durable worker and explicit provider budgets.
 - [ ] Keep policy changes, permission changes, merges, and deployments human-only.
 
 ## Cost policy
