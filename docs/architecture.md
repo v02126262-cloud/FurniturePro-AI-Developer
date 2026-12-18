@@ -65,6 +65,11 @@ The SQLite task queue is durable only when its database path is on storage that 
 
 `require_docker_execution_approval` reconstructs the Docker invocation from the task, plan, image digest, workspace path, and runtime limits, recomputes its fingerprint, and requires a matching latest `sandbox_execution` approval in the explicit SQLite ledger. A changed image, workspace, command, writable mount, or resource limit produces a different fingerprint; a later rejection supersedes an earlier approval. The returned object contains the canonical argv and approval record but has no execution method. This prevents approval reuse across changed runtime configurations, but it does not prove host path identity or symlink safety and does not launch a container.
 
+
+## Host workspace preflight
+
+`verify_workspace_mounts` performs a read-only preflight before a future Docker launch. It rejects symlink components in the workspace path, non-canonical writable paths, missing targets, writable directories/special files, and hard-linked writable files; only pre-existing regular files can be mounted read-write. This reduces the writable surface but does not close time-of-check/time-of-use races. A real executor should stage a private workspace copy or hold an exclusive trusted workspace lock, rerun validation immediately before launch, and avoid mounting user-controlled host paths directly.
+
 ## Design principles
 
 - No private repository connection or application-source access.
