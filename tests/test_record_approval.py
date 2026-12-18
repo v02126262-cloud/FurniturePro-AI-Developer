@@ -93,6 +93,30 @@ class RecordApprovalCliTests(unittest.TestCase):
                 "task-cli", "sandbox_execution", "local-operator", "approve",
             )
 
+    def test_cli_loads_bounded_plan_file_for_sandbox_execution_approval(self):
+        plan_path = self.root / "sandbox-plan.json"
+        plan_path.write_text(json.dumps({
+            "argv": ["python", "-m", "unittest"],
+            "write_paths": ["orchestrator/review.py"],
+            "timeout_seconds": 90,
+            "memory_mb": 256,
+        }), encoding="utf-8")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = main([
+                "--queue-database", str(self.queue_path),
+                "--approval-database", str(self.approval_path),
+                "--task-id", "task-cli",
+                "--stage", "sandbox_execution",
+                "--actor-id", "local-operator",
+                "--decision", "approve",
+                "--sandbox-plan-file", str(plan_path),
+            ])
+        self.assertEqual(code, 0)
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["approval_fingerprint_kind"], "sandbox_plan")
+        self.assertFalse(result["execution_started"])
+
 
 if __name__ == "__main__":
     unittest.main()
