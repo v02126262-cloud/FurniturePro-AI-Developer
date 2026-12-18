@@ -39,7 +39,8 @@ def _container_path(relative: str) -> str:
     path = PurePosixPath(relative)
     if (
         path.is_absolute() or not path.parts
-        or any(part in {"", ".", ".."} for part in path.parts)
+        or any(part in {"", ".", ".."} for part in relative.split("/"))
+        or path.as_posix() != relative
         or not _SAFE_RELATIVE_PATH.fullmatch(relative)
     ):
         raise DockerSandboxError("Writable paths must be normalized relative workspace paths.")
