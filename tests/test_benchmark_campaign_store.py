@@ -22,7 +22,7 @@ class Adapter:
 
 def make_campaign():
     gateway = ProviderGateway(
-        ProviderConfig("offline", "fixture", max_requests_per_run=2,
+        ProviderConfig(free_tier_only=False, "offline", "fixture", max_requests_per_run=2,
                        max_input_chars=20000, max_output_chars=8000,
                        max_total_chars_per_run=30000),
         Adapter(),
