@@ -27,9 +27,9 @@ class BenchmarkReviewStoreTests(unittest.TestCase):
         self.path = Path(self.temp.name) / "history.sqlite"
         self.task = BENCHMARK_TASKS[0]
         gateway = ProviderGateway(
-            ProviderConfig(free_tier_only=False, "offline", "fixture", max_requests_per_run=2,
+            ProviderConfig("offline", "fixture", max_requests_per_run=2,
                            max_input_chars=20000, max_output_chars=8000,
-                           max_total_chars_per_run=30000),
+                           max_total_chars_per_run=30000, free_tier_only=False),
             Adapter(),
         )
         self.campaign = run_benchmark_campaign((gateway,), tasks=(self.task,))
