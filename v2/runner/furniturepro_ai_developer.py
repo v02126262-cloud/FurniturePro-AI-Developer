@@ -30,6 +30,15 @@ ROLES=[
 
 def fail(message:str)->None:
  print("ERROR: "+message,file=sys.stderr); raise SystemExit(2)
+def get_secret(name:str)->str:
+ value=os.getenv(name)
+ if value: return value
+ try:
+  from google.colab import userdata
+  value=userdata.get(name)
+  return value or ""
+ except Exception:
+  return ""
 def headers(token:str)->dict[str,str]:
  return {"Authorization":"Bearer "+token,"Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"}
 def get_json(url:str,token:str)->Any:
@@ -77,15 +86,16 @@ def main()->None:
  p=argparse.ArgumentParser(description="Read-only Furniture PRO multi-role audit")
  p.add_argument("--task",required=True,help="A bounded engineering analysis task"); p.add_argument("--model",default=DEFAULT_MODEL)
  a=p.parse_args()
- if not os.getenv("GITHUB_TOKEN") or not os.getenv("GROQ_API_KEY"): fail("Set GITHUB_TOKEN and GROQ_API_KEY as environment secrets; never paste them into source.")
+ github_token=get_secret("GITHUB_TOKEN"); groq_key=get_secret("GROQ_API_KEY")
+ if not github_token or not groq_key: fail("Add GITHUB_TOKEN and GROQ_API_KEY to Colab Secrets (or environment variables); never paste them into source.")
  if len(a.task)>4000: fail("Task description is too long (maximum 4000 characters).")
  print(f"Reading {OWNER}/{REPO}@{BASE_BRANCH} (read-only)...")
- sha,evidence=read_repository(os.environ["GITHUB_TOKEN"])
+ sha,evidence=read_repository(github_token)
  print(f"Verified base SHA: {sha}\nAllowlisted evidence prepared: {len(evidence)} characters.")
  prior=""; outputs=[]
  for role,instruction in ROLES:
   print(f"Running role: {role}...",flush=True)
-  result=ask_groq(os.environ["GROQ_API_KEY"],a.model,role,instruction,a.task,evidence,prior)
+  result=ask_groq(groq_key,a.model,role,instruction,a.task,evidence,prior)
   outputs.append((role,result)); prior="\n\n".join("## "+n+"\n"+v for n,v in outputs[-4:])
  print("\n# Furniture PRO AI Developer — Analysis\n")
  print(f"- Repository: {OWNER}/{REPO}\n- Branch: {BASE_BRANCH}\n- Exact inspected commit: {sha}\n- Mode: read-only; no GitHub writes, commits, branches, or PRs.\n")
