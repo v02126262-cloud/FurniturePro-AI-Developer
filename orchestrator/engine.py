@@ -12,6 +12,7 @@ from .agents import ROLE_CATALOG, Role
 from .dispatcher import DispatchError, TaskRun, current_assignments, record_role_outputs
 from .providers import GenerationRequest, GenerationResult, ProviderError, ProviderGateway
 from .task_contract import TaskSpec
+from .learning import CandidateLesson
 
 
 class EngineError(ValueError):
@@ -34,7 +35,10 @@ class AgentExecution:
     role: Role
 
 
-def build_role_prompt(spec: TaskSpec, run: TaskRun, role: Role) -> str:
+def build_role_prompt(
+    spec: TaskSpec, run: TaskRun, role: Role,
+    approved_lessons: tuple[CandidateLesson, ...] = (),
+) -> str:
     """Build a bounded, explicit prompt with the task's declared scope and evidence."""
     if role not in current_assignments(run):
         raise EngineError(f"{role.value} is not assigned in the current workflow phase.")
@@ -47,7 +51,7 @@ def build_role_prompt(spec: TaskSpec, run: TaskRun, role: Role) -> str:
         "role": role.value,
         "purpose": catalog.purpose,
         "required_output_keys": list(catalog.required_outputs),
-        "previous_artifacts": [
+        "approved_lessons": [\n            {"scope": item.scope, "lesson": item.lesson, "lesson_digest": item.lesson_digest}\n            for item in approved_lessons\n        ],\n        "previous_artifacts": [
             {
                 "role": artifact.role.value,
                 "kind": artifact.kind,
@@ -68,10 +72,13 @@ def build_role_prompt(spec: TaskSpec, run: TaskRun, role: Role) -> str:
     )
 
 
-def execute_current_role(run: TaskRun, role: Role, gateway: ProviderGateway) -> AgentExecution:
+def execute_current_role(
+    run: TaskRun, role: Role, gateway: ProviderGateway,
+    approved_lessons: tuple[CandidateLesson, ...] = (),
+) -> AgentExecution:
     """Call one explicitly assigned role and accept only its exact output contract."""
     try:
-        prompt = build_role_prompt(run.spec, run, role)
+        prompt = build_role_prompt(run.spec, run, role, approved_lessons)
     except (EngineError, DispatchError) as exc:
         raise EngineError(str(exc)) from exc
 
