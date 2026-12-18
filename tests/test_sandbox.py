@@ -1,0 +1,90 @@
+import unittest
+
+from orchestrator.sandbox import (
+    SandboxPolicy, SandboxPolicyError, build_sandbox_plan,
+)
+from orchestrator.task_contract import TaskSpec
+
+
+class SandboxPolicyTests(unittest.TestCase):
+    def setUp(self):
+        self.spec = TaskSpec(
+            "Validate a feature safely", "AI Developer",
+            ("src/feature.py", "tests/test_feature.py"),
+        )
+
+    def test_builds_bounded_plan_without_execution(self):
+        plan = build_sandbox_plan(
+            self.spec, "sandbox-task-1",
+            ("python", "-m", "unittest", "tests.test_feature"),
+            ("src/feature.py", "tests/test_feature.py"),
+        )
+        self.assertEqual(plan.timeout_seconds, 120)
+        self.assertEqual(plan.memory_mb, 512)
+        self.assertFalse(plan.network_enabled)
+        self.assertFalse(plan.shell_enabled)
+        self.assertEqual(plan.argv[0], "python")
+
+    def test_rejects_unlisted_command(self):
+        with self.assertRaises(SandboxPolicyError):
+            build_sandbox_plan(
+                self.spec, "sandbox-task-2",
+                ("python", "-c", "print('not allowed')"), (),
+            )
+
+    def test_rejects_write_outside_approved_scope(self):
+        with self.assertRaises(SandboxPolicyError):
+            build_sandbox_plan(
+                self.spec, "sandbox-task-3",
+                ("python", "-m", "compileall", "src"),
+                ("../outside.py",),
+            )
+
+    def test_rejects_shell_and_network_policy_relaxation(self):
+        with self.assertRaises(SandboxPolicyError):
+            SandboxPolicy(shell_enabled=True)
+        with self.assertRaises(SandboxPolicyError):
+            SandboxPolicy(network_enabled=True)
+
+    def test_rejects_unsafe_or_unbounded_argv(self):
+        for argv in (
+            (),
+            ("python", "-m", "unittest", "line\nfeed"),
+            ("python", "-m", "unittest", "x" * 513),
+        ):
+            with self.subTest(argv=argv), self.assertRaises(SandboxPolicyError):
+                build_sandbox_plan(self.spec, "sandbox-task-4", argv, ())
+
+    def test_rejects_resource_limits_above_policy(self):
+        with self.assertRaises(SandboxPolicyError):
+            build_sandbox_plan(
+                self.spec, "sandbox-task-5",
+                ("python", "-m", "unittest"),
+                (), timeout_seconds=121,
+            )
+        with self.assertRaises(SandboxPolicyError):
+            build_sandbox_plan(
+                self.spec, "sandbox-task-6",
+                ("python", "-m", "unittest"),
+                (), memory_mb=513,
+            )
+
+    def test_rejects_duplicate_writable_paths(self):
+        with self.assertRaises(SandboxPolicyError):
+            build_sandbox_plan(
+                self.spec, "sandbox-task-7",
+                ("python", "-m", "unittest"),
+                ("src/feature.py", "src/feature.py"),
+            )
+
+    def test_plan_is_data_only_and_does_not_execute(self):
+        plan = build_sandbox_plan(
+            self.spec, "sandbox-task-8",
+            ("python", "-m", "unittest"), (),
+        )
+        self.assertFalse(hasattr(plan, "run"))
+        self.assertFalse(hasattr(plan, "execute"))
+
+
+if __name__ == "__main__":
+    unittest.main()
