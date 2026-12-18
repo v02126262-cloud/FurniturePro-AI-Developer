@@ -1,48 +1,46 @@
 # Provider adapter setup
 
-## Current adapter
+## Recommended initial free profile: OpenRouter
 
-`OpenAICompatibleAdapter` supports providers exposing the OpenAI Chat Completions HTTP shape. It is optional and is never selected automatically.
+The repository includes `OpenRouterFreeAdapter`, a pinned profile for an OpenRouter model whose model ID must end in `:free`. The current pinned default is:
 
-Security and cost behavior:
-- The endpoint must be explicitly supplied and use HTTPS.
-- The API key is read from a named environment variable; never place keys in source, task prompts, or commits.
+- Provider: OpenRouter
+- Model: `nvidia/nemotron-3-ultra-550b-a55b:free`
+- Endpoint: `https://openrouter.ai/api/v1/chat/completions`
+
+OpenRouter's current model page lists this model at $0 for input and output and identifies NVIDIA as its serving provider. OpenRouter currently documents free-account limits of 20 requests/minute and 50 requests/day; failed attempts count toward the daily limit. These limits and model availability can change, so verify them before every new deployment. See the [model page](https://openrouter.ai/nvidia/nemotron-3-ultra-550b-a55b%3Afree) and [free-model limits](https://openrouter.ai/pricing/).
+
+The adapter refuses model IDs without the `:free` suffix. It does not use OpenRouter's `openrouter/free` random router, because pinning a specific model makes runs more reproducible.
+
+## Secure behavior
+
+- The endpoint is fixed to OpenRouter's HTTPS Chat Completions endpoint.
+- The API key is read from `OPENROUTER_API_KEY`; never put keys in source, task prompts, or commits.
 - Redirects are rejected so authorization headers are not forwarded to another host.
-- Each request has a bounded timeout, token limit, and response-byte limit.
+- Each request has a bounded timeout, output-token limit, and response-byte limit.
 - There are no automatic retries, provider discovery, or fallback models.
 - The gateway enforces request, input-character, output-character, and aggregate-character limits.
 - Provider errors do not include response bodies or credentials.
-- No provider account is contacted by tests; all adapter tests use mocked responses.
+- CI tests use mocked responses and never contact a live provider.
 
-## Important free-tier limitation
+## Important billing boundary
 
-`free_tier_only=True` is a local policy declaration, not a way to verify a provider's billing plan. The adapter cannot determine whether a provider account, endpoint, or model is actually free. Before configuring an endpoint, the operator must verify the provider's current pricing and free-tier terms. Configure only a model explicitly confirmed to be free. If that cannot be confirmed, do not configure the adapter. There is no paid fallback.
+The `:free` suffix is a local guard against accidentally selecting a paid model ID, and the linked model page currently shows zero token pricing. It is not a permanent guarantee: providers can change availability, model identifiers, or terms. The adapter cannot inspect account billing state. Do not add credits or enable paid plans. If the selected model stops being listed as free, stop using it and update the pinned profile only after checking current official pricing. There is no paid fallback.
 
 ## Configuration pattern
 
-The following is an illustrative pattern, not a live provider recommendation. Use the provider's official HTTPS endpoint and a model identifier that the provider currently documents as free.
+This is an opt-in example. It does not create an account or make a request until your application calls `generate()`.
 
 ```python
-import os
+from orchestrator.providers import ProviderConfig, ProviderGateway, GenerationRequest
+from orchestrator.openrouter import OpenRouterFreeAdapter
 
-from orchestrator.providers import ProviderConfig, ProviderGateway
-from orchestrator.openai_compatible import OpenAICompatibleAdapter
-from orchestrator.providers import GenerationRequest
-
-adapter = OpenAICompatibleAdapter(
-    provider_id="operator-selected-provider",
-    model_id="operator-selected-free-model",
-    endpoint="https://provider.example/v1/chat/completions",
-    api_key_env="AI_PROVIDER_API_KEY",
-    timeout_seconds=30,
-    max_response_bytes=256_000,
-    max_tokens=1024,
-)
+adapter = OpenRouterFreeAdapter()
 
 gateway = ProviderGateway(
     ProviderConfig(
-        provider_id="operator-selected-provider",
-        model_id="operator-selected-free-model",
+        provider_id="openrouter",
+        model_id="nvidia/nemotron-3-ultra-550b-a55b:free",
         free_tier_only=True,
         max_requests_per_run=5,
         max_input_chars=12_000,
@@ -52,7 +50,7 @@ gateway = ProviderGateway(
     adapter,
 )
 
-# Supply AI_PROVIDER_API_KEY through the process environment.
+# Set OPENROUTER_API_KEY in the process environment.
 result = gateway.generate(GenerationRequest("technical_lead", "Prepare a bounded plan."))
 print(result.provider_id, result.model_id, result.text)
 ```
