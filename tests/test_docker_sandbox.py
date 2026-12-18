@@ -65,10 +65,11 @@ class DockerSandboxBuilderTests(unittest.TestCase):
         other_limits = build_docker_invocation(
             self.spec, self.plan, "/srv/work-a", self.image, cpu_count=2,
         )
-        digest = docker_sandbox_fingerprint(self.spec, self.plan, first)
-        self.assertNotEqual(digest, docker_sandbox_fingerprint(self.spec, self.plan, other_workspace))
-        self.assertNotEqual(digest, docker_sandbox_fingerprint(self.spec, self.plan, other_image))
-        self.assertNotEqual(digest, docker_sandbox_fingerprint(self.spec, self.plan, other_limits))
+        digest = docker_sandbox_fingerprint(self.spec, self.plan, first, "c" * 64)
+        self.assertNotEqual(digest, docker_sandbox_fingerprint(self.spec, self.plan, other_workspace, "c" * 64))
+        self.assertNotEqual(digest, docker_sandbox_fingerprint(self.spec, self.plan, other_image, "c" * 64))
+        self.assertNotEqual(digest, docker_sandbox_fingerprint(self.spec, self.plan, other_limits, "c" * 64))
+        self.assertNotEqual(digest, docker_sandbox_fingerprint(self.spec, self.plan, first, "d" * 64))
 
     def test_rejects_noncanonical_writable_paths(self):
         spec = TaskSpec("Task", "AI Developer", ("src/./feature.py",))
