@@ -45,6 +45,7 @@ class ProviderConfig:
     max_input_chars: int = 20_000
     max_output_chars: int = 8_000
     max_total_chars_per_run: int = 60_000
+    max_tokens_per_day: int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.provider_id, str) or not self.provider_id.strip() or not isinstance(self.model_id, str) or not self.model_id.strip():
@@ -55,6 +56,8 @@ class ProviderConfig:
             value = getattr(self, name)
             if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
                 raise ValueError(f"{name} must be a positive integer.")
+        if self.max_tokens_per_day is not None and (not isinstance(self.max_tokens_per_day, int) or isinstance(self.max_tokens_per_day, bool) or self.max_tokens_per_day <= 0):
+            raise ValueError("max_tokens_per_day must be a positive integer when supplied.")
 
 
 @dataclass(frozen=True)
@@ -124,6 +127,7 @@ class ProviderGateway:
         adapter: ModelAdapter,
         usage_ledger: DailyUsageLedger | None = None,
         telemetry_ledger: SQLiteProviderUsageLedger | None = None,
+        token_usage_ledger: DailyTokenUsageLedger | None = None,
     ) -> None:
         if adapter.provider_id != config.provider_id or adapter.model_id != config.model_id:
             raise ProviderError("Adapter identity does not match explicit provider configuration.")
@@ -131,6 +135,16 @@ class ProviderGateway:
         self.adapter = adapter
         self.budget = UsageBudget(config)
         self.usage_ledger = usage_ledger
+        if config.max_tokens_per_day is not None and not isinstance(token_usage_ledger, DailyTokenUsageLedger):
+            raise ProviderError("A DailyTokenUsageLedger is required when max_tokens_per_day is configured.")
+        if token_usage_ledger is not None and not isinstance(token_usage_ledger, DailyTokenUsageLedger):
+            raise ProviderError("token_usage_ledger must be a DailyTokenUsageLedger.")
+        self.token_usage_ledger = token_usage_ledger
+        if token_usage_ledger is not None and config.max_tokens_per_day is not None:
+            try:
+                token_usage_ledger.configure_limit(config.provider_id, config.model_id, config.max_tokens_per_day)
+            except (RuntimeError, ValueError) as exc:
+                raise ProviderError("Daily token budget policy could not be persisted.") from exc
         if telemetry_ledger is not None and not isinstance(telemetry_ledger, SQLiteProviderUsageLedger):
             raise ProviderError("telemetry_ledger must be an SQLiteProviderUsageLedger.")
         self.telemetry_ledger = telemetry_ledger
@@ -158,6 +172,13 @@ class ProviderGateway:
         if not isinstance(request.role, str) or not request.role.strip():
             raise ProviderError("Request role must be non-empty text.")
         self.budget.reserve(request.prompt)
+        if self.token_usage_ledger is not None and self.config.max_tokens_per_day is not None:
+            try:
+                self.token_usage_ledger.check_available(self.config.provider_id, self.config.model_id, self.config.max_tokens_per_day)
+            except (DailyTokenBudgetExceeded, TokenUsageUnavailable) as exc:
+                raise ProviderError(str(exc)) from exc
+            except (RuntimeError, ValueError) as exc:
+                raise ProviderError("Persistent daily token budget could not be checked.") from exc
         if self.usage_ledger is not None:
             try:
                 self.usage_ledger.reserve(self.config.provider_id, self.config.max_requests_per_day)
@@ -168,6 +189,11 @@ class ProviderGateway:
         try:
             raw_output = self.adapter.generate(request)
         except Exception as exc:
+            if self.token_usage_ledger is not None and self.config.max_tokens_per_day is not None:
+                try:
+                    self.token_usage_ledger.record(self.config.provider_id, self.config.model_id, None, None)
+                except (RuntimeError, ValueError) as ledger_exc:
+                    raise ProviderError("Token usage could not be recorded after provider failure.") from ledger_exc
             self._record_attempt(request, 0, "provider_error", type(exc).__name__)
             raise ProviderError(f"Selected provider failed: {type(exc).__name__}") from exc
 
@@ -187,6 +213,15 @@ class ProviderGateway:
             self._record_attempt(request, 0, "output_rejected", "OutputTypeError")
             raise ProviderError("Provider output must be text or AdapterResponse.")
 
+        if self.token_usage_ledger is not None and self.config.max_tokens_per_day is not None:
+            try:
+                token_state = self.token_usage_ledger.record(self.config.provider_id, self.config.model_id, input_tokens, output_tokens)
+            except (RuntimeError, ValueError) as exc:
+                raise ProviderError("Exact token usage could not be persisted; further token-budgeted calls are unsafe.") from exc
+            if token_state["unmetered_attempts"]:
+                raise ProviderError("Provider omitted exact token counts; token-budgeted calls are paused.")
+            if token_state["total_tokens"] > self.config.max_tokens_per_day:
+                raise ProviderError("Daily token budget was exceeded by this completed request; further calls are blocked.")
         try:
             self.budget.record_output(output)
         except ProviderError:
