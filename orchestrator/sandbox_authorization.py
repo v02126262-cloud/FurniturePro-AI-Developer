@@ -4,11 +4,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .approvals import ApprovalRecord, ApprovalStage, SQLiteApprovalLedger
-from .docker_sandbox import (
-    DockerSandboxInvocation, build_docker_invocation, docker_sandbox_fingerprint,
-)
+from .docker_sandbox import DockerSandboxInvocation
 from .sandbox import SandboxPlan
-from .sandbox_workspace import VerifiedWorkspace, verify_workspace_mounts, workspace_content_fingerprint
+from .sandbox_manifest import build_sandbox_manifest
+from .sandbox_workspace import VerifiedWorkspace
 from .task_contract import TaskSpec
 
 
@@ -32,14 +31,13 @@ def require_docker_execution_approval(
     """Rebuild the canonical runtime and require approval for its exact fingerprint."""
     if not isinstance(ledger, SQLiteApprovalLedger):
         raise TypeError("An explicit SQLiteApprovalLedger is required.")
-    invocation = build_docker_invocation(
+    manifest = build_sandbox_manifest(
         spec, plan, workspace_root, image_digest,
         cpu_count=cpu_count, pids_limit=pids_limit,
     )
-    workspace = verify_workspace_mounts(spec, plan, workspace_root)
-    content_digest = workspace_content_fingerprint(spec, plan, workspace_root)
-    fingerprint = docker_sandbox_fingerprint(spec, plan, invocation, content_digest)
     approval = ledger.require_approved(
-        plan.task_id, ApprovalStage.SANDBOX_EXECUTION, fingerprint,
+        plan.task_id, ApprovalStage.SANDBOX_EXECUTION, manifest.approval_fingerprint,
     )
-    return AuthorizedDockerInvocation(invocation=invocation, approval=approval, workspace=workspace)
+    return AuthorizedDockerInvocation(
+        invocation=manifest.invocation, approval=approval, workspace=manifest.workspace,
+    )
