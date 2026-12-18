@@ -16,7 +16,8 @@ import sys
 from pathlib import Path
 
 from .approvals import ApprovalError, ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
-from .sandbox import SandboxPolicyError, build_sandbox_plan, sandbox_plan_fingerprint
+from .sandbox import SandboxPolicyError, build_sandbox_plan
+from .docker_sandbox import DockerSandboxError, build_docker_invocation, docker_sandbox_fingerprint
 from .task_queue import QueueError, SQLiteTaskQueue
 
 
@@ -30,7 +31,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--stage", required=True, choices=[item.value for item in ApprovalStage])
     parser.add_argument("--actor-id", required=True, help="Trusted local reviewer identity.")
     parser.add_argument("--decision", required=True, choices=("approve", "reject"))
-    parser.add_argument("--sandbox-plan-file", help="JSON file describing the exact command and limits; required for sandbox_execution.")
+    parser.add_argument("--sandbox-plan-file", help="JSON file describing the exact command, Docker image, workspace and limits; required for sandbox_execution.")
     return parser
 
 
@@ -55,11 +56,13 @@ def record_approval(
         if queued is None:
             raise ApprovalError("Task does not exist in the explicit queue database.")
         if approval_stage == ApprovalStage.SANDBOX_EXECUTION:
-            if not isinstance(sandbox_plan_data, dict) or set(sandbox_plan_data) != {
-                "argv", "write_paths", "timeout_seconds", "memory_mb"
-            }:
+            required_runtime_fields = {
+                "argv", "write_paths", "timeout_seconds", "memory_mb",
+                "image_digest", "workspace_root", "cpu_count", "pids_limit",
+            }
+            if not isinstance(sandbox_plan_data, dict) or set(sandbox_plan_data) != required_runtime_fields:
                 raise ApprovalError(
-                    "sandbox_execution approval requires a plan with argv, write_paths, timeout_seconds, and memory_mb."
+                    "sandbox_execution approval requires the exact plan plus image_digest, workspace_root, cpu_count, and pids_limit."
                 )
             argv = sandbox_plan_data["argv"]
             write_paths = sandbox_plan_data["write_paths"]
@@ -71,9 +74,15 @@ def record_approval(
                     timeout_seconds=sandbox_plan_data["timeout_seconds"],
                     memory_mb=sandbox_plan_data["memory_mb"],
                 )
-                digest = sandbox_plan_fingerprint(queued.spec, plan)
-            except SandboxPolicyError as exc:
-                raise ApprovalError(f"Sandbox plan is not approvable: {exc}") from exc
+                invocation = build_docker_invocation(
+                    queued.spec, plan, sandbox_plan_data["workspace_root"],
+                    sandbox_plan_data["image_digest"],
+                    cpu_count=sandbox_plan_data["cpu_count"],
+                    pids_limit=sandbox_plan_data["pids_limit"],
+                )
+                digest = docker_sandbox_fingerprint(queued.spec, plan, invocation)
+            except (SandboxPolicyError, DockerSandboxError, TypeError) as exc:
+                raise ApprovalError(f"Sandbox runtime plan is not approvable: {exc}") from exc
         else:
             if sandbox_plan_data is not None:
                 raise ApprovalError("A sandbox plan may only accompany sandbox_execution approval.")
@@ -90,7 +99,7 @@ def record_approval(
         "scope_digest": record.scope_digest,
         "approval_id": record.approval_id,
         "execution_started": False,
-        "approval_fingerprint_kind": "sandbox_plan" if approval_stage == ApprovalStage.SANDBOX_EXECUTION else "task_scope",
+        "approval_fingerprint_kind": "docker_runtime" if approval_stage == ApprovalStage.SANDBOX_EXECUTION else "task_scope",
     }
 
 
