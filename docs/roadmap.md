@@ -33,7 +33,8 @@
 - [x] Add idempotent issue-to-SQLite-queue ingestion; changed task bodies are reported as conflicts, never silently overwritten.
 - [x] Add an explicit manual CLI for issue ingestion with a required database path and no task execution.
 - [ ] Integrate read-only issue intake with durable cross-run idempotency, queue leases, and quota storage for ephemeral GitHub Actions workers.
-- [ ] Add explicit approval/requeue lifecycle before any task can enter provider execution.
+- [x] Add an append-only, scope-bound SQLite approval ledger for plan, implementation, and final acceptance; optionally enforce it in the controller and final queue-completion gate.
+- [ ] Add explicit intake approval and safe requeue lifecycle before a queued task can enter its first provider call.
 - [x] Connect assigned agent roles to the provider gateway with strict JSON output validation.
 - Make every handoff explicit and auditable.
 - Validate structured agent outputs before accepting them.
