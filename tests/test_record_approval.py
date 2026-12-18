@@ -76,9 +76,22 @@ class RecordApprovalCliTests(unittest.TestCase):
         result = record_approval(
             str(self.queue_path), str(self.approval_path),
             "task-cli", "sandbox_execution", "local-operator", "approve",
+            {
+                "argv": ["python", "-m", "unittest"],
+                "write_paths": ["orchestrator/review.py"],
+                "timeout_seconds": 90,
+                "memory_mb": 256,
+            },
         )
         self.assertEqual(result["stage"], "sandbox_execution")
         self.assertFalse(result["execution_started"])
+
+    def test_sandbox_execution_approval_requires_an_exact_plan(self):
+        with self.assertRaises(ApprovalError):
+            record_approval(
+                str(self.queue_path), str(self.approval_path),
+                "task-cli", "sandbox_execution", "local-operator", "approve",
+            )
 
 
 if __name__ == "__main__":
