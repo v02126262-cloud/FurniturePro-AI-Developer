@@ -62,6 +62,21 @@ class RecoveryAuditTests(unittest.TestCase):
         )
         self.assertEqual(report["actions_taken"], [])
 
+    def test_claimed_task_without_lease_timestamp_is_reported(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("broken-lease", TASK, now=self.now)
+            queue.claim_next("worker-a", lease_seconds=300, now=self.now)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                "UPDATE queued_tasks SET lease_until=NULL WHERE task_id=?",
+                ("broken-lease",),
+            )
+        report = build_recovery_audit(self.path, now=self.now)
+        issues = report["queue"]["expired_or_invalid_leases"]
+        self.assertEqual(len(issues), 1)
+        self.assertEqual(issues[0]["task_id"], "broken-lease")
+        self.assertEqual(issues[0]["lease_state"], "missing_timestamp")
+
     def test_missing_components_are_reported_as_unavailable(self):
         with sqlite3.connect(self.path):
             pass
