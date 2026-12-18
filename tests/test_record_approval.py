@@ -135,6 +135,9 @@ class RecordApprovalCliTests(unittest.TestCase):
         other_workspace = self.root / "other-workspace"
         (other_workspace / "orchestrator").mkdir(parents=True)
         (other_workspace / "orchestrator" / "review.py").write_text("# changed\n", encoding="utf-8")
+        other_workspace.chmod(0o755)
+        (other_workspace / "orchestrator").chmod(0o755)
+        (other_workspace / "orchestrator" / "review.py").chmod(0o666)
         runtime = {
             "argv": ["python", "-m", "unittest"],
             "write_paths": ["orchestrator/review.py"],
