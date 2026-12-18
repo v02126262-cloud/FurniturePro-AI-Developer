@@ -1,4 +1,8 @@
+import tempfile
 import unittest
+from pathlib import Path
+
+from orchestrator.quota_ledger import DailyUsageLedger
 
 from orchestrator.providers import (
     GenerationRequest, ProviderConfig, ProviderError, ProviderGateway,
@@ -77,6 +81,41 @@ class ProviderGatewayTests(unittest.TestCase):
     def test_rejects_invalid_budget_configuration(self):
         with self.assertRaises(ValueError):
             self.config(max_requests_per_run=0)
+
+    def test_persistent_daily_limit_blocks_calls_across_gateway_instances(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "quota.sqlite"
+            first_adapter = FakeAdapter()
+            with DailyUsageLedger(path) as first_ledger:
+                first = ProviderGateway(
+                    self.config(max_requests_per_day=1), first_adapter, first_ledger
+                )
+                first.generate(GenerationRequest("qa", "first"))
+            second_adapter = FakeAdapter()
+            with DailyUsageLedger(path) as second_ledger:
+                second = ProviderGateway(
+                    self.config(max_requests_per_day=1), second_adapter, second_ledger
+                )
+                with self.assertRaises(ProviderError):
+                    second.generate(GenerationRequest("qa", "second"))
+            self.assertEqual(first_adapter.calls, 1)
+            self.assertEqual(second_adapter.calls, 0)
+
+    def test_failed_provider_call_still_consumes_persistent_daily_slot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "quota.sqlite"
+            with DailyUsageLedger(path) as ledger:
+                failing = ProviderGateway(
+                    self.config(max_requests_per_day=1),
+                    FakeAdapter(error=TimeoutError()), ledger,
+                )
+                with self.assertRaises(ProviderError):
+                    failing.generate(GenerationRequest("qa", "first"))
+                next_gateway = ProviderGateway(
+                    self.config(max_requests_per_day=1), FakeAdapter(), ledger,
+                )
+                with self.assertRaises(ProviderError):
+                    next_gateway.generate(GenerationRequest("qa", "second"))
 
 
 if __name__ == "__main__":
