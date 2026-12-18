@@ -87,7 +87,7 @@ def record_approval(
                 digest = docker_sandbox_fingerprint(
                     queued.spec, plan, invocation, content_digest
                 )
-            except (SandboxPolicyError, DockerSandboxError, WorkspaceValidationError, TypeError) as exc:
+            except (SandboxPolicyError, DockerSandboxError, WorkspaceValidationError, OSError, TypeError) as exc:
                 raise ApprovalError(f"Sandbox runtime plan is not approvable: {exc}") from exc
         else:
             if sandbox_plan_data is not None:
