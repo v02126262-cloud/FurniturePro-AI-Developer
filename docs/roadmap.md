@@ -77,7 +77,8 @@
 - [x] Separate quarantined candidate lessons from the explicitly human-approved playbook.
 - [x] Add deterministic candidate-risk signals for low evidence diversity, model-only evidence, repeated content, sensitive-data patterns, injection-like instructions, and same-scope approved lessons.
 - [ ] Add semantic contradiction detection, calibrated poisoning thresholds, and broader privacy/overfitting evaluation; current signals are conservative warnings, not proof.
-- [ ] Convert accepted lessons into deterministic regression tests and versioned evaluation cases.
+- [x] Export only latest-human-accepted lessons as deterministic, digest-bound, data-only regression datasets.
+- [ ] Add an evaluator that measures agent adherence against versioned cases without treating text matching as sufficient proof.
 - [ ] Generate bounded feature-branch proposals with evidence, cost, and rollback notes.
 - [ ] Integrate the learning loop with a durable worker and explicit provider budgets.
 - [ ] Keep policy changes, permission changes, merges, and deployments human-only.
