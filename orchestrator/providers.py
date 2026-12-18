@@ -24,8 +24,10 @@ class ProviderConfig:
     max_total_chars_per_run: int = 60_000
 
     def __post_init__(self) -> None:
-        if not self.provider_id.strip() or not self.model_id.strip():
-            raise ValueError("Provider and model identifiers are required.")
+        if not isinstance(self.provider_id, str) or not self.provider_id.strip() or not isinstance(self.model_id, str) or not self.model_id.strip():
+            raise ValueError("Provider and model identifiers must be non-empty text.")
+        if not isinstance(self.free_tier_only, bool):
+            raise ValueError("free_tier_only must be a boolean policy flag.")
         for name in ("max_requests_per_run", "max_input_chars", "max_output_chars", "max_total_chars_per_run"):
             value = getattr(self, name)
             if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
@@ -101,6 +103,8 @@ class ProviderGateway:
     def generate(self, request: GenerationRequest) -> GenerationResult:
         if not isinstance(request, GenerationRequest):
             raise ProviderError("A GenerationRequest is required.")
+        if not isinstance(request.role, str) or not request.role.strip():
+            raise ProviderError("Request role must be non-empty text.")
         self.budget.reserve(request.prompt)
         try:
             output = self.adapter.generate(request)
