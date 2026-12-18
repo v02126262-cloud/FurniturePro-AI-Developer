@@ -13,6 +13,7 @@ from .dispatcher import TaskRun, current_assignments, artifacts_for_role
 from .engine import AgentExecution, execute_current_role
 from .providers import ProviderGateway
 from .storage import SQLiteRunStore
+from .learning import SQLiteLearningLedger
 
 
 class ControllerError(RuntimeError):
@@ -31,6 +32,8 @@ def execute_current_phase(
     gateway: ProviderGateway,
     store: SQLiteRunStore,
     approval_ledger: SQLiteApprovalLedger | None = None,
+    learning_ledger: SQLiteLearningLedger | None = None,
+    learning_scope: str | None = None,
 ) -> PhaseExecution:
     """Execute missing role outputs in this phase and persist after every role.
 
@@ -56,6 +59,15 @@ def execute_current_phase(
             except ApprovalError as exc:
                 raise ControllerError("Current human approval for this exact task scope is required before this phase can call a provider.") from exc
 
+    if learning_ledger is not None and not isinstance(learning_ledger, SQLiteLearningLedger):
+        raise ControllerError("learning_ledger must be an SQLiteLearningLedger when supplied.")
+    if learning_ledger is not None and (not isinstance(learning_scope, str) or not learning_scope.strip()):
+        raise ControllerError("An explicit learning_scope is required when a learning ledger is supplied.")
+    approved_lessons = (
+        learning_ledger.approved_lessons(learning_scope)
+        if learning_ledger is not None else ()
+    )
+
     current = run
     completed: list[str] = []
     skipped: list[str] = []
@@ -66,7 +78,9 @@ def execute_current_phase(
         if artifacts_for_role(current, role):
             skipped.append(role.value)
             continue
-        execution: AgentExecution = execute_current_role(current, role, gateway)
+        execution: AgentExecution = execute_current_role(
+            current, role, gateway, approved_lessons
+        )
         current = execution.run
         store.save(current)
         completed.append(role.value)
@@ -77,6 +91,8 @@ def execute_current_phase(
 def resume_task(
     task_id: str, gateway: ProviderGateway, store: SQLiteRunStore,
     approval_ledger: SQLiteApprovalLedger | None = None,
+    learning_ledger: SQLiteLearningLedger | None = None,
+    learning_scope: str | None = None,
 ) -> PhaseExecution:
     """Reload a previously saved task and continue only missing current-phase work."""
     if not isinstance(task_id, str) or not task_id.strip():
@@ -84,7 +100,9 @@ def resume_task(
     run = store.load(task_id)
     if run is None:
         raise ControllerError(f"No saved task exists with ID {task_id}.")
-    return execute_current_phase(run, gateway, store, approval_ledger)
+    return execute_current_phase(
+        run, gateway, store, approval_ledger, learning_ledger, learning_scope
+    )
 
 
 def build_run_report(run: TaskRun) -> str:
