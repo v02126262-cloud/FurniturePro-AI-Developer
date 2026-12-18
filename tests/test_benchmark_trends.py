@@ -36,9 +36,9 @@ class BenchmarkTrendTests(unittest.TestCase):
 
     def save_campaign(self, campaign_id, output):
         gateway = ProviderGateway(
-            ProviderConfig(free_tier_only=False, "trend-provider", "trend-model", max_requests_per_run=2,
+            ProviderConfig("trend-provider", "trend-model", max_requests_per_run=2,
                            max_input_chars=20000, max_output_chars=8000,
-                           max_total_chars_per_run=30000),
+                           max_total_chars_per_run=30000, free_tier_only=False),
             Adapter(output),
         )
         campaign = run_benchmark_campaign((gateway,), tasks=(self.task,))
