@@ -33,6 +33,8 @@ class SandboxManifestTests(unittest.TestCase):
         self.assertEqual(payload["image_digest"], self.image)
         self.assertEqual(payload["docker_argv"][0:2], ["docker", "run"])
         self.assertEqual(payload["writable_files"], [str(self.root / "src" / "app.py")])
+        self.assertEqual(payload["command"], ["python", "-m", "unittest"])
+        self.assertEqual(payload["resource_limits"]["file_size_limit_bytes"], 10 * 1024 * 1024)
         self.assertFalse(payload["execution_started"])
         self.assertEqual(len(payload["approval_fingerprint"]), 64)
         self.assertEqual(len(payload["workspace_content_sha256"]), 64)
