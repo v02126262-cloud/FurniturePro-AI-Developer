@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from orchestrator.providers import (
-    GenerationRequest, ProviderConfig, ProviderError, ProviderGateway,
+    AdapterResponse, GenerationRequest, ProviderConfig, ProviderError, ProviderGateway,
 )
 from orchestrator.provider_usage import SQLiteProviderUsageLedger
 
@@ -50,8 +50,58 @@ class ProviderUsageLedgerTests(unittest.TestCase):
             self.assertEqual(event["input_chars"], len(prompt))
             self.assertEqual(event["output_chars"], len(completion))
             self.assertEqual(event["outcome"], "success")
+            self.assertIsNone(event["input_tokens"])
+            self.assertIsNone(event["output_tokens"])
             self.assertNotIn(prompt, str(event))
             self.assertNotIn(completion, str(event))
+
+    def test_persists_provider_reported_token_counts(self):
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            gateway = ProviderGateway(
+                ProviderConfig("offline", "fixture"),
+                FixtureAdapter(AdapterResponse("tokenized answer", 321, 87)),
+                telemetry_ledger=ledger,
+            )
+            result = gateway.generate(GenerationRequest("QA_ENGINEER", "bounded prompt"))
+            event = ledger.list_events()[0]
+            self.assertEqual(result.input_tokens, 321)
+            self.assertEqual(result.output_tokens, 87)
+            self.assertEqual(event["input_tokens"], 321)
+            self.assertEqual(event["output_tokens"], 87)
+
+    def test_rejects_non_text_adapter_output_cleanly(self):
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            gateway = ProviderGateway(
+                ProviderConfig("offline", "fixture"),
+                FixtureAdapter(output={"unexpected": "object"}),
+                telemetry_ledger=ledger,
+            )
+            with self.assertRaises(ProviderError):
+                gateway.generate(GenerationRequest("QA_ENGINEER", "bounded prompt"))
+            event = ledger.list_events()[0]
+            self.assertEqual(event["outcome"], "output_rejected")
+            self.assertEqual(event["error_type"], "OutputTypeError")
+
+    def test_migrates_existing_ledger_with_additive_nullable_columns(self):
+        import sqlite3
+        connection = sqlite3.connect(self.path)
+        connection.execute("""
+            CREATE TABLE provider_usage_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                occurred_at TEXT NOT NULL, provider_id TEXT NOT NULL,
+                model_id TEXT NOT NULL, role TEXT NOT NULL,
+                input_chars INTEGER NOT NULL, output_chars INTEGER NOT NULL,
+                outcome TEXT NOT NULL, error_type TEXT
+            )
+        """)
+        connection.commit()
+        connection.close()
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            columns = {row["name"] for row in ledger._connection.execute(
+                "PRAGMA table_info(provider_usage_events)"
+            )}
+            self.assertIn("input_tokens", columns)
+            self.assertIn("output_tokens", columns)
 
     def test_provider_failure_is_recorded_without_error_message(self):
         with SQLiteProviderUsageLedger(self.path) as ledger:
