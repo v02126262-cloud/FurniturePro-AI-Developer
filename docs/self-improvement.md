@@ -130,3 +130,8 @@ These are triage signals, not proof of a model regression: reviewer IDs are not 
 ## Unified quality report command
 
 The read-only command `python -m orchestrator.benchmark_report --db ./benchmark-history.sqlite` combines model/category analytics with per-task timelines and candidate score-regression signals into one JSON document on standard output. The database path is mandatory. Optional flags are `--regression-threshold` (default 10 points on the 0–100 scale) and `--minimum-reviewers` (default two distinct reviewer IDs per observation). The command does not create or modify the database, call providers, or store report output. It can analyze campaign-only history before any human reviews have been recorded.
+
+
+## Provider-reported token telemetry
+
+The OpenAI-compatible adapter now reads `usage.prompt_tokens` and `usage.completion_tokens` when the selected endpoint returns valid usage metadata. These exact provider-reported counts flow through the gateway, append-only usage ledger, benchmark observations, campaign history and analytics. Missing counts remain null; the system never estimates tokens from characters. Existing usage databases receive additive nullable token columns. No prices or cost estimates are produced yet: cost accounting still requires a verified, timestamped price source tied to the exact provider/model and billing rules.
