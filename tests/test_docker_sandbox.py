@@ -1,0 +1,60 @@
+import unittest
+
+from orchestrator.docker_sandbox import (
+    DockerSandboxError, build_docker_invocation,
+)
+from orchestrator.sandbox import build_sandbox_plan
+from orchestrator.task_contract import TaskSpec
+
+
+class DockerSandboxBuilderTests(unittest.TestCase):
+    def setUp(self):
+        self.spec = TaskSpec(
+            "Run scoped unit tests", "AI Developer",
+            ("src/feature.py", "tests/test_feature.py"),
+        )
+        self.plan = build_sandbox_plan(
+            self.spec, "docker-task-1",
+            ("python", "-m", "unittest", "tests.test_feature"),
+            ("src/feature.py",), timeout_seconds=90, memory_mb=256,
+        )
+        self.image = "registry.example/ai-sandbox@sha256:" + "a" * 64
+
+    def test_builds_non_executing_hardened_docker_argv(self):
+        result = build_docker_invocation(
+            self.spec, self.plan, "/srv/ai-workspaces/task-1", self.image,
+        )
+        self.assertEqual(result.argv[0:2], ("docker", "run"))
+        self.assertIn("--network=none", result.argv)
+        self.assertIn("--read-only", result.argv)
+        self.assertIn("--cap-drop=ALL", result.argv)
+        self.assertIn("--security-opt=no-new-privileges:true", result.argv)
+        self.assertIn("--memory", result.argv)
+        self.assertIn("--cpus", result.argv)
+        self.assertEqual(result.argv[-4:], ("python", "-m", "unittest", "tests.test_feature"))
+        self.assertEqual(len(result.writable_mounts), 1)
+        self.assertIn("dst=/workspace/src/feature.py,rw", result.writable_mounts[0])
+
+    def test_requires_digest_pinned_image(self):
+        with self.assertRaises(DockerSandboxError):
+            build_docker_invocation(self.spec, self.plan, "/srv/work", "python:latest")
+
+    def test_rejects_non_absolute_or_ambiguous_workspace_path(self):
+        for path in ("relative/work", "/srv/../outside", "/srv/work,ro", "/srv/work:tag"):
+            with self.subTest(path=path), self.assertRaises(DockerSandboxError):
+                build_docker_invocation(self.spec, self.plan, path, self.image)
+
+    def test_bounds_cpu_and_process_limits(self):
+        with self.assertRaises(DockerSandboxError):
+            build_docker_invocation(self.spec, self.plan, "/srv/work", self.image, cpu_count=8)
+        with self.assertRaises(DockerSandboxError):
+            build_docker_invocation(self.spec, self.plan, "/srv/work", self.image, pids_limit=1000)
+
+    def test_never_returns_an_executor(self):
+        result = build_docker_invocation(self.spec, self.plan, "/srv/work", self.image)
+        self.assertFalse(hasattr(result, "run"))
+        self.assertFalse(hasattr(result, "execute"))
+
+
+if __name__ == "__main__":
+    unittest.main()
