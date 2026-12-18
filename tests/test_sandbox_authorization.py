@@ -50,7 +50,10 @@ class SandboxAuthorizationTests(unittest.TestCase):
         with SQLiteApprovalLedger(self.db) as ledger:
             from orchestrator.docker_sandbox import build_docker_invocation, docker_sandbox_fingerprint
             invocation = build_docker_invocation(self.spec, self.plan, str(self.workspace), self.image)
-            digest = docker_sandbox_fingerprint(self.spec, self.plan, invocation)
+            digest = docker_sandbox_fingerprint(
+                self.spec, self.plan, invocation,
+                workspace_content_fingerprint(self.spec, self.plan, str(self.workspace)),
+            )
             ledger.record_decision(
                 "auth-task", ApprovalStage.SANDBOX_EXECUTION, "operator", digest, True,
             )
@@ -68,7 +71,10 @@ class SandboxAuthorizationTests(unittest.TestCase):
         with SQLiteApprovalLedger(self.db) as ledger:
             from orchestrator.docker_sandbox import build_docker_invocation, docker_sandbox_fingerprint
             invocation = build_docker_invocation(self.spec, self.plan, str(self.workspace), self.image)
-            digest = docker_sandbox_fingerprint(self.spec, self.plan, invocation)
+            digest = docker_sandbox_fingerprint(
+                self.spec, self.plan, invocation,
+                workspace_content_fingerprint(self.spec, self.plan, str(self.workspace)),
+            )
             ledger.record_decision(
                 "auth-task", ApprovalStage.SANDBOX_EXECUTION, "operator", digest, True,
             )
