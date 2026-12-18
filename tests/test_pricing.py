@@ -88,6 +88,8 @@ class TokenCostReportTests(unittest.TestCase):
         self.assertEqual(report["total_cost_usd"], "0.00000000")
 
     def test_cli_prints_json_without_modifying_database(self):
+        with SQLiteProviderUsageLedger(self.path):
+            pass
         before = self.path.read_bytes()
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
