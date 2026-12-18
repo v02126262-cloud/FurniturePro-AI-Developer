@@ -23,6 +23,9 @@ class RecordApprovalCliTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.queue_path = self.root / "queue.sqlite"
         self.approval_path = self.root / "approvals.sqlite"
+        self.workspace_root = self.root / "workspace"
+        (self.workspace_root / "orchestrator").mkdir(parents=True)
+        (self.workspace_root / "orchestrator" / "review.py").write_text("# review\\n", encoding="utf-8")
         with SQLiteTaskQueue(self.queue_path) as queue:
             queue.enqueue("task-cli", TASK)
 
@@ -82,7 +85,7 @@ class RecordApprovalCliTests(unittest.TestCase):
                 "timeout_seconds": 90,
                 "memory_mb": 256,
                 "image_digest": "registry.example/ai-sandbox@sha256:" + "a" * 64,
-                "workspace_root": "/srv/workspaces/task-cli",
+                "workspace_root": str(self.workspace_root),
                 "cpu_count": 1,
                 "pids_limit": 64,
             },
