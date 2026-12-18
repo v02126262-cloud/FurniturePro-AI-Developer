@@ -114,5 +114,14 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(report["daily_token_budget"]["enforcement_state"], "paused_unmetered_usage")
 
 
+    def test_dashboard_deducts_active_token_reservations(self):
+        with DailyTokenUsageLedger(self.path) as ledger:
+            ledger.configure_limit("provider-a", "model-a", 100)
+            ledger.record("provider-a", "model-a", 10, 10)
+            ledger.reserve("provider-a", "model-a", 100, 50)
+        budget = build_dashboard(self.path)["daily_token_budget"]
+        self.assertEqual(budget["used_exact_tokens"], 20)
+        self.assertEqual(budget["reserved_tokens"], 50)
+        self.assertEqual(budget["remaining_tokens"], 30)
 if __name__ == "__main__":
     unittest.main()
