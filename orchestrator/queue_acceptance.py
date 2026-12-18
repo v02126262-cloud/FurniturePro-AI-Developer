@@ -24,8 +24,18 @@ def complete_accepted_task(
         raise TypeError("queue must be an SQLiteTaskQueue.")
     if not isinstance(workflow, WorkflowState):
         raise TypeError("workflow must be a WorkflowState.")
+    expected_history = (
+        Phase.INTAKE.value,
+        Phase.PLANNING.value,
+        Phase.SPECIALIST_WORK.value,
+        Phase.QA.value,
+        Phase.INDEPENDENT_REVIEW.value,
+        Phase.HUMAN_ACCEPTANCE.value,
+        Phase.COMPLETE.value,
+    )
     required = (
         workflow.phase is Phase.COMPLETE,
+        workflow.history == expected_history,
         workflow.human_plan_approved,
         workflow.human_implementation_approved,
         workflow.qa_passed,
