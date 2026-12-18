@@ -74,7 +74,8 @@ class ResumableControllerTests(unittest.TestCase):
         resumed = resume_task(self.run.task_id, second_gateway, self.store)
         self.assertEqual(first.completed_roles, (Role.COORDINATOR.value,))
         self.assertEqual(resumed.completed_roles, (Role.TECHNICAL_LEAD.value,))
-        self.assertEqual(resumed.skipped_roles, (Role.COORDINATOR.value,))
+        self.assertEqual(resumed.skipped_roles, ())
+        self.assertEqual(len([a for a in self.store.load(self.run.task_id).artifacts if a.role == Role.COORDINATOR]), 2)
         self.assertEqual(second_adapter.calls, 1)
 
     def test_interruption_preserves_completed_role_for_resume(self):
