@@ -24,7 +24,7 @@ class ApprovedLessonRegressionTests(unittest.TestCase):
             EvidenceKind.TEST_RESULT, "ci-" + suffix, digest, "pytest-v1", "local",
         )
         lesson = ledger.propose_lesson(
-            "lesson-" + suffix, scope, "Keep regression cases deterministic.",
+            "lesson-" + suffix, scope, "Keep regression cases deterministic for " + suffix + ".",
             0.9, ("evidence-" + suffix,),
         )
         return lesson
