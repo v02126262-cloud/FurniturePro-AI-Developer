@@ -34,8 +34,10 @@ This is an opt-in example. It does not create an account or make a request until
 ```python
 from orchestrator.providers import ProviderConfig, ProviderGateway, GenerationRequest
 from orchestrator.openrouter import OpenRouterFreeAdapter
+from orchestrator.quota_ledger import DailyUsageLedger
 
 adapter = OpenRouterFreeAdapter()
+ledger = DailyUsageLedger("/persistent-data/provider-quota.sqlite")
 
 gateway = ProviderGateway(
     ProviderConfig(
@@ -48,6 +50,7 @@ gateway = ProviderGateway(
         max_total_chars_per_run=24_000,
     ),
     adapter,
+    usage_ledger=ledger,
 )
 
 # Set OPENROUTER_API_KEY in the process environment.
@@ -56,3 +59,9 @@ print(result.provider_id, result.model_id, result.text)
 ```
 
 Do not commit credentials or paste them into chat. The core does not load a `.env` file, create accounts, or configure billing.
+
+## Persistent daily quota ledger
+
+`DailyUsageLedger` atomically reserves a provider request against a UTC-day ceiling, shared by multiple gateway instances that open the same SQLite database. The default ceiling is 40 requests per provider per UTC day, intentionally below the currently documented 50-request OpenRouter free-account allowance. Failed provider calls still consume a reserved slot, preventing retries from silently spending past the cap.
+
+For any long-lived worker, pass a `DailyUsageLedger` backed by durable storage to `ProviderGateway`. **Do not treat a runner-local SQLite file as durable across GitHub Actions jobs**: hosted runners are ephemeral. The scheduled workflow therefore remains health-check-only until a durable cross-run ledger and task queue are connected and tested. The daily ledger is a local primitive, not yet a cross-run GitHub Actions service.
