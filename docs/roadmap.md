@@ -24,6 +24,7 @@
 - [x] Add structured in-memory task records, role assignments, and append-only role artifacts.
 - [x] Add an explicit SQLite store for persistent run history and immutable artifacts.
 - [ ] Add recovery/resume policy and schema migration tests.
+- [x] Connect assigned agent roles to the provider gateway with strict JSON output validation.
 - Make every handoff explicit and auditable.
 - Validate structured agent outputs before accepting them.
 
