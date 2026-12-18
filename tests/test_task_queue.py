@@ -88,5 +88,32 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             self.assertIsNone(queue.claim_next("worker-a", now=self.now))
 
 
+    def test_current_worker_can_renew_live_lease(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("task-008", TASK, now=self.now)
+            first = queue.claim_next("worker-a", lease_seconds=30, now=self.now)
+            renewed = queue.renew_lease(
+                "task-008", "worker-a", lease_seconds=120,
+                now=self.now + timedelta(seconds=20),
+            )
+            self.assertEqual(renewed.worker_id, "worker-a")
+            self.assertEqual(
+                renewed.lease_until,
+                (self.now + timedelta(seconds=140)).isoformat(),
+            )
+            self.assertIsNone(
+                queue.claim_next("worker-b", now=self.now + timedelta(seconds=31))
+            )
+
+    def test_wrong_or_expired_worker_cannot_renew_lease(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("task-009", TASK, now=self.now)
+            queue.claim_next("worker-a", lease_seconds=30, now=self.now)
+            with self.assertRaises(QueueError):
+                queue.renew_lease("task-009", "worker-b", now=self.now + timedelta(seconds=1))
+            with self.assertRaises(QueueError):
+                queue.renew_lease("task-009", "worker-a", now=self.now + timedelta(seconds=31))
+
+
 if __name__ == "__main__":
     unittest.main()
