@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - feature/ai-developer-3-foundation
+      - feature/ai-developer-3-readonly-audit
   pull_request:
     branches:
       - main
