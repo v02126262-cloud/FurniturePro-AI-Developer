@@ -75,7 +75,7 @@ def _bounded_int(value: int, minimum: int, maximum: int, name: str) -> None:
 def _safe_arg(value: str) -> bool:
     return (
         isinstance(value, str) and bool(value) and len(value) <= MAX_ARG_CHARS
-        and "\\x00" not in value and "\\n" not in value and "\\r" not in value
+        and "\x00" not in value and "\n" not in value and "\r" not in value
     )
 
 
