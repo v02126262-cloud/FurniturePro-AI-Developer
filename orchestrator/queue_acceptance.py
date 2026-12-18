@@ -6,6 +6,7 @@ workflow must have passed every explicit human and quality gate first.
 from __future__ import annotations
 
 from .agents import Phase, WorkflowState
+from .approvals import ApprovalError, ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
 from .task_queue import QueueError, QueuedTask, SQLiteTaskQueue
 
 
@@ -18,12 +19,15 @@ def complete_accepted_task(
     task_id: str,
     worker_id: str,
     workflow: WorkflowState,
+    approval_ledger: SQLiteApprovalLedger | None = None,
 ) -> QueuedTask:
     """Complete a claimed queue item only after final human acceptance."""
     if not isinstance(queue, SQLiteTaskQueue):
         raise TypeError("queue must be an SQLiteTaskQueue.")
     if not isinstance(workflow, WorkflowState):
         raise TypeError("workflow must be a WorkflowState.")
+    if approval_ledger is not None and not isinstance(approval_ledger, SQLiteApprovalLedger):
+        raise TypeError("approval_ledger must be an SQLiteApprovalLedger when supplied.")
     expected_history = (
         Phase.INTAKE.value,
         Phase.PLANNING.value,
@@ -48,6 +52,13 @@ def complete_accepted_task(
             "implementation approval, passing QA, passing independent review, "
             "and final human acceptance."
         )
+    if approval_ledger is not None:
+        try:
+            approval_ledger.require_approved(
+                task_id, ApprovalStage.FINAL_ACCEPTANCE, scope_fingerprint(queue.get(task_id).spec)
+            )
+        except (ApprovalError, AttributeError) as exc:
+            raise AcceptanceError("Durable final human approval for this exact task scope is required.") from exc
     try:
         return queue.complete(task_id, worker_id)
     except QueueError:
