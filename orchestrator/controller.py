@@ -1,0 +1,90 @@
+"""Resumable phase execution with explicit persistence and human handoffs.
+
+The controller runs only roles assigned to the current phase. It never advances
+workflow phases, grants approvals, executes generated code, or performs Git I/O.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from .dispatcher import TaskRun, current_assignments, artifacts_for_role
+from .engine import AgentExecution, execute_current_role
+from .providers import ProviderGateway
+from .storage import SQLiteRunStore
+
+
+class ControllerError(RuntimeError):
+    """Raised when a persisted run cannot safely be resumed."""
+
+
+@dataclass(frozen=True)
+class PhaseExecution:
+    run: TaskRun
+    completed_roles: tuple[str, ...]
+    skipped_roles: tuple[str, ...]
+
+
+def execute_current_phase(
+    run: TaskRun,
+    gateway: ProviderGateway,
+    store: SQLiteRunStore,
+) -> PhaseExecution:
+    """Execute missing role outputs in this phase and persist after every role.
+
+    Existing role artifacts are treated as completed work. If a provider call
+    fails, all earlier role outputs remain durable and the exception propagates;
+    call this function again with the loaded run to resume safely.
+    """
+    if not isinstance(store, SQLiteRunStore):
+        raise ControllerError("An explicit SQLiteRunStore is required for resumable execution.")
+
+    current = run
+    completed: list[str] = []
+    skipped: list[str] = []
+
+    # Save the initial run before making any model call.
+    store.save(current)
+    for role in current_assignments(current):
+        if artifacts_for_role(current, role):
+            skipped.append(role.value)
+            continue
+        execution: AgentExecution = execute_current_role(current, role, gateway)
+        current = execution.run
+        store.save(current)
+        completed.append(role.value)
+
+    return PhaseExecution(current, tuple(completed), tuple(skipped))
+
+
+def resume_task(task_id: str, gateway: ProviderGateway, store: SQLiteRunStore) -> PhaseExecution:
+    """Reload a previously saved task and continue only missing current-phase work."""
+    if not isinstance(task_id, str) or not task_id.strip():
+        raise ControllerError("A non-empty task ID is required.")
+    run = store.load(task_id)
+    if run is None:
+        raise ControllerError(f"No saved task exists with ID {task_id}.")
+    return execute_current_phase(run, gateway, store)
+
+
+def build_run_report(run: TaskRun) -> str:
+    """Return a deterministic plain-text progress report without model calls."""
+    lines = [
+        f"Task: {run.task_id}",
+        f"Project: {run.spec.project}",
+        f"Phase: {run.workflow.phase.value}",
+        f"History: {' -> '.join(run.workflow.history)}",
+        f"Artifacts: {len(run.artifacts)}",
+        "Role outputs:",
+    ]
+    for role in current_assignments(run):
+        count = len(artifacts_for_role(run, role))
+        lines.append(f"- {role.value}: {'saved' if count else 'pending'} ({count} artifacts)")
+    lines.extend([
+        "Approvals:",
+        f"- Plan approved: {run.workflow.human_plan_approved}",
+        f"- Implementation approved: {run.workflow.human_implementation_approved}",
+        f"- QA passed: {run.workflow.qa_passed}",
+        f"- Independent review passed: {run.workflow.independent_review_passed}",
+        f"- Final human acceptance: {run.workflow.human_final_accepted}",
+    ])
+    return "\n".join(lines)
