@@ -1,8 +1,9 @@
 import unittest
+from dataclasses import replace
 
 from orchestrator.agent_execution_manager import AgentExecutionError
-from orchestrator.agents import Role
-from orchestrator.dispatcher import create_run
+from orchestrator.agents import Phase, Role
+from orchestrator.dispatcher import Assignment, create_run
 from orchestrator.task_contract import TaskSpec
 from orchestrator.team_coordinator import execute_active_team
 
@@ -36,9 +37,17 @@ class TeamCoordinatorTests(unittest.TestCase):
 
     def test_missing_active_runner_fails_before_any_provider_call(self):
         calls = []
+        # Put a second role in the current phase to exercise the all-runner
+        # preflight. The normal workflow assigns only the coordinator to intake.
+        multi_role_run = replace(
+            self.run,
+            assignments=self.run.assignments + (
+                Assignment(Role.TECHNICAL_LEAD, Phase.INTAKE),
+            ),
+        )
         with self.assertRaises(AgentExecutionError):
             execute_active_team(
-                self.run,
+                multi_role_run,
                 {Role.COORDINATOR: lambda req: calls.append(req)},
             )
         self.assertEqual(calls, [])
