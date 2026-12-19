@@ -36,11 +36,15 @@ class SQLiteProviderUsageLedger:
                     provider_id TEXT NOT NULL,
                     model_id TEXT NOT NULL,
                     role TEXT NOT NULL,
+                    task_id TEXT,
+                    phase TEXT,
                     event_type TEXT NOT NULL CHECK (event_type IN
                         ('started', 'response_received', 'transport_error_unknown'))
                 );
                 CREATE INDEX IF NOT EXISTS provider_request_attempt_idx
                     ON provider_request_events(attempt_id, event_id);
+                CREATE INDEX IF NOT EXISTS provider_request_task_idx
+                    ON provider_request_events(task_id, phase, event_id);
                 CREATE TABLE IF NOT EXISTS provider_request_reconciliations (
                     attempt_id TEXT PRIMARY KEY,
                     reconciled_at TEXT NOT NULL,
@@ -69,6 +73,21 @@ class SQLiteProviderUsageLedger:
                     output_tokens INTEGER CHECK (output_tokens IS NULL OR output_tokens >= 0)
                 );
                 """
+            )
+            request_columns = {row["name"] for row in self._connection.execute(
+                "PRAGMA table_info(provider_request_events)"
+            )}
+            if "task_id" not in request_columns:
+                self._connection.execute(
+                    "ALTER TABLE provider_request_events ADD COLUMN task_id TEXT"
+                )
+            if "phase" not in request_columns:
+                self._connection.execute(
+                    "ALTER TABLE provider_request_events ADD COLUMN phase TEXT"
+                )
+            self._connection.execute(
+                "CREATE INDEX IF NOT EXISTS provider_request_task_idx "
+                "ON provider_request_events(task_id, phase, event_id)"
             )
             columns = {row["name"] for row in self._connection.execute(
                 "PRAGMA table_info(provider_usage_events)"
@@ -106,12 +125,21 @@ class SQLiteProviderUsageLedger:
 
     def begin_request(
         self, *, provider_id: str, model_id: str, role: str,
+        task_id: str | None = None, phase: str | None = None,
         now: datetime | None = None,
     ) -> str:
         """Durably mark an outbound request before network I/O; stores no prompt."""
         for name, value in (("provider_id", provider_id), ("model_id", model_id), ("role", role)):
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} must be non-empty text.")
+        for name, value in (("task_id", task_id), ("phase", phase)):
+            if value is not None and (
+                not isinstance(value, str) or not value.strip() or len(value) > 64
+                or not all(ch.isalnum() or ch in "._-" for ch in value)
+            ):
+                raise ValueError(f"{name} must be a short opaque identifier when supplied.")
+        if (task_id is None) != (phase is None):
+            raise ValueError("task_id and phase must be supplied together.")
         moment = now or datetime.now(timezone.utc)
         if not isinstance(moment, datetime) or moment.tzinfo is None:
             raise ValueError("now must be a timezone-aware datetime.")
@@ -120,10 +148,11 @@ class SQLiteProviderUsageLedger:
             with self._connection:
                 self._connection.execute(
                     """INSERT INTO provider_request_events
-                    (attempt_id, occurred_at, provider_id, model_id, role, event_type)
-                    VALUES (?, ?, ?, ?, ?, 'started')""",
+                    (attempt_id, occurred_at, provider_id, model_id, role,
+                     task_id, phase, event_type)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'started')""",
                     (attempt_id, moment.astimezone(timezone.utc).isoformat(),
-                     provider_id, model_id, role),
+                     provider_id, model_id, role, task_id, phase),
                 )
             return attempt_id
         except sqlite3.Error as exc:
@@ -171,6 +200,29 @@ class SQLiteProviderUsageLedger:
             self._connection.rollback()
             raise ProviderUsageLedgerError(
                 f"Could not persist provider request result: {type(exc).__name__}"
+            ) from exc
+
+    def list_request_events(
+        self, *, task_id: str | None = None, phase: str | None = None,
+    ) -> tuple[dict, ...]:
+        """Return content-free request audit rows, optionally scoped to one task."""
+        if (task_id is None) != (phase is None):
+            raise ValueError("task_id and phase filters must be supplied together.")
+        try:
+            if task_id is None:
+                rows = self._connection.execute(
+                    "SELECT * FROM provider_request_events ORDER BY event_id"
+                ).fetchall()
+            else:
+                rows = self._connection.execute(
+                    "SELECT * FROM provider_request_events "
+                    "WHERE task_id=? AND phase=? ORDER BY event_id",
+                    (task_id, phase),
+                ).fetchall()
+            return tuple(dict(row) for row in rows)
+        except sqlite3.Error as exc:
+            raise ProviderUsageLedgerError(
+                f"Could not read provider request events: {type(exc).__name__}"
             ) from exc
 
     def unresolved_requests(self) -> tuple[dict, ...]:

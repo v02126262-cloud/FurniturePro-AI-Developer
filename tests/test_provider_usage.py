@@ -55,6 +55,38 @@ class ProviderUsageLedgerTests(unittest.TestCase):
             self.assertNotIn(prompt, str(event))
             self.assertNotIn(completion, str(event))
 
+    def test_request_events_are_linked_to_task_role_and_phase(self):
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            gateway = ProviderGateway(
+                ProviderConfig("offline", "fixture", free_tier_only=False),
+                FixtureAdapter("answer"), telemetry_ledger=ledger,
+            )
+            gateway.generate(GenerationRequest(
+                "QA_ENGINEER", "do not persist this prompt",
+                task_id="task-42", phase="QA",
+            ))
+            events = ledger.list_request_events(task_id="task-42", phase="QA")
+            self.assertEqual([event["event_type"] for event in events],
+                             ["started", "response_received"])
+            self.assertTrue(all(event["role"] == "QA_ENGINEER" for event in events))
+            self.assertTrue(all(event["task_id"] == "task-42" for event in events))
+            self.assertTrue(all(event["phase"] == "QA" for event in events))
+            self.assertNotIn("do not persist", str(events))
+            self.assertEqual(ledger.list_request_events(task_id="other", phase="QA"), ())
+
+    def test_request_context_requires_task_and_phase_together(self):
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            with self.assertRaises(ValueError):
+                ledger.begin_request(
+                    provider_id="offline", model_id="fixture", role="QA",
+                    task_id="task-42",
+                )
+            with self.assertRaises(ValueError):
+                ledger.begin_request(
+                    provider_id="offline", model_id="fixture", role="QA",
+                    task_id="../unsafe", phase="QA",
+                )
+
     def test_successful_request_has_durable_start_and_response_events(self):
         with SQLiteProviderUsageLedger(self.path) as ledger:
             gateway = ProviderGateway(

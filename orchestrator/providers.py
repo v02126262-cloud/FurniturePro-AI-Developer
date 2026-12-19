@@ -105,6 +105,16 @@ class ProviderConfig:
 class GenerationRequest:
     role: str
     prompt: str
+    task_id: str | None = None
+    phase: str | None = None
+
+    def __post_init__(self) -> None:
+        for name, value in (("task_id", self.task_id), ("phase", self.phase)):
+            if value is not None and (
+                not isinstance(value, str) or not value.strip() or len(value) > 64
+                or not all(ch.isalnum() or ch in "._-" for ch in value)
+            ):
+                raise ValueError(f"{name} must be a short opaque identifier when supplied.")
 
 
 @dataclass(frozen=True)
@@ -239,6 +249,8 @@ class ProviderGateway:
                     provider_id=self.config.provider_id,
                     model_id=self.config.model_id,
                     role=request.role,
+                    task_id=request.task_id,
+                    phase=request.phase,
                 )
             except (ProviderUsageLedgerError, ValueError) as exc:
                 raise ProviderError("Provider request start could not be durably recorded; network call was not started.") from exc
