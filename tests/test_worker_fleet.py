@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from orchestrator.worker_fleet import (
-    SQLiteWorkerFleet, WorkerFleetError,
+    SQLiteWorkerFleet, WorkerFleetError, WorkerRegistration,
 )
 
 
@@ -63,6 +63,22 @@ class WorkerFleetTests(unittest.TestCase):
             second.heartbeat(registration, now=self.now + timedelta(seconds=1))
         finally:
             second.close()
+
+    def test_global_active_worker_capacity_is_enforced_across_connections(self):
+        second = SQLiteWorkerFleet(self.db, stale_after_seconds=30)
+        try:
+            self.fleet.register("worker-a", now=self.now, max_active_workers=1)
+            with self.assertRaises(WorkerFleetError):
+                second.register("worker-b", now=self.now + timedelta(seconds=1), max_active_workers=1)
+            self.fleet.stop(WorkerRegistration("worker-a", 1), now=self.now + timedelta(seconds=2))
+            registration = second.register("worker-b", now=self.now + timedelta(seconds=3), max_active_workers=1)
+            self.assertEqual(registration.worker_id, "worker-b")
+        finally:
+            second.close()
+
+    def test_invalid_global_capacity_is_rejected(self):
+        with self.assertRaises(WorkerFleetError):
+            self.fleet.register("worker-a", max_active_workers=True)
 
 
 if __name__ == "__main__":

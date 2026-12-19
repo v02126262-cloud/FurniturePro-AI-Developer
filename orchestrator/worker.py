@@ -176,6 +176,7 @@ def run_registered_worker_loop(
     learning_ledger: SQLiteLearningLedger | None = None,
     learning_scope: str | None = None,
     lease_seconds: int = 900,
+    max_active_workers: int | None = None,
 ) -> WorkerLoopReport:
     """Run a bounded worker loop with durable process presence heartbeats.
 
@@ -192,7 +193,7 @@ def run_registered_worker_loop(
     registration = None
     heartbeat = None
     try:
-        registration = fleet.register(worker_id)
+        registration = fleet.register(worker_id, max_active_workers=max_active_workers)
         heartbeat = _FleetHeartbeatThread(
             fleet.db_path, registration, fleet.stale_after_seconds,
             heartbeat_interval_seconds,

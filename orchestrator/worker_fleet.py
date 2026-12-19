@@ -79,11 +79,19 @@ class SQLiteWorkerFleet:
     def close(self) -> None:
         self._connection.close()
 
-    def register(self, worker_id: str, *, now: datetime | None = None) -> WorkerRegistration:
+    def register(
+        self, worker_id: str, *, now: datetime | None = None,
+        max_active_workers: int | None = None,
+    ) -> WorkerRegistration:
         worker_id = _worker_id(worker_id)
         moment = _utc(now)
         stamp = moment.isoformat()
         cutoff = (moment - timedelta(seconds=self.stale_after_seconds)).isoformat()
+        if (max_active_workers is not None
+                and (not isinstance(max_active_workers, int)
+                     or isinstance(max_active_workers, bool)
+                     or not 1 <= max_active_workers <= 10_000)):
+            raise WorkerFleetError("max_active_workers must be between 1 and 10000.")
         try:
             self._connection.execute("BEGIN IMMEDIATE")
             row = self._connection.execute(
@@ -92,6 +100,13 @@ class SQLiteWorkerFleet:
             ).fetchone()
             if row and row["state"] == "active" and row["last_seen_at"] > cutoff:
                 raise WorkerFleetError("Worker ID is already registered and has a fresh heartbeat.")
+            if max_active_workers is not None:
+                active = self._connection.execute(
+                    "SELECT COUNT(*) FROM worker_presence WHERE state='active' AND last_seen_at>?",
+                    (cutoff,),
+                ).fetchone()[0]
+                if int(active) >= max_active_workers:
+                    raise WorkerFleetError("Global active worker capacity is exhausted.")
             generation = (int(row["generation"]) + 1) if row else 1
             self._connection.execute(
                 """INSERT INTO worker_presence(worker_id,generation,state,started_at,last_seen_at)

@@ -44,6 +44,15 @@ class RegisteredWorkerLoopTests(unittest.TestCase):
         self.assertEqual(report.iterations, 1)
         self.assertEqual(self.fleet.list_workers()[0].state, "stopped")
 
+    def test_registered_loop_respects_global_capacity(self):
+        self.fleet.register("other-worker")
+        with self.assertRaises(WorkerError):
+            run_registered_worker_loop(
+                "worker-limited", NeverCalledGateway(), self.queue,
+                self.store, self.approvals, self.fleet, max_iterations=1,
+                max_active_workers=1,
+            )
+
     def test_registered_loop_rejects_duplicate_live_worker_id(self):
         self.fleet.register("worker-duplicate")
         with self.assertRaises(WorkerError):

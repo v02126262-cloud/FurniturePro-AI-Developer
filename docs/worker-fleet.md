@@ -14,3 +14,7 @@ Each process must create its own SQLite queue, run-store, approval-ledger, and
 fleet connections. Use one local durable SQLite database file for this
 single-host deployment; do not treat SQLite as a cross-host coordination
 service.
+
+## Global active-worker capacity
+
+Pass `max_active_workers` to `run_registered_worker_loop` or `run_worker_fleet_dispatch` to enforce a shared active-worker ceiling across independent dispatcher instances using the same SQLite registry. Capacity is checked inside the same `BEGIN IMMEDIATE` transaction as registration, so competing local processes cannot both consume the final slot. Stale heartbeat records do not consume capacity; active fresh registrations do. This remains single-host SQLite coordination, not a distributed multi-host semaphore.

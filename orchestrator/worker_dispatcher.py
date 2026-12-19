@@ -71,6 +71,7 @@ def run_worker_fleet_dispatch(
     *,
     max_iterations_per_worker: int,
     max_parallel_workers: int,
+    max_active_workers: int | None = None,
     heartbeat_interval_seconds: float = 10.0,
     idle_sleep_seconds: float = 2.0,
     max_idle_sleep_seconds: float = 30.0,
@@ -93,6 +94,11 @@ def run_worker_fleet_dispatch(
             or isinstance(max_parallel_workers, bool)
             or not 1 <= max_parallel_workers <= len(ids)):
         raise DispatcherError("max_parallel_workers must be between 1 and worker count.")
+    if (max_active_workers is not None
+            and (not isinstance(max_active_workers, int)
+                 or isinstance(max_active_workers, bool)
+                 or not 1 <= max_active_workers <= 10_000)):
+        raise DispatcherError("max_active_workers must be between 1 and 10000.")
 
     def run_one(worker_id: str) -> WorkerDispatchResult:
         runtime = None
@@ -112,6 +118,7 @@ def run_worker_fleet_dispatch(
                 worker_id, runtime.gateway, runtime.queue, runtime.store,
                 runtime.approvals, runtime.fleet,
                 max_iterations=max_iterations_per_worker,
+                max_active_workers=max_active_workers,
                 heartbeat_interval_seconds=heartbeat_interval_seconds,
                 idle_sleep_seconds=idle_sleep_seconds,
                 max_idle_sleep_seconds=max_idle_sleep_seconds,
