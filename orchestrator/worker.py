@@ -197,9 +197,13 @@ def run_registered_worker_loop(
             fleet.db_path, registration, fleet.stale_after_seconds,
             heartbeat_interval_seconds,
         ).start()
+        def combined_should_stop() -> bool:
+            heartbeat.require_live()
+            return bool(should_stop()) if should_stop is not None else False
+
         report = run_worker_loop(
             worker_id, gateway, queue, store, approvals,
-            max_iterations=max_iterations, should_stop=should_stop,
+            max_iterations=max_iterations, should_stop=combined_should_stop,
             idle_sleep_seconds=idle_sleep_seconds,
             max_idle_sleep_seconds=max_idle_sleep_seconds,
             sleeper=sleeper, iteration_runner=iteration_runner,
@@ -210,7 +214,9 @@ def run_registered_worker_loop(
     except WorkerFleetError as exc:
         raise WorkerError("Worker fleet registration or heartbeat failed.") from exc
     finally:
-        if heartbeat is not None:
-            heartbeat.stop()
-        if registration is not None:
-            fleet.stop(registration)
+        try:
+            if heartbeat is not None:
+                heartbeat.stop()
+        finally:
+            if registration is not None:
+                fleet.stop(registration)

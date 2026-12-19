@@ -252,6 +252,12 @@ class _FleetHeartbeatThread:
             if registry is not None:
                 registry.close()
 
+    def require_live(self) -> None:
+        if self._error is not None:
+            raise WorkerFleetError("Fleet heartbeat was lost.") from self._error
+        if not self._thread.is_alive():
+            raise WorkerFleetError("Fleet heartbeat thread is not running.")
+
     def stop(self) -> None:
         self._stop.set()
         self._thread.join(timeout=max(5.0, self.interval_seconds + 1.0))
