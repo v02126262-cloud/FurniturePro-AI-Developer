@@ -23,6 +23,8 @@ Build a coordinated team of AI roles that can understand a bounded task, plan a 
 
 The persistence boundary is now described by structural contracts in `orchestrator/storage_interfaces.py` for run state, queue leases, human approvals, request quotas, token budgets, and provider-request journaling. SQLite remains the only implemented backend; protocol conformance tests ensure the current adapters satisfy the declared surface. The remote PostgreSQL adapter and shared transaction/session implementation are not yet present.
 
+The read-only cross-store task-resume inspector now correlates queue state, immutable saved artifacts, and content-free provider request events. It prevents automatic reissue of ambiguous or already-answered provider calls and recommends manual reconciliation where billing or response delivery is uncertain. It does not claim leases, resume tasks, or bypass existing approval and budget gates. See [Cross-store task resume inspection](docs/task-resume-recovery.md).
+
 ## Safe self-improvement
 
 The project now specifies an evidence-based learning loop: collect scoped run evidence, evaluate outputs, quarantine candidate lessons, turn validated lessons into regression tests, and propose feature-branch changes for human review. The loop is not yet implemented as an active worker; it cannot grant approvals, change safety policy, merge, or deploy itself. See [Safe autonomous learning](docs/self-improvement.md) and [Roadmap](docs/roadmap.md).
