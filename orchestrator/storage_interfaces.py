@@ -101,6 +101,11 @@ class SQLiteLeaseFencedRunStore(Protocol):
     an implementation detail and is not a portable distributed lease contract.
     """
 
+    def save_if_claim_owned(
+        self, run: TaskRun, queue_database: str, claim: Any,
+        *, now: datetime | None = None,
+    ) -> None: ...
+
     def save_if_lease_owned(
         self, run: TaskRun, queue_database: str, worker_id: str,
         *, now: datetime | None = None,

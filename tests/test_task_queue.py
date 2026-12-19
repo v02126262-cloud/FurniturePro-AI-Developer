@@ -92,8 +92,8 @@ class SQLiteTaskQueueTests(unittest.TestCase):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("same-worker", TASK, now=self.now)
             stale = queue.claim_next_fenced("worker", lease_seconds=30, now=self.now)
-            queue.claim_next("other", now=self.now + timedelta(seconds=31))
-            current = queue.claim_next_fenced("worker", now=self.now + timedelta(seconds=32))
+            queue.claim_next("other", lease_seconds=30, now=self.now + timedelta(seconds=31))
+            current = queue.claim_next_fenced("worker", now=self.now + timedelta(seconds=62))
             self.assertEqual(current.lease_generation, stale.lease_generation + 1)
             with self.assertRaises(QueueError):
                 queue.renew_claim(stale, now=self.now + timedelta(seconds=33))
