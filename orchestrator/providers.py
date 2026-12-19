@@ -212,9 +212,26 @@ class ProviderGateway:
                 raise ProviderError(str(exc)) from exc
             except (RuntimeError, ValueError) as exc:
                 raise ProviderError("Persistent daily token budget could not be reserved.") from exc
+        request_attempt_id = None
+        if self.telemetry_ledger is not None:
+            try:
+                request_attempt_id = self.telemetry_ledger.begin_request(
+                    provider_id=self.config.provider_id,
+                    model_id=self.config.model_id,
+                    role=request.role,
+                )
+            except (ProviderUsageLedgerError, ValueError) as exc:
+                raise ProviderError("Provider request start could not be durably recorded; network call was not started.") from exc
         try:
             raw_output = self.adapter.generate(request)
         except Exception as exc:
+            if request_attempt_id is not None:
+                try:
+                    self.telemetry_ledger.finish_request(
+                        request_attempt_id, "transport_error_unknown"
+                    )
+                except (ProviderUsageLedgerError, ValueError) as ledger_exc:
+                    raise ProviderError("Ambiguous provider failure could not be journaled; reconcile manually.") from ledger_exc
             if token_reservation is not None:
                 try:
                     self.token_usage_ledger.settle(token_reservation, None, None)
@@ -222,6 +239,14 @@ class ProviderGateway:
                     raise ProviderError("Token reservation could not be settled after provider failure.") from ledger_exc
             self._record_attempt(request, 0, "provider_error", type(exc).__name__)
             raise ProviderError(f"Selected provider failed: {type(exc).__name__}") from exc
+
+        if request_attempt_id is not None:
+            try:
+                self.telemetry_ledger.finish_request(
+                    request_attempt_id, "response_received"
+                )
+            except (ProviderUsageLedgerError, ValueError) as exc:
+                raise ProviderError("Provider response arrived but its receipt could not be journaled; reconcile manually.") from exc
 
         if isinstance(raw_output, AdapterResponse):
             output = raw_output.text
