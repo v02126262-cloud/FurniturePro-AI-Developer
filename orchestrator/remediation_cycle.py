@@ -89,6 +89,8 @@ def _build_prompt(parent_task: str, findings: tuple[AuditFinding, ...]) -> str:
             "  Evidence: " + item.evidence[:1_000],
             "  Recommendation: " + item.recommendation[:1_000],
         ))
+    if len(findings) > len(selected):
+        lines.append(f"- {len(findings) - len(selected)} additional blockers remain in the audit report and are not included in this prompt.")
     prompt = "\n".join(lines)
     if len(prompt) > MAX_REMEDIATION_CHARS:
         raise RemediationError("Remediation prompt exceeds the configured character limit.")
