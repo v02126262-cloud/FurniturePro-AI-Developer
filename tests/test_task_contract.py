@@ -17,6 +17,20 @@ class TaskContractTests(unittest.TestCase):
         self.assertEqual(spec.project, "Sample Project")
         self.assertEqual(spec.allowed_paths, ("src", "tests"))
 
+    def test_priority_defaults_to_zero_and_accepts_bounded_integer(self):
+        self.assertEqual(parse_task(valid_request()).priority, 0)
+        request = valid_request()
+        request["priority"] = 1000
+        self.assertEqual(parse_task(request).priority, 1000)
+
+    def test_rejects_invalid_priority_values(self):
+        for value in (-1001, 1001, True, 1.5, "10", None):
+            with self.subTest(value=value):
+                request = valid_request()
+                request["priority"] = value
+                with self.assertRaises(TaskContractError):
+                    parse_task(request)
+
     def test_rejects_non_object(self):
         with self.assertRaises(TaskContractError):
             parse_task("not an object")

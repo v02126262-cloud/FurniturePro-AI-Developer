@@ -17,3 +17,13 @@ claim leases remain the source of truth for task ownership. It never advances
 workflow phases, completes tasks, changes approvals, executes generated code,
 merges pull requests, or deploys software. Cross-host dispatch requires a
 transactional server database and a separate deployment design.
+
+## Task priority
+
+Task requests may include an integer `priority` from `-1000` to `1000`;
+the default is `0`. The queue claims the highest-priority eligible pending
+(or expired-lease) task first. Tasks with equal priority retain FIFO order by
+creation timestamp, with task ID as a deterministic final tie-breaker.
+Capability and role requirements are still enforced before a task can be
+claimed, so priority never bypasses worker eligibility. Older persisted task
+records without a priority field are treated as priority zero.

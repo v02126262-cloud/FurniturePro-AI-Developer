@@ -92,7 +92,7 @@ def _utc(value: datetime | None = None) -> datetime:
 
 def _encode_spec(spec: TaskSpec) -> str:
     return json.dumps(
-        {"task": spec.task, "project": spec.project, "allowed_paths": list(spec.allowed_paths), "required_capabilities": list(spec.required_capabilities), "required_roles": list(spec.required_roles)},
+        {"task": spec.task, "project": spec.project, "allowed_paths": list(spec.allowed_paths), "required_capabilities": list(spec.required_capabilities), "required_roles": list(spec.required_roles), "priority": spec.priority},
         ensure_ascii=False, sort_keys=True, separators=(",", ":"),
     )
 
@@ -398,6 +398,15 @@ class SQLiteTaskQueue:
                    OR (status='claimed' AND (lease_until IS NULL OR julianday(lease_until) IS NULL OR lease_until <= ?))
                    ORDER BY created_at, task_id""", (stamp,),
             ).fetchall()
+            # Higher-priority work is claimed first; FIFO and task ID make ties
+            # deterministic. Legacy rows without priority default to zero.
+            candidates.sort(
+                key=lambda candidate: (
+                    -_decode(candidate).spec.priority,
+                    candidate["created_at"],
+                    candidate["task_id"],
+                )
+            )
             row = None
             for candidate in candidates:
                 spec = _decode(candidate).spec
