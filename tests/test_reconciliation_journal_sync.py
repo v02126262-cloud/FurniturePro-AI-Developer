@@ -84,7 +84,7 @@ class ReconciliationJournalSyncTests(unittest.TestCase):
         replay = journal_reconciliation_plan(
             self.journal, conflicting, worker_id="planner-2", now_epoch=self.now + 1,
         )
-        self.assertEqual(replay.skipped, ("exec-candidate",))
+        self.assertEqual(replay.blocked, ("exec-candidate",))
 
 
 if __name__ == "__main__":
