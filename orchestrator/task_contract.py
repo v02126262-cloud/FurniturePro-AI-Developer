@@ -28,10 +28,22 @@ class TaskSpec:
 def _validate_path(path: Any) -> str:
     if not isinstance(path, str) or not path or len(path) > MAX_PATH_CHARS:
         raise TaskContractError("Each allowed path must be a non-empty string within the length limit.")
+
+    # Normalize Windows separators before validating so traversal checks cannot
+    # be bypassed by a path that will later be interpreted on another platform.
     normalized = path.replace("\\", "/")
     parts = normalized.split("/")
-    if normalized.startswith("/") or any(part in {"", ".", ".."} for part in parts):
-        raise TaskContractError("Absolute paths and directory traversal are forbidden.")
+    has_control_chars = any(ord(char) < 32 or ord(char) == 127 for char in normalized)
+    has_unsafe_component = any(
+        part in {"", ".", ".."} or part.casefold() == ".git"
+        for part in parts
+    )
+
+    # Reject drive prefixes and NTFS alternate data stream syntax. The
+    # orchestrator may eventually run on Windows even though CI currently uses
+    # Linux, so path validation must be platform-independent.
+    if normalized.startswith("/") or ":" in normalized or has_control_chars or has_unsafe_component:
+        raise TaskContractError("Absolute paths, traversal, metadata paths, and control characters are forbidden.")
     if "*" in normalized or "?" in normalized:
         raise TaskContractError("Wildcard paths are not accepted; provide explicit paths.")
     return normalized
