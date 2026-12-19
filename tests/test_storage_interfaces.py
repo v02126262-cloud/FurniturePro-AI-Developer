@@ -4,6 +4,7 @@ from pathlib import Path
 
 from orchestrator.approvals import SQLiteApprovalLedger
 from orchestrator.provider_usage import SQLiteProviderUsageLedger
+from orchestrator.free_tier_registry import SQLiteFreeTierRegistry
 from orchestrator.quota_ledger import DailyUsageLedger
 from orchestrator.storage import SQLiteRunStore
 from orchestrator.task_queue import SQLiteTaskQueue
