@@ -1,6 +1,7 @@
 from dataclasses import replace
 import sqlite3
 import tempfile
+from datetime import datetime, timedelta, timezone
 import unittest
 from pathlib import Path
 
@@ -8,6 +9,7 @@ from orchestrator.agents import Phase, Role
 from orchestrator.dispatcher import advance_run, create_run, record_role_outputs
 from orchestrator.storage import RunStoreError, SQLiteRunStore
 from orchestrator.task_contract import TaskSpec
+from orchestrator.task_queue import SQLiteTaskQueue
 
 
 def make_run():
@@ -34,6 +36,36 @@ class SQLiteRunStoreTests(unittest.TestCase):
             with SQLiteRunStore(path) as store:
                 restored = store.load("persist-001")
             self.assertEqual(restored, run)
+
+    def test_fenced_save_is_atomic_and_rejects_reclaimed_worker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "shared.sqlite3"
+            run = make_run()
+            now = datetime.now(timezone.utc)
+            with SQLiteTaskQueue(path) as queue, SQLiteRunStore(path) as store:
+                queue.enqueue(run.task_id, {
+                    "task": run.spec.task,
+                    "project": run.spec.project,
+                    "allowed_paths": list(run.spec.allowed_paths),
+                }, now=now)
+                queue.claim_next("worker-a", lease_seconds=30, now=now)
+                store.save_if_lease_owned(run, path, "worker-a", now=now)
+                self.assertEqual(store.load(run.task_id), run)
+                queue.claim_next("worker-b", now=now + timedelta(seconds=31))
+                with self.assertRaises(RunStoreError):
+                    store.save_if_lease_owned(
+                        run, path, "worker-a", now=now + timedelta(seconds=32)
+                    )
+                self.assertEqual(store.load(run.task_id), run)
+
+    def test_fenced_save_requires_same_database_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = make_run()
+            with SQLiteRunStore(Path(directory) / "runs.sqlite3") as store:
+                with self.assertRaises(RunStoreError):
+                    store.save_if_lease_owned(
+                        run, Path(directory) / "queue.sqlite3", "worker-a"
+                    )
 
     def test_unknown_run_returns_none(self):
         with tempfile.TemporaryDirectory() as directory:
