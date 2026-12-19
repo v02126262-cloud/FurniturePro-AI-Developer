@@ -50,6 +50,7 @@ def build_recovery_audit(db_path: str | Path, *, now: datetime | None = None) ->
             "read_only": True,
             "queue": {"available": "queued_tasks" in tables},
             "token_reservations": {"available": "provider_token_reservations" in tables},
+            "provider_requests": {"available": "provider_request_events" in tables},
             "actions_taken": [],
         }
         if "queued_tasks" in tables:
@@ -125,6 +126,21 @@ def build_recovery_audit(db_path: str | Path, *, now: datetime | None = None) ->
                     for row in reservations
                 ],
                 "operator_note": "Reservations are intentionally not released automatically. Verify provider-side usage before any manual reconciliation.",
+            }
+        if "provider_request_events" in tables:
+            unresolved = connection.execute(
+                """SELECT s.attempt_id, s.occurred_at, s.provider_id, s.model_id, s.role
+                FROM provider_request_events s
+                WHERE s.event_type='started' AND NOT EXISTS (
+                    SELECT 1 FROM provider_request_events t
+                    WHERE t.attempt_id=s.attempt_id AND t.event_type!='started'
+                ) ORDER BY s.event_id"""
+            ).fetchall()
+            report["provider_requests"] = {
+                "available": True,
+                "unresolved_count": len(unresolved),
+                "items": [dict(row) for row in unresolved],
+                "operator_note": "A started request without a terminal event may have reached the provider. Check provider-side request history before any retry; this audit never retries or resolves requests.",
             }
         return report
     except sqlite3.Error as exc:
