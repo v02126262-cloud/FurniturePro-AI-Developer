@@ -41,6 +41,7 @@ def execute_current_phase(
     learning_scope: str | None = None,
     *,
     lease_guard: Callable[[], None] | None = None,
+    lease_owner: tuple[str, str] | None = None,
 ) -> PhaseExecution:
     """Execute missing role outputs in this phase and persist after every role.
 
@@ -79,10 +80,21 @@ def execute_current_phase(
     completed: list[str] = []
     skipped: list[str] = []
 
+    def persist_current() -> None:
+        if lease_owner is None:
+            store.save(current)
+        else:
+            try:
+                store.save_if_lease_owned(current, lease_owner[0], lease_owner[1])
+            except Exception as exc:
+                raise ControllerError(
+                    "The queue lease could not be atomically verified with run persistence."
+                ) from exc
+
     # Save the initial run before making any model call.
     if lease_guard is not None:
         lease_guard()
-    store.save(current)
+    persist_current()
     for role in current_assignments(current):
         if artifacts_for_role(current, role):
             skipped.append(role.value)
@@ -97,7 +109,7 @@ def execute_current_phase(
         # reclaimed. Never persist that response without rechecking ownership.
         if lease_guard is not None:
             lease_guard()
-        store.save(current)
+        persist_current()
         completed.append(role.value)
 
     return PhaseExecution(current, tuple(completed), tuple(skipped))
@@ -140,13 +152,20 @@ def resume_claimed_task(
     durable human intake approval is mandatory before the first provider call.
     This function renews the lease before provider work, runs an independent
     heartbeat during provider calls, and checks ownership before persistence.
-    Separate queue/run databases still prevent atomic cross-database fencing;
-    provider calls are not exactly-once and the queue item is not auto-completed.
+    Fenced run writes require the queue and run store to share one SQLite file;
+    each save then verifies claim ownership and persists under one IMMEDIATE
+    transaction. Provider calls are not exactly-once and the queue item is not
+    auto-completed.
     """
     if not isinstance(queue, SQLiteTaskQueue):
         raise ControllerError("An explicit SQLiteTaskQueue is required.")
     if not isinstance(store, SQLiteRunStore):
         raise ControllerError("An explicit SQLiteRunStore is required.")
+    if lease_owner is not None and (
+        not isinstance(lease_owner, tuple) or len(lease_owner) != 2
+        or any(not isinstance(item, str) or not item.strip() for item in lease_owner)
+    ):
+        raise ControllerError("lease_owner must contain the queue database path and worker ID.");
     queued = queue.get(task_id)
     if queued is None:
         raise ControllerError("No queued task exists with this ID.")
@@ -157,6 +176,8 @@ def resume_claimed_task(
         raise ControllerError("No saved workflow exists for this queued task; refusing to create or replay provider work.")
     if saved.spec != queued.spec:
         raise ControllerError("Queued task scope does not match the saved workflow specification.")
+    if Path(queue.db_path).expanduser().resolve() != Path(store.db_path).expanduser().resolve():
+        raise ControllerError("Queued execution requires the queue and run store to share one SQLite database for atomic lease fencing.")
     if not isinstance(approval_ledger, SQLiteApprovalLedger):
         raise ControllerError("A durable SQLiteApprovalLedger with explicit intake approval is required before queued provider work.")
     try:
@@ -187,6 +208,7 @@ def resume_claimed_task(
         return execute_current_phase(
             saved, gateway, store, approval_ledger, learning_ledger, learning_scope,
             lease_guard=require_live_claim,
+            lease_owner=(queue.db_path, worker_id),
         )
 
 
