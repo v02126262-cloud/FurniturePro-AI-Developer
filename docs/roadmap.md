@@ -113,6 +113,6 @@ Private repository credentials, automatic source inspection, application code ch
 - [x] Persist immutable daily token-budget policy history and expose deterministic remaining-usage metadata for future dashboard integration.
 - [x] Add atomic SQLite per-request token reservations, exact settlement, fail-closed handling for unknown usage, and dashboard visibility of active reservations.
 - [ ] Integrate provider-specific hard output-token caps where each API supports them; local reservation is only as reliable as the declared per-request bound.
-- [ ] Add atomic cross-database fencing for queue claims and run-store writes; current ownership checks and heartbeat reduce risk but do not close the check/write race.
+- [x] Require queue and run state to share one SQLite file for queued execution; atomically verify live claim ownership and persist each run update under one IMMEDIATE transaction. Split-database queued execution is rejected.
 - [x] Add an append-only, source-attributed free-tier verification registry with expiry/recheck dates and opt-in gateway enforcement.
 - [ ] Keep provider switching manual until duplicate-call, request-idempotency, and cross-provider cost semantics are explicitly reviewed.
