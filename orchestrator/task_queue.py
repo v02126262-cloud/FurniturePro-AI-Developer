@@ -110,8 +110,10 @@ class LeaseHeartbeat:
         self._thread = threading.Thread(target=self._run, name="task-lease-heartbeat", daemon=True)
         self._thread.start()
         if not self._ready.wait(timeout=5.0):
+            self._stop.set()
             self._lost.set()
             self._error = QueueError("Lease heartbeat did not initialize in time.")
+            self._thread.join(timeout=5.0)
         self.require_live()
         return self
 
