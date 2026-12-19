@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 
 from orchestrator.agents import Phase, Role, WorkflowState
 from orchestrator.audit_handoff import coordinate_independent_audit
@@ -78,6 +79,22 @@ class RemediationCycleTests(unittest.TestCase):
         self.assertEqual(2, second.attempts_used)
         self.assertEqual(CycleStatus.NEEDS_AUTHORIZATION, second.status)
         self.assertIn("SECURITY_HIGH", second.attempts[-1].finding_codes)
+
+    def test_reaudit_of_child_task_keeps_original_parent_link(self):
+        first = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff(),
+                                         max_attempts=2)
+        child_id = first.attempts[-1].remediation_id
+        child_handoff = self.failed_handoff(security=True)
+        child_handoff = replace(
+            child_handoff,
+            task_id=child_id,
+            report=replace(child_handoff.report, task_id=child_id),
+        )
+        second = record_remediation_result(first, spec=self.spec,
+                                           handoff=child_handoff)
+        self.assertEqual("remediate-001", second.parent_task_id)
+        self.assertEqual("remediate-001", second.attempts[-1].parent_task_id)
+        self.assertEqual("remediate-001.fix2", second.attempts[-1].remediation_id)
 
     def test_successful_reaudit_closes_cycle(self):
         first = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
