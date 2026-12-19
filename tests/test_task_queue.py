@@ -70,6 +70,7 @@ class SQLiteTaskQueueTests(unittest.TestCase):
                 "UPDATE queued_tasks SET lease_until=NULL WHERE task_id=?",
                 ("task-missing-lease",),
             )
+            queue._connection.commit()
             reclaimed = queue.claim_next(
                 "worker-b", now=self.now + timedelta(seconds=1)
             )
@@ -89,6 +90,7 @@ class SQLiteTaskQueueTests(unittest.TestCase):
                 "UPDATE queued_tasks SET lease_until='not-a-date' WHERE task_id=?",
                 ("task-bad-lease",),
             )
+            queue._connection.commit()
             reclaimed = queue.claim_next(
                 "worker-b", now=self.now + timedelta(seconds=1)
             )
