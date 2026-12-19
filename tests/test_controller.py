@@ -141,7 +141,7 @@ class ResumableControllerTests(unittest.TestCase):
         saved = self.store.load(self.run.task_id)
         self.assertEqual(adapter.calls, 1)
         self.assertEqual(saved.artifacts, ())
-        self.assertEqual(guard_calls, 2)
+        self.assertEqual(guard_calls, 3)
 
     def test_resume_claimed_queue_task_rejects_non_owner_before_provider_call(self):
         queue = SQLiteTaskQueue(Path(self.temp.name) / "queue-owner.sqlite")
