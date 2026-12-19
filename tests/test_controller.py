@@ -124,6 +124,25 @@ class ResumableControllerTests(unittest.TestCase):
         finally:
             queue.close()
 
+    def test_expired_claim_prevents_provider_output_from_being_persisted(self):
+        gateway, adapter = make_gateway([coordinator_output()])
+        guard_calls = 0
+
+        def lose_claim_after_provider_returns():
+            nonlocal guard_calls
+            guard_calls += 1
+            if guard_calls == 2:
+                raise ControllerError("The queue claim was lost.")
+
+        with self.assertRaises(ControllerError):
+            execute_current_phase(
+                self.run, gateway, self.store, lease_guard=lose_claim_after_provider_returns
+            )
+        saved = self.store.load(self.run.task_id)
+        self.assertEqual(adapter.calls, 1)
+        self.assertEqual(saved.artifacts, ())
+        self.assertEqual(guard_calls, 2)
+
     def test_resume_claimed_queue_task_rejects_non_owner_before_provider_call(self):
         queue = SQLiteTaskQueue(Path(self.temp.name) / "queue-owner.sqlite")
         try:
