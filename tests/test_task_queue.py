@@ -1,5 +1,6 @@
 import sqlite3
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -162,6 +163,26 @@ class SQLiteTaskQueueTests(unittest.TestCase):
                 queue.assert_lease(
                     "task-lease-check", "worker-a", now=self.now + timedelta(seconds=32)
                 )
+
+    def test_background_heartbeat_renews_claim_using_separate_connection(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("task-heartbeat", TASK, now=self.now)
+            claimed = queue.claim_next("worker-a", lease_seconds=30, now=self.now)
+            initial_lease = claimed.lease_until
+            with queue.heartbeat(
+                "task-heartbeat", "worker-a", lease_seconds=30, interval_seconds=0.01
+            ):
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    current = queue.get("task-heartbeat")
+                    if current.lease_until != initial_lease:
+                        break
+                    time.sleep(0.01)
+                self.assertNotEqual(queue.get("task-heartbeat").lease_until, initial_lease)
+            self.assertIn(
+                "lease_renewed",
+                [event.event_type for event in queue.events_for("task-heartbeat")],
+            )
 
     def test_wrong_or_expired_worker_cannot_renew_lease(self):
         with SQLiteTaskQueue(self.path) as queue:
