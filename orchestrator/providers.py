@@ -8,10 +8,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
-from .quota_ledger import DailyQuotaExceeded, DailyUsageLedger
-from .provider_usage import SQLiteProviderUsageLedger, ProviderUsageLedgerError
-from .token_quota import DailyTokenUsageLedger, DailyTokenBudgetExceeded, TokenUsageUnavailable
-from .free_tier_registry import SQLiteFreeTierRegistry, FreeTierVerificationError
+from .quota_ledger import DailyQuotaExceeded
+from .provider_usage import ProviderUsageLedgerError
+from .token_quota import DailyTokenBudgetExceeded, TokenUsageUnavailable
+from .free_tier_registry import FreeTierVerificationError
+from .storage_interfaces import (
+    FreeTierRegistry, ProviderUsageStore, RequestQuotaStore, TokenBudgetStore,
+)
 
 
 class ProviderError(RuntimeError):
@@ -136,34 +139,28 @@ class ProviderGateway:
         self,
         config: ProviderConfig,
         adapter: ModelAdapter,
-        usage_ledger: DailyUsageLedger | None = None,
-        telemetry_ledger: SQLiteProviderUsageLedger | None = None,
-        token_usage_ledger: DailyTokenUsageLedger | None = None,
-        free_tier_registry: SQLiteFreeTierRegistry | None = None,
+        usage_ledger: RequestQuotaStore | None = None,
+        telemetry_ledger: ProviderUsageStore | None = None,
+        token_usage_ledger: TokenBudgetStore | None = None,
+        free_tier_registry: FreeTierRegistry | None = None,
     ) -> None:
         if adapter.provider_id != config.provider_id or adapter.model_id != config.model_id:
             raise ProviderError("Adapter identity does not match explicit provider configuration.")
-        if (config.free_tier_only or config.require_verified_free_tier) and not isinstance(free_tier_registry, SQLiteFreeTierRegistry):
+        if (config.free_tier_only or config.require_verified_free_tier) and free_tier_registry is None:
             raise ProviderError("An SQLiteFreeTierRegistry is required for verified free-tier mode.")
-        if free_tier_registry is not None and not isinstance(free_tier_registry, SQLiteFreeTierRegistry):
-            raise ProviderError("free_tier_registry must be an SQLiteFreeTierRegistry.")
         self.free_tier_registry = free_tier_registry
         self.config = config
         self.adapter = adapter
         self.budget = UsageBudget(config)
         self.usage_ledger = usage_ledger
-        if config.max_tokens_per_day is not None and not isinstance(token_usage_ledger, DailyTokenUsageLedger):
+        if config.max_tokens_per_day is not None and token_usage_ledger is None:
             raise ProviderError("A DailyTokenUsageLedger is required when max_tokens_per_day is configured.")
-        if token_usage_ledger is not None and not isinstance(token_usage_ledger, DailyTokenUsageLedger):
-            raise ProviderError("token_usage_ledger must be a DailyTokenUsageLedger.")
         self.token_usage_ledger = token_usage_ledger
         if token_usage_ledger is not None and config.max_tokens_per_day is not None:
             try:
                 token_usage_ledger.configure_limit(config.provider_id, config.model_id, config.max_tokens_per_day)
             except (RuntimeError, ValueError) as exc:
                 raise ProviderError("Daily token budget policy could not be persisted.") from exc
-        if telemetry_ledger is not None and not isinstance(telemetry_ledger, SQLiteProviderUsageLedger):
-            raise ProviderError("telemetry_ledger must be an SQLiteProviderUsageLedger.")
         self.telemetry_ledger = telemetry_ledger
 
     def _record_attempt(

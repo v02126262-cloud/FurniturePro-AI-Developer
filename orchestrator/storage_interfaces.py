@@ -57,6 +57,8 @@ class RequestQuotaStore(Protocol):
 class TokenBudgetStore(Protocol):
     """Atomic token reservation and exact settlement."""
 
+    def configure_limit(self, provider_id: str, model_id: str, daily_limit: int,
+                        now: datetime | None = None) -> None: ...
     def reserve(
         self, provider_id: str, model_id: str, daily_limit: int,
         max_tokens_per_request: int, now: datetime | None = None,
@@ -75,3 +77,21 @@ class ProviderRequestJournal(Protocol):
     def finish_request(self, **kwargs: Any) -> Any: ...
     def unresolved_requests(self) -> tuple[dict, ...]: ...
     def reconcile_request(self, **kwargs: Any) -> Any: ...
+
+
+@runtime_checkable
+class FreeTierRegistry(Protocol):
+    """Operator-verified free-tier evidence; unknown or expired status must fail closed."""
+
+    def require_current_free(
+        self, provider_id: str, model_id: str, now: datetime | None = None
+    ) -> Any: ...
+
+
+@runtime_checkable
+class ProviderUsageStore(Protocol):
+    """Content-free provider telemetry and request lifecycle journal."""
+
+    def record_attempt(self, **kwargs: Any) -> int: ...
+    def begin_request(self, **kwargs: Any) -> str: ...
+    def finish_request(self, attempt_id: str, event_type: str, **kwargs: Any) -> Any: ...

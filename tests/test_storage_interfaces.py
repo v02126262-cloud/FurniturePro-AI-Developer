@@ -10,7 +10,7 @@ from orchestrator.task_queue import SQLiteTaskQueue
 from orchestrator.token_quota import DailyTokenUsageLedger
 from orchestrator.storage_interfaces import (
     ApprovalStore, ProviderRequestJournal, RequestQuotaStore, RunStore,
-    TaskQueueStore, TokenBudgetStore,
+    TaskQueueStore, TokenBudgetStore, FreeTierRegistry, ProviderUsageStore,
 )
 
 
@@ -45,6 +45,14 @@ class SQLiteStorageProtocolTests(unittest.TestCase):
     def test_sqlite_provider_journal_implements_request_journal_contract(self):
         with SQLiteProviderUsageLedger(self.db) as ledger:
             self.assertIsInstance(ledger, ProviderRequestJournal)
+
+    def test_sqlite_free_tier_registry_implements_free_tier_contract(self):
+        with SQLiteFreeTierRegistry(self.db) as registry:
+            self.assertIsInstance(registry, FreeTierRegistry)
+
+    def test_sqlite_provider_usage_implements_telemetry_contract(self):
+        with SQLiteProviderUsageLedger(self.db) as ledger:
+            self.assertIsInstance(ledger, ProviderUsageStore)
 
 
 if __name__ == "__main__":
