@@ -140,7 +140,7 @@ def _make_request(parent_task_id: str, spec: TaskSpec, handoff: AuditHandoff, *,
         raise RemediationError("Generated remediation ID exceeds the safe ID format.")
     return RemediationRequest(
         remediation_id=remediation_id,
-        parent_task_id=handoff.task_id,
+        parent_task_id=parent_task_id,
         attempt=attempt,
         max_attempts=max_attempts,
         project=spec.project,
