@@ -532,6 +532,7 @@ class SQLiteTaskQueue:
     def schedule_retry(
         self, claim: LeaseClaim, *, failure_class: str,
         policy=None, now: datetime | None = None,
+        minimum_delay_seconds: int = 0,
     ):
         """Persist a fenced retry schedule or block a task requiring review."""
         from .retry_policy import RetryPolicy, decide_retry
@@ -547,6 +548,7 @@ class SQLiteTaskQueue:
                 decision = decide_retry(
                     claim.task_id, attempts=row["attempts"],
                     failure_class=failure_class, now=moment, policy=policy,
+                    minimum_delay_seconds=minimum_delay_seconds,
                 )
             except (TypeError, ValueError) as exc:
                 raise QueueError(f"Invalid retry decision input: {exc}") from exc
@@ -592,6 +594,28 @@ class SQLiteTaskQueue:
         except sqlite3.Error as exc:
             self._connection.rollback()
             raise QueueError(f"Could not persist retry decision: {type(exc).__name__}") from exc
+
+    def schedule_provider_failure(
+        self, claim: LeaseClaim, failure, *,
+        policy=None, now: datetime | None = None,
+    ):
+        """Apply a provider failure only when its typed metadata proves retry safety."""
+        from .providers import ProviderFailure
+
+        if not isinstance(failure, ProviderFailure):
+            raise QueueError("A typed ProviderFailure is required.")
+        if failure.safe_to_retry:
+            if failure.failure_class != "rate_limited" or failure.request_outcome != "rejected":
+                raise QueueError("Provider failure metadata does not prove a safe retry.")
+            return self.schedule_retry(
+                claim, failure_class="rate_limited", policy=policy, now=now,
+                minimum_delay_seconds=failure.retry_after_seconds or 0,
+            )
+        # A transport error can be labelled transient by a provider but still be
+        # ambiguous. Never pass such a label to the retry policy as retryable.
+        return self.schedule_retry(
+            claim, failure_class="unknown", policy=policy, now=now,
+        )
 
     def heartbeat(
         self, task_id: str, worker_id: str, *, lease_seconds: int = 900,

@@ -46,6 +46,7 @@ class RetryDecision:
 def decide_retry(
     task_id: str, *, attempts: int, failure_class: str,
     now: datetime, policy: RetryPolicy | None = None,
+    minimum_delay_seconds: int = 0,
 ) -> RetryDecision:
     """Return a stable retry recommendation for a known failure class."""
     if not isinstance(task_id, str) or not _TASK_ID.fullmatch(task_id):
@@ -56,11 +57,19 @@ def decide_retry(
         raise ValueError("failure_class is not in the explicit retry taxonomy")
     if not isinstance(now, datetime) or now.tzinfo is None:
         raise ValueError("now must be timezone-aware")
+    if (not isinstance(minimum_delay_seconds, int) or isinstance(minimum_delay_seconds, bool)
+            or not 0 <= minimum_delay_seconds <= 86400):
+        raise ValueError("minimum_delay_seconds must be between 0 and 86400")
     policy = policy or RetryPolicy()
     if failure_class in _MANUAL:
         return RetryDecision("manual_review", False, attempts, None, None, failure_class)
     if attempts >= policy.max_attempts:
         return RetryDecision("exhausted", True, attempts, None, None, "attempt_limit_reached")
+    if minimum_delay_seconds > policy.max_delay_seconds:
+        return RetryDecision(
+            "manual_review", False, attempts, None, None,
+            "provider_retry_after_exceeds_policy_cap",
+        )
 
     base = min(
         policy.max_delay_seconds,
@@ -69,7 +78,10 @@ def decide_retry(
     digest = hashlib.sha256(f"{task_id}:{attempts}:{failure_class}".encode("utf-8")).digest()
     unit = int.from_bytes(digest[:8], "big") / ((1 << 64) - 1)
     jitter = (unit * 2.0 - 1.0) * policy.jitter_fraction
-    delay = max(1, min(policy.max_delay_seconds, int(round(base * (1.0 + jitter)))))
+    delay = max(
+        minimum_delay_seconds,
+        max(1, min(policy.max_delay_seconds, int(round(base * (1.0 + jitter))))),
+    )
     next_at = now.astimezone(timezone.utc) + timedelta(seconds=delay)
     return RetryDecision(
         "retry_recommended", True, attempts, delay,

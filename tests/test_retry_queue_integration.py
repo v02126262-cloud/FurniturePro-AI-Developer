@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from orchestrator.retry_policy import RetryPolicy
+from orchestrator.providers import ProviderFailure
 from orchestrator.task_queue import QueueStatus, SQLiteTaskQueue, QueueError
 
 
@@ -77,6 +78,56 @@ class RetryQueueIntegrationTests(unittest.TestCase):
             current = queue.get("retry-stale")
             self.assertEqual(current.status, QueueStatus.CLAIMED)
             self.assertEqual(current.worker_id, "worker-b")
+
+    def test_confirmed_rate_limit_uses_retry_after_and_persists_schedule(self):
+        failure = ProviderFailure(
+            "rate limited", failure_class="rate_limited",
+            request_outcome="rejected", safe_to_retry=True,
+            retry_after_seconds=37,
+        )
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("provider-429", TASK, now=self.now)
+            claim = queue.claim_next_fenced("worker-a", now=self.now)
+            decision = queue.schedule_provider_failure(
+                claim, failure, now=self.now,
+                policy=RetryPolicy(initial_delay_seconds=10, jitter_fraction=0),
+            )
+            self.assertEqual(decision.action, "retry_recommended")
+            self.assertGreaterEqual(decision.delay_seconds, 37)
+            task = queue.get("provider-429")
+            self.assertEqual(task.status, QueueStatus.PENDING)
+            self.assertEqual(task.next_attempt_at, decision.next_attempt_at)
+            self.assertIsNone(queue.claim_next("worker-b", now=self.now + timedelta(seconds=36)))
+            self.assertIsNotNone(queue.claim_next("worker-b", now=self.now + timedelta(seconds=37)))
+
+    def test_provider_retry_after_beyond_policy_cap_blocks_for_review(self):
+        failure = ProviderFailure(
+            "rate limited", failure_class="rate_limited",
+            request_outcome="rejected", safe_to_retry=True,
+            retry_after_seconds=60,
+        )
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("provider-429-cap", TASK, now=self.now)
+            claim = queue.claim_next_fenced("worker-a", now=self.now)
+            decision = queue.schedule_provider_failure(
+                claim, failure, now=self.now,
+                policy=RetryPolicy(initial_delay_seconds=10, max_delay_seconds=30, jitter_fraction=0),
+            )
+            self.assertEqual(decision.action, "manual_review")
+            self.assertEqual(decision.reason, "provider_retry_after_exceeds_policy_cap")
+            self.assertEqual(queue.get("provider-429-cap").status, QueueStatus.BLOCKED)
+
+    def test_ambiguous_provider_failure_is_never_scheduled_for_retry(self):
+        failure = ProviderFailure(
+            "timeout", failure_class="unknown",
+            request_outcome="ambiguous", safe_to_retry=False,
+        )
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("provider-timeout", TASK, now=self.now)
+            claim = queue.claim_next_fenced("worker-a", now=self.now)
+            decision = queue.schedule_provider_failure(claim, failure, now=self.now)
+            self.assertEqual(decision.action, "manual_review")
+            self.assertEqual(queue.get("provider-timeout").status, QueueStatus.BLOCKED)
 
     def test_invalid_failure_class_rolls_back_without_mutation(self):
         with SQLiteTaskQueue(self.path) as queue:
