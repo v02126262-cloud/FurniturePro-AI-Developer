@@ -52,6 +52,28 @@ class TaskContractTests(unittest.TestCase):
         with self.assertRaises(TaskContractError):
             parse_task(request)
 
+    def test_rejects_git_metadata_paths(self):
+        for path in (".git/config", "shared/.GIT/config", "shared\\.git\\config"):
+            with self.subTest(path=path):
+                request = valid_request()
+                request["allowed_paths"] = [path]
+                with self.assertRaises(TaskContractError):
+                    parse_task(request)
+
+    def test_rejects_windows_drive_and_alternate_stream_paths(self):
+        for path in (r"C:\\Windows\\system.ini", "shared/file.txt:secret"):
+            with self.subTest(path=path):
+                request = valid_request()
+                request["allowed_paths"] = [path]
+                with self.assertRaises(TaskContractError):
+                    parse_task(request)
+
+    def test_rejects_control_characters_in_paths(self):
+        request = valid_request()
+        request["allowed_paths"] = ["shared/src/commonTest\nsecrets"]
+        with self.assertRaises(TaskContractError):
+            parse_task(request)
+
     def test_rejects_wildcards(self):
         request = valid_request()
         request["allowed_paths"] = ["shared/**/*.kt"]
