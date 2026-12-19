@@ -131,7 +131,7 @@ class ResumableControllerTests(unittest.TestCase):
         def lose_claim_after_provider_returns():
             nonlocal guard_calls
             guard_calls += 1
-            if guard_calls == 2:
+            if guard_calls == 3:
                 raise ControllerError("The queue claim was lost.")
 
         with self.assertRaises(ControllerError):
