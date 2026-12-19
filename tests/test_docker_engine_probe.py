@@ -57,6 +57,42 @@ class DockerEngineAPIProbeTests(unittest.TestCase):
         self.assertIn("%40sha256%3A", connection.request_args[1])
         self.assertTrue(connection.request_args[1].endswith("/json"))
 
+
+    def test_list_containers_uses_bounded_read_only_get(self):
+        body = b'[{"Id":"' + b'a' * 64 + b'","State":"exited"}]'
+        probe, connection = self.make_probe(FakeResponse(body=body))
+        result = probe.list_containers(limit=10)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(connection.request_args[0], "GET")
+        self.assertEqual(connection.request_args[1], "/v1.41/containers/json?all=1&limit=10")
+        self.assertTrue(connection.closed)
+
+    def test_list_containers_rejects_bad_shape(self):
+        for body in (b'{}', b'[null]'):
+            probe, _ = self.make_probe(FakeResponse(body=body))
+            with self.assertRaises(DockerEngineProbeError):
+                probe.list_containers()
+
+    def test_inspect_container_requires_full_id_and_uses_get(self):
+        container_id = "a" * 64
+        body = b'{"Id":"' + container_id.encode() + b'"}'
+        probe, connection = self.make_probe(FakeResponse(body=body))
+        self.assertEqual(probe.inspect_container(container_id)["Id"], container_id)
+        self.assertEqual(connection.request_args[0], "GET")
+        self.assertTrue(connection.request_args[1].endswith("/containers/" + container_id + "/json"))
+        self.assertTrue(connection.closed)
+        probe, connection = self.make_probe(FakeResponse())
+        with self.assertRaises(DockerEngineProbeError):
+            probe.inspect_container("short-id")
+        self.assertIsNone(connection.request_args)
+
+    def test_container_inventory_limit_validation(self):
+        probe, connection = self.make_probe(FakeResponse(body=b'[]'))
+        for limit in (0, 101, True, 1.5):
+            with self.subTest(limit=limit), self.assertRaises(ValueError):
+                probe.list_containers(limit=limit)
+        self.assertIsNone(connection.request_args)
+
     def test_rejects_redirect_and_other_non_200_status(self):
         probe, connection = self.make_probe(FakeResponse(status=301, body=b""))
         with self.assertRaises(DockerEngineProbeError):
