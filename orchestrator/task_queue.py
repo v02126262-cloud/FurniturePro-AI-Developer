@@ -394,9 +394,11 @@ class SQLiteTaskQueue:
                 UPDATE queued_tasks
                 SET status='claimed', worker_id=?, lease_until=?, updated_at=?, attempts=attempts+1,
                     lease_generation=lease_generation+1
-                WHERE task_id=?
+                WHERE task_id=? AND lease_generation < 9223372036854775807
                 """, (worker_id, lease, stamp, row["task_id"]),
             )
+            if self._connection.execute("SELECT changes()").fetchone()[0] != 1:
+                raise QueueError("Lease generation reached the SQLite integer limit; refusing to wrap.")
             was_expired_claim = row["status"] == QueueStatus.CLAIMED.value
             self._append_event(
                 row["task_id"], "reclaimed" if was_expired_claim else "claimed",
@@ -404,6 +406,9 @@ class SQLiteTaskQueue:
             )
             self._connection.commit()
             return self.get(row["task_id"])
+        except QueueError:
+            self._connection.rollback()
+            raise
         except sqlite3.Error as exc:
             self._connection.rollback()
             raise QueueError(f"Could not claim queued task: {type(exc).__name__}") from exc

@@ -37,6 +37,7 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             self.assertEqual(reopened.get("task-001").status, QueueStatus.COMPLETED)
 
     def test_two_queue_instances_cannot_claim_same_live_task(self):
+
         first = SQLiteTaskQueue(self.path)
         second = SQLiteTaskQueue(self.path)
         try:
@@ -100,6 +101,20 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             with self.assertRaises(QueueError):
                 queue.finish_claim(stale, now=self.now + timedelta(seconds=33))
             self.assertEqual(queue.assert_claim(current, now=self.now + timedelta(seconds=33)).worker_id, "worker")
+
+    def test_lease_generation_overflow_fails_closed_without_wrapping(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("generation-overflow", TASK, now=self.now)
+            queue._connection.execute(
+                "UPDATE queued_tasks SET lease_generation=9223372036854775807 WHERE task_id=?",
+                ("generation-overflow",),
+            )
+            queue._connection.commit()
+            with self.assertRaises(QueueError):
+                queue.claim_next("worker-a", now=self.now)
+            task = queue.get("generation-overflow")
+            self.assertEqual(task.lease_generation, 9223372036854775807)
+            self.assertEqual(task.status, QueueStatus.PENDING)
 
     def test_expired_lease_can_be_reclaimed_and_old_owner_rejected(self):
         with SQLiteTaskQueue(self.path) as queue:
