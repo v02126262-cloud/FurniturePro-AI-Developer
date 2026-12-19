@@ -104,6 +104,7 @@ class ResumableControllerTests(unittest.TestCase):
         self.assertEqual(next_adapter.calls, 1)
 
     def test_resume_claimed_queue_task_renews_lease_and_resumes_saved_run(self):
+        self.store.save(self.run)
         queue = SQLiteTaskQueue(Path(self.temp.name) / "queue.sqlite")
         try:
             queue.enqueue(self.run.task_id, {
