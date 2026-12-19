@@ -52,6 +52,11 @@ def execute_current_phase(
     """
     if not isinstance(store, SQLiteRunStore):
         raise ControllerError("An explicit SQLiteRunStore is required for resumable execution.")
+    if lease_owner is not None and (
+        not isinstance(lease_owner, tuple) or len(lease_owner) != 2
+        or any(not isinstance(item, str) or not item.strip() for item in lease_owner)
+    ):
+        raise ControllerError("lease_owner must contain the queue database path and worker ID.")
     if approval_ledger is not None and not isinstance(approval_ledger, SQLiteApprovalLedger):
         raise ControllerError("approval_ledger must be an SQLiteApprovalLedger when supplied.")
     if approval_ledger is not None:
@@ -162,11 +167,6 @@ def resume_claimed_task(
         raise ControllerError("An explicit SQLiteTaskQueue is required.")
     if not isinstance(store, SQLiteRunStore):
         raise ControllerError("An explicit SQLiteRunStore is required.")
-    if lease_owner is not None and (
-        not isinstance(lease_owner, tuple) or len(lease_owner) != 2
-        or any(not isinstance(item, str) or not item.strip() for item in lease_owner)
-    ):
-        raise ControllerError("lease_owner must contain the queue database path and worker ID.");
     queued = queue.get(task_id)
     if queued is None:
         raise ControllerError("No queued task exists with this ID.")
