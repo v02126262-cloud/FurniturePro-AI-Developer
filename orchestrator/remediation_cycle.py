@@ -114,7 +114,7 @@ def create_remediation_cycle(
     if not handoff.requires_remediation:
         return RemediationCycle(handoff.task_id, max_attempts, (), CycleStatus.PASSED, True)
 
-    request = _make_request(spec, handoff, attempt=1, max_attempts=max_attempts)
+    request = _make_request(handoff.task_id, spec, handoff, attempt=1, max_attempts=max_attempts)
     return RemediationCycle(
         parent_task_id=handoff.task_id,
         max_attempts=max_attempts,
@@ -123,19 +123,19 @@ def create_remediation_cycle(
     )
 
 
-def _make_request(spec: TaskSpec, handoff: AuditHandoff, *,
+def _make_request(parent_task_id: str, spec: TaskSpec, handoff: AuditHandoff, *,
                   attempt: int, max_attempts: int) -> RemediationRequest:
     findings = tuple(item for item in handoff.remediation_items
                      if item.severity >= Severity.HIGH)
     if not findings:
         raise RemediationError("No blocking findings are available to remediate.")
     suffix = f".fix{attempt}"
-    if len(handoff.task_id) + len(suffix) > 64:
-        digest = hashlib.sha256(handoff.task_id.encode("utf-8")).hexdigest()[:10]
-        prefix = handoff.task_id[:64 - len(suffix) - len(digest) - 1]
+    if len(parent_task_id) + len(suffix) > 64:
+        digest = hashlib.sha256(parent_task_id.encode("utf-8")).hexdigest()[:10]
+        prefix = parent_task_id[:64 - len(suffix) - len(digest) - 1]
         remediation_id = f"{prefix}-{digest}{suffix}"
     else:
-        remediation_id = f"{handoff.task_id}{suffix}"
+        remediation_id = f"{parent_task_id}{suffix}"
     if not _SAFE_ID.fullmatch(remediation_id):
         raise RemediationError("Generated remediation ID exceeds the safe ID format.")
     return RemediationRequest(
@@ -165,8 +165,9 @@ def record_remediation_result(
     if not isinstance(cycle, RemediationCycle) or not isinstance(spec, TaskSpec):
         raise RemediationError("A valid cycle and TaskSpec are required.")
     _validate_handoff(handoff)
-    if handoff.task_id != cycle.parent_task_id:
-        raise RemediationError("Re-audit belongs to a different parent task.")
+    expected_ids = {cycle.parent_task_id, cycle.attempts[-1].remediation_id if cycle.attempts else cycle.parent_task_id}
+    if handoff.task_id not in expected_ids:
+        raise RemediationError("Re-audit belongs to a different parent or remediation task.")
     if cycle.status in {CycleStatus.PASSED, CycleStatus.EXHAUSTED}:
         raise RemediationError("This remediation cycle is already terminal.")
     if not cycle.attempts:
@@ -183,7 +184,7 @@ def record_remediation_result(
         )
 
     next_attempt = cycle.attempts_used + 1
-    request = _make_request(spec, handoff, attempt=next_attempt,
+    request = _make_request(cycle.parent_task_id, spec, handoff, attempt=next_attempt,
                             max_attempts=cycle.max_attempts)
     return RemediationCycle(
         cycle.parent_task_id, cycle.max_attempts,
