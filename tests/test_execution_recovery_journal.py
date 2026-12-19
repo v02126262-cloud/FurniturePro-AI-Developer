@@ -74,6 +74,18 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
         with sqlite3.connect(self.path) as connection:
             count = connection.execute("SELECT COUNT(*) FROM docker_recovery_events").fetchone()[0]
             self.assertEqual(count, 2)
+            with self.assertRaises(sqlite3.IntegrityError):
+                connection.execute("UPDATE docker_recovery_events SET payload_json='{}'")
+            with self.assertRaises(sqlite3.IntegrityError):
+                connection.execute("DELETE FROM docker_recovery_events")
+
+    def test_event_payload_size_is_bounded_and_transaction_rolls_back(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            with self.assertRaises(RecoveryJournalError):
+                journal.record(claim, "candidate_recorded",
+                               payload={"large": "x" * 17_000}, now_epoch=101)
+            self.assertEqual([e.event_type for e in journal.events(self.execution)], ["reserved"])
 
     def test_invalid_claim_inputs_and_outcomes_fail_closed(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:

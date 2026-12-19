@@ -82,6 +82,12 @@ class SQLiteDockerRecoveryJournal:
                 );
                 CREATE INDEX IF NOT EXISTS idx_docker_recovery_events_execution
                     ON docker_recovery_events(execution_id, event_id);
+                CREATE TRIGGER IF NOT EXISTS docker_recovery_events_no_update
+                    BEFORE UPDATE ON docker_recovery_events
+                    BEGIN SELECT RAISE(ABORT, 'recovery events are append-only'); END;
+                CREATE TRIGGER IF NOT EXISTS docker_recovery_events_no_delete
+                    BEFORE DELETE ON docker_recovery_events
+                    BEGIN SELECT RAISE(ABORT, 'recovery events are append-only'); END;
             """)
         except sqlite3.Error as exc:
             raise RecoveryJournalError(f"Could not initialize recovery journal: {type(exc).__name__}") from exc
@@ -225,6 +231,8 @@ class SQLiteDockerRecoveryJournal:
     ) -> bool:
         if outcome not in ("completed", "blocked"):
             raise RecoveryJournalError("Outcome must be completed or blocked.")
+        if isinstance(now_epoch, bool) or not isinstance(now_epoch, int) or now_epoch < 0:
+            raise RecoveryJournalError("now_epoch must be a non-negative integer.")
         self._validate(claim.execution_id, claim.container_id, claim.worker_id)
         if not isinstance(reason, str) or len(reason) > 500:
             raise RecoveryJournalError("Reason must be a string of at most 500 characters.")
@@ -267,6 +275,8 @@ class SQLiteDockerRecoveryJournal:
             raise RecoveryJournalError(f"Could not finish recovery execution: {type(exc).__name__}") from exc
 
     def _assert_live_claim(self, claim: RecoveryClaim, now_epoch: int) -> None:
+        if isinstance(now_epoch, bool) or not isinstance(now_epoch, int) or now_epoch < 0:
+            raise RecoveryJournalError("now_epoch must be a non-negative integer.")
         row = self._db.execute(
             "SELECT worker_id,lease_until,generation,status,container_id FROM docker_recovery_executions WHERE execution_id=?",
             (claim.execution_id,),
