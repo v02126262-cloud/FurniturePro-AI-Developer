@@ -58,6 +58,7 @@ class SQLiteWorkerFleet:
         if not isinstance(db_path, (str, Path)) or not str(db_path).strip():
             raise WorkerFleetError("An explicit non-empty SQLite database path is required.")
         self.stale_after_seconds = stale_after_seconds
+        self.db_path = str(db_path)
         try:
             self._connection = sqlite3.connect(str(db_path), timeout=5)
             self._connection.row_factory = sqlite3.Row
@@ -198,3 +199,63 @@ class SQLiteWorkerFleet:
                 return int(cursor.rowcount)
         except sqlite3.Error as exc:
             raise WorkerFleetError(f"Could not mark stale workers: {type(exc).__name__}") from exc
+
+
+class _FleetHeartbeatThread:
+    """Keep process presence fresh during long provider calls."""
+
+    def __init__(self, db_path: str, registration: WorkerRegistration,
+                 stale_after_seconds: int, interval_seconds: float):
+        import threading
+        if (not isinstance(interval_seconds, (int, float))
+                or isinstance(interval_seconds, bool) or interval_seconds <= 0
+                or interval_seconds >= stale_after_seconds):
+            raise WorkerFleetError("heartbeat interval must be positive and shorter than stale timeout.")
+        self.db_path = db_path
+        self.registration = registration
+        self.stale_after_seconds = stale_after_seconds
+        self.interval_seconds = float(interval_seconds)
+        self._stop = threading.Event()
+        self._ready = threading.Event()
+        self._error: Exception | None = None
+        self._thread = threading.Thread(
+            target=self._run, name=f"fleet-heartbeat-{registration.worker_id}",
+            daemon=True,
+        )
+
+    def start(self) -> "_FleetHeartbeatThread":
+        self._thread.start()
+        if not self._ready.wait(timeout=5):
+            self._stop.set()
+            raise WorkerFleetError("Fleet heartbeat thread failed to initialize.")
+        if self._error is not None:
+            raise WorkerFleetError("Fleet heartbeat thread could not initialize.") from self._error
+        return self
+
+    def _run(self) -> None:
+        registry = None
+        try:
+            registry = SQLiteWorkerFleet(
+                self.db_path, stale_after_seconds=self.stale_after_seconds
+            )
+            self._ready.set()
+            while not self._stop.wait(self.interval_seconds):
+                try:
+                    registry.heartbeat(self.registration)
+                except Exception as exc:
+                    self._error = exc
+                    self._stop.set()
+        except Exception as exc:
+            self._error = exc
+            self._ready.set()
+        finally:
+            if registry is not None:
+                registry.close()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=max(5.0, self.interval_seconds + 1.0))
+        if self._thread.is_alive():
+            raise WorkerFleetError("Fleet heartbeat thread did not stop cleanly.")
+        if self._error is not None:
+            raise WorkerFleetError("Fleet heartbeat was lost.") from self._error

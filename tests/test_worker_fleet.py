@@ -67,3 +67,31 @@ class WorkerFleetTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_registered_worker_loop_records_stopped_presence(self):
+        from orchestrator.worker import run_registered_worker_loop
+        from orchestrator.worker import WorkerIteration
+
+        def idle_runner(worker_id, gateway, queue, store, approvals, **kwargs):
+            return WorkerIteration(None, worker_id, "IDLE")
+
+        report = run_registered_worker_loop(
+            "worker-loop", NeverCalledGateway(), self.queue, self.store,
+            self.approvals, self.fleet, max_iterations=1,
+            heartbeat_interval_seconds=1, sleeper=lambda _: None,
+            iteration_runner=idle_runner,
+        )
+        self.assertEqual(report.iterations, 1)
+        self.assertEqual(self.fleet.list_workers()[0].state, "stopped")
+
+    def test_registered_loop_rejects_duplicate_live_worker_id(self):
+        from orchestrator.worker import run_registered_worker_loop
+        from orchestrator.worker import WorkerError
+
+        self.fleet.register("worker-duplicate")
+        with self.assertRaises(WorkerError):
+            run_registered_worker_loop(
+                "worker-duplicate", NeverCalledGateway(), self.queue,
+                self.store, self.approvals, self.fleet, max_iterations=1,
+            )

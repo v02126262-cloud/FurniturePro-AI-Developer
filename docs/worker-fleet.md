@@ -1,13 +1,16 @@
-# Worker fleet presence registry
+# Registered worker loop
 
-`orchestrator.worker_fleet.SQLiteWorkerFleet` adds a durable presence registry
-for multiple worker processes. Each registry instance owns its own SQLite
-connection. Registration generations fence off old processes after a stale
-worker ID is reclaimed. Heartbeats update process presence only; they do not
-renew queue task leases, approve work, or prove that a provider call is healthy.
+Use `run_registered_worker_loop` to combine the bounded worker loop with a
+durable process-presence registration. It registers a worker ID, starts a
+background heartbeat using a separate SQLite connection (so long provider
+calls do not suppress presence updates), runs the bounded loop, then stops the
+registration in a finally block.
 
-The registry exposes register, heartbeat, stop, read-only listing with derived
-stale status, and explicit stale marking. The queue's generation-fenced lease
-continues to be the authority for task ownership. Run multiple workers only on
-a supported single host with a local durable SQLite database; cross-host
-coordination requires a transactional server database backend.
+The heartbeat registry is deliberately separate from task ownership. Queue
+lease renewal and fencing remain controlled by the queue/controller. If the
+presence heartbeat is lost, the registered loop fails closed; it does not
+claim the task lease is still valid, and it does not complete or advance tasks.
+Each process must create its own SQLite queue, run-store, approval-ledger, and
+fleet connections. Use one local durable SQLite database file for this
+single-host deployment; do not treat SQLite as a cross-host coordination
+service.

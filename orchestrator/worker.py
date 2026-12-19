@@ -156,3 +156,61 @@ def run_worker_loop(
     return WorkerLoopReport(
         worker_id, iterations, executed, idle, blocked, stop_reason
     )
+
+
+def run_registered_worker_loop(
+    worker_id: str,
+    gateway: ProviderGateway,
+    queue: SQLiteTaskQueue,
+    store: SQLiteRunStore,
+    approvals: SQLiteApprovalLedger,
+    fleet,
+    *,
+    max_iterations: int,
+    heartbeat_interval_seconds: float = 10.0,
+    should_stop: Callable[[], bool] | None = None,
+    idle_sleep_seconds: float = 2.0,
+    max_idle_sleep_seconds: float = 30.0,
+    sleeper: Callable[[float], None] | None = None,
+    iteration_runner: Callable[..., WorkerIteration] = run_one_iteration,
+    learning_ledger: SQLiteLearningLedger | None = None,
+    learning_scope: str | None = None,
+    lease_seconds: int = 900,
+) -> WorkerLoopReport:
+    """Run a bounded worker loop with durable process presence heartbeats.
+
+    The heartbeat uses a separate SQLite connection/thread so long provider
+    calls do not make a healthy process appear stale. Queue leases remain
+    independent and authoritative for task ownership.
+    """
+    from .worker_fleet import (
+        SQLiteWorkerFleet, WorkerFleetError, _FleetHeartbeatThread,
+    )
+
+    if not isinstance(fleet, SQLiteWorkerFleet):
+        raise WorkerError("An explicit SQLiteWorkerFleet is required.")
+    registration = None
+    heartbeat = None
+    try:
+        registration = fleet.register(worker_id)
+        heartbeat = _FleetHeartbeatThread(
+            fleet.db_path, registration, fleet.stale_after_seconds,
+            heartbeat_interval_seconds,
+        ).start()
+        report = run_worker_loop(
+            worker_id, gateway, queue, store, approvals,
+            max_iterations=max_iterations, should_stop=should_stop,
+            idle_sleep_seconds=idle_sleep_seconds,
+            max_idle_sleep_seconds=max_idle_sleep_seconds,
+            sleeper=sleeper, iteration_runner=iteration_runner,
+            learning_ledger=learning_ledger, learning_scope=learning_scope,
+            lease_seconds=lease_seconds,
+        )
+        return report
+    except WorkerFleetError as exc:
+        raise WorkerError("Worker fleet registration or heartbeat failed.") from exc
+    finally:
+        if heartbeat is not None:
+            heartbeat.stop()
+        if registration is not None:
+            fleet.stop(registration)
