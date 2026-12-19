@@ -59,6 +59,29 @@ class StateSnapshotTests(unittest.TestCase):
                 "generated source content",
             )
 
+    def test_online_backup_includes_committed_wal_data_while_writer_is_open(self):
+        snapshot = self.root / "wal-backup.zip"
+        with sqlite3.connect(self.database) as writer:
+            writer.execute("PRAGMA journal_mode=WAL")
+            writer.execute("PRAGMA wal_autocheckpoint=0")
+            writer.execute(
+                "INSERT INTO queued_tasks VALUES (?, ?)",
+                ("task-wal", "committed while writer stays open"),
+            )
+            writer.commit()
+            create_snapshot(self.database, snapshot)
+            metadata = verify_snapshot(snapshot)
+            self.assertEqual(metadata["integrity_check"], "ok")
+            restored = self.root / "wal-restored.sqlite"
+            restore_snapshot(snapshot, restored)
+            with sqlite3.connect(restored) as reader:
+                self.assertEqual(
+                    reader.execute(
+                        "SELECT task_text FROM queued_tasks WHERE task_id='task-wal'"
+                    ).fetchone()[0],
+                    "committed while writer stays open",
+                )
+
     def test_snapshot_does_not_modify_source_database(self):
         before = self.database.read_bytes()
         create_snapshot(self.database, self.root / "backup.zip")
