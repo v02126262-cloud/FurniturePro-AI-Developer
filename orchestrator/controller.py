@@ -156,6 +156,16 @@ def resume_claimed_task(
         raise ControllerError("No saved workflow exists for this queued task; refusing to create or replay provider work.")
     if saved.spec != queued.spec:
         raise ControllerError("Queued task scope does not match the saved workflow specification.")
+    if not isinstance(approval_ledger, SQLiteApprovalLedger):
+        raise ControllerError("A durable SQLiteApprovalLedger with explicit intake approval is required before queued provider work.")
+    try:
+        approval_ledger.require_approved(
+            task_id, ApprovalStage.INTAKE, scope_fingerprint(saved.spec)
+        )
+    except ApprovalError as exc:
+        raise ControllerError(
+            "Current human intake approval for this exact task scope is required before provider work."
+        ) from exc
     try:
         queue.renew_lease(task_id, worker_id, lease_seconds=lease_seconds, now=now)
     except QueueError as exc:
