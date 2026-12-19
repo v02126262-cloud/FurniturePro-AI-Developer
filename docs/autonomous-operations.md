@@ -51,3 +51,25 @@ python -m orchestrator.reconcile_provider_request --db ./shared.sqlite \\
 ```
 
 Supported resolutions are `confirmed_received`, `confirmed_not_received`, and `indeterminate`. An indeterminate finding stays in the unresolved report. Reconciliation records are append-only and do not trigger retries; even `confirmed_not_received` requires a separate, explicit operator decision to enqueue new work. Actor identity is an operator attestation, not authenticated by this CLI. Evidence references must be short opaque IDs, not URLs containing credentials or free-form notes.
+
+
+## Portable state snapshots and restore
+
+The shared SQLite database can be backed up consistently without stopping a worker:
+
+\`\`\`bash
+python -m orchestrator.state_snapshot create --db ./shared.sqlite --output ./backups/state-2026-12-19.zip
+python -m orchestrator.state_snapshot verify --snapshot ./backups/state-2026-12-19.zip
+\`\`\`
+
+Restore always writes a new database file and refuses to overwrite an existing path:
+
+\`\`\`bash
+python -m orchestrator.state_snapshot restore --snapshot ./backups/state-2026-12-19.zip --output-db ./recovered.sqlite
+python -m orchestrator.recovery_audit --db ./recovered.sqlite
+python -m orchestrator.dashboard --db ./recovered.sqlite
+\`\`\`
+
+The snapshot uses SQLite's online backup API, a SHA-256 digest, a schema catalog, and SQLite \`integrity_check\`. Creation verifies the completed archive before publishing it. The source database is opened read-only and is not modified. A snapshot contains task descriptions, workflow history, generated artifacts, approvals, and provider metadata present in that database. Treat it as sensitive source material: encrypt it before copying it to an untrusted destination, restrict filesystem access, and do not commit snapshots or upload them to this public repository.
+
+**Important:** snapshots are backup/restore only. They do not provide a shared live database, distributed locking, multi-runner coordination, automatic replication, or continuous execution. GitHub-hosted runner disks and Actions caches are not durable shared storage. Live autonomous workers still require a separately provisioned durable database service or a secured persistent host, with explicit backup, access-control, and recovery policies. The scheduled maintenance workflow remains offline and read-only.
