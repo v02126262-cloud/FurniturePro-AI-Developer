@@ -100,6 +100,11 @@ def inspect_task_resume_state(
             },
         }
         for label, connection in (("queue", queue), ("run_store", runs), ("provider_ledger", provider)):
+            integrity = [str(row[0]) for row in connection.execute("PRAGMA integrity_check")]
+            if integrity != ["ok"]:
+                return _fail("sqlite_integrity_failed", [{
+                    "code": "integrity_check", "detail": label,
+                }])
             for table, expected in required_columns[label].items():
                 missing = expected - _columns(connection, table)
                 if missing:
@@ -219,6 +224,7 @@ def inspect_task_resume_state(
                 issues.append({"code": "orphan_provider_attempt", "detail": attempt_id[:80]})
             attempts_by_task_phase.setdefault((item["task_id"], item["phase"]), []).append({
                 "attempt_id": attempt_id, "event_types": types,
+                "role": item["role"], "phase": item["phase"],
                 "resolution": reconciliation_by_attempt.get(attempt_id)["resolution"]
                     if attempt_id in reconciliation_by_attempt else None,
             })
@@ -263,19 +269,27 @@ def inspect_task_resume_state(
             ).astimezone(timezone.utc) > moment:
                 classification, recommendation = "scheduled_wait", "wait_until_retry_due"
             else:
-                unresolved = [a for a in phase_attempts if a["resolution"] is None and (
-                    "response_received" not in a["event_types"]
-                )]
+                artifact_identities = {
+                    (row["role"], row["phase"]) for row in artifacts
+                }
+                unresolved = [
+                    a for a in phase_attempts
+                    if a["resolution"] != "confirmed_not_received"
+                    and "response_received" not in a["event_types"]
+                ]
                 response_without_artifact = [
-                    a for a in phase_attempts if "response_received" in a["event_types"]
+                    a for a in phase_attempts
+                    if "response_received" in a["event_types"]
+                    and (a["role"], a["phase"]) not in artifact_identities
                 ]
                 unknown_transport = [
-                    a for a in phase_attempts if "transport_error_unknown" in a["event_types"]
+                    a for a in phase_attempts
+                    if "transport_error_unknown" in a["event_types"]
                     and a["resolution"] != "confirmed_not_received"
                 ]
                 if unresolved or unknown_transport:
                     classification, recommendation = "provider_outcome_unknown", "manual_provider_reconciliation_no_reissue"
-                elif response_without_artifact and not artifacts:
+                elif response_without_artifact:
                     classification, recommendation = "provider_response_without_artifact", "manual_reconcile_do_not_reissue"
                 elif artifacts:
                     classification, recommendation = "saved_artifacts_available", "reuse_immutable_artifacts_before_generation"
