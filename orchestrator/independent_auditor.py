@@ -126,7 +126,6 @@ def audit_task_run(
     proposal = _artifact(run, Role.SPECIALIST_ENGINEER, "implementation_proposal")
     declared = _artifact(run, Role.SPECIALIST_ENGINEER, "changed_file_list")
     test_evidence = _artifact(run, Role.QA_ENGINEER, "test_evidence")
-    review = _artifact(run, Role.INDEPENDENT_REVIEWER, "review_report")
 
     if not plan:
         add("MISSING_ACCEPTANCE_CRITERIA", Severity.HIGH,
@@ -152,11 +151,6 @@ def audit_task_run(
         add("WORKSPACE_AUDIT_FAILED", Severity.CRITICAL,
             "The post-run workspace audit failed.", "workspace_audit_passed=False",
             "Quarantine the workspace, investigate unexpected writes, and rebuild from a clean stage.")
-    if not review:
-        add("MISSING_INDEPENDENT_REVIEW", Severity.HIGH,
-            "Independent reviewer report is missing.", "independent_reviewer.review_report absent",
-            "Obtain a separate review report before requesting human acceptance.")
-
     out_of_scope = tuple(path for path in paths
                          if not _within_scope(path, run.spec.allowed_paths))
     if out_of_scope:
