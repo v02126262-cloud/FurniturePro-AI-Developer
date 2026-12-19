@@ -105,7 +105,7 @@ def journal_reconciliation_plan(
             if event_type == "candidate_recorded":
                 recorded_candidates.append(execution_id)
             else:
-                recorded_rejections.append(container_id)
+                recorded_rejections.append(payload["reported_container_id"])
         except Exception:
             blocked.append(execution_id)
             if claim is not None:
