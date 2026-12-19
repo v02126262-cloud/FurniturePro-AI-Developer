@@ -97,6 +97,18 @@ class SQLiteRunStore:
                     phase TEXT NOT NULL
                 );
                 CREATE INDEX artifacts_task_id_idx ON artifacts(task_id);
+                CREATE UNIQUE INDEX artifacts_task_role_kind_uq
+                    ON artifacts(task_id, role, kind);
+                CREATE TRIGGER artifacts_no_update
+                BEFORE UPDATE ON artifacts
+                BEGIN
+                    SELECT RAISE(ABORT, 'saved artifacts are immutable');
+                END;
+                CREATE TRIGGER artifacts_no_delete
+                BEFORE DELETE ON artifacts
+                BEGIN
+                    SELECT RAISE(ABORT, 'saved artifacts are immutable');
+                END;
                 PRAGMA user_version = 1;
                 """
             )

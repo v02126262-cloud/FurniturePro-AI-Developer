@@ -97,6 +97,50 @@ class SQLiteRunStoreTests(unittest.TestCase):
                 with self.assertRaises(RunStoreError):
                     store.save(replace(run, artifacts=run.artifacts[:1]))
 
+    def test_database_triggers_prevent_artifact_update_and_delete(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "immutable.sqlite3"
+            run = make_run()
+            with SQLiteRunStore(path) as store:
+                store.save(run)
+            with sqlite3.connect(path) as connection:
+                with self.assertRaises(sqlite3.IntegrityError):
+                    connection.execute(
+                        "UPDATE artifacts SET content='tampered' WHERE artifact_id=?",
+                        (run.artifacts[0].artifact_id,),
+                    )
+                with self.assertRaises(sqlite3.IntegrityError):
+                    connection.execute(
+                        "DELETE FROM artifacts WHERE artifact_id=?",
+                        (run.artifacts[0].artifact_id,),
+                    )
+            with SQLiteRunStore(path) as store:
+                self.assertEqual(store.load(run.task_id), run)
+
+    def test_replaying_identical_result_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with SQLiteRunStore(Path(directory) / "replay.sqlite3") as store:
+                run = make_run()
+                store.save(run)
+                store.save(run)
+                self.assertEqual(store.load(run.task_id), run)
+
+    def test_unique_task_role_kind_rejects_duplicate_result_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "unique.sqlite3"
+            run = make_run()
+            with SQLiteRunStore(path) as store:
+                store.save(run)
+            with sqlite3.connect(path) as connection:
+                with self.assertRaises(sqlite3.IntegrityError):
+                    connection.execute(
+                        "INSERT INTO artifacts(artifact_id,task_id,role,kind,content,phase) "
+                        "VALUES(?,?,?,?,?,?)",
+                        ("alternate-id", run.task_id, run.artifacts[0].role.value,
+                         run.artifacts[0].kind, "second result", run.artifacts[0].phase.value),
+                    )
+
+
     def test_specification_is_immutable_after_first_save(self):
         with tempfile.TemporaryDirectory() as directory:
             with SQLiteRunStore(Path(directory) / "runs.sqlite3") as store:
