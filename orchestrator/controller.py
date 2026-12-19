@@ -44,6 +44,7 @@ def execute_current_phase(
     *,
     lease_guard: Callable[[], None] | None = None,
     lease_owner: tuple[str, str] | None = None,
+    lease_claim=None,
 ) -> PhaseExecution:
     """Execute missing role outputs in this phase and persist after every role.
 
@@ -86,9 +87,9 @@ def execute_current_phase(
     def persist_current() -> None:
         if lease_owner is None:
             store.save(current)
-        else:
+        elif lease_claim is not None:
             try:
-                store.save_if_lease_owned(current, lease_owner[0], lease_owner[1])
+                store.save_if_claim_owned(current, lease_owner[0], lease_claim)
             except RunStoreError as exc:
                 raise ControllerError(
                     "The queue lease could not be atomically verified with run persistence."
@@ -187,26 +188,32 @@ def resume_claimed_task(
             "Current human intake approval for this exact task scope is required before provider work."
         ) from exc
     try:
-        queue.renew_lease(task_id, worker_id, lease_seconds=lease_seconds, now=now)
-    except QueueError as exc:
-        raise ControllerError("The current queue lease could not be renewed; provider work was not started.") from exc
+        claim = queue.renew_claim(
+            __import__("orchestrator.task_queue", fromlist=["LeaseClaim"]).LeaseClaim(
+                task_id, worker_id, queued.lease_generation, queued.lease_until
+            ),
+            lease_seconds=lease_seconds, now=now,
+        )
+    except (QueueError, ValueError) as exc:
+        raise ControllerError("The exact queue claim could not be renewed; provider work was not started.") from exc
 
     def require_live_claim() -> None:
         try:
             heartbeat.require_live()
-            queue.assert_lease(task_id, worker_id)
+            queue.assert_claim(claim)
         except QueueError as exc:
             raise ControllerError(
                 "The queue claim was lost or expired; refusing to persist provider output."
             ) from exc
 
-    with queue.heartbeat(
-        task_id, worker_id, lease_seconds=lease_seconds
+    from .task_queue import LeaseHeartbeat
+    with LeaseHeartbeat(
+        queue.db_path, claim, lease_seconds=lease_seconds
     ) as heartbeat:
         return execute_current_phase(
             saved, gateway, store, approval_ledger, learning_ledger, learning_scope,
             lease_guard=require_live_claim,
-            lease_owner=(queue.db_path, worker_id),
+            lease_owner=(queue.db_path, worker_id), lease_claim=claim,
         )
 
 

@@ -158,6 +158,39 @@ class SQLiteRunStore:
         except sqlite3.Error as exc:
             raise RunStoreError(f"Could not save task run: {exc}") from exc
 
+    def save_if_claim_owned(self, run: TaskRun, queue_database: str | Path, claim, *, now: datetime | None = None) -> None:
+        """Atomically persist only while the exact fencing generation remains current."""
+        from .task_queue import LeaseClaim
+        if not isinstance(run, TaskRun) or not isinstance(claim, LeaseClaim):
+            raise RunStoreError("A TaskRun and LeaseClaim are required.")
+        if claim.task_id != run.task_id:
+            raise RunStoreError("Lease claim task ID does not match the run.")
+        if Path(self.db_path).expanduser().resolve() != Path(queue_database).expanduser().resolve():
+            raise RunStoreError("Queue and run stores must share the same SQLite database for atomic lease fencing.")
+        moment = now or datetime.now(timezone.utc)
+        if not isinstance(moment, datetime) or moment.tzinfo is None:
+            raise RunStoreError("Lease verification time must be timezone-aware.")
+        stamp = moment.astimezone(timezone.utc)
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            row = self._connection.execute(
+                "SELECT status,worker_id,lease_until,lease_generation FROM queued_tasks WHERE task_id=?",
+                (run.task_id,),
+            ).fetchone()
+            if row is None or row["status"] != "claimed" or row["worker_id"] != claim.worker_id or row["lease_generation"] != claim.lease_generation:
+                raise RunStoreError("The exact lease generation is no longer current; run state was not saved.")
+            try:
+                lease = datetime.fromisoformat(row["lease_until"]) if row["lease_until"] else None
+            except (TypeError, ValueError) as exc:
+                raise RunStoreError("The queue lease timestamp is invalid; run state was not saved.") from exc
+            if lease is None or lease.tzinfo is None or lease.astimezone(timezone.utc) <= stamp:
+                raise RunStoreError("The queue lease expired; run state was not saved.")
+            self.save(run)
+        except Exception:
+            if self._connection.in_transaction:
+                self._connection.rollback()
+            raise
+
     def save_if_lease_owned(
         self, run: TaskRun, queue_database: str | Path, worker_id: str,
         *, now: datetime | None = None,

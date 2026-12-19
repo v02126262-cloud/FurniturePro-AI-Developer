@@ -88,6 +88,19 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             columns = {row["name"] for row in queue._connection.execute("PRAGMA table_info(queued_tasks)")}
             self.assertIn("lease_generation", columns)
 
+    def test_fenced_claim_rejects_stale_generation_even_when_worker_id_is_reused(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("same-worker", TASK, now=self.now)
+            stale = queue.claim_next_fenced("worker", lease_seconds=30, now=self.now)
+            queue.claim_next("other", now=self.now + timedelta(seconds=31))
+            current = queue.claim_next_fenced("worker", now=self.now + timedelta(seconds=32))
+            self.assertEqual(current.lease_generation, stale.lease_generation + 1)
+            with self.assertRaises(QueueError):
+                queue.renew_claim(stale, now=self.now + timedelta(seconds=33))
+            with self.assertRaises(QueueError):
+                queue.finish_claim(stale, now=self.now + timedelta(seconds=33))
+            self.assertEqual(queue.assert_claim(current, now=self.now + timedelta(seconds=33)).worker_id, "worker")
+
     def test_expired_lease_can_be_reclaimed_and_old_owner_rejected(self):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("task-003", TASK, now=self.now)

@@ -32,6 +32,25 @@ class QueueStatus(str, Enum):
 
 
 @dataclass(frozen=True)
+class LeaseClaim:
+    """Immutable fencing identity for one specific queue claim."""
+    task_id: str
+    worker_id: str
+    lease_generation: int
+    lease_until: str
+
+    def __post_init__(self):
+        if not isinstance(self.task_id, str) or not self.task_id.strip():
+            raise ValueError("Lease claim task_id is required.")
+        if not isinstance(self.worker_id, str) or not self.worker_id.strip():
+            raise ValueError("Lease claim worker_id is required.")
+        if not isinstance(self.lease_generation, int) or isinstance(self.lease_generation, bool) or self.lease_generation < 1:
+            raise ValueError("Lease claim generation must be a positive integer.")
+        if not isinstance(self.lease_until, str) or not self.lease_until.strip():
+            raise ValueError("Lease claim expiry is required.")
+
+
+@dataclass(frozen=True)
 class QueueEvent:
     event_id: int
     task_id: str
@@ -374,6 +393,79 @@ class SQLiteTaskQueue:
         except sqlite3.Error as exc:
             self._connection.rollback()
             raise QueueError(f"Could not claim queued task: {type(exc).__name__}") from exc
+
+    def claim_next_fenced(self, worker_id: str, *, lease_seconds: int = 900, now: datetime | None = None) -> LeaseClaim | None:
+        task = self.claim_next(worker_id, lease_seconds=lease_seconds, now=now)
+        if task is None:
+            return None
+        return LeaseClaim(task.task_id, worker_id, task.lease_generation, task.lease_until)
+
+    def _require_claim_row(self, claim: LeaseClaim, stamp: str) -> sqlite3.Row:
+        if not isinstance(claim, LeaseClaim):
+            raise QueueError("A LeaseClaim is required.")
+        row = self._connection.execute(
+            "SELECT * FROM queued_tasks WHERE task_id=?", (claim.task_id,)
+        ).fetchone()
+        if row is None:
+            raise QueueError("Unknown task ID.")
+        if (row["status"] != QueueStatus.CLAIMED.value
+                or row["worker_id"] != claim.worker_id
+                or row["lease_generation"] != claim.lease_generation):
+            raise QueueError("The lease claim was superseded; this worker must stop.")
+        if row["lease_until"] is None or row["lease_until"] <= stamp:
+            raise QueueError("The task lease expired; this worker must stop.")
+        return row
+
+    def assert_claim(self, claim: LeaseClaim, *, now: datetime | None = None) -> QueuedTask:
+        stamp = _utc(now).isoformat()
+        try:
+            return _decode(self._require_claim_row(claim, stamp))
+        except QueueError:
+            raise
+        except sqlite3.Error as exc:
+            raise QueueError(f"Could not verify fenced claim: {type(exc).__name__}") from exc
+
+    def renew_claim(self, claim: LeaseClaim, *, lease_seconds: int = 900, now: datetime | None = None) -> LeaseClaim:
+        if not isinstance(lease_seconds, int) or isinstance(lease_seconds, bool) or not 30 <= lease_seconds <= 86_400:
+            raise QueueError("lease_seconds must be between 30 and 86400.")
+        moment = _utc(now); stamp = moment.isoformat()
+        lease = (moment + timedelta(seconds=lease_seconds)).isoformat()
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            row = self._require_claim_row(claim, stamp)
+            self._connection.execute(
+                "UPDATE queued_tasks SET lease_until=?,updated_at=? WHERE task_id=? AND lease_generation=?",
+                (lease, stamp, claim.task_id, claim.lease_generation),
+            )
+            self._append_event(claim.task_id, "lease_renewed", claim.worker_id, stamp, "claimed", "claimed", row["attempts"])
+            self._connection.commit()
+            return LeaseClaim(claim.task_id, claim.worker_id, claim.lease_generation, lease)
+        except QueueError:
+            self._connection.rollback(); raise
+        except sqlite3.Error as exc:
+            self._connection.rollback()
+            raise QueueError(f"Could not renew fenced claim: {type(exc).__name__}") from exc
+
+    def finish_claim(self, claim: LeaseClaim, *, blocked: bool = False, reason: str | None = None, now: datetime | None = None) -> QueuedTask:
+        status = QueueStatus.BLOCKED if blocked else QueueStatus.COMPLETED
+        if reason is not None and (not isinstance(reason, str) or not reason.strip() or len(reason) > 1000):
+            raise QueueError("reason must be non-empty text within 1000 characters when supplied.")
+        stamp = _utc(now).isoformat()
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            row = self._require_claim_row(claim, stamp)
+            self._connection.execute(
+                "UPDATE queued_tasks SET status=?,updated_at=?,worker_id=NULL,lease_until=NULL WHERE task_id=? AND lease_generation=?",
+                (status.value, stamp, claim.task_id, claim.lease_generation),
+            )
+            self._append_event(claim.task_id, status.value, claim.worker_id, stamp, "claimed", status.value, row["attempts"], reason)
+            self._connection.commit()
+            return self.get(claim.task_id)
+        except QueueError:
+            self._connection.rollback(); raise
+        except sqlite3.Error as exc:
+            self._connection.rollback()
+            raise QueueError(f"Could not finish fenced claim: {type(exc).__name__}") from exc
 
     def heartbeat(
         self, task_id: str, worker_id: str, *, lease_seconds: int = 900,
