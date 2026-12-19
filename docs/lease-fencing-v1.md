@@ -28,16 +28,16 @@ class LeaseClaim:
     task_id: str
     worker_id: str
     lease_generation: int
-    lease_until: datetime
+    lease_until: str  # ISO-8601 with an explicit UTC offset
 ```
 
 The SQLite fenced queue API exposes operations shaped around this value rather than accepting a bare worker ID for fenced mutations:
 
 - `claim_next_fenced(worker_id, lease_seconds=..., now=...) -> LeaseClaim | None`
 - `renew_claim(claim, lease_seconds=..., now=...) -> LeaseClaim`
-- `assert_claim(claim, now=...) -> None`
-- `complete_claim(claim, now=...) -> ...`
-- `block_claim(claim, reason=..., now=...) -> ...`
+- `assert_claim(claim, now=...) -> QueuedTask`
+- `complete_claim(claim, now=...) -> QueuedTask`
+- `block_claim(claim, reason=..., now=...) -> QueuedTask`
 
 A queue implementation must validate non-empty identifiers, positive integer generation (booleans are not integers for this contract), timezone-aware timestamps, and a still-live lease. The controller and heartbeat must retain and pass the same claim value. Heartbeat renewal may return an updated expiry but must retain the generation.
 

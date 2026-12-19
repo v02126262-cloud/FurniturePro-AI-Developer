@@ -48,6 +48,12 @@ class LeaseClaim:
             raise ValueError("Lease claim generation must be a positive integer.")
         if not isinstance(self.lease_until, str) or not self.lease_until.strip():
             raise ValueError("Lease claim expiry is required.")
+        try:
+            expiry = datetime.fromisoformat(self.lease_until)
+        except ValueError as exc:
+            raise ValueError("Lease claim expiry must be an ISO-8601 timestamp.") from exc
+        if expiry.tzinfo is None:
+            raise ValueError("Lease claim expiry must be timezone-aware.")
 
 
 @dataclass(frozen=True)
@@ -592,6 +598,17 @@ class SQLiteTaskQueue:
         except sqlite3.Error as exc:
             self._connection.rollback()
             raise QueueError(f"Could not update queued task: {type(exc).__name__}") from exc
+
+    def complete_claim(self, claim: LeaseClaim, *, now: datetime | None = None) -> QueuedTask:
+        """Complete a task only for the exact live claim generation."""
+        return self.finish_claim(claim, now=now)
+
+    def block_claim(
+        self, claim: LeaseClaim, *, reason: str | None = None,
+        now: datetime | None = None,
+    ) -> QueuedTask:
+        """Block a task only for the exact live claim generation."""
+        return self.finish_claim(claim, blocked=True, reason=reason, now=now)
 
     def requeue(
         self, task_id: str, actor_id: str, *, now: datetime | None = None,

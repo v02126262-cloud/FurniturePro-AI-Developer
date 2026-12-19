@@ -100,7 +100,11 @@ class SQLiteTaskQueueTests(unittest.TestCase):
                 queue.renew_claim(stale, now=self.now + timedelta(seconds=33))
             with self.assertRaises(QueueError):
                 queue.finish_claim(stale, now=self.now + timedelta(seconds=33))
-            self.assertEqual(queue.assert_claim(current, now=self.now + timedelta(seconds=33)).worker_id, "worker")
+            self.assertEqual(queue.assert_claim(current, now=self.now + timedelta(seconds=63)).worker_id, "worker")
+            self.assertEqual(
+                queue.complete_claim(current, now=self.now + timedelta(seconds=64)).status,
+                QueueStatus.COMPLETED,
+            )
 
     def test_lease_generation_overflow_fails_closed_without_wrapping(self):
         with SQLiteTaskQueue(self.path) as queue:
