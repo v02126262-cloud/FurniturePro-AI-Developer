@@ -94,6 +94,13 @@ def execute_current_phase(
                 raise ControllerError(
                     "The queue lease could not be atomically verified with run persistence."
                 ) from exc
+        else:
+            try:
+                store.save_if_lease_owned(current, lease_owner[0], lease_owner[1])
+            except RunStoreError as exc:
+                raise ControllerError(
+                    "The legacy queue lease could not be atomically verified with run persistence."
+                ) from exc
 
     # Save the initial run before making any model call.
     if lease_guard is not None:
@@ -187,11 +194,10 @@ def resume_claimed_task(
         raise ControllerError(
             "Current human intake approval for this exact task scope is required before provider work."
         ) from exc
+    from .task_queue import LeaseClaim, LeaseHeartbeat
     try:
         claim = queue.renew_claim(
-            __import__("orchestrator.task_queue", fromlist=["LeaseClaim"]).LeaseClaim(
-                task_id, worker_id, queued.lease_generation, queued.lease_until
-            ),
+            LeaseClaim(task_id, worker_id, queued.lease_generation, queued.lease_until),
             lease_seconds=lease_seconds, now=now,
         )
     except (QueueError, ValueError) as exc:
@@ -206,7 +212,6 @@ def resume_claimed_task(
                 "The queue claim was lost or expired; refusing to persist provider output."
             ) from exc
 
-    from .task_queue import LeaseHeartbeat
     with LeaseHeartbeat(
         queue.db_path, claim, lease_seconds=lease_seconds
     ) as heartbeat:

@@ -106,8 +106,8 @@ class LeaseHeartbeat:
     """Background lease renewer using its own SQLite connection/thread."""
 
     def __init__(
-        self, db_path: str, task_id: str, worker_id: str,
-        lease_seconds: int, interval_seconds: float | None = None,
+        self, db_path: str, task_id: str | LeaseClaim, worker_id: str | None = None,
+        lease_seconds: int = 900, interval_seconds: float | None = None,
     ):
         if not isinstance(lease_seconds, int) or isinstance(lease_seconds, bool) or not 30 <= lease_seconds <= 86_400:
             raise QueueError("lease_seconds must be between 30 and 86400.")
@@ -115,8 +115,17 @@ class LeaseHeartbeat:
         if not isinstance(interval, (int, float)) or isinstance(interval, bool) or interval <= 0 or interval >= lease_seconds:
             raise QueueError("heartbeat interval must be positive and shorter than the lease.")
         self.db_path = db_path
-        self.task_id = task_id
-        self.worker_id = worker_id
+        self.claim = task_id if isinstance(task_id, LeaseClaim) else None
+        if self.claim is not None:
+            if worker_id is not None:
+                raise QueueError("Do not supply worker_id separately with a LeaseClaim.")
+            self.task_id = self.claim.task_id
+            self.worker_id = self.claim.worker_id
+        else:
+            if not isinstance(task_id, str) or not isinstance(worker_id, str) or not worker_id.strip():
+                raise QueueError("Legacy heartbeat requires task_id and worker_id.")
+            self.task_id = task_id
+            self.worker_id = worker_id
         self.lease_seconds = lease_seconds
         self.interval_seconds = float(interval)
         self._stop = threading.Event()
@@ -145,9 +154,14 @@ class LeaseHeartbeat:
             self._ready.set()
             while not self._stop.wait(self.interval_seconds):
                 try:
-                    queue.renew_lease(
-                        self.task_id, self.worker_id, lease_seconds=self.lease_seconds
-                    )
+                    if self.claim is not None:
+                        self.claim = queue.renew_claim(
+                            self.claim, lease_seconds=self.lease_seconds
+                        )
+                    else:
+                        queue.renew_lease(
+                            self.task_id, self.worker_id, lease_seconds=self.lease_seconds
+                        )
                 except QueueError as exc:
                     self._error = exc
                     self._lost.set()
