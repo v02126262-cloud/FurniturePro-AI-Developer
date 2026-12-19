@@ -97,6 +97,13 @@ class DockerContainerLifecycleTests(unittest.TestCase):
         self.assertEqual([x[0] for x in self.backend.calls],
                          ["create", "start", "wait", "stop", "remove"])
 
+    def test_stop_failure_is_a_hard_cleanup_error_and_remove_is_still_attempted(self):
+        self.backend.wait_timeout = True
+        self.backend.fail = "stop"
+        with self.assertRaises(DockerCleanupError):
+            self.run_lifecycle()
+        self.assertEqual(self.backend.calls[-1][0], "remove")
+
     def test_remove_failure_is_a_hard_cleanup_error(self):
         self.backend.fail = "remove"
         with self.assertRaises(DockerCleanupError):

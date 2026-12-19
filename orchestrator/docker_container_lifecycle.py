@@ -90,6 +90,7 @@ def execute_docker_container(
     started = False
     should_stop = False
     primary_error = None
+    cleanup_error = None
     exit_code = None
     log_result = ProcessResult(None, b"", b"", 0, False, False, False)
     timed_out = False
@@ -97,8 +98,10 @@ def execute_docker_container(
         container_id = backend.create(invocation, _remaining(deadline, clock))
         if not isinstance(container_id, str) or not _CONTAINER_ID.fullmatch(container_id):
             raise DockerLifecycleError("Docker create did not return a canonical container ID.")
-        backend.start(container_id, _remaining(deadline, clock))
+        # A failed start may still have partially started the container.
+        # From this point onward, always attempt stop before removal.
         started = True
+        backend.start(container_id, _remaining(deadline, clock))
         try:
             exit_code = backend.wait(container_id, _remaining(deadline, clock))
         except DockerContainerTimeout:
@@ -125,16 +128,16 @@ def execute_docker_container(
                 try:
                     backend.stop(container_id, float(cleanup_timeout_seconds))
                 except Exception as exc:
-                    primary_error = primary_error or DockerLifecycleError(
-                        "Docker stop failed; container cleanup is not trusted."
-                    )
+                    cleanup_error = exc
             try:
                 backend.remove(container_id, float(cleanup_timeout_seconds))
             except Exception as exc:
-                raise DockerCleanupError(
-                    "Docker container removal could not be confirmed; execution is blocked."
-                ) from exc
+                cleanup_error = cleanup_error or exc
 
+    if cleanup_error is not None:
+        raise DockerCleanupError(
+            "Docker container stop/removal could not be confirmed; execution is blocked."
+        ) from cleanup_error
     if primary_error is not None:
         if isinstance(primary_error, DockerContainerTimeout):
             raise primary_error
