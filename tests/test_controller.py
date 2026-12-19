@@ -229,7 +229,7 @@ class ResumableControllerTests(unittest.TestCase):
                 "project": self.run.spec.project,
                 "allowed_paths": list(self.run.spec.allowed_paths),
             })
-            queue.claim_next("worker-1")
+            claim = queue.claim_next_fenced("worker-1")
             gateway, adapter = make_gateway([coordinator_output()])
             with self.assertRaises(ControllerError):
                 resume_claimed_task(
