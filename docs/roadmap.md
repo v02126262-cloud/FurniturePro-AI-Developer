@@ -7,7 +7,7 @@
 - [x] Validate bounded task metadata and explicit path scope.
 - [x] Add regression tests for policy boundaries.
 - [x] Add deterministic phase-based role dispatch and in-memory append-only artifacts.
-- [ ] Verify CI on the current branch and review the implementation.
+- [x] Verify CI on the current branch and review the implementation.
 
 ## Stage 2 — model adapters
 
@@ -26,7 +26,7 @@
 - [x] Add recovery/resume policy: persist after each role and skip saved role outputs on restart.
 - [x] Add SQLite run-store schema compatibility tests (fresh, legacy-unversioned, and future-version rejection).
 - [x] Add an atomic SQLite daily quota ledger and gateway enforcement for deployments with durable shared storage.
-- [x] Add a lease-based SQLite task queue with atomic claims, lease expiry/reclaim, and worker ownership checks.
+- [x] Add a lease-based SQLite task queue with atomic claims, lease expiry/reclaim, worker ownership checks, and independent heartbeat renewal during long provider calls.
 - [x] Add an append-only SQLite lifecycle journal committed atomically with queue state transitions, including bounded stop/requeue reasons.
 - [x] Add explicit audited requeue of blocked tasks with backward-compatible event-journal migration.
 - [x] Add a bounded GitHub Issue Form for manual task intake.
@@ -36,7 +36,7 @@
 - [ ] Integrate read-only issue intake with durable cross-run idempotency, queue leases, and quota storage for ephemeral GitHub Actions workers.
 - [x] Add an append-only, scope-bound SQLite approval ledger for intake, plan, implementation, sandbox execution, and final acceptance; enforce it in the controller and final queue-completion gate when configured.
 - [x] Add a local manual approval-recording CLI that requires explicit database paths and never starts execution.
-- [ ] Add explicit intake approval and safe requeue lifecycle before a queued task can enter its first provider call.
+- [x] Require exact-scope durable human intake approval before a queued task can enter its first provider call; blocked-task requeue remains explicit and audited.
 - [x] Connect assigned agent roles to the provider gateway with strict JSON output validation.
 - Make every handoff explicit and auditable.
 - Validate structured agent outputs before accepting them.
@@ -69,7 +69,8 @@
 - [x] Add data-only weighted human rubric scoring bound to task/output digests and reviewer identity.\n- [x] Add an explicit single-task benchmark runner through a caller-supplied bounded provider gateway.\n- [x] Add sequential multi-model campaign orchestration across the registered benchmark tasks.
 - [x] Add append-only SQLite storage for content-free campaign reports.
 - [x] Persist reviewer-attributed rubric scores bound to exact successful campaign outputs.
-- [x] Add read-only historical analytics by model and furniture-engineering category.\n- [x] Add read-only benchmark timelines and cautious candidate quality-regression signals requiring multiple reviewers.\n- [x] Add a unified read-only JSON report command for local benchmark history.\n- [x] Capture exact provider-reported token counts and add source-attributed, effective-dated token cost accounting (no default prices).\n- [ ] Add provider-backed quality scoring with reproducible datasets and explicit cost accounting.
+- [x] Add read-only historical analytics by model and furniture-engineering category.\n- [x] Add read-only benchmark timelines and cautious candidate quality-regression signals requiring multiple reviewers.\n- [x] Add a unified read-only JSON report command for local benchmark history.\n- [x] Capture exact provider-reported token counts and add source-attributed, effective-dated token cost accounting (no default prices).
+- [x] Journal provider request start and response/ambiguous transport outcomes without storing prompt or completion text; expose unresolved requests for manual reconciliation.\n- [ ] Add provider-backed quality scoring with reproducible datasets and explicit cost accounting.
 - [x] Add regression coverage for prompt injection, malformed outputs, missing approvals, and provider failures.
 - [ ] Measure task completion quality and cost with verified token/pricing data and independently reviewed benchmark outcomes.
 - [ ] Require independent review before a task is marked complete.
@@ -112,5 +113,6 @@ Private repository credentials, automatic source inspection, application code ch
 - [x] Persist immutable daily token-budget policy history and expose deterministic remaining-usage metadata for future dashboard integration.
 - [x] Add atomic SQLite per-request token reservations, exact settlement, fail-closed handling for unknown usage, and dashboard visibility of active reservations.
 - [ ] Integrate provider-specific hard output-token caps where each API supports them; local reservation is only as reliable as the declared per-request bound.
+- [ ] Add atomic cross-database fencing for queue claims and run-store writes; current ownership checks and heartbeat reduce risk but do not close the check/write race.
 - [x] Add an append-only, source-attributed free-tier verification registry with expiry/recheck dates and opt-in gateway enforcement.
 - [ ] Keep provider switching manual until duplicate-call, request-idempotency, and cross-provider cost semantics are explicitly reviewed.
