@@ -1,18 +1,15 @@
 # Worker capability matching
 
-`rank_workers_for_task` is a deterministic, side-effect-free routing preflight.
-A task can request capability labels (for example `python`, `kotlin`,
-`testing`, `security`) and role labels (for example `engineer`, `qa`,
-`reviewer`). A profile is eligible only when it contains every requested
-label. Eligible workers are ranked by descending configured priority, then
-worker ID.
+Tasks may optionally declare `required_capabilities` and `required_roles`.
+Both fields are validated as lowercase ASCII labels and persisted with the
+immutable task specification. A worker is configured with a
+`WorkerCapabilityProfile`; the dispatcher's `worker_profiles` mapping must
+provide exactly one profile for each worker ID.
 
-Labels are restricted to lowercase ASCII tokens. Duplicate worker IDs,
-malformed labels, oversized collections, and invalid priorities are rejected.
-An empty result means no configured worker is compatible; callers must not
-silently assign the task to an incompatible worker.
+Inside the queue's `BEGIN IMMEDIATE` transaction, eligible tasks are scanned
+in FIFO order and only a task whose complete requirements are subsets of the
+worker profile can be claimed. Incompatible tasks remain pending for another
+worker. Tasks without requirements remain eligible to all workers.
 
-This module does not claim queue leases or start workers. Existing atomic
-SQLite queue claims and lease-generation fencing remain authoritative. The
-result is a routing hint until an explicitly integrated scheduler consumes it
-at claim time.
+Queue lease generations and fencing remain authoritative. Matching does not
+bypass approvals, execute task content, or advance workflow phases.

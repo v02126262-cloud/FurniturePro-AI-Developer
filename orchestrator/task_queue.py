@@ -92,7 +92,7 @@ def _utc(value: datetime | None = None) -> datetime:
 
 def _encode_spec(spec: TaskSpec) -> str:
     return json.dumps(
-        {"task": spec.task, "project": spec.project, "allowed_paths": list(spec.allowed_paths)},
+        {"task": spec.task, "project": spec.project, "allowed_paths": list(spec.allowed_paths), "required_capabilities": list(spec.required_capabilities), "required_roles": list(spec.required_roles)},
         ensure_ascii=False, sort_keys=True, separators=(",", ":"),
     )
 
@@ -384,14 +384,24 @@ class SQLiteTaskQueue:
         lease = (moment + timedelta(seconds=lease_seconds)).isoformat()
         try:
             self._connection.execute("BEGIN IMMEDIATE")
-            row = self._connection.execute(
-                """
-                SELECT * FROM queued_tasks
-                WHERE status='pending'
+            if (isinstance(capabilities, (str, bytes)) or isinstance(roles, (str, bytes))
+                    or not isinstance(capabilities, (tuple, list, set, frozenset))
+                    or not isinstance(roles, (tuple, list, set, frozenset))):
+                raise QueueError("Worker capabilities and roles must be label collections.")
+            worker_caps, worker_roles = set(capabilities), set(roles)
+            if any(not isinstance(x, str) for x in worker_caps | worker_roles):
+                raise QueueError("Worker capability labels must be text.")
+            candidates = self._connection.execute(
+                """SELECT * FROM queued_tasks WHERE status='pending'
                    OR (status='claimed' AND (lease_until IS NULL OR julianday(lease_until) IS NULL OR lease_until <= ?))
-                ORDER BY created_at, task_id LIMIT 1
-                """, (stamp,),
-            ).fetchone()
+                   ORDER BY created_at, task_id""", (stamp,),
+            ).fetchall()
+            row = None
+            for candidate in candidates:
+                spec = _decode(candidate).spec
+                if set(spec.required_capabilities).issubset(worker_caps) and set(spec.required_roles).issubset(worker_roles):
+                    row = candidate
+                    break
             if row is None:
                 self._connection.commit()
                 return None
@@ -419,8 +429,8 @@ class SQLiteTaskQueue:
             self._connection.rollback()
             raise QueueError(f"Could not claim queued task: {type(exc).__name__}") from exc
 
-    def claim_next_fenced(self, worker_id: str, *, lease_seconds: int = 900, now: datetime | None = None) -> LeaseClaim | None:
-        task = self.claim_next(worker_id, lease_seconds=lease_seconds, now=now)
+    def claim_next_fenced(self, worker_id: str, *, lease_seconds: int = 900, now: datetime | None = None, capabilities=(), roles=()) -> LeaseClaim | None:
+        task = self.claim_next(worker_id, lease_seconds=lease_seconds, now=now, capabilities=capabilities, roles=roles)
         if task is None:
             return None
         return LeaseClaim(task.task_id, worker_id, task.lease_generation, task.lease_until)

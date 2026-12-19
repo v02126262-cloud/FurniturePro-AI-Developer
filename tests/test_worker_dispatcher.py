@@ -88,5 +88,14 @@ class WorkerDispatcherTests(unittest.TestCase):
             )
 
 
+    def test_profiles_are_validated_before_workers_start(self):
+        from orchestrator.worker_capabilities import WorkerCapabilityProfile
+        with self.assertRaises(DispatcherError):
+            run_worker_fleet_dispatch(
+                ["worker-a"], self.factory,
+                max_iterations_per_worker=1, max_parallel_workers=1,
+                worker_profiles={"worker-a": WorkerCapabilityProfile("other", frozenset())},
+            )
+
 if __name__ == "__main__":
     unittest.main()

@@ -15,6 +15,7 @@ from .learning import SQLiteLearningLedger
 from .providers import ProviderGateway
 from .storage import SQLiteRunStore
 from .task_queue import QueueError, QueueStatus, SQLiteTaskQueue
+from .worker_capabilities import WorkerCapabilityProfile
 
 
 class WorkerError(RuntimeError):
@@ -51,8 +52,9 @@ def run_one_iteration(
     learning_scope: str | None = None,
     lease_seconds: int = 900,
     now: datetime | None = None,
+    capability_profile: WorkerCapabilityProfile | None = None,
 ) -> WorkerIteration:
-    """Claim and execute at most one task phase; never auto-approve or complete."""
+    """Claim and execute at most one eligible task phase; never auto-approve."""
     if not isinstance(worker_id, str) or not worker_id.strip() or len(worker_id) > 100:
         raise WorkerError("worker_id must be non-empty text within 100 characters.")
     if not isinstance(queue, SQLiteTaskQueue):
@@ -62,7 +64,11 @@ def run_one_iteration(
     if not isinstance(approvals, SQLiteApprovalLedger):
         raise WorkerError("An explicit SQLiteApprovalLedger is required.")
     try:
-        claim = queue.claim_next_fenced(worker_id, lease_seconds=lease_seconds, now=now)
+        if capability_profile is not None and (not isinstance(capability_profile, WorkerCapabilityProfile) or capability_profile.worker_id != worker_id):
+            raise WorkerError("capability_profile must belong to this worker.")
+        claim = queue.claim_next_fenced(worker_id, lease_seconds=lease_seconds, now=now,
+            capabilities=capability_profile.capabilities if capability_profile else (),
+            roles=capability_profile.roles if capability_profile else ())
     except QueueError as exc:
         raise WorkerError("Could not claim the next task.") from exc
     if claim is None:
@@ -104,6 +110,7 @@ def run_worker_loop(
     learning_ledger: SQLiteLearningLedger | None = None,
     learning_scope: str | None = None,
     lease_seconds: int = 900,
+    capability_profile: WorkerCapabilityProfile | None = None,
 ) -> WorkerLoopReport:
     """Poll a shared SQLite queue for a bounded number of iterations.
 
@@ -135,11 +142,10 @@ def run_worker_loop(
         if should_stop is not None and should_stop():
             stop_reason = "stop_requested"
             break
-        result = iteration_runner(
-            worker_id, gateway, queue, store, approvals,
-            learning_ledger=learning_ledger, learning_scope=learning_scope,
-            lease_seconds=lease_seconds,
-        )
+        iteration_kwargs = {"learning_ledger": learning_ledger, "learning_scope": learning_scope, "lease_seconds": lease_seconds}
+        if capability_profile is not None:
+            iteration_kwargs["capability_profile"] = capability_profile
+        result = iteration_runner(worker_id, gateway, queue, store, approvals, **iteration_kwargs)
         iterations += 1
         if result.outcome == "IDLE":
             idle += 1
@@ -177,6 +183,7 @@ def run_registered_worker_loop(
     learning_scope: str | None = None,
     lease_seconds: int = 900,
     max_active_workers: int | None = None,
+    capability_profile: WorkerCapabilityProfile | None = None,
 ) -> WorkerLoopReport:
     """Run a bounded worker loop with durable process presence heartbeats.
 
@@ -209,7 +216,7 @@ def run_registered_worker_loop(
             max_idle_sleep_seconds=max_idle_sleep_seconds,
             sleeper=sleeper, iteration_runner=iteration_runner,
             learning_ledger=learning_ledger, learning_scope=learning_scope,
-            lease_seconds=lease_seconds,
+            lease_seconds=lease_seconds, capability_profile=capability_profile,
         )
         return report
     except WorkerFleetError as exc:
