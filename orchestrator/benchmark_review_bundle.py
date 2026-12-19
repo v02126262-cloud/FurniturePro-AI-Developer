@@ -13,8 +13,10 @@ from pathlib import Path
 from typing import Sequence
 
 from orchestrator.benchmark_campaign import BenchmarkCampaign
-from orchestrator.engineering_benchmark import BENCHMARK_TASKS, EngineeringBenchmarkTask
 from orchestrator.benchmark_runner import BenchmarkExecution
+from orchestrator.engineering_benchmark import (
+    BENCHMARK_TASKS, BENCHMARK_VERSION, EngineeringBenchmarkTask,
+)
 
 
 class BenchmarkReviewBundleError(RuntimeError):
@@ -29,6 +31,8 @@ def build_review_bundle(
     """Return canonical JSON with prompts, rubrics, outputs and digest bindings."""
     if not isinstance(campaign, BenchmarkCampaign):
         raise ValueError("A BenchmarkCampaign is required.")
+    if campaign.benchmark_version != BENCHMARK_VERSION:
+        raise ValueError("Campaign benchmark version is not supported by this review bundle.")
     selected = tuple(tasks)
     if not selected or any(task not in BENCHMARK_TASKS for task in selected):
         raise ValueError("Tasks must be a non-empty subset of the registered benchmark suite.")
@@ -36,24 +40,30 @@ def build_review_bundle(
         raise ValueError("Duplicate benchmark tasks are not allowed.")
     if campaign.requested_task_count != len(selected):
         raise ValueError("Selected tasks do not match the campaign task count.")
-    if campaign.requested_model_count < 1:
+    if (not isinstance(campaign.requested_model_count, int)
+            or isinstance(campaign.requested_model_count, bool)
+            or campaign.requested_model_count < 1):
         raise ValueError("Campaign must declare at least one model.")
 
-    expected = {(task.task_id, task.task_digest) for task in selected}
     by_digest = {task.task_digest: task for task in selected}
     executions: list[dict] = []
     seen: set[tuple[str, str, str]] = set()
+    models_by_task: dict[str, set[tuple[str, str]]] = {task.task_id: set() for task in selected}
     for item in campaign.executions:
         if not isinstance(item, BenchmarkExecution):
             raise ValueError("Campaign contains an invalid execution record.")
         observation = item.observation
         task = by_digest.get(observation.task_digest)
-        if task is None or (task.task_id, task.task_digest) not in expected:
+        if task is None:
             raise ValueError("Campaign execution references an unselected task.")
+        if (not isinstance(observation.provider_id, str) or not observation.provider_id.strip()
+                or not isinstance(observation.model_id, str) or not observation.model_id.strip()):
+            raise ValueError("Campaign execution has an invalid provider/model identity.")
         identity = (task.task_id, observation.provider_id, observation.model_id)
         if identity in seen:
             raise ValueError("Campaign contains duplicate task/model executions.")
         seen.add(identity)
+        models_by_task[task.task_id].add((observation.provider_id, observation.model_id))
         if observation.outcome == "success":
             if not isinstance(item.output_text, str):
                 raise ValueError("Successful execution is missing its output text.")
@@ -83,6 +93,12 @@ def build_review_bundle(
     expected_count = campaign.requested_task_count * campaign.requested_model_count
     if len(executions) != expected_count:
         raise ValueError("Campaign execution count does not match its declared task/model matrix.")
+    model_sets = tuple(frozenset(value) for value in models_by_task.values())
+    if not model_sets or any(models != model_sets[0] for models in model_sets):
+        raise ValueError("Every selected task must contain the same model identity set.")
+    if len(model_sets[0]) != campaign.requested_model_count:
+        raise ValueError("Campaign model identities do not match the declared model count.")
+
     bundle = {
         "bundle_format": "furniture-engineering-review-bundle-v1",
         "benchmark_version": campaign.benchmark_version,
@@ -132,8 +148,10 @@ def write_review_bundle(
     if hasattr(os, "O_BINARY"):
         flags |= os.O_BINARY
     descriptor = None
+    created = False
     try:
         descriptor = os.open(str(destination), flags, 0o600)
+        created = True
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
             descriptor = None
             stream.write(payload)
@@ -145,10 +163,11 @@ def write_review_bundle(
     except (OSError, UnicodeError) as exc:
         if descriptor is not None:
             os.close(descriptor)
-        try:
-            destination.unlink()
-        except OSError:
-            pass
+        if created:
+            try:
+                destination.unlink()
+            except OSError:
+                pass
         raise BenchmarkReviewBundleError(
             f"Could not write review bundle: {type(exc).__name__}"
         ) from exc
