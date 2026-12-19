@@ -167,7 +167,8 @@ class SQLiteTaskQueueTests(unittest.TestCase):
     def test_background_heartbeat_renews_claim_using_separate_connection(self):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("task-heartbeat", TASK, now=self.now)
-            claimed = queue.claim_next("worker-a", lease_seconds=30, now=self.now)
+            live_now = datetime.now(timezone.utc)
+            claimed = queue.claim_next("worker-a", lease_seconds=30, now=live_now)
             initial_lease = claimed.lease_until
             with queue.heartbeat(
                 "task-heartbeat", "worker-a", lease_seconds=30, interval_seconds=0.01
