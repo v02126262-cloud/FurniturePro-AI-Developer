@@ -128,33 +128,49 @@ def build_recovery_audit(db_path: str | Path, *, now: datetime | None = None) ->
                 "operator_note": "Reservations are intentionally not released automatically. Verify provider-side usage before any manual reconciliation.",
             }
         if "provider_request_events" in tables:
+            has_reconciliations = "provider_request_reconciliations" in tables
+            if has_reconciliations:
+                reconciliation_join = "LEFT JOIN provider_request_reconciliations r ON r.attempt_id=s.attempt_id"
+                reconciliation_columns = (
+                    "r.resolution, r.actor_id AS reconciled_by, "
+                    "r.reconciled_at, r.evidence_ref"
+                )
+                unresolved_filter = "(r.resolution IS NULL OR r.resolution='indeterminate')"
+                reconciled = connection.execute(
+                    """SELECT s.attempt_id, s.occurred_at, s.provider_id, s.model_id, s.role,
+                        r.reconciled_at, r.actor_id, r.resolution, r.evidence_ref
+                    FROM provider_request_events s
+                    JOIN provider_request_reconciliations r ON r.attempt_id=s.attempt_id
+                    WHERE s.event_type='started' AND r.resolution!='indeterminate'
+                    ORDER BY s.event_id"""
+                ).fetchall()
+            else:
+                reconciliation_join = ""
+                reconciliation_columns = (
+                    "NULL AS resolution, NULL AS reconciled_by, "
+                    "NULL AS reconciled_at, NULL AS evidence_ref"
+                )
+                unresolved_filter = "1=1"
+                reconciled = []
             unresolved = connection.execute(
-                """SELECT s.attempt_id, s.occurred_at, s.provider_id, s.model_id, s.role,
+                f"""SELECT s.attempt_id, s.occurred_at, s.provider_id, s.model_id, s.role,
                     (SELECT t.event_type FROM provider_request_events t
                      WHERE t.attempt_id=s.attempt_id AND t.event_type!='started'
                      ORDER BY t.event_id DESC LIMIT 1) AS terminal_event_type,
-                    r.resolution, r.actor_id AS reconciled_by,
-                    r.reconciled_at, r.evidence_ref
+                    {reconciliation_columns}
                 FROM provider_request_events s
-                LEFT JOIN provider_request_reconciliations r ON r.attempt_id=s.attempt_id
+                {reconciliation_join}
                 WHERE s.event_type='started'
-                  AND (r.resolution IS NULL OR r.resolution='indeterminate')
+                  AND {unresolved_filter}
                   AND NOT EXISTS (
                     SELECT 1 FROM provider_request_events t
                     WHERE t.attempt_id=s.attempt_id AND t.event_type='response_received'
                   )
                 ORDER BY s.event_id"""
             ).fetchall()
-            reconciled = connection.execute(
-                """SELECT s.attempt_id, s.occurred_at, s.provider_id, s.model_id, s.role,
-                    r.reconciled_at, r.actor_id, r.resolution, r.evidence_ref
-                FROM provider_request_events s
-                JOIN provider_request_reconciliations r ON r.attempt_id=s.attempt_id
-                WHERE s.event_type='started' AND r.resolution!='indeterminate'
-                ORDER BY s.event_id"""
-            ).fetchall()
             report["provider_requests"] = {
                 "available": True,
+                "reconciliation_available": has_reconciliations,
                 "unresolved_count": len(unresolved),
                 "items": [dict(row) for row in unresolved],
                 "reconciled_count": len(reconciled),

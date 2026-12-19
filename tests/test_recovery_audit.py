@@ -122,6 +122,33 @@ class RecoveryAuditTests(unittest.TestCase):
         self.assertEqual(issues[0]["task_id"], "broken-lease")
         self.assertEqual(issues[0]["lease_state"], "missing_timestamp")
 
+    def test_legacy_provider_request_journal_without_reconciliation_table_remains_auditable(self):
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("""
+                CREATE TABLE provider_request_events (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    attempt_id TEXT NOT NULL, occurred_at TEXT NOT NULL,
+                    provider_id TEXT NOT NULL, model_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    event_type TEXT NOT NULL CHECK(event_type IN
+                        ('started','response_received','transport_error_unknown'))
+                )
+            """)
+            connection.execute(
+                """INSERT INTO provider_request_events
+                (attempt_id,occurred_at,provider_id,model_id,role,event_type)
+                VALUES('legacy-attempt',?,'provider','model','QA','transport_error_unknown')""",
+                (self.now.isoformat(),),
+            )
+        report = build_recovery_audit(self.path, now=self.now)
+        self.assertTrue(report["provider_requests"]["available"])
+        self.assertFalse(report["provider_requests"]["reconciliation_available"])
+        self.assertEqual(report["provider_requests"]["unresolved_count"], 1)
+        self.assertEqual(
+            report["provider_requests"]["items"][0]["terminal_event_type"],
+            "transport_error_unknown",
+        )
+
     def test_missing_components_are_reported_as_unavailable(self):
         with sqlite3.connect(self.path):
             pass
