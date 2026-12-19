@@ -105,7 +105,7 @@ class ResumableControllerTests(unittest.TestCase):
 
     def test_resume_claimed_queue_task_renews_lease_and_resumes_saved_run(self):
         self.store.save(self.run)
-        queue = SQLiteTaskQueue(Path(self.temp.name) / "queue.sqlite")
+        queue = SQLiteTaskQueue(Path(self.store.db_path))
         try:
             queue.enqueue(self.run.task_id, {
                 "task": self.run.spec.task,
@@ -150,7 +150,7 @@ class ResumableControllerTests(unittest.TestCase):
         self.assertEqual(guard_calls, 3)
 
     def test_queued_task_requires_explicit_intake_approval_before_provider_call(self):
-        queue = SQLiteTaskQueue(Path(self.temp.name) / "queue-intake.sqlite")
+        queue = SQLiteTaskQueue(Path(self.store.db_path))
         try:
             self.store.save(self.run)
             queue.enqueue(self.run.task_id, {
@@ -169,7 +169,7 @@ class ResumableControllerTests(unittest.TestCase):
             queue.close()
 
     def test_rejected_intake_approval_blocks_queued_provider_call(self):
-        queue = SQLiteTaskQueue(Path(self.temp.name) / "queue-rejected.sqlite")
+        queue = SQLiteTaskQueue(Path(self.store.db_path))
         try:
             self.store.save(self.run)
             queue.enqueue(self.run.task_id, {
@@ -194,8 +194,9 @@ class ResumableControllerTests(unittest.TestCase):
             queue.close()
 
     def test_resume_claimed_queue_task_rejects_non_owner_before_provider_call(self):
-        queue = SQLiteTaskQueue(Path(self.temp.name) / "queue-owner.sqlite")
+        queue = SQLiteTaskQueue(Path(self.store.db_path))
         try:
+            self.store.save(self.run)
             queue.enqueue(self.run.task_id, {
                 "task": self.run.spec.task,
                 "project": self.run.spec.project,
@@ -212,8 +213,9 @@ class ResumableControllerTests(unittest.TestCase):
             queue.close()
 
     def test_resume_claimed_queue_task_rejects_scope_mismatch_before_provider_call(self):
-        queue = SQLiteTaskQueue(Path(self.temp.name) / "queue-scope.sqlite")
+        queue = SQLiteTaskQueue(Path(self.store.db_path))
         try:
+            self.store.save(self.run)
             queue.enqueue(self.run.task_id, {
                 "task": "Different task",
                 "project": self.run.spec.project,
