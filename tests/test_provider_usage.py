@@ -99,6 +99,70 @@ class ProviderUsageLedgerTests(unittest.TestCase):
             self.assertEqual(unresolved[0]["attempt_id"], attempt_id)
             self.assertEqual(unresolved[0]["event_type"], "started")
 
+    def test_transport_error_unknown_remains_unresolved_until_operator_reconciliation(self):
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            gateway = ProviderGateway(
+                ProviderConfig("offline", "fixture", free_tier_only=False),
+                FixtureAdapter(error=TimeoutError("timeout")), telemetry_ledger=ledger,
+            )
+            with self.assertRaises(ProviderError):
+                gateway.generate(GenerationRequest("QA_ENGINEER", "bounded prompt"))
+            unresolved = ledger.unresolved_requests()
+            self.assertEqual(len(unresolved), 1)
+            self.assertEqual(unresolved[0]["terminal_event_type"], "transport_error_unknown")
+            record = ledger.reconcile_request(
+                unresolved[0]["attempt_id"], actor_id="operator-1",
+                resolution="confirmed_not_received", evidence_ref="provider-case-42",
+            )
+            self.assertEqual(record["resolution"], "confirmed_not_received")
+            self.assertEqual(ledger.unresolved_requests(), ())
+            self.assertEqual(len(ledger.list_reconciliations()), 1)
+
+    def test_indeterminate_reconciliation_remains_visible_and_response_cannot_be_reconciled(self):
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            attempt_id = ledger.begin_request(
+                provider_id="offline", model_id="fixture", role="SPECIALIST_ENGINEER"
+            )
+            ledger.reconcile_request(
+                attempt_id, actor_id="operator-1", resolution="indeterminate",
+                evidence_ref="provider-case-43",
+            )
+            self.assertEqual(len(ledger.unresolved_requests()), 1)
+            received_id = ledger.begin_request(
+                provider_id="offline", model_id="fixture", role="QA"
+            )
+            ledger.finish_request(received_id, "response_received")
+            with self.assertRaises(ValueError):
+                ledger.reconcile_request(
+                    received_id, actor_id="operator-1",
+                    resolution="confirmed_received", evidence_ref="provider-case-44",
+                )
+
+    def test_reconciliation_is_single_and_append_only(self):
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            attempt_id = ledger.begin_request(
+                provider_id="offline", model_id="fixture", role="QA"
+            )
+            ledger.reconcile_request(
+                attempt_id, actor_id="operator-1",
+                resolution="confirmed_received", evidence_ref="provider-case-45",
+            )
+            with self.assertRaises(ValueError):
+                ledger.reconcile_request(
+                    attempt_id, actor_id="operator-2",
+                    resolution="confirmed_not_received", evidence_ref="provider-case-46",
+                )
+            with self.assertRaises(sqlite3.IntegrityError):
+                ledger._connection.execute(
+                    "UPDATE provider_request_reconciliations SET actor_id='tampered' WHERE attempt_id=?",
+                    (attempt_id,),
+                )
+            with self.assertRaises(sqlite3.IntegrityError):
+                ledger._connection.execute(
+                    "DELETE FROM provider_request_reconciliations WHERE attempt_id=?",
+                    (attempt_id,),
+                )
+
     def test_request_journal_rejects_duplicate_terminal_event(self):
         with SQLiteProviderUsageLedger(self.path) as ledger:
             attempt_id = ledger.begin_request(

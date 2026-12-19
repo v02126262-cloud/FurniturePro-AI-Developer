@@ -86,6 +86,27 @@ class RecoveryAuditTests(unittest.TestCase):
         self.assertNotIn("prompt", str(item))
         self.assertEqual(report["actions_taken"], [])
 
+    def test_transport_error_is_unresolved_until_explicit_provider_reconciliation(self):
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            attempt_id = ledger.begin_request(
+                provider_id="provider", model_id="model", role="SPECIALIST_ENGINEER"
+            )
+            ledger.finish_request(attempt_id, "transport_error_unknown")
+            reviewed = ledger.begin_request(
+                provider_id="provider", model_id="model", role="QA_ENGINEER"
+            )
+            ledger.reconcile_request(
+                reviewed, actor_id="operator-1",
+                resolution="confirmed_received", evidence_ref="provider-case-99",
+            )
+        report = build_recovery_audit(self.path, now=self.now)
+        requests = report["provider_requests"]
+        self.assertEqual(requests["unresolved_count"], 1)
+        self.assertEqual(requests["items"][0]["attempt_id"], attempt_id)
+        self.assertEqual(requests["items"][0]["terminal_event_type"], "transport_error_unknown")
+        self.assertEqual(requests["reconciled_count"], 1)
+        self.assertEqual(requests["reconciled_items"][0]["resolution"], "confirmed_received")
+
     def test_claimed_task_without_lease_timestamp_is_reported(self):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("broken-lease", TASK, now=self.now)

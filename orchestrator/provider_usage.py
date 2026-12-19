@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
 import uuid
+import re
 
 
 class ProviderUsageLedgerError(RuntimeError):
@@ -40,6 +41,20 @@ class SQLiteProviderUsageLedger:
                 );
                 CREATE INDEX IF NOT EXISTS provider_request_attempt_idx
                     ON provider_request_events(attempt_id, event_id);
+                CREATE TABLE IF NOT EXISTS provider_request_reconciliations (
+                    attempt_id TEXT PRIMARY KEY,
+                    reconciled_at TEXT NOT NULL,
+                    actor_id TEXT NOT NULL,
+                    resolution TEXT NOT NULL CHECK (resolution IN
+                        ('confirmed_received', 'confirmed_not_received', 'indeterminate')),
+                    evidence_ref TEXT NOT NULL
+                );
+                CREATE TRIGGER IF NOT EXISTS provider_reconciliation_no_update
+                BEFORE UPDATE ON provider_request_reconciliations
+                BEGIN SELECT RAISE(ABORT, 'provider reconciliations are immutable'); END;
+                CREATE TRIGGER IF NOT EXISTS provider_reconciliation_no_delete
+                BEFORE DELETE ON provider_request_reconciliations
+                BEGIN SELECT RAISE(ABORT, 'provider reconciliations are immutable'); END;
                 CREATE TABLE IF NOT EXISTS provider_usage_events (
                     event_id INTEGER PRIMARY KEY AUTOINCREMENT,
                     occurred_at TEXT NOT NULL,
@@ -162,16 +177,97 @@ class SQLiteProviderUsageLedger:
         """Return started attempts without a terminal event for manual reconciliation."""
         try:
             rows = self._connection.execute(
-                """SELECT s.* FROM provider_request_events s
-                WHERE s.event_type='started' AND NOT EXISTS (
+                """SELECT s.*,
+                    (SELECT t.event_type FROM provider_request_events t
+                     WHERE t.attempt_id=s.attempt_id AND t.event_type!='started'
+                     ORDER BY t.event_id DESC LIMIT 1) AS terminal_event_type,
+                    r.resolution, r.actor_id AS reconciled_by,
+                    r.reconciled_at, r.evidence_ref
+                FROM provider_request_events s
+                LEFT JOIN provider_request_reconciliations r ON r.attempt_id=s.attempt_id
+                WHERE s.event_type='started'
+                  AND (r.resolution IS NULL OR r.resolution='indeterminate')
+                  AND NOT EXISTS (
                     SELECT 1 FROM provider_request_events t
-                    WHERE t.attempt_id=s.attempt_id AND t.event_type!='started'
-                ) ORDER BY s.event_id"""
+                    WHERE t.attempt_id=s.attempt_id AND t.event_type='response_received'
+                  )
+                ORDER BY s.event_id"""
             ).fetchall()
             return tuple(dict(row) for row in rows)
         except sqlite3.Error as exc:
             raise ProviderUsageLedgerError(
                 f"Could not read unresolved provider requests: {type(exc).__name__}"
+            ) from exc
+
+    def reconcile_request(
+        self, attempt_id: str, *, actor_id: str, resolution: str,
+        evidence_ref: str, now: datetime | None = None,
+    ) -> dict:
+        """Append an operator attestation after checking provider-side request history.
+
+        This records an operator's finding; it does not verify the provider claim,
+        retry a request, or alter the original immutable request events.
+        """
+        if not isinstance(attempt_id, str) or not attempt_id.strip():
+            raise ValueError("attempt_id must be non-empty text.")
+        if not isinstance(actor_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._@-]{0,99}", actor_id):
+            raise ValueError("actor_id must be a short trusted identifier.")
+        if resolution not in ("confirmed_received", "confirmed_not_received", "indeterminate"):
+            raise ValueError("Unsupported reconciliation resolution.")
+        if not isinstance(evidence_ref, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}", evidence_ref):
+            raise ValueError("evidence_ref must be a short opaque provider-side reference.")
+        moment = now or datetime.now(timezone.utc)
+        if not isinstance(moment, datetime) or moment.tzinfo is None:
+            raise ValueError("now must be a timezone-aware datetime.")
+        stamp = moment.astimezone(timezone.utc).isoformat()
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            started = self._connection.execute(
+                "SELECT 1 FROM provider_request_events WHERE attempt_id=? AND event_type='started'",
+                (attempt_id,),
+            ).fetchone()
+            if started is None:
+                raise ValueError("Unknown provider request attempt.")
+            response = self._connection.execute(
+                "SELECT 1 FROM provider_request_events WHERE attempt_id=? AND event_type='response_received'",
+                (attempt_id,),
+            ).fetchone()
+            if response is not None:
+                raise ValueError("A request with a recorded response does not need reconciliation.")
+            self._connection.execute(
+                """INSERT INTO provider_request_reconciliations
+                (attempt_id,reconciled_at,actor_id,resolution,evidence_ref)
+                VALUES(?,?,?,?,?)""",
+                (attempt_id, stamp, actor_id, resolution, evidence_ref),
+            )
+            self._connection.commit()
+            return {
+                "attempt_id": attempt_id, "reconciled_at": stamp,
+                "actor_id": actor_id, "resolution": resolution,
+                "evidence_ref": evidence_ref,
+            }
+        except ValueError:
+            self._connection.rollback()
+            raise
+        except sqlite3.IntegrityError as exc:
+            self._connection.rollback()
+            raise ValueError("This provider request already has a reconciliation record.") from exc
+        except sqlite3.Error as exc:
+            self._connection.rollback()
+            raise ProviderUsageLedgerError(
+                f"Could not persist provider request reconciliation: {type(exc).__name__}"
+            ) from exc
+
+    def list_reconciliations(self) -> tuple[dict, ...]:
+        """Return immutable operator attestations in append order."""
+        try:
+            rows = self._connection.execute(
+                "SELECT * FROM provider_request_reconciliations ORDER BY reconciled_at, attempt_id"
+            ).fetchall()
+            return tuple(dict(row) for row in rows)
+        except sqlite3.Error as exc:
+            raise ProviderUsageLedgerError(
+                f"Could not read provider request reconciliations: {type(exc).__name__}"
             ) from exc
 
     def record_attempt(

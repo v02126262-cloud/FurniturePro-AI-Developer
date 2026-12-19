@@ -129,18 +129,37 @@ def build_recovery_audit(db_path: str | Path, *, now: datetime | None = None) ->
             }
         if "provider_request_events" in tables:
             unresolved = connection.execute(
-                """SELECT s.attempt_id, s.occurred_at, s.provider_id, s.model_id, s.role
+                """SELECT s.attempt_id, s.occurred_at, s.provider_id, s.model_id, s.role,
+                    (SELECT t.event_type FROM provider_request_events t
+                     WHERE t.attempt_id=s.attempt_id AND t.event_type!='started'
+                     ORDER BY t.event_id DESC LIMIT 1) AS terminal_event_type,
+                    r.resolution, r.actor_id AS reconciled_by,
+                    r.reconciled_at, r.evidence_ref
                 FROM provider_request_events s
-                WHERE s.event_type='started' AND NOT EXISTS (
+                LEFT JOIN provider_request_reconciliations r ON r.attempt_id=s.attempt_id
+                WHERE s.event_type='started'
+                  AND (r.resolution IS NULL OR r.resolution='indeterminate')
+                  AND NOT EXISTS (
                     SELECT 1 FROM provider_request_events t
-                    WHERE t.attempt_id=s.attempt_id AND t.event_type!='started'
-                ) ORDER BY s.event_id"""
+                    WHERE t.attempt_id=s.attempt_id AND t.event_type='response_received'
+                  )
+                ORDER BY s.event_id"""
+            ).fetchall()
+            reconciled = connection.execute(
+                """SELECT s.attempt_id, s.occurred_at, s.provider_id, s.model_id, s.role,
+                    r.reconciled_at, r.actor_id, r.resolution, r.evidence_ref
+                FROM provider_request_events s
+                JOIN provider_request_reconciliations r ON r.attempt_id=s.attempt_id
+                WHERE s.event_type='started' AND r.resolution!='indeterminate'
+                ORDER BY s.event_id"""
             ).fetchall()
             report["provider_requests"] = {
                 "available": True,
                 "unresolved_count": len(unresolved),
                 "items": [dict(row) for row in unresolved],
-                "operator_note": "A started request without a terminal event may have reached the provider. Check provider-side request history before any retry; this audit never retries or resolves requests.",
+                "reconciled_count": len(reconciled),
+                "reconciled_items": [dict(row) for row in reconciled],
+                "operator_note": "Both a crashed start and transport_error_unknown may have reached the provider. Only an explicit operator attestation backed by provider-side evidence clears an item; this audit never retries or resolves requests.",
             }
         return report
     except sqlite3.Error as exc:

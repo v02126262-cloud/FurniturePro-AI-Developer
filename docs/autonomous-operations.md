@@ -38,3 +38,16 @@ This does **not** make the current GitHub-hosted schedule safe for live AI calls
 A queued task may enter its first provider call only after a durable intake approval for the exact task scope has been recorded with `python -m orchestrator.record_approval --stage intake`. The queue and run store must use the same SQLite database file: every run-state save then verifies the live worker claim and writes the run/artifacts under one `BEGIN IMMEDIATE` transaction. A separate heartbeat connection renews the lease during long provider calls. If the lease has been reclaimed or expired, stale workers cannot persist results. Do not configure separate queue and run database files for queued execution.
 
 When provider telemetry is enabled, request starts and terminal outcomes are recorded without prompts or completions. A process crash can leave an unresolved request; inspect it with `python -m orchestrator.recovery_audit --db <shared-database>` and reconcile against provider-side history before any manual retry.
+
+
+## Ambiguous provider request reconciliation
+
+A request marked `transport_error_unknown` remains unresolved: a timeout does not prove that the provider never received or completed the request. The read-only recovery audit reports both crashed `started` attempts and ambiguous transport failures. After checking provider-side history, a trusted operator may append an attestation with:
+
+```bash
+python -m orchestrator.reconcile_provider_request --db ./shared.sqlite \\
+  --attempt-id <attempt-id> --actor-id <trusted-operator> \\
+  --resolution confirmed_not_received --evidence-ref <provider-case-reference>
+```
+
+Supported resolutions are `confirmed_received`, `confirmed_not_received`, and `indeterminate`. An indeterminate finding stays in the unresolved report. Reconciliation records are append-only and do not trigger retries; even `confirmed_not_received` requires a separate, explicit operator decision to enqueue new work. Actor identity is an operator attestation, not authenticated by this CLI. Evidence references must be short opaque IDs, not URLs containing credentials or free-form notes.
