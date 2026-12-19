@@ -12,7 +12,7 @@ from typing import Callable
 from .approvals import SQLiteApprovalLedger
 from .controller import PhaseExecution, resume_claimed_task
 from .learning import SQLiteLearningLedger
-from .providers import ProviderGateway
+from .providers import ProviderFailure, ProviderGateway
 from .storage import SQLiteRunStore
 from .task_queue import QueueError, QueueStatus, SQLiteTaskQueue
 from .worker_capabilities import WorkerCapabilityProfile
@@ -39,6 +39,7 @@ class WorkerLoopReport:
     idle: int
     blocked: int
     stop_reason: str
+    retry_scheduled: int = 0
 
 
 def run_one_iteration(
@@ -82,6 +83,28 @@ def run_one_iteration(
         )
         return WorkerIteration(
             claim.task_id, worker_id, "PHASE_EXECUTED", phase_execution=execution
+        )
+    except ProviderFailure as exc:
+        # Only a typed, confirmed provider rejection can enter bounded retry.
+        try:
+            decision = queue.schedule_provider_failure(claim, exc)
+        except QueueError:
+            try:
+                queue.block_claim(claim, reason="Provider failure scheduling failed.")
+            except QueueError:
+                pass
+            return WorkerIteration(
+                claim.task_id, worker_id, "BLOCKED",
+                reason_code="ProviderFailureSchedulingError",
+            )
+        if decision.action == "retry_recommended":
+            return WorkerIteration(
+                claim.task_id, worker_id, "RETRY_SCHEDULED",
+                reason_code=decision.reason,
+            )
+        return WorkerIteration(
+            claim.task_id, worker_id, "BLOCKED",
+            reason_code=decision.reason,
         )
     except Exception as exc:
         # Exact claim fencing prevents a stale worker from blocking a reclaimed task.
@@ -143,7 +166,7 @@ def run_worker_loop(
     if not callable(sleeper) or not callable(iteration_runner) or not callable(jitter_source):
         raise WorkerError("sleeper and iteration_runner must be callable.")
 
-    executed = idle = blocked = iterations = 0
+    executed = idle = blocked = iterations = retry_scheduled = 0
     delay = float(idle_sleep_seconds)
     stop_reason = "iteration_limit"
     for _ in range(max_iterations):
@@ -170,10 +193,14 @@ def run_worker_loop(
         elif result.outcome == "BLOCKED":
             blocked += 1
             delay = float(idle_sleep_seconds)
+        elif result.outcome == "RETRY_SCHEDULED":
+            retry_scheduled += 1
+            delay = float(idle_sleep_seconds)
         else:
             raise WorkerError("Iteration runner returned an unknown outcome.")
     return WorkerLoopReport(
-        worker_id, iterations, executed, idle, blocked, stop_reason
+        worker_id, iterations, executed, idle, blocked, stop_reason,
+        retry_scheduled,
     )
 
 

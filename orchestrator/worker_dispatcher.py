@@ -51,6 +51,7 @@ class FleetDispatchReport:
     idle: int
     blocked: int
     results: tuple[WorkerDispatchResult, ...]
+    retry_scheduled: int = 0
 
 
 def _validate_worker_ids(worker_ids: tuple[str, ...] | list[str]) -> tuple[str, ...]:
@@ -175,4 +176,5 @@ def run_worker_fleet_dispatch(
         idle=sum(report.idle for report in reports),
         blocked=sum(report.blocked for report in reports),
         results=ordered,
+        retry_scheduled=sum(report.retry_scheduled for report in reports),
     )

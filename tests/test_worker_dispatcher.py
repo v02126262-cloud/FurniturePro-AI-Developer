@@ -55,6 +55,7 @@ class WorkerDispatcherTests(unittest.TestCase):
         self.assertEqual(report.workers_failed, 0)
         self.assertEqual(report.iterations, 4)
         self.assertEqual(report.idle, 4)
+        self.assertEqual(report.retry_scheduled, 0)
         self.assertEqual(sorted(x[0] for x in self.created), ["worker-a", "worker-b"])
         self.assertTrue(all(closed for _, closed in self.created))
 

@@ -2,8 +2,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from orchestrator.approvals import SQLiteApprovalLedger
-from orchestrator.providers import ProviderGateway
+from orchestrator.approvals import ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
+from orchestrator.dispatcher import create_run
+from orchestrator.providers import ProviderConfig, ProviderFailure, ProviderGateway
+from orchestrator.task_contract import TaskSpec
 from orchestrator.storage import SQLiteRunStore
 from orchestrator.task_queue import QueueStatus, SQLiteTaskQueue
 from orchestrator.worker import run_one_iteration
@@ -12,6 +14,17 @@ from orchestrator.worker import run_one_iteration
 class NeverCalledGateway:
     def generate(self, request):
         raise AssertionError("Provider must not be called for a missing saved run.")
+
+
+class RateLimitedAdapter:
+    provider_id = "offline"
+    model_id = "fixture"
+
+    def __init__(self, failure):
+        self.failure = failure
+
+    def generate(self, request):
+        raise self.failure
 
 
 class WorkerIterationTests(unittest.TestCase):
@@ -27,6 +40,73 @@ class WorkerIterationTests(unittest.TestCase):
         self.store.close()
         self.queue.close()
         self.temp.cleanup()
+
+    def test_confirmed_429_schedules_retry_in_real_worker_iteration(self):
+        from datetime import datetime, timezone
+        task_id = "worker-rate-limit"
+        spec = TaskSpec("Implement a bounded worker.", "AI Developer", ("orchestrator/worker.py",))
+        run = create_run(spec, task_id)
+        self.store.save(run)
+        self.queue.enqueue(task_id, {
+            "task": spec.task, "project": spec.project,
+            "allowed_paths": list(spec.allowed_paths),
+        })
+        self.approvals.record_decision(
+            task_id, ApprovalStage.INTAKE, "human-reviewer",
+            scope_fingerprint(spec), True,
+        )
+        failure = ProviderFailure(
+            "rate limited", failure_class="rate_limited",
+            request_outcome="rejected", safe_to_retry=True,
+            retry_after_seconds=30,
+        )
+        gateway = ProviderGateway(
+            ProviderConfig("offline", "fixture", free_tier_only=False),
+            RateLimitedAdapter(failure),
+        )
+        now = datetime.now(timezone.utc)
+        result = run_one_iteration(
+            "worker-rate-limit", gateway, self.queue, self.store, self.approvals,
+            now=now,
+        )
+        self.assertEqual(result.outcome, "RETRY_SCHEDULED")
+        task = self.queue.get(task_id)
+        self.assertEqual(task.status, QueueStatus.PENDING)
+        self.assertGreaterEqual(
+            datetime.fromisoformat(task.next_attempt_at),
+            now + __import__("datetime").timedelta(seconds=30),
+        )
+        self.assertEqual(self.queue.events_for(task_id)[-1].event_type, "retry_scheduled")
+
+    def test_ambiguous_provider_failure_blocks_real_worker_iteration(self):
+        from datetime import datetime, timezone
+        task_id = "worker-ambiguous"
+        spec = TaskSpec("Implement a bounded worker.", "AI Developer", ("orchestrator/worker.py",))
+        run = create_run(spec, task_id)
+        self.store.save(run)
+        self.queue.enqueue(task_id, {
+            "task": spec.task, "project": spec.project,
+            "allowed_paths": list(spec.allowed_paths),
+        })
+        self.approvals.record_decision(
+            task_id, ApprovalStage.INTAKE, "human-reviewer",
+            scope_fingerprint(spec), True,
+        )
+        failure = ProviderFailure(
+            "timeout", failure_class="unknown",
+            request_outcome="ambiguous", safe_to_retry=False,
+        )
+        gateway = ProviderGateway(
+            ProviderConfig("offline", "fixture", free_tier_only=False),
+            RateLimitedAdapter(failure),
+        )
+        result = run_one_iteration(
+            "worker-ambiguous", gateway, self.queue, self.store, self.approvals,
+            now=datetime.now(timezone.utc),
+        )
+        self.assertEqual(result.outcome, "BLOCKED")
+        self.assertEqual(self.queue.get(task_id).status, QueueStatus.BLOCKED)
+        self.assertEqual(self.queue.events_for(task_id)[-1].event_type, "blocked")
 
     def test_idle_worker_does_not_call_provider(self):
         result = run_one_iteration(
@@ -70,6 +150,18 @@ class WorkerLoopTests(unittest.TestCase):
         self.store.close()
         self.queue.close()
         self.temp.cleanup()
+
+    def test_retry_scheduled_outcome_is_counted_separately_from_blocked(self):
+        from orchestrator.worker import WorkerIteration, run_worker_loop
+        report = run_worker_loop(
+            "worker-retry-count", NeverCalledGateway(), self.queue, self.store, self.approvals,
+            max_iterations=2, idle_sleep_seconds=0.01, max_idle_sleep_seconds=0.02,
+            iteration_runner=lambda worker_id, *args, **kwargs:
+                WorkerIteration("task", worker_id, "RETRY_SCHEDULED"),
+            sleeper=lambda _: None,
+        )
+        self.assertEqual(report.retry_scheduled, 2)
+        self.assertEqual(report.blocked, 0)
 
     def test_idle_backoff_is_capped_and_loop_is_bounded(self):
         from orchestrator.worker import WorkerIteration, run_worker_loop
