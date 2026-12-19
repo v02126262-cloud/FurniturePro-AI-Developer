@@ -74,6 +74,53 @@ class ProviderUsageLedgerTests(unittest.TestCase):
             self.assertNotIn("do not persist", str(events))
             self.assertEqual(ledger.list_request_events(task_id="other", phase="QA"), ())
 
+    def test_migrates_legacy_request_events_without_losing_existing_history(self):
+        import sqlite3
+        connection = sqlite3.connect(self.path)
+        connection.execute("""
+            CREATE TABLE provider_request_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                attempt_id TEXT NOT NULL,
+                occurred_at TEXT NOT NULL,
+                provider_id TEXT NOT NULL,
+                model_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                event_type TEXT NOT NULL CHECK (event_type IN
+                    ('started', 'response_received', 'transport_error_unknown'))
+            )
+        """)
+        connection.execute(
+            """INSERT INTO provider_request_events
+               (attempt_id, occurred_at, provider_id, model_id, role, event_type)
+               VALUES ('legacy-attempt', '2026-12-19T00:00:00+00:00',
+                       'offline', 'fixture', 'QA_ENGINEER', 'started')"""
+        )
+        connection.commit()
+        connection.close()
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            columns = {
+                row["name"] for row in ledger._connection.execute(
+                    "PRAGMA table_info(provider_request_events)"
+                )
+            }
+            self.assertIn("task_id", columns)
+            self.assertIn("phase", columns)
+            legacy = ledger.unresolved_requests()
+            self.assertEqual(len(legacy), 1)
+            self.assertEqual(legacy[0]["attempt_id"], "legacy-attempt")
+            self.assertIsNone(legacy[0]["task_id"])
+            self.assertIsNone(legacy[0]["phase"])
+            new_attempt = ledger.begin_request(
+                provider_id="offline", model_id="fixture", role="QA_ENGINEER",
+                task_id="task-after-migration", phase="QA",
+            )
+            ledger.finish_request(new_attempt, "response_received")
+            events = ledger.list_request_events(
+                task_id="task-after-migration", phase="QA"
+            )
+            self.assertEqual(len(events), 2)
+            self.assertEqual(events[0]["attempt_id"], new_attempt)
+
     def test_request_context_requires_task_and_phase_together(self):
         with SQLiteProviderUsageLedger(self.path) as ledger:
             with self.assertRaises(ValueError):
