@@ -12,6 +12,7 @@ from pathlib import Path
 import json
 import re
 import sqlite3
+import threading
 
 from .task_contract import TaskSpec, parse_task
 
@@ -78,6 +79,75 @@ def _decode(row: sqlite3.Row) -> QueuedTask:
         worker_id=row["worker_id"], lease_until=row["lease_until"],
         attempts=row["attempts"],
     )
+
+
+class LeaseHeartbeat:
+    """Background lease renewer using its own SQLite connection/thread."""
+
+    def __init__(
+        self, db_path: str, task_id: str, worker_id: str,
+        lease_seconds: int, interval_seconds: float | None = None,
+    ):
+        if not isinstance(lease_seconds, int) or isinstance(lease_seconds, bool) or not 30 <= lease_seconds <= 86_400:
+            raise QueueError("lease_seconds must be between 30 and 86400.")
+        interval = interval_seconds if interval_seconds is not None else lease_seconds / 3
+        if not isinstance(interval, (int, float)) or isinstance(interval, bool) or interval <= 0 or interval >= lease_seconds:
+            raise QueueError("heartbeat interval must be positive and shorter than the lease.")
+        self.db_path = db_path
+        self.task_id = task_id
+        self.worker_id = worker_id
+        self.lease_seconds = lease_seconds
+        self.interval_seconds = float(interval)
+        self._stop = threading.Event()
+        self._lost = threading.Event()
+        self._error: QueueError | None = None
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> "LeaseHeartbeat":
+        if self._thread is not None:
+            raise QueueError("Lease heartbeat has already been started.")
+        self._thread = threading.Thread(target=self._run, name="task-lease-heartbeat", daemon=True)
+        self._thread.start()
+        return self
+
+    def _run(self) -> None:
+        queue = None
+        try:
+            queue = SQLiteTaskQueue(self.db_path)
+            while not self._stop.wait(self.interval_seconds):
+                try:
+                    queue.renew_lease(
+                        self.task_id, self.worker_id, lease_seconds=self.lease_seconds
+                    )
+                except QueueError as exc:
+                    self._error = exc
+                    self._lost.set()
+                    return
+        except Exception as exc:
+            self._error = QueueError(f"Lease heartbeat failed: {type(exc).__name__}")
+            self._lost.set()
+        finally:
+            if queue is not None:
+                queue.close()
+
+    def require_live(self) -> None:
+        if self._lost.is_set():
+            raise QueueError("The task lease heartbeat failed; this worker must stop.") from self._error
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=max(5.0, self.interval_seconds + 1.0))
+            if self._thread.is_alive():
+                self._lost.set()
+                self._error = QueueError("Lease heartbeat thread did not stop cleanly.")
+        self.require_live()
+
+    def __enter__(self) -> "LeaseHeartbeat":
+        return self.start()
+
+    def __exit__(self, exc_type, exc, traceback) -> None:
+        self.stop()
 
 
 class SQLiteTaskQueue:
@@ -282,6 +352,15 @@ class SQLiteTaskQueue:
         except sqlite3.Error as exc:
             self._connection.rollback()
             raise QueueError(f"Could not claim queued task: {type(exc).__name__}") from exc
+
+    def heartbeat(
+        self, task_id: str, worker_id: str, *, lease_seconds: int = 900,
+        interval_seconds: float | None = None,
+    ) -> LeaseHeartbeat:
+        """Create a background renewer; use it as a context manager around provider work."""
+        return LeaseHeartbeat(
+            self.db_path, task_id, worker_id, lease_seconds, interval_seconds
+        )
 
     def assert_lease(
         self, task_id: str, worker_id: str, *, now: datetime | None = None,
