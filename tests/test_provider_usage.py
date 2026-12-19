@@ -55,6 +55,59 @@ class ProviderUsageLedgerTests(unittest.TestCase):
             self.assertNotIn(prompt, str(event))
             self.assertNotIn(completion, str(event))
 
+    def test_successful_request_has_durable_start_and_response_events(self):
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            gateway = ProviderGateway(
+                ProviderConfig("offline", "fixture", free_tier_only=False),
+                FixtureAdapter("answer"), telemetry_ledger=ledger,
+            )
+            gateway.generate(GenerationRequest("QA_ENGINEER", "sensitive prompt"))
+            rows = ledger._connection.execute(
+                "SELECT event_type FROM provider_request_events ORDER BY event_id"
+            ).fetchall()
+            self.assertEqual([row["event_type"] for row in rows], ["started", "response_received"])
+            self.assertEqual(ledger.unresolved_requests(), ())
+            self.assertNotIn("sensitive prompt", str(rows))
+
+    def test_transport_failure_is_marked_ambiguous_without_retry(self):
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            adapter = FixtureAdapter(error=TimeoutError("connection interrupted"))
+            gateway = ProviderGateway(
+                ProviderConfig("offline", "fixture", free_tier_only=False),
+                adapter, telemetry_ledger=ledger,
+            )
+            with self.assertRaises(ProviderError):
+                gateway.generate(GenerationRequest("QA_ENGINEER", "private prompt"))
+            rows = ledger._connection.execute(
+                "SELECT event_type FROM provider_request_events ORDER BY event_id"
+            ).fetchall()
+            self.assertEqual(
+                [row["event_type"] for row in rows],
+                ["started", "transport_error_unknown"],
+            )
+            self.assertEqual(adapter.error.__class__, TimeoutError)
+            self.assertEqual(len(ledger.list_events()), 1)
+
+    def test_crashed_started_request_is_visible_for_manual_reconciliation(self):
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            attempt_id = ledger.begin_request(
+                provider_id="offline", model_id="fixture", role="SPECIALIST_ENGINEER"
+            )
+        with SQLiteProviderUsageLedger(self.path) as reopened:
+            unresolved = reopened.unresolved_requests()
+            self.assertEqual(len(unresolved), 1)
+            self.assertEqual(unresolved[0]["attempt_id"], attempt_id)
+            self.assertEqual(unresolved[0]["event_type"], "started")
+
+    def test_request_journal_rejects_duplicate_terminal_event(self):
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            attempt_id = ledger.begin_request(
+                provider_id="offline", model_id="fixture", role="QA"
+            )
+            ledger.finish_request(attempt_id, "response_received")
+            with self.assertRaises(ValueError):
+                ledger.finish_request(attempt_id, "transport_error_unknown")
+
     def test_persists_provider_reported_token_counts(self):
         with SQLiteProviderUsageLedger(self.path) as ledger:
             gateway = ProviderGateway(
