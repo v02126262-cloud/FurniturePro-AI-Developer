@@ -137,8 +137,10 @@ def resume_claimed_task(
     """Resume a saved workflow only when its matching queue claim is still owned.
 
     The queue payload and persisted run specification must match exactly.
-    This function renews the lease before provider work, but does not complete
-    the queue item or claim exactly-once provider execution semantics.
+    This function renews the lease before provider work, runs an independent
+    heartbeat during provider calls, and checks ownership before persistence.
+    Separate queue/run databases still prevent atomic cross-database fencing;
+    provider calls are not exactly-once and the queue item is not auto-completed.
     """
     if not isinstance(queue, SQLiteTaskQueue):
         raise ControllerError("An explicit SQLiteTaskQueue is required.")
