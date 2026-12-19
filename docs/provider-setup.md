@@ -18,7 +18,7 @@ The adapter refuses model IDs without the `:free` suffix. It does not use OpenRo
 - The API key is read from `OPENROUTER_API_KEY`; never put keys in source, task prompts, or commits.
 - Redirects are rejected so authorization headers are not forwarded to another host.
 - Each request has a bounded timeout, output-token limit, and response-byte limit.
-- There are no automatic retries, provider discovery, or fallback models.
+- There are no automatic retries, provider discovery, or fallback models. A confirmed HTTP 429 is exposed as a typed, safe-to-retry rate-limit rejection with a bounded optional Retry-After hint. Authentication/validation rejections are not retry-safe. Timeouts, connection failures, HTTP 408/425, and 5xx responses remain ambiguous and must be reconciled; they are never marked safe to retry.
 - The gateway enforces request, input-character, output-character, and aggregate-character limits.
 - Provider errors do not include response bodies or credentials.
 - CI tests use mocked responses and never contact a live provider.

@@ -9,14 +9,19 @@ import json
 import os
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from urllib.parse import urlparse
 
-from .providers import AdapterResponse, GenerationRequest, ProviderError
+from .providers import AdapterResponse, GenerationRequest, ProviderError, ProviderFailure
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise ProviderError("Provider redirects are disabled to protect credentials.")
+        raise ProviderFailure(
+            "Provider redirects are disabled to protect credentials.",
+            failure_class="security", request_outcome="rejected",
+        )
 
 
 class OpenAICompatibleAdapter:
@@ -61,10 +66,16 @@ class OpenAICompatibleAdapter:
 
     def generate(self, request: GenerationRequest) -> AdapterResponse:
         if not isinstance(request, GenerationRequest) or not request.prompt.strip():
-            raise ProviderError("A non-empty GenerationRequest is required.")
+            raise ProviderFailure(
+                "A non-empty GenerationRequest is required.",
+                failure_class="validation", request_outcome="not_sent",
+            )
         api_key = os.environ.get(self.api_key_env)
         if not api_key:
-            raise ProviderError(f"Required credential environment variable {self.api_key_env} is not set.")
+            raise ProviderFailure(
+                f"Required credential environment variable {self.api_key_env} is not set.",
+                failure_class="security", request_outcome="not_sent",
+            )
         payload = json.dumps({
             "model": self.model_id,
             "messages": [
@@ -111,8 +122,44 @@ class OpenAICompatibleAdapter:
         except ProviderError:
             raise
         except urllib.error.HTTPError as exc:
-            raise ProviderError(f"Provider returned HTTP status {exc.code}.") from exc
+            status = exc.code
+            if status == 429:
+                retry_after = None
+                raw_retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                if raw_retry_after:
+                    try:
+                        retry_after = max(0, min(86400, int(raw_retry_after.strip())))
+                    except (TypeError, ValueError):
+                        try:
+                            retry_at = parsedate_to_datetime(raw_retry_after)
+                            if retry_at.tzinfo is None:
+                                retry_at = retry_at.replace(tzinfo=timezone.utc)
+                            retry_after = max(
+                                0, min(86400, int((retry_at - datetime.now(timezone.utc)).total_seconds()))
+                            )
+                        except (TypeError, ValueError, OverflowError):
+                            retry_after = None
+                raise ProviderFailure(
+                    "Provider explicitly rejected the request due to rate limiting (HTTP 429).",
+                    failure_class="rate_limited", request_outcome="rejected",
+                    safe_to_retry=True, retry_after_seconds=retry_after,
+                ) from exc
+            if 400 <= status < 500 and status not in (408, 425):
+                failure_class = "security" if status in (401, 403) else (
+                    "validation" if status in (400, 413, 422) else "unknown"
+                )
+                raise ProviderFailure(
+                    f"Provider rejected the request with HTTP status {status}.",
+                    failure_class=failure_class, request_outcome="rejected",
+                ) from exc
+            raise ProviderFailure(
+                f"Provider returned ambiguous HTTP status {status}.",
+                failure_class="unknown", request_outcome="ambiguous",
+            ) from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise ProviderError(f"Provider request failed: {type(exc).__name__}.") from exc
+            raise ProviderFailure(
+                f"Provider request failed with an ambiguous transport outcome: {type(exc).__name__}.",
+                failure_class="unknown", request_outcome="ambiguous",
+            ) from exc
         except (UnicodeDecodeError, json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
             raise ProviderError("Provider returned an invalid Chat Completions response.") from exc
