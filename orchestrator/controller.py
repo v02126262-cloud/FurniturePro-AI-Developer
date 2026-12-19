@@ -161,16 +161,20 @@ def resume_claimed_task(
 
     def require_live_claim() -> None:
         try:
+            heartbeat.require_live()
             queue.assert_lease(task_id, worker_id)
         except QueueError as exc:
             raise ControllerError(
                 "The queue claim was lost or expired; refusing to persist provider output."
             ) from exc
 
-    return execute_current_phase(
-        saved, gateway, store, approval_ledger, learning_ledger, learning_scope,
-        lease_guard=require_live_claim,
-    )
+    with queue.heartbeat(
+        task_id, worker_id, lease_seconds=lease_seconds
+    ) as heartbeat:
+        return execute_current_phase(
+            saved, gateway, store, approval_ledger, learning_ledger, learning_scope,
+            lease_guard=require_live_claim,
+        )
 
 
 def build_run_report(run: TaskRun) -> str:
