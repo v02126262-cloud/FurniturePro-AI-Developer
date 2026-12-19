@@ -1,0 +1,99 @@
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from orchestrator.execution_recovery_journal import SQLiteDockerRecoveryJournal
+from orchestrator.recovery_journal_verifier import verify_recovery_journal
+
+
+class RecoveryJournalVerifierTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.path = Path(self.temp.name) / "journal.sqlite"
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_valid_active_and_terminal_history_passes(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
+            journal.record(
+                claim, "candidate_recorded", payload={"candidate": True}, now_epoch=101,
+            )
+            journal.finish(claim, outcome="completed", now_epoch=102)
+        report = verify_recovery_journal(self.path)
+        self.assertTrue(report["ok"])
+        self.assertTrue(report["read_only"])
+        self.assertEqual(report["execution_count"], 1)
+        self.assertEqual(report["event_count"], 3)
+        self.assertEqual(report["issues"], [])
+
+    def test_expired_generation_history_passes(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100, lease_seconds=30)
+            claim = journal.claim(
+                "exec-a", "a" * 64, "worker-b", now_epoch=130, lease_seconds=30,
+            )
+            journal.finish(claim, outcome="blocked", now_epoch=131)
+        report = verify_recovery_journal(self.path)
+        self.assertTrue(report["ok"], report["issues"])
+
+    def test_missing_current_reservation_is_reported(self):
+        with SQLiteDockerRecoveryJournal(self.path):
+            pass
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                "INSERT INTO docker_recovery_executions "
+                "(execution_id,container_id,status,worker_id,lease_until,generation,updated_at) "
+                "VALUES(?,?,?,?,?,?,?)",
+                ("exec-missing", "a" * 64, "reserved", "worker-a", 200, 1, 100),
+            )
+        report = verify_recovery_journal(self.path)
+        self.assertFalse(report["ok"])
+        self.assertIn("missing_or_duplicate_current_reservation", {x["code"] for x in report["issues"]})
+
+    def test_malformed_payload_json_is_reported(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER docker_recovery_events_no_update")
+            connection.execute(
+                "UPDATE docker_recovery_events SET payload_json='not-json'"
+            )
+        report = verify_recovery_journal(self.path)
+        self.assertFalse(report["ok"])
+        self.assertIn("invalid_payload_json", {x["code"] for x in report["issues"]})
+
+    def test_identity_mismatch_is_reported(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER docker_recovery_events_no_update")
+            connection.execute(
+                "UPDATE docker_recovery_events SET container_id=?",
+                ("b" * 64,),
+            )
+        report = verify_recovery_journal(self.path)
+        self.assertFalse(report["ok"])
+        self.assertIn("container_identity_mismatch", {x["code"] for x in report["issues"]})
+
+    def test_row_limit_fails_closed_without_materializing_history(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
+            journal.finish(claim, outcome="blocked", now_epoch=101)
+        report = verify_recovery_journal(self.path, max_rows=1)
+        self.assertFalse(report["ok"])
+        self.assertTrue(report["truncated"])
+        self.assertIn("row_limit_exceeded", {x["code"] for x in report["issues"]})
+
+    def test_missing_file_and_invalid_limit_are_rejected(self):
+        with self.assertRaises(FileNotFoundError):
+            verify_recovery_journal(self.path)
+        self.path.touch()
+        with self.assertRaises(ValueError):
+            verify_recovery_journal(self.path, max_rows=0)
+
+
+if __name__ == "__main__":
+    unittest.main()
