@@ -373,8 +373,10 @@ class SQLiteTaskQueue:
     def claim_next(
         self, worker_id: str, *, lease_seconds: int = 900,
         now: datetime | None = None,
+        capabilities: tuple[str, ...] | frozenset[str] | list[str] | set[str] = (),
+        roles: tuple[str, ...] | frozenset[str] | list[str] | set[str] = (),
     ) -> QueuedTask | None:
-        """Atomically claim oldest pending or expired task for one worker."""
+        """Atomically claim oldest pending or expired task eligible for this worker."""
         if not isinstance(worker_id, str) or not worker_id.strip() or len(worker_id) > MAX_WORKER_ID_CHARS:
             raise QueueError("worker_id must be non-empty text within the length limit.")
         if not isinstance(lease_seconds, int) or isinstance(lease_seconds, bool) or not 30 <= lease_seconds <= 86_400:
