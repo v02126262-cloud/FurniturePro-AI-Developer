@@ -6,6 +6,7 @@ factory must open fresh queue/store/approval/fleet connections for each worker.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from threading import Lock
 from dataclasses import dataclass
 from typing import Callable
 
@@ -107,10 +108,15 @@ def run_worker_fleet_dispatch(
                  or not 1 <= max_active_workers <= 10_000)):
         raise DispatcherError("max_active_workers must be between 1 and 10000.")
 
+    # Runtime factories may initialize schemas on the same SQLite file.
+    # Serialize only construction; worker loops still execute concurrently.
+    runtime_factory_lock = Lock()
+
     def run_one(worker_id: str) -> WorkerDispatchResult:
         runtime = None
         try:
-            runtime = runtime_factory(worker_id)
+            with runtime_factory_lock:
+                runtime = runtime_factory(worker_id)
             if not isinstance(runtime, WorkerRuntime):
                 raise DispatcherError("runtime_factory returned an invalid runtime.")
             if not all((
