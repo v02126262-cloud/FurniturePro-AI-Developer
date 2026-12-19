@@ -130,6 +130,46 @@ class ResumableControllerTests(unittest.TestCase):
         finally:
             queue.close()
 
+    def test_reclaimed_generation_with_same_worker_id_blocks_provider_output(self):
+        queue = SQLiteTaskQueue(Path(self.store.db_path))
+        try:
+            self.store.save(self.run)
+            queue.enqueue(self.run.task_id, {
+                "task": self.run.spec.task,
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            queue.claim_next("worker-1", lease_seconds=30)
+            class ReclaimingAdapter(SequenceAdapter):
+                def generate(inner_self, request):
+                    response = super(ReclaimingAdapter, inner_self).generate(request)
+                    queue._connection.execute(
+                        "UPDATE queued_tasks SET lease_generation=lease_generation+1 WHERE task_id=?",
+                        (self.run.task_id,),
+                    )
+                    queue._connection.commit()
+                    return response
+            adapter = ReclaimingAdapter([coordinator_output()])
+            gateway = ProviderGateway(ProviderConfig(
+                "offline", "fixture", max_requests_per_run=10,
+                max_input_chars=20_000, max_output_chars=8_000,
+                max_total_chars_per_run=60_000, free_tier_only=False,
+            ), adapter)
+            with SQLiteApprovalLedger(Path(self.temp.name) / "same-worker-reclaim.sqlite") as approvals:
+                approvals.record_decision(
+                    self.run.task_id, ApprovalStage.INTAKE, "human-reviewer",
+                    scope_fingerprint(self.run.spec), True,
+                )
+                with self.assertRaises(ControllerError):
+                    resume_claimed_task(
+                        self.run.task_id, "worker-1", gateway, queue, self.store,
+                        approval_ledger=approvals,
+                    )
+            self.assertEqual(adapter.calls, 1)
+            self.assertEqual(self.store.load(self.run.task_id).artifacts, ())
+        finally:
+            queue.close()
+
     def test_expired_claim_prevents_provider_output_from_being_persisted(self):
         gateway, adapter = make_gateway([coordinator_output()])
         guard_calls = 0
