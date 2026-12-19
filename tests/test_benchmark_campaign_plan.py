@@ -88,7 +88,7 @@ class BenchmarkCampaignPlanTests(unittest.TestCase):
             build_benchmark_campaign_plan((input_limited,), tasks=BENCHMARK_TASKS[:1])
 
         total_limited, _ = make_gateway(
-            max_output_chars=19000, max_total_chars_per_run=20000,
+            max_output_chars=19000, max_total_chars_per_run=19000,
         )
         with self.assertRaises(BenchmarkCampaignPlanError):
             build_benchmark_campaign_plan((total_limited,), tasks=BENCHMARK_TASKS[:1])
