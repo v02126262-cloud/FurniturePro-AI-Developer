@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Callable
 
 from .approvals import ApprovalError, ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
 from .agents import Phase
@@ -38,6 +39,8 @@ def execute_current_phase(
     approval_ledger: SQLiteApprovalLedger | None = None,
     learning_ledger: SQLiteLearningLedger | None = None,
     learning_scope: str | None = None,
+    *,
+    lease_guard: Callable[[], None] | None = None,
 ) -> PhaseExecution:
     """Execute missing role outputs in this phase and persist after every role.
 
@@ -77,15 +80,23 @@ def execute_current_phase(
     skipped: list[str] = []
 
     # Save the initial run before making any model call.
+    if lease_guard is not None:
+        lease_guard()
     store.save(current)
     for role in current_assignments(current):
         if artifacts_for_role(current, role):
             skipped.append(role.value)
             continue
+        if lease_guard is not None:
+            lease_guard()
         execution: AgentExecution = execute_current_role(
             current, role, gateway, approved_lessons
         )
         current = execution.run
+        # A provider may return after this worker's lease has expired or been
+        # reclaimed. Never persist that response without rechecking ownership.
+        if lease_guard is not None:
+            lease_guard()
         store.save(current)
         completed.append(role.value)
 
@@ -147,8 +158,18 @@ def resume_claimed_task(
         queue.renew_lease(task_id, worker_id, lease_seconds=lease_seconds, now=now)
     except QueueError as exc:
         raise ControllerError("The current queue lease could not be renewed; provider work was not started.") from exc
+
+    def require_live_claim() -> None:
+        try:
+            queue.assert_lease(task_id, worker_id)
+        except QueueError as exc:
+            raise ControllerError(
+                "The queue claim was lost or expired; refusing to persist provider output."
+            ) from exc
+
     return execute_current_phase(
-        saved, gateway, store, approval_ledger, learning_ledger, learning_scope
+        saved, gateway, store, approval_ledger, learning_ledger, learning_scope,
+        lease_guard=require_live_claim,
     )
 
 
