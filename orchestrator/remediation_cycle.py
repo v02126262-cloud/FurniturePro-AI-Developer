@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 import re
+import hashlib
 
 from .audit_handoff import AuditHandoff
 from .independent_auditor import AuditFinding, Severity
@@ -81,7 +82,8 @@ def _build_prompt(parent_task: str, findings: tuple[AuditFinding, ...]) -> str:
         "Return a concise change summary, exact changed-file list, and remaining risks.",
         "Required findings:",
     ]
-    for item in findings:
+    selected = findings[:20]
+    for item in selected:
         lines.extend((
             f"- [{item.severity.name}] {item.code}: {item.title}",
             "  Evidence: " + item.evidence[:1_000],
@@ -125,8 +127,14 @@ def _make_request(spec: TaskSpec, handoff: AuditHandoff, *,
                      if item.severity >= Severity.HIGH)
     if not findings:
         raise RemediationError("No blocking findings are available to remediate.")
-    remediation_id = f"{handoff.task_id}.fix{attempt}"
-    if len(remediation_id) > 64 or not _SAFE_ID.fullmatch(remediation_id):
+    suffix = f".fix{attempt}"
+    if len(handoff.task_id) + len(suffix) > 64:
+        digest = hashlib.sha256(handoff.task_id.encode("utf-8")).hexdigest()[:10]
+        prefix = handoff.task_id[:64 - len(suffix) - len(digest) - 1]
+        remediation_id = f"{prefix}-{digest}{suffix}"
+    else:
+        remediation_id = f"{handoff.task_id}{suffix}"
+    if not _SAFE_ID.fullmatch(remediation_id):
         raise RemediationError("Generated remediation ID exceeds the safe ID format.")
     return RemediationRequest(
         remediation_id=remediation_id,
