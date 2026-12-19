@@ -43,8 +43,6 @@ class SQLiteProviderUsageLedger:
                 );
                 CREATE INDEX IF NOT EXISTS provider_request_attempt_idx
                     ON provider_request_events(attempt_id, event_id);
-                CREATE INDEX IF NOT EXISTS provider_request_task_idx
-                    ON provider_request_events(task_id, phase, event_id);
                 CREATE TABLE IF NOT EXISTS provider_request_reconciliations (
                     attempt_id TEXT PRIMARY KEY,
                     reconciled_at TEXT NOT NULL,
@@ -186,10 +184,11 @@ class SQLiteProviderUsageLedger:
                 raise ValueError("Unknown or already finalized provider request attempt.")
             cursor = self._connection.execute(
                 """INSERT INTO provider_request_events
-                (attempt_id, occurred_at, provider_id, model_id, role, event_type)
-                VALUES (?, ?, ?, ?, ?, ?)""",
+                (attempt_id, occurred_at, provider_id, model_id, role,
+                 task_id, phase, event_type)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                 (attempt_id, stamp, started["provider_id"], started["model_id"],
-                 started["role"], event_type),
+                 started["role"], started["task_id"], started["phase"], event_type),
             )
             self._connection.commit()
             return int(cursor.lastrowid)
