@@ -82,6 +82,10 @@
 - [x] Journal provider request start and response/ambiguous transport outcomes without storing prompt or completion text; keep crash/timeout ambiguity visible until append-only operator reconciliation.
 - [ ] Add provider-backed quality scoring with reproducible datasets and explicit cost accounting.
 - [x] Add regression coverage for prompt injection, malformed outputs, missing approvals, and provider failures.
+- [x] Add deterministic independent audit of task evidence, scope, QA status, workspace audit result, and supplied security findings.
+- [x] Route audit outcomes to remediation or human-acceptance review without automatic workflow advancement.
+- [x] Add a parent-linked remediation planner with unchanged file scope, explicit authorization lookup, fresh re-audit outcomes, and a bounded retry ceiling.
+- [ ] Persist remediation-cycle state and connect approved requests to the durable task queue with idempotent dispatch.
 - [ ] Measure task completion quality and cost with verified token/pricing data and independently reviewed benchmark outcomes.
 - [ ] Require independent review before a task is marked complete.
 
