@@ -12,7 +12,7 @@ import socket
 from typing import Callable, Mapping
 from urllib.parse import quote
 
-_API_VERSION = re.compile(r"^v[0-9]+\\.[0-9]+$")
+_API_VERSION = re.compile(r"^v[0-9]+[.][0-9]+$")
 _MAX_RESPONSE_BYTES = 1024 * 1024
 _CONTAINER_ID = re.compile(r"^[0-9a-f]{64}$")
 
@@ -49,7 +49,7 @@ class DockerEngineAPIProbe:
     ) -> None:
         if not isinstance(socket_path, str) or not socket_path.startswith("/"):
             raise ValueError("Docker socket path must be absolute.")
-        if "\\x00" in socket_path or "/../" in socket_path or socket_path.endswith("/.."):
+        if chr(0) in socket_path or "/../" in socket_path or socket_path.endswith("/.."):
             raise ValueError("Docker socket path contains an invalid component.")
         if not isinstance(api_version, str) or not _API_VERSION.fullmatch(api_version):
             raise ValueError("Docker API version must have the form vMAJOR.MINOR.")
