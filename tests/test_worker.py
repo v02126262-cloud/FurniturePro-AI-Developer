@@ -81,7 +81,7 @@ class WorkerLoopTests(unittest.TestCase):
         report = run_worker_loop(
             "worker-loop", NeverCalledGateway(), self.queue, self.store, self.approvals,
             max_iterations=4, idle_sleep_seconds=1, max_idle_sleep_seconds=3,
-            sleeper=sleeps.append, iteration_runner=idle_runner,
+            idle_jitter_ratio=0, sleeper=sleeps.append, iteration_runner=idle_runner,
         )
         self.assertEqual(report.iterations, 4)
         self.assertEqual(report.idle, 4)
@@ -98,6 +98,46 @@ class WorkerLoopTests(unittest.TestCase):
         )
         self.assertEqual(report.iterations, 0)
         self.assertEqual(report.stop_reason, "stop_requested")
+
+    def test_idle_backoff_jitter_spreads_polling_without_exceeding_configured_cap(self):
+        from orchestrator.worker import WorkerIteration, run_worker_loop
+
+        sleeps = []
+        samples = iter((0.0, 1.0, 0.5, 0.0))
+        def idle_runner(worker_id, gateway, queue, store, approvals, **kwargs):
+            return WorkerIteration(None, worker_id, "IDLE")
+
+        report = run_worker_loop(
+            "worker-jitter", NeverCalledGateway(), self.queue, self.store, self.approvals,
+            max_iterations=4, idle_sleep_seconds=1, max_idle_sleep_seconds=3,
+            idle_jitter_ratio=0.2, jitter_source=lambda: next(samples),
+            sleeper=sleeps.append, iteration_runner=idle_runner,
+        )
+        self.assertEqual(report.idle, 4)
+        self.assertEqual(sleeps, [0.8, 2.4, 3.0, 2.4])
+
+    def test_invalid_idle_jitter_configuration_fails_closed(self):
+        from orchestrator.worker import WorkerError, run_worker_loop
+
+        with self.assertRaises(WorkerError):
+            run_worker_loop(
+                "worker-jitter-invalid", NeverCalledGateway(), self.queue, self.store,
+                self.approvals, max_iterations=1, idle_jitter_ratio=0.6,
+            )
+
+    def test_invalid_jitter_sample_fails_closed(self):
+        from orchestrator.worker import WorkerError, run_worker_loop
+
+        with self.assertRaises(WorkerError):
+            run_worker_loop(
+                "worker-jitter-invalid-sample", NeverCalledGateway(), self.queue,
+                self.store, self.approvals, max_iterations=1,
+                jitter_source=lambda: 1.5, sleeper=lambda _: None,
+                iteration_runner=lambda worker_id, *args, **kwargs:
+                    __import__("orchestrator.worker", fromlist=["WorkerIteration"]).WorkerIteration(
+                        None, worker_id, "IDLE"
+                    ),
+            )
 
     def test_invalid_unbounded_loop_limit_is_rejected(self):
         from orchestrator.worker import WorkerError, run_worker_loop

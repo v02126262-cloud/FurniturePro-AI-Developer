@@ -105,6 +105,8 @@ def run_worker_loop(
     should_stop: Callable[[], bool] | None = None,
     idle_sleep_seconds: float = 2.0,
     max_idle_sleep_seconds: float = 30.0,
+    idle_jitter_ratio: float = 0.1,
+    jitter_source: Callable[[], float] | None = None,
     sleeper: Callable[[float], None] | None = None,
     iteration_runner: Callable[..., WorkerIteration] = run_one_iteration,
     learning_ledger: SQLiteLearningLedger | None = None,
@@ -128,11 +130,17 @@ def run_worker_loop(
     if (not isinstance(max_idle_sleep_seconds, (int, float)) or isinstance(max_idle_sleep_seconds, bool)
             or max_idle_sleep_seconds < idle_sleep_seconds or max_idle_sleep_seconds > 900):
         raise WorkerError("max_idle_sleep_seconds must be >= idle_sleep_seconds and <= 900.")
+    if (not isinstance(idle_jitter_ratio, (int, float)) or isinstance(idle_jitter_ratio, bool)
+            or not 0 <= idle_jitter_ratio <= 0.5):
+        raise WorkerError("idle_jitter_ratio must be between 0 and 0.5.")
     if should_stop is not None and not callable(should_stop):
         raise WorkerError("should_stop must be callable.")
     if sleeper is None:
         sleeper = time.sleep
-    if not callable(sleeper) or not callable(iteration_runner):
+    if jitter_source is None:
+        import random
+        jitter_source = random.random
+    if not callable(sleeper) or not callable(iteration_runner) or not callable(jitter_source):
         raise WorkerError("sleeper and iteration_runner must be callable.")
 
     executed = idle = blocked = iterations = 0
@@ -149,7 +157,12 @@ def run_worker_loop(
         iterations += 1
         if result.outcome == "IDLE":
             idle += 1
-            sleeper(delay)
+            sample = jitter_source()
+            if (not isinstance(sample, (int, float)) or isinstance(sample, bool)
+                    or not 0 <= sample <= 1):
+                raise WorkerError("jitter_source must return a number between 0 and 1.")
+            multiplier = 1 + ((float(sample) * 2) - 1) * float(idle_jitter_ratio)
+            sleeper(delay * multiplier)
             delay = min(float(max_idle_sleep_seconds), delay * 2)
         elif result.outcome == "PHASE_EXECUTED":
             executed += 1
