@@ -53,7 +53,7 @@ class TaskContractTests(unittest.TestCase):
             parse_task(request)
 
     def test_rejects_git_metadata_paths(self):
-        for path in (".git/config", "shared/.GIT/config", "shared\\.git\\config"):
+        for path in (".git/config", "shared/.GIT/config", r"shared\\.git\\config"):
             with self.subTest(path=path):
                 request = valid_request()
                 request["allowed_paths"] = [path]
