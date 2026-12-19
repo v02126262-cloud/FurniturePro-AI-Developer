@@ -15,7 +15,7 @@ from orchestrator.task_contract import parse_task
 
 _REQUIRED_TASK_COLUMNS = {
     "task_id", "spec_json", "status", "created_at", "updated_at",
-    "worker_id", "lease_until", "attempts", "lease_generation",
+    "worker_id", "lease_until", "attempts", "lease_generation", "next_attempt_at",
 }
 _REQUIRED_EVENT_COLUMNS = {
     "event_id", "task_id", "event_type", "actor_id", "occurred_at",
@@ -24,7 +24,7 @@ _REQUIRED_EVENT_COLUMNS = {
 _STATUSES = {"pending", "claimed", "completed", "blocked"}
 _EVENT_TYPES = {
     "enqueued", "claimed", "reclaimed", "lease_renewed",
-    "completed", "blocked", "requeued",
+    "completed", "blocked", "requeued", "retry_scheduled",
 }
 
 
@@ -124,6 +124,10 @@ def inspect_task_queue_recovery(
                     _timestamp(row["lease_until"], "lease_until")
                 elif row["worker_id"] is not None or row["lease_until"] is not None:
                     raise ValueError("unclaimed task retains worker lease")
+                if row["next_attempt_at"] is not None:
+                    if row["status"] != "pending":
+                        raise ValueError("retry schedule exists on a non-pending task")
+                    _timestamp(row["next_attempt_at"], "next_attempt_at")
             except (TypeError, ValueError, KeyError) as exc:
                 issues.append({"code": "invalid_task_record", "detail": f"{str(task_id)[:80]}:{type(exc).__name__}"})
 
@@ -161,7 +165,10 @@ def inspect_task_queue_recovery(
         for row in tasks[:max_items]:
             status = row["status"]
             lease_until = _timestamp(row["lease_until"], "lease_until") if status == "claimed" else None
-            if status == "pending":
+            scheduled_at = _timestamp(row["next_attempt_at"], "next_attempt_at") if row["next_attempt_at"] else None
+            if status == "pending" and scheduled_at is not None and scheduled_at > moment:
+                classification, recommendation = "scheduled_wait", "wait_until_retry_due"
+            elif status == "pending":
                 classification, recommendation = "pending", "eligible_for_normal_dispatch"
             elif status == "claimed" and lease_until > moment:
                 classification, recommendation = "active_lease", "wait_or_escalate_without_stealing_lease"
@@ -173,6 +180,7 @@ def inspect_task_queue_recovery(
                 "task_id": row["task_id"], "status": status,
                 "worker_id": row["worker_id"], "lease_until": row["lease_until"],
                 "attempts": row["attempts"], "lease_generation": row["lease_generation"],
+                "next_attempt_at": row["next_attempt_at"],
                 "classification": classification, "recommendation": recommendation,
             })
         connection.execute("COMMIT")
@@ -181,7 +189,7 @@ def inspect_task_queue_recovery(
             "reason": "inspection_only", "task_count": task_count,
             "event_count": event_count, "returned_count": len(items),
             "counts": {key: sum(item["classification"] == key for item in items)
-                       for key in ("pending", "active_lease", "expired_lease", "terminal")},
+                       for key in ("pending", "scheduled_wait", "active_lease", "expired_lease", "terminal")},
             "items": items, "truncated": task_count > max_items,
             "integrity_check": integrity,
         }
