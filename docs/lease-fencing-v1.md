@@ -1,12 +1,12 @@
 # Portable Lease Fencing v1
 
-**Status:** architecture decision / implementation plan. This document does not add fencing to the running queue. The current SQLite queue still uses worker ID plus lease expiry, and the current SQLite run-store fence remains SQLite-specific.
+**Status:** partially implemented in SQLite. Queue rows and events carry a monotonic generation; fenced claim, renew, assert, finish, heartbeat, and run-persistence APIs are implemented. The controller's queued-resume path uses the generation-bearing claim. Legacy worker-ID APIs remain for local compatibility, and SQLite is still the only implemented adapter. This is not a portable distributed-worker implementation.
 
 ## Decision
 
 A distributed worker claim must be represented by a claim identity that cannot be confused with a later claim for the same task. Worker ID and lease timestamp are not sufficient: worker IDs can be reused, timestamps are not monotonic fencing values, and a delayed worker can resume after a newer worker has reclaimed the task.
 
-Version 1 will use a monotonically increasing per-task `lease_generation`:
+Version 1 uses a monotonically increasing per-task `lease_generation` in SQLite:
 
 - `lease_generation BIGINT NOT NULL DEFAULT 0 CHECK (lease_generation >= 0)` on the queue row.
 - Each successful claim or reclaim increments the generation in the same transaction that changes owner, expiry, attempt count, and appends the queue event.
@@ -20,7 +20,7 @@ The generation is a fencing value, not a secret. Authorization still depends on 
 
 ## Portable Python contract proposal
 
-Introduce a small immutable value type (name may be finalized during implementation):
+The immutable `LeaseClaim` value type is implemented in `orchestrator.task_queue`:
 
 ```python
 @dataclass(frozen=True)
@@ -31,7 +31,7 @@ class LeaseClaim:
     lease_until: datetime
 ```
 
-The portable queue contract should expose operations shaped around this value rather than accepting a bare worker ID for worker-owned mutations:
+The SQLite fenced queue API exposes operations shaped around this value rather than accepting a bare worker ID for fenced mutations:
 
 - `claim_next_fenced(worker_id, lease_seconds=..., now=...) -> LeaseClaim | None`
 - `renew_claim(claim, lease_seconds=..., now=...) -> LeaseClaim`
@@ -56,7 +56,7 @@ For PostgreSQL, use a row lock (`SELECT ... FOR UPDATE`) or a conditional write 
 
 ## SQLite compatibility
 
-SQLite remains supported and is still the only implemented backend. The migration must:
+SQLite remains supported and is still the only implemented backend. The migration and current implementation:
 
 - Add `lease_generation` with a safe default for existing queue rows.
 - Preserve existing task IDs, status, worker, lease, attempts, and event history.
@@ -68,13 +68,13 @@ SQLite remains supported and is still the only implemented backend. The migratio
 
 ## Rollout sequence
 
-1. Add the immutable claim value and a new portable `FencedTaskQueueStore` protocol without changing the existing queue behavior.
-2. Implement and test generation migration and fenced claim/renew/assert/finish methods in SQLite.
-3. Change the controller and heartbeat to carry `LeaseClaim`; make run persistence require the claim generation.
-4. Add stale-worker tests: worker A claims generation 1; lease expires; worker B claims generation 2; A's renew, finish, and save must all fail; B's operations succeed.
-5. Add race tests for simultaneous claimers and lease-expiry boundaries, plus migration tests for existing databases.
-6. Implement the same contract in PostgreSQL with row locking and a shared transaction for queue + run/artifact writes.
-7. Run one shared adapter contract suite against both backends before advertising remote worker support.
+1. Implemented: immutable claim value and `FencedTaskQueueStore` protocol.
+2. Implemented: generation migration and SQLite fenced claim/renew/assert/finish methods.
+3. Implemented: queued controller resume, heartbeat, and run persistence use the generation-bearing claim.
+4. Implemented: stale-generation renew, finish, and save rejection tests, including worker-ID reuse.
+5. Remaining: broader simultaneous-claimer and expiry-boundary race tests.
+6. Not implemented: PostgreSQL adapter, migrations, or remote DB integration.
+7. Remaining: shared adapter contract suite before advertising remote worker support.
 
 ## Explicit non-goals
 
@@ -85,4 +85,4 @@ SQLite remains supported and is still the only implemented backend. The migratio
 
 ## Acceptance criteria
 
-The change is complete only when stale generations are rejected at the persistence boundary under concurrent integration tests, not merely when a generation column or Python type exists. Until then, the current SQLite-only fence is the only implemented guarantee.
+The SQLite fencing path rejects stale generations at the persistence boundary in unit tests. Concurrency stress/integration tests and a second adapter are still absent. Only the local SQLite guarantee is implemented; do not advertise remote worker support.

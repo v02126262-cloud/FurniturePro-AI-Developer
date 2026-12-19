@@ -34,6 +34,16 @@ class TaskQueueStore(Protocol):
 
 
 @runtime_checkable
+class FencedTaskQueueStore(Protocol):
+    """Queue operations that require an immutable generation-bearing claim."""
+
+    def claim_next_fenced(self, worker_id: str, **kwargs: Any) -> Any | None: ...
+    def renew_claim(self, claim: Any, **kwargs: Any) -> Any: ...
+    def assert_claim(self, claim: Any, **kwargs: Any) -> Any: ...
+    def finish_claim(self, claim: Any, **kwargs: Any) -> Any: ...
+
+
+@runtime_checkable
 class ApprovalStore(Protocol):
     """Append-only human decisions bound to an exact task-scope digest."""
 
