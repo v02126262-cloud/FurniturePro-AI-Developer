@@ -6,6 +6,7 @@ workflow phases, grants approvals, executes generated code, or performs Git I/O.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 
 from .approvals import ApprovalError, ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
 from .agents import Phase
@@ -13,6 +14,7 @@ from .dispatcher import TaskRun, current_assignments, artifacts_for_role
 from .engine import AgentExecution, execute_current_role
 from .providers import ProviderGateway
 from .storage import SQLiteRunStore
+from .task_queue import QueueError, QueueStatus, SQLiteTaskQueue
 from .learning import SQLiteLearningLedger
 from .learning_regression import build_approved_lesson_dataset
 from .learning_evaluator import evaluate_declared_lesson_use, report_to_json
@@ -104,6 +106,49 @@ def resume_task(
         raise ControllerError(f"No saved task exists with ID {task_id}.")
     return execute_current_phase(
         run, gateway, store, approval_ledger, learning_ledger, learning_scope
+    )
+
+
+
+def resume_claimed_task(
+    task_id: str,
+    worker_id: str,
+    gateway: ProviderGateway,
+    queue: SQLiteTaskQueue,
+    store: SQLiteRunStore,
+    approval_ledger: SQLiteApprovalLedger | None = None,
+    learning_ledger: SQLiteLearningLedger | None = None,
+    learning_scope: str | None = None,
+    *,
+    lease_seconds: int = 900,
+    now: datetime | None = None,
+) -> PhaseExecution:
+    """Resume a saved workflow only when its matching queue claim is still owned.
+
+    The queue payload and persisted run specification must match exactly.
+    This function renews the lease before provider work, but does not complete
+    the queue item or claim exactly-once provider execution semantics.
+    """
+    if not isinstance(queue, SQLiteTaskQueue):
+        raise ControllerError("An explicit SQLiteTaskQueue is required.")
+    if not isinstance(store, SQLiteRunStore):
+        raise ControllerError("An explicit SQLiteRunStore is required.")
+    queued = queue.get(task_id)
+    if queued is None:
+        raise ControllerError("No queued task exists with this ID.")
+    if queued.status is not QueueStatus.CLAIMED or queued.worker_id != worker_id:
+        raise ControllerError("The task must be claimed by this worker before resuming.")
+    saved = store.load(task_id)
+    if saved is None:
+        raise ControllerError("No saved workflow exists for this queued task; refusing to create or replay provider work.")
+    if saved.spec != queued.spec:
+        raise ControllerError("Queued task scope does not match the saved workflow specification.")
+    try:
+        queue.renew_lease(task_id, worker_id, lease_seconds=lease_seconds, now=now)
+    except QueueError as exc:
+        raise ControllerError("The current queue lease could not be renewed; provider work was not started.") from exc
+    return execute_current_phase(
+        saved, gateway, store, approval_ledger, learning_ledger, learning_scope
     )
 
 
