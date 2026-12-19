@@ -33,7 +33,8 @@
 - [x] Add a read-only GitHub Issues adapter with strict issue-body validation and bounded responses.
 - [x] Add idempotent issue-to-SQLite-queue ingestion; changed task bodies are reported as conflicts, never silently overwritten.
 - [x] Add an explicit manual CLI for issue ingestion with a required database path and no task execution.
-- [ ] Implement a transactional PostgreSQL adapter behind the persistence contracts, including cross-store fencing and atomic quota reservations.\n- [ ] Integrate read-only issue intake with durable cross-run idempotency, queue leases, and quota storage for ephemeral GitHub Actions workers. See [Durable cross-run state contract](durable-state-contract.md) for required invariants and rollout gates.
+- [ ] Implement a transactional PostgreSQL adapter behind the persistence contracts, including cross-store fencing and atomic quota reservations.
+- [ ] Integrate read-only issue intake with durable cross-run idempotency, queue leases, and quota storage for ephemeral GitHub Actions workers. See [Durable cross-run state contract](durable-state-contract.md) for required invariants and rollout gates.
 - [x] Add an append-only, scope-bound SQLite approval ledger for intake, plan, implementation, sandbox execution, and final acceptance; enforce it in the controller and final queue-completion gate when configured.
 - [x] Add a local manual approval-recording CLI that requires explicit database paths and never starts execution.
 - [x] Require exact-scope durable human intake approval before a queued task can enter its first provider call; blocked-task requeue remains explicit and audited.
@@ -65,12 +66,19 @@
 ## Stage 5 — quality and evaluation
 
 - [x] Add deterministic output-contract fixtures for all six agent roles and verify exact required keys.
-- [x] Add a data-only comparison report requiring identical benchmark/task digests and explicitly attributed human ratings.\n- [x] Add a versioned synthetic furniture-engineering benchmark suite with task digests and weighted review rubrics.
-- [x] Add data-only weighted human rubric scoring bound to task/output digests and reviewer identity.\n- [x] Add an explicit single-task benchmark runner through a caller-supplied bounded provider gateway.\n- [x] Add sequential multi-model campaign orchestration across the registered benchmark tasks.
+- [x] Add a data-only comparison report requiring identical benchmark/task digests and explicitly attributed human ratings.
+- [x] Add a versioned synthetic furniture-engineering benchmark suite with task digests and weighted review rubrics.
+- [x] Add data-only weighted human rubric scoring bound to task/output digests and reviewer identity.
+- [x] Add an explicit single-task benchmark runner through a caller-supplied bounded provider gateway.
+- [x] Add sequential multi-model campaign orchestration across the registered benchmark tasks.
 - [x] Add append-only SQLite storage for content-free campaign reports.
 - [x] Persist reviewer-attributed rubric scores bound to exact successful campaign outputs.
-- [x] Add read-only historical analytics by model and furniture-engineering category.\n- [x] Add read-only benchmark timelines and cautious candidate quality-regression signals requiring multiple reviewers.\n- [x] Add a unified read-only JSON report command for local benchmark history.\n- [x] Capture exact provider-reported token counts and add source-attributed, effective-dated token cost accounting (no default prices).
-- [x] Journal provider request start and response/ambiguous transport outcomes without storing prompt or completion text; keep crash/timeout ambiguity visible until append-only operator reconciliation.\n- [ ] Add provider-backed quality scoring with reproducible datasets and explicit cost accounting.
+- [x] Add read-only historical analytics by model and furniture-engineering category.
+- [x] Add read-only benchmark timelines and cautious candidate quality-regression signals requiring multiple reviewers.
+- [x] Add a unified read-only JSON report command for local benchmark history.
+- [x] Capture exact provider-reported token counts and add source-attributed, effective-dated token cost accounting (no default prices).
+- [x] Journal provider request start and response/ambiguous transport outcomes without storing prompt or completion text; keep crash/timeout ambiguity visible until append-only operator reconciliation.
+- [ ] Add provider-backed quality scoring with reproducible datasets and explicit cost accounting.
 - [x] Add regression coverage for prompt injection, malformed outputs, missing approvals, and provider failures.
 - [ ] Measure task completion quality and cost with verified token/pricing data and independently reviewed benchmark outcomes.
 - [ ] Require independent review before a task is marked complete.
@@ -85,7 +93,9 @@
 - [x] Export only latest-human-accepted lessons as deterministic, digest-bound, data-only regression datasets.
 - [x] Add a deterministic declaration-coverage evaluator for versioned cases; it checks explicit lesson-digest references only and is not semantic or behavioral proof.
 - [ ] Generate bounded feature-branch proposals with evidence, cost, and rollback notes.
-- [x] Make approved lessons available to agent prompts through an explicit ledger and scope supplied to the controller; record digest citations in persisted role artifacts for traceability.\n- [x] Generate deterministic citation-coverage reports from persisted role artifacts against the approved lesson dataset.\n- [ ] Integrate the learning loop with a durable worker and explicit provider budgets.
+- [x] Make approved lessons available to agent prompts through an explicit ledger and scope supplied to the controller; record digest citations in persisted role artifacts for traceability.
+- [x] Generate deterministic citation-coverage reports from persisted role artifacts against the approved lesson dataset.
+- [ ] Integrate the learning loop with a durable worker and explicit provider budgets.
 - [ ] Keep policy changes, permission changes, merges, and deployments human-only.
 
 ## Cost policy
