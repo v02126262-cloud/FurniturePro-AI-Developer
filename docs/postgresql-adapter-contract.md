@@ -1,0 +1,65 @@
+# PostgreSQL Adapter Contract (Design Draft)
+
+**Status:** design draft only. No PostgreSQL adapter, migration, live database, or integration test is implemented by this document.
+
+This document records the persistence behavior that a future PostgreSQL adapter must preserve. It is based on the current SQLite implementations in `orchestrator/storage.py`, `task_queue.py`, `approvals.py`, `quota_ledger.py`, `token_quota.py`, `provider_usage.py`, and `free_tier_registry.py`.
+
+## 1. Existing persistence domains
+
+| Domain | Current tables | Required behavior |
+|---|---|---|
+| Run state | `task_runs`, `artifacts` | One run per task ID. Task specification and assignments are immutable after initial save. Workflow state may advance. Artifact IDs and artifact contents are immutable; saved artifacts cannot be removed. Artifacts reference their task run with RESTRICT semantics. |
+| Work queue | `queued_tasks`, `queue_events` | Unique task ID; states are pending, claimed, completed, blocked. Claim increments attempts and records a lifecycle event. Only the current, unexpired lease owner may renew or finish. Requeue is an explicit audited action from blocked to pending. |
+| Human approvals | `approval_events` | Append-only decisions bound to task ID, stage, actor, exact scope digest, decision, and timestamp. Stages currently include intake, plan, implementation, final_acceptance, sandbox_execution. |
+| Request quota | `provider_daily_usage` | Atomic UTC-day counter keyed by provider and date. Reservation consumes a slot before provider I/O and remains counted even if the provider later fails. |
+| Token budget | `provider_daily_token_events`, `provider_token_budget_limits`, `provider_token_reservations`, `provider_token_reservation_events` | Append-only policy and usage evidence. Reservation is atomic against the daily limit. Exact usage is settled once; unknown usage is recorded as unmetered and must fail closed for later token-budgeted calls. |
+| Provider request journal | `provider_request_events`, `provider_request_reconciliations` | Persist a started event before network I/O; append exactly one terminal event; ambiguous transport outcomes are not retried automatically. Reconciliation is a separate immutable operator attestation. |
+| Provider telemetry | `provider_usage_events` | Append-only content-free usage facts; no prompts, outputs, credentials, or secrets. |
+| Free-tier evidence | `free_tier_verifications` | Append-only operator verification history. Latest unknown, not-free, absent, or expired evidence blocks verified-free use. |
+
+## 2. Transaction boundaries that must remain atomic
+
+The PostgreSQL implementation must preserve these units of work:
+
+1. **Enqueue:** insert the queued task and its `enqueued` event in one transaction. Duplicate task IDs are rejected; an existing task is never overwritten.
+2. **Claim/reclaim:** select one eligible pending or expired task, lock it, update ownership/lease/attempt count, and append `claimed` or `reclaimed` in one transaction. Use `FOR UPDATE SKIP LOCKED` so concurrent workers do not claim the same row.
+3. **Lease renewal:** verify current ownership and a still-live lease, update the lease, and append `lease_renewed` in one transaction.
+4. **Finish/requeue:** verify allowed source state and current lease/actor, update the task, and append the lifecycle event in one transaction.
+5. **Fenced run persistence:** check current queue ownership and persist workflow/artifact changes in the same database transaction. A stale worker must not be able to commit output after its claim has expired or been superseded.
+6. **Request quota:** atomically read/check/increment the provider's UTC-day counter. A failed or ambiguous outbound call does not refund the request slot.
+7. **Token reservation/settlement:** lock the applicable budget state, account for outstanding reservations and recorded usage, and append reservation/settlement evidence atomically. Crashes must not silently release reserved capacity.
+8. **Provider request lifecycle:** append the start marker before network I/O; append terminal/reconciliation evidence under uniqueness and state checks.
+9. **Approval and evidence writes:** append immutable decisions and evidence; never update or delete historical records through ordinary application paths.
+
+## 3. PostgreSQL data and index guidance
+
+- Use `timestamptz` for instants and compute quota dates in UTC. Do not rely on lexicographic ordering of arbitrary timestamp strings.
+- Use `bigint GENERATED ... AS IDENTITY` (or an equivalent sequence) for event identifiers where the SQLite implementation uses autoincrement IDs. Keep externally meaningful IDs such as `task_id`, `artifact_id`, `attempt_id`, and `reservation_id` as explicit keys.
+- Preserve the existing uniqueness rules: primary keys for task/artifact IDs, provider/date request quota, token reservation IDs, and reconciliation attempt IDs.
+- Add indexes for queue eligibility/order, queue events by task and event ID, approvals by task/stage/event ID, token usage and reservations by provider/model/UTC date, request events by attempt/event ID, and latest free-tier evidence by provider/model/time/ID.
+- Keep serialized task specification, workflow, and assignment data in a representation that preserves the current canonical serialization and digest semantics. A JSONB conversion must not silently change digest inputs or equality behavior.
+- Enforce non-negative counters/token values and the current enumerated status/event values with database constraints.
+- Make append-only guarantees enforceable by database permissions and/or triggers for queue events, approvals, token evidence, request journal/reconciliation, provider telemetry, and free-tier evidence. The run/artifact invariants must also be protected at the persistence boundary, not only in application code.
+- Add a schema-version/migration ledger and make each migration transactional where PostgreSQL permits it. Migration application must be serialized to prevent concurrent workers from applying the same version.
+
+## 4. Fencing gap to resolve before remote workers
+
+The current portable `TaskQueueStore` contract does not expose a monotonically increasing lease generation/fencing token. The current SQLite-specific `save_if_lease_owned` checks worker ID and lease timestamp while queue and run rows share one SQLite file.
+
+A remote adapter must not treat a worker ID or timestamp alone as a robust fencing token. Before enabling distributed workers, introduce a portable claim identity containing a monotonically increasing generation (or an equivalent unforgeable claim token), return it from claim/renew operations, and require it when persisting run state. The queue row lock and run/artifact writes must participate in one PostgreSQL transaction. A stale generation must be rejected even if a worker ID is reused.
+
+This requires a deliberate protocol/controller migration and compatibility tests; it is not implemented by this draft.
+
+## 5. Implementation and verification gates
+
+Do not call the PostgreSQL backend complete until all of the following exist:
+
+- Versioned PostgreSQL migrations matching the current data model and documented invariants.
+- PostgreSQL implementations for run, queue, approval, request quota, token budget, request journal, provider usage, and free-tier stores.
+- A single transaction boundary for lease fencing plus run/artifact persistence.
+- Concurrent integration tests for competing claims, lease expiry/reclaim, stale-generation writes, quota races, token reservation races, duplicate terminal events, and immutable ledgers.
+- Migration tests from an empty database and from each supported prior schema version, including rollback/failure behavior.
+- Adapter contract tests that run the same behavioral suite against SQLite and PostgreSQL.
+- Explicit operator-provisioned connection configuration and secret handling. No hosted database or credentials are provisioned by this project automatically.
+
+Until those gates pass, SQLite remains the only implemented persistence adapter and this document remains an unverified design specification.
