@@ -1,0 +1,118 @@
+import unittest
+
+from orchestrator.agents import Phase, Role, WorkflowState
+from orchestrator.audit_handoff import coordinate_independent_audit
+from orchestrator.dispatcher import Artifact, TaskRun, create_run
+from orchestrator.independent_auditor import SecurityFinding, Severity
+from orchestrator.remediation_cycle import (
+    CycleStatus, RemediationError, authorize_remediation_request,
+    create_remediation_cycle, record_remediation_result,
+)
+from orchestrator.task_contract import parse_task
+
+
+class RemediationCycleTests(unittest.TestCase):
+    def setUp(self):
+        self.spec = parse_task({
+            "task": "Implement strict parser",
+            "project": "test",
+            "allowed_paths": ["src", "tests"],
+        })
+        base = create_run(self.spec, "remediate-001")
+        artifacts = (
+            Artifact("1", "remediate-001", Role.TECHNICAL_LEAD, "acceptance_criteria",
+                     "Reject malformed input.", Phase.PLANNING),
+            Artifact("2", "remediate-001", Role.SPECIALIST_ENGINEER, "implementation_proposal",
+                     "Implement strict parser.", Phase.SPECIALIST_WORK),
+            Artifact("3", "remediate-001", Role.SPECIALIST_ENGINEER, "changed_file_list",
+                     "- src/parser.py\n- tests/test_parser.py", Phase.SPECIALIST_WORK),
+            Artifact("4", "remediate-001", Role.QA_ENGINEER, "test_evidence",
+                     "Initial tests executed.", Phase.QA),
+        )
+        self.run = TaskRun(base.task_id, base.spec,
+                           WorkflowState(phase=Phase.INDEPENDENT_REVIEW),
+                           base.assignments, artifacts)
+
+    def failed_handoff(self, *, security=False):
+        findings = ()
+        if security:
+            findings = (SecurityFinding(Severity.HIGH, "Input validation gap",
+                                        "Untrusted input is not checked."),)
+        return coordinate_independent_audit(
+            self.run,
+            observed_changed_paths=("src/parser.py", "tests/test_parser.py"),
+            qa_passed=False,
+            workspace_audit_passed=True,
+            security_findings=findings,
+        )
+
+    def passed_handoff(self):
+        return coordinate_independent_audit(
+            self.run,
+            observed_changed_paths=("src/parser.py", "tests/test_parser.py"),
+            qa_passed=True,
+            workspace_audit_passed=True,
+        )
+
+    def test_creates_scoped_request_with_parent_link(self):
+        cycle = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
+        self.assertEqual(CycleStatus.NEEDS_AUTHORIZATION, cycle.status)
+        request = cycle.attempts[-1]
+        self.assertEqual("remediate-001", request.parent_task_id)
+        self.assertEqual(("src", "tests"), request.allowed_paths)
+        self.assertIn("QA_NOT_PASSED", request.finding_codes)
+        self.assertEqual(1, request.attempt)
+
+    def test_exact_request_lookup_requires_matching_id(self):
+        cycle = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
+        request = cycle.attempts[-1]
+        self.assertEqual(request, authorize_remediation_request(cycle, request.remediation_id))
+        with self.assertRaises(RemediationError):
+            authorize_remediation_request(cycle, "wrong-id")
+
+    def test_failed_reaudit_creates_next_bounded_attempt(self):
+        first = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff(),
+                                         max_attempts=2)
+        second = record_remediation_result(first, spec=self.spec,
+                                           handoff=self.failed_handoff(security=True))
+        self.assertEqual(2, second.attempts_used)
+        self.assertEqual(CycleStatus.NEEDS_AUTHORIZATION, second.status)
+        self.assertIn("SECURITY_HIGH", second.attempts[-1].finding_codes)
+
+    def test_successful_reaudit_closes_cycle(self):
+        first = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
+        done = record_remediation_result(first, spec=self.spec,
+                                         handoff=self.passed_handoff())
+        self.assertEqual(CycleStatus.PASSED, done.status)
+        self.assertEqual(1, done.attempts_used)
+
+    def test_exhausted_cycle_does_not_create_more_attempts(self):
+        first = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff(),
+                                         max_attempts=1)
+        exhausted = record_remediation_result(first, spec=self.spec,
+                                              handoff=self.failed_handoff())
+        self.assertEqual(CycleStatus.EXHAUSTED, exhausted.status)
+        self.assertEqual(1, exhausted.attempts_used)
+        with self.assertRaises(RemediationError):
+            record_remediation_result(exhausted, spec=self.spec,
+                                      handoff=self.failed_handoff())
+
+    def test_scope_cannot_expand_during_remediation(self):
+        first = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
+        request = first.attempts[-1]
+        self.assertEqual(self.spec.allowed_paths, request.allowed_paths)
+        self.assertNotIn("docs", request.allowed_paths)
+
+    def test_clean_audit_creates_no_remediation_request(self):
+        cycle = create_remediation_cycle(spec=self.spec, handoff=self.passed_handoff())
+        self.assertEqual(CycleStatus.PASSED, cycle.status)
+        self.assertEqual((), cycle.attempts)
+
+    def test_attempt_limit_is_bounded(self):
+        with self.assertRaises(RemediationError):
+            create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff(),
+                                     max_attempts=6)
+
+
+if __name__ == "__main__":
+    unittest.main()
