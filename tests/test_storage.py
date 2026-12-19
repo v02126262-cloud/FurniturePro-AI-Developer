@@ -65,11 +65,11 @@ class SQLiteRunStoreTests(unittest.TestCase):
             with SQLiteTaskQueue(path) as queue, SQLiteRunStore(path) as store:
                 queue.enqueue(run.task_id, {"task":run.spec.task,"project":run.spec.project,"allowed_paths":list(run.spec.allowed_paths)}, now=now)
                 stale = queue.claim_next_fenced("same-worker", lease_seconds=30, now=now)
-                queue.claim_next("other-worker", now=now + timedelta(seconds=31))
-                current = queue.claim_next_fenced("same-worker", now=now + timedelta(seconds=32))
-                store.save_if_claim_owned(run, path, current, now=now + timedelta(seconds=33))
+                queue.claim_next("other-worker", lease_seconds=30, now=now + timedelta(seconds=31))
+                current = queue.claim_next_fenced("same-worker", now=now + timedelta(seconds=62))
+                store.save_if_claim_owned(run, path, current, now=now + timedelta(seconds=63))
                 with self.assertRaises(RunStoreError):
-                    store.save_if_claim_owned(run, path, stale, now=now + timedelta(seconds=33))
+                    store.save_if_claim_owned(run, path, stale, now=now + timedelta(seconds=63))
 
     def test_fenced_save_requires_same_database_file(self):
         with tempfile.TemporaryDirectory() as directory:
