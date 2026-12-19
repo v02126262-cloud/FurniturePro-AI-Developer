@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Callable
 
 from .approvals import ApprovalError, ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
@@ -14,7 +15,7 @@ from .agents import Phase
 from .dispatcher import TaskRun, current_assignments, artifacts_for_role
 from .engine import AgentExecution, execute_current_role
 from .providers import ProviderGateway
-from .storage import SQLiteRunStore
+from .storage import SQLiteRunStore, RunStoreError
 from .task_queue import QueueError, QueueStatus, SQLiteTaskQueue
 from .learning import SQLiteLearningLedger
 from .learning_regression import build_approved_lesson_dataset
@@ -86,7 +87,7 @@ def execute_current_phase(
         else:
             try:
                 store.save_if_lease_owned(current, lease_owner[0], lease_owner[1])
-            except Exception as exc:
+            except RunStoreError as exc:
                 raise ControllerError(
                     "The queue lease could not be atomically verified with run persistence."
                 ) from exc
