@@ -87,6 +87,18 @@ class RecoveryJournalVerifierTests(unittest.TestCase):
         self.assertTrue(report["truncated"])
         self.assertIn("row_limit_exceeded", {x["code"] for x in report["issues"]})
 
+    def test_extreme_generation_is_bounded_and_reported(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                "UPDATE docker_recovery_executions SET generation=? WHERE execution_id=?",
+                (10**12, "exec-a"),
+            )
+        report = verify_recovery_journal(self.path)
+        self.assertFalse(report["ok"])
+        self.assertIn("generation_gap", {x["code"] for x in report["issues"]})
+
     def test_missing_file_and_invalid_limit_are_rejected(self):
         with self.assertRaises(FileNotFoundError):
             verify_recovery_journal(self.path)

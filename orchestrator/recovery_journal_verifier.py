@@ -161,7 +161,13 @@ def verify_recovery_journal(
                     if expected_key is not None and item["idempotency_key"] != expected_key:
                         issues.append({"code": "idempotency_key_mismatch", "detail": f"{execution_id}:{item['event_id']}"})
 
-            for prior_generation in range(1, generation):
+            prior_generations = {
+                value for value in by_generation
+                if isinstance(value, int) and 1 <= value < generation
+            }
+            if len(prior_generations) != generation - 1:
+                issues.append({"code": "generation_gap", "detail": execution_id})
+            for prior_generation in prior_generations:
                 types = by_generation.get(prior_generation, [])
                 if types.count("reserved") != 1 or types.count("lease_expired") != 1:
                     issues.append({"code": "invalid_prior_generation", "detail": f"{execution_id}:{prior_generation}"})
