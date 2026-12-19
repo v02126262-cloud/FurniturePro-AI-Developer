@@ -283,6 +283,27 @@ class SQLiteTaskQueue:
             self._connection.rollback()
             raise QueueError(f"Could not claim queued task: {type(exc).__name__}") from exc
 
+    def assert_lease(
+        self, task_id: str, worker_id: str, *, now: datetime | None = None,
+    ) -> QueuedTask:
+        """Fail closed unless this worker still owns an unexpired claim."""
+        stamp = _utc(now).isoformat()
+        try:
+            row = self._connection.execute(
+                "SELECT * FROM queued_tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+            if row is None:
+                raise QueueError("Unknown task ID.")
+            if row["status"] != QueueStatus.CLAIMED.value or row["worker_id"] != worker_id:
+                raise QueueError("The worker no longer owns this task claim.")
+            if row["lease_until"] is None or row["lease_until"] <= stamp:
+                raise QueueError("The task lease expired; the worker may not persist results.")
+            return _decode(row)
+        except QueueError:
+            raise
+        except sqlite3.Error as exc:
+            raise QueueError(f"Could not verify task lease: {type(exc).__name__}") from exc
+
     def renew_lease(
         self, task_id: str, worker_id: str, *, lease_seconds: int = 900,
         now: datetime | None = None,
