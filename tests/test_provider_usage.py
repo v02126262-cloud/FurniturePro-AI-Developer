@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from orchestrator.providers import (
-    AdapterResponse, GenerationRequest, ProviderConfig, ProviderError, ProviderGateway,
+    AdapterResponse, GenerationRequest, ProviderConfig, ProviderError, ProviderFailure, ProviderGateway,
 )
 from orchestrator.provider_usage import SQLiteProviderUsageLedger
 
@@ -68,6 +68,46 @@ class ProviderUsageLedgerTests(unittest.TestCase):
             self.assertEqual([row["event_type"] for row in rows], ["started", "response_received"])
             self.assertEqual(ledger.unresolved_requests(), ())
             self.assertNotIn("sensitive prompt", str(rows))
+
+    def test_confirmed_rate_limit_is_journaled_as_received_and_remains_typed(self):
+        failure = ProviderFailure(
+            "rate limited", failure_class="rate_limited",
+            request_outcome="rejected", safe_to_retry=True,
+            retry_after_seconds=25,
+        )
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            gateway = ProviderGateway(
+                ProviderConfig("offline", "fixture", free_tier_only=False),
+                FixtureAdapter(error=failure), telemetry_ledger=ledger,
+            )
+            with self.assertRaises(ProviderFailure) as caught:
+                gateway.generate(GenerationRequest("QA_ENGINEER", "bounded prompt"))
+            self.assertTrue(caught.exception.safe_to_retry)
+            self.assertEqual(caught.exception.retry_after_seconds, 25)
+            rows = ledger._connection.execute(
+                "SELECT event_type FROM provider_request_events ORDER BY event_id"
+            ).fetchall()
+            self.assertEqual([row["event_type"] for row in rows], ["started", "response_received"])
+            self.assertEqual(ledger.unresolved_requests(), ())
+            event = ledger.list_events()[0]
+            self.assertEqual(event["outcome"], "provider_error")
+            self.assertEqual(event["error_type"], "ProviderFailure")
+
+    def test_ambiguous_provider_failure_stays_unresolved_in_gateway_journal(self):
+        failure = ProviderFailure(
+            "provider outcome unknown", failure_class="unknown",
+            request_outcome="ambiguous", safe_to_retry=False,
+        )
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            gateway = ProviderGateway(
+                ProviderConfig("offline", "fixture", free_tier_only=False),
+                FixtureAdapter(error=failure), telemetry_ledger=ledger,
+            )
+            with self.assertRaises(ProviderFailure):
+                gateway.generate(GenerationRequest("QA_ENGINEER", "bounded prompt"))
+            unresolved = ledger.unresolved_requests()
+            self.assertEqual(len(unresolved), 1)
+            self.assertEqual(unresolved[0]["terminal_event_type"], "transport_error_unknown")
 
     def test_transport_failure_is_marked_ambiguous_without_retry(self):
         with SQLiteProviderUsageLedger(self.path) as ledger:
