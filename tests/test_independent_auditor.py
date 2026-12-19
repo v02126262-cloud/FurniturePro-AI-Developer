@@ -25,10 +25,6 @@ class IndependentAuditorTests(unittest.TestCase):
                      "- src/parser.py\n- tests/test_parser.py", Phase.SPECIALIST_WORK),
             Artifact("a4", "audit-001", Role.QA_ENGINEER, "test_evidence",
                      "python -m unittest: OK", Phase.QA),
-            Artifact("a5", "audit-001", Role.INDEPENDENT_REVIEWER, "review_report",
-                     "No blocking issues found.", Phase.INDEPENDENT_REVIEW),
-            Artifact("a6", "audit-001", Role.INDEPENDENT_REVIEWER, "blockers",
-                     "None", Phase.INDEPENDENT_REVIEW),
         )
         self.run = TaskRun(base.task_id, base.spec, WorkflowState(
             phase=Phase.INDEPENDENT_REVIEW), base.assignments, artifacts)
