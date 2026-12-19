@@ -1,6 +1,6 @@
 # Trusted sandbox executor — implementation contract
 
-Status: bounded process supervision, a POSIX subprocess adapter, and an explicit Docker container lifecycle controller are implemented. The Docker lifecycle uses `create → start → wait → logs → remove`; it captures and validates the container ID, stops a running container after timeout or intermediate failure, and treats removal failure as a hard execution error. Unit tests use a fake backend. The CLI backend is covered by mocked adapter tests, including `run`→`create` argument conversion and bounded partial-log handling. It has not been exercised against a real Docker daemon in CI or on an operator host.
+Status: bounded process supervision, a POSIX subprocess adapter, an explicit Docker container lifecycle controller, and a read-only orphan reconciliation planner are implemented. The Docker lifecycle uses `create → start → wait → logs → remove`; it captures and validates the container ID, stops a running container after timeout or intermediate failure, and treats removal failure as a hard execution error. Unit tests use a fake backend. The CLI backend is covered by mocked adapter tests, including `run`→`create` argument conversion and bounded partial-log handling. New containers carry application-managed, namespace, and execution-ID labels. Orphan reconciliation is currently a pure dry-run planner: it requires the pinned daemon identity, exact ownership labels, unique execution IDs, stopped state, and a stale-age threshold; it produces no delete/stop actions. It has not been exercised against a real Docker daemon in CI or on an operator host.
 
 ## Mandatory caller-side gates
 
@@ -27,6 +27,6 @@ The invocation builder enforces network disabled, read-only root filesystem, dro
 
 ## Remaining production gates
 
-The CLI lifecycle adapter still requires integration testing against a real, operator-controlled rootless Docker daemon. Before enabling agent-triggered execution, add and verify the full approval/session/audit orchestration, daemon identity recheck immediately before create, orphan-container reconciliation after host crashes, cancellation handling, and cleanup confirmation. CI does not launch Docker or execute model-generated code.
+The CLI lifecycle adapter still requires integration testing against a real, operator-controlled rootless Docker daemon. Before enabling agent-triggered execution, add and verify the full approval/session/audit orchestration, daemon identity recheck immediately before create, an inventory adapter and separately approved cleanup workflow built on the dry-run reconciliation plan, cancellation handling, and cleanup confirmation. CI does not launch Docker or execute model-generated code.
 
 No automatic Git commit, push, pull request, merge, or deployment is permitted. Real Docker execution remains disabled by default until the operator explicitly enables it on a trusted host.
