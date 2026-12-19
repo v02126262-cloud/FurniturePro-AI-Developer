@@ -51,3 +51,19 @@ This component does not claim or renew leases, resume tasks, call providers,
 retry ambiguous requests, repair journals, change approvals, or modify artifacts.
 A human must reconcile uncertain provider outcomes. Only a separate, explicitly
 authorized worker may dispatch a task through the existing safety gates.
+
+## CLI
+
+Run the read-only report with explicit database paths:
+
+```sh
+python -m orchestrator.inspect_task_resume \
+  --queue-db ./state/tasks.sqlite \
+  --run-db ./state/tasks.sqlite \
+  --provider-db ./state/provider-usage.sqlite \
+  --max-rows 20000 --max-items 500
+```
+
+The command prints one JSON report and exits with status 0 only when the
+inspection succeeds. Invalid invocation or an unsafe/inconsistent store returns
+status 2. It never starts a worker or performs recovery actions.
