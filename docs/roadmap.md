@@ -73,6 +73,7 @@
 - [x] Add sequential multi-model campaign orchestration across the registered benchmark tasks.
 - [x] Add append-only SQLite storage for content-free campaign reports.
 - [x] Add an explicit local review-bundle exporter with output-digest verification, exclusive file creation, and no raw-completion persistence in campaign history.
+- [x] Add a deterministic no-network campaign preflight planner for per-model request, prompt, output, character and declared token ceilings; no provider calls, quota reservations or cost claims.
 - [x] Persist reviewer-attributed rubric scores bound to exact successful campaign outputs.
 - [x] Add read-only historical analytics by model and furniture-engineering category.
 - [x] Add read-only benchmark timelines and cautious candidate quality-regression signals requiring multiple reviewers.
