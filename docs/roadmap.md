@@ -27,6 +27,7 @@
 - [x] Add SQLite run-store schema compatibility tests (fresh, legacy-unversioned, and future-version rejection).
 - [x] Add an atomic SQLite daily quota ledger and gateway enforcement for deployments with durable shared storage.
 - [x] Add a lease-based SQLite task queue with atomic claims, lease expiry/reclaim, worker ownership checks, and independent heartbeat renewal during long provider calls.
+- [x] Add a bounded polling worker loop with stop checks, capped idle backoff, per-iteration reporting, and offline tests; persistent service supervision and cross-host shared storage remain separate deployment work.
 - [x] Add an append-only SQLite lifecycle journal committed atomically with queue state transitions, including bounded stop/requeue reasons.
 - [x] Add explicit audited requeue of blocked tasks with backward-compatible event-journal migration.
 - [x] Add a bounded GitHub Issue Form for manual task intake.
