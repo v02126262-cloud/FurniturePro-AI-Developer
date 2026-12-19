@@ -134,11 +134,14 @@ class RecoveryAuditTests(unittest.TestCase):
                         ('started','response_received','transport_error_unknown'))
                 )
             """)
-            connection.execute(
+            connection.executemany(
                 """INSERT INTO provider_request_events
                 (attempt_id,occurred_at,provider_id,model_id,role,event_type)
-                VALUES('legacy-attempt',?,'provider','model','QA','transport_error_unknown')""",
-                (self.now.isoformat(),),
+                VALUES('legacy-attempt',?,'provider','model','QA',?)""",
+                [
+                    (self.now.isoformat(), "started"),
+                    (self.now.isoformat(), "transport_error_unknown"),
+                ],
             )
         report = build_recovery_audit(self.path, now=self.now)
         self.assertTrue(report["provider_requests"]["available"])
