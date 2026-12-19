@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import json
+import re
 
 from orchestrator.docker_orphan_reconciliation import DockerReconciliationPlan
 from orchestrator.execution_recovery_journal import (
@@ -66,12 +67,25 @@ def journal_reconciliation_plan(
     for rejection in plan.rejected:
         # Rejections have no trusted execution label; derive an isolated stable
         # audit identity from daemon + full container ID + rejection reason.
+        raw_container_id = rejection.container_id
         synthetic_id = "rejected-" + hashlib.sha256(
-            f"{plan.daemon_id}:{rejection.container_id}:{rejection.reason}".encode()
+            f"{plan.daemon_id}:{raw_container_id}:{rejection.reason}".encode()
         ).hexdigest()
+        # The journal schema deliberately accepts only canonical Docker IDs.
+        # For malformed/untrusted IDs, use a deterministic surrogate as the
+        # journal key and preserve the original value only as bounded evidence.
+        journal_container_id = (
+            raw_container_id
+            if isinstance(raw_container_id, str)
+            and re.fullmatch(r"[0-9a-f]{64}", raw_container_id)
+            else hashlib.sha256(
+                ("untrusted-container-id:" + repr(raw_container_id)).encode("utf-8")
+            ).hexdigest()
+        )
         records.append((
-            synthetic_id, rejection.container_id, "rejected_recorded",
+            synthetic_id, journal_container_id, "rejected_recorded",
             {"daemon_id": plan.daemon_id, "plan_fingerprint": fingerprint,
+             "reported_container_id": str(raw_container_id)[:256],
              "reason": rejection.reason},
         ))
 

@@ -73,6 +73,19 @@ class ReconciliationJournalSyncTests(unittest.TestCase):
                 self.journal, invalid_actions, worker_id="planner-1", now_epoch=self.now,
             )
 
+    def test_malformed_container_id_rejection_is_still_audited_safely(self):
+        malformed = ContainerInventoryItem(
+            "<not-a-docker-id>", {}, "exited", self.now - 7200, "daemon-test",
+        )
+        plan = plan_orphan_reconciliation(
+            [malformed], expected_daemon_id="daemon-test", now_epoch=self.now,
+        )
+        result = journal_reconciliation_plan(
+            self.journal, plan, worker_id="planner-1", now_epoch=self.now,
+        )
+        self.assertEqual(result.recorded_rejections, ("<not-a-docker-id>",))
+        self.assertEqual(result.blocked, ())
+
     def test_same_execution_cannot_be_rebound_during_plan_sync(self):
         plan = self.make_plan()
         journal_reconciliation_plan(self.journal, plan, worker_id="planner-1", now_epoch=self.now)
