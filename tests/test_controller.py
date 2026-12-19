@@ -114,9 +114,15 @@ class ResumableControllerTests(unittest.TestCase):
             })
             queue.claim_next("worker-1")
             gateway, adapter = make_gateway([coordinator_output()])
-            result = resume_claimed_task(
-                self.run.task_id, "worker-1", gateway, queue, self.store
-            )
+            with SQLiteApprovalLedger(Path(self.temp.name) / "intake-approval.sqlite") as approvals:
+                approvals.record_decision(
+                    self.run.task_id, ApprovalStage.INTAKE, "human-reviewer",
+                    scope_fingerprint(self.run.spec), True,
+                )
+                result = resume_claimed_task(
+                    self.run.task_id, "worker-1", gateway, queue, self.store,
+                    approval_ledger=approvals,
+                )
             self.assertEqual(result.completed_roles, (Role.COORDINATOR.value,))
             self.assertEqual(adapter.calls, 1)
             self.assertEqual(queue.get(self.run.task_id).status, QueueStatus.CLAIMED)
@@ -142,6 +148,50 @@ class ResumableControllerTests(unittest.TestCase):
         self.assertEqual(adapter.calls, 1)
         self.assertEqual(saved.artifacts, ())
         self.assertEqual(guard_calls, 3)
+
+    def test_queued_task_requires_explicit_intake_approval_before_provider_call(self):
+        queue = SQLiteTaskQueue(Path(self.temp.name) / "queue-intake.sqlite")
+        try:
+            self.store.save(self.run)
+            queue.enqueue(self.run.task_id, {
+                "task": self.run.spec.task,
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            queue.claim_next("worker-1")
+            gateway, adapter = make_gateway([coordinator_output()])
+            with self.assertRaises(ControllerError):
+                resume_claimed_task(
+                    self.run.task_id, "worker-1", gateway, queue, self.store
+                )
+            self.assertEqual(adapter.calls, 0)
+        finally:
+            queue.close()
+
+    def test_rejected_intake_approval_blocks_queued_provider_call(self):
+        queue = SQLiteTaskQueue(Path(self.temp.name) / "queue-rejected.sqlite")
+        try:
+            self.store.save(self.run)
+            queue.enqueue(self.run.task_id, {
+                "task": self.run.spec.task,
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            queue.claim_next("worker-1")
+            gateway, adapter = make_gateway([coordinator_output()])
+            with SQLiteApprovalLedger(Path(self.temp.name) / "rejected-approval.sqlite") as approvals:
+                approvals.record_decision(
+                    self.run.task_id, ApprovalStage.INTAKE, "human-reviewer",
+                    scope_fingerprint(self.run.spec), False,
+                )
+                with self.assertRaises(ControllerError):
+                    resume_claimed_task(
+                        self.run.task_id, "worker-1", gateway, queue, self.store,
+                        approval_ledger=approvals,
+                    )
+            self.assertEqual(adapter.calls, 0)
+        finally:
+            queue.close()
 
     def test_resume_claimed_queue_task_rejects_non_owner_before_provider_call(self):
         queue = SQLiteTaskQueue(Path(self.temp.name) / "queue-owner.sqlite")
