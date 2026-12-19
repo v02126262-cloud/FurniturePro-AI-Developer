@@ -83,6 +83,97 @@ class DockerOrphanReconciliationTests(unittest.TestCase):
         self.assertEqual(len(plan.candidates), 1)
         self.assertEqual(plan.rejected[0].reason, "candidate_limit_reached")
 
+
+    def test_build_plan_inspects_exact_ids_and_uses_inspect_labels_and_state(self):
+        from datetime import datetime, timezone
+        from orchestrator.docker_orphan_reconciliation import build_reconciliation_plan
+
+        created = datetime.fromtimestamp(1_000_000 - 7200, timezone.utc).isoformat()
+        container_id = "a" * 64
+
+        class Probe:
+            def __init__(self):
+                self.inspected = []
+
+            def daemon_info(self):
+                return {"ID": "daemon-A"}
+
+            def list_containers(self, *, all_containers, limit):
+                self.assertions = (all_containers, limit)
+                return ({"Id": container_id, "Labels": {"spoofed": "summary"}},)
+
+            def inspect_container(self, exact_id):
+                self.inspected.append(exact_id)
+                return {
+                    "Id": container_id,
+                    "Created": created,
+                    "Config": {"Labels": {
+                        APP_LABEL: "true",
+                        NAMESPACE_LABEL: APP_NAMESPACE,
+                        EXECUTION_LABEL: "task-1",
+                    }},
+                    "State": {"Status": "exited"},
+                }
+
+        probe = Probe()
+        plan = build_reconciliation_plan(probe, now_epoch=1_000_000)
+        self.assertEqual(probe.inspected, [container_id])
+        self.assertEqual(probe.assertions, (True, 100))
+        self.assertEqual(len(plan.candidates), 1)
+        self.assertEqual(plan.candidates[0].container_id, container_id)
+        self.assertTrue(plan.dry_run)
+        self.assertEqual(plan.actions, ())
+
+    def test_build_plan_fails_closed_on_inspect_id_mismatch(self):
+        from orchestrator.docker_orphan_reconciliation import build_reconciliation_plan
+
+        class Probe:
+            def daemon_info(self):
+                return {"ID": "daemon-A"}
+
+            def list_containers(self, *, all_containers, limit):
+                return ({"Id": "a" * 64},)
+
+            def inspect_container(self, exact_id):
+                return {"Id": "b" * 64}
+
+        with self.assertRaises(DockerReconciliationError):
+            build_reconciliation_plan(Probe(), now_epoch=1_000_000)
+
+    def test_build_plan_fails_closed_on_missing_daemon_identity_or_bad_timestamp(self):
+        from orchestrator.docker_orphan_reconciliation import build_reconciliation_plan
+
+        class NoDaemon:
+            def daemon_info(self):
+                return {"ID": ""}
+
+            def list_containers(self, *, all_containers, limit):
+                return ()
+
+            def inspect_container(self, exact_id):
+                return {}
+
+        with self.assertRaises(DockerReconciliationError):
+            build_reconciliation_plan(NoDaemon(), now_epoch=1_000_000)
+
+        class BadTimestamp(NoDaemon):
+            def daemon_info(self):
+                return {"ID": "daemon-A"}
+
+            def list_containers(self, *, all_containers, limit):
+                return ({"Id": "c" * 64},)
+
+            def inspect_container(self, exact_id):
+                return {
+                    "Id": exact_id,
+                    "Created": "not-a-date",
+                    "Config": {"Labels": {}},
+                    "State": {"Status": "exited"},
+                }
+
+        with self.assertRaises(DockerReconciliationError):
+            build_reconciliation_plan(BadTimestamp(), now_epoch=1_000_000)
+
     def test_inventory_and_dry_run_bounds_are_mandatory(self):
         with self.assertRaises(DockerReconciliationError):
             self.plan([self.item("a")], dry_run=False)
