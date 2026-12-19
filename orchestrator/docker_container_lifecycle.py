@@ -179,12 +179,18 @@ class DockerCliBackend:
         self._cleanup_timeout = float(cleanup_timeout_seconds)
         self._cleanup_output_limit = int(cleanup_output_limit_bytes)
 
-    def _run(self, argv: tuple[str, ...], timeout: float, output_limit: int) -> ProcessResult:
+    def _run_result(self, argv: tuple[str, ...], timeout: float, output_limit: int) -> ProcessResult:
         result = supervise_process(
             argv, self._launcher,
             timeout_seconds=min(float(timeout), 600.0),
             output_limit_bytes=output_limit,
         )
+        if not isinstance(result, ProcessResult):
+            raise DockerLifecycleError("Docker CLI supervisor returned an invalid result.")
+        return result
+
+    def _run(self, argv: tuple[str, ...], timeout: float, output_limit: int) -> ProcessResult:
+        result = self._run_result(argv, timeout, output_limit)
         if result.timed_out:
             raise DockerContainerTimeout("A Docker CLI lifecycle operation timed out.")
         if result.exit_code != 0:
@@ -215,7 +221,16 @@ class DockerCliBackend:
         return code
 
     def logs(self, container_id: str, timeout_seconds: float, output_limit_bytes: int) -> ProcessResult:
-        return self._run(("docker", "logs", container_id), timeout_seconds, output_limit_bytes)
+        result = self._run_result(
+            ("docker", "logs", container_id), timeout_seconds, output_limit_bytes,
+        )
+        if result.timed_out:
+            raise DockerContainerTimeout("Docker log collection exceeded its bounded deadline.")
+        # Output overflow intentionally terminates the logs CLI. Preserve the
+        # bounded partial output and its output_limited flag for the caller.
+        if result.exit_code != 0 and not result.output_limited:
+            raise DockerLifecycleError("Docker log collection failed.")
+        return result
 
     def stop(self, container_id: str, timeout_seconds: float) -> None:
         self._run(("docker", "stop", "--time", "1", container_id), timeout_seconds, self._cleanup_output_limit)

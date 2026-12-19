@@ -1,7 +1,9 @@
 import unittest
+from unittest.mock import patch
 
 from orchestrator.docker_container_lifecycle import (
     DockerCleanupError,
+    DockerCliBackend,
     DockerContainerTimeout,
     DockerLifecycleError,
     execute_docker_container,
@@ -44,6 +46,36 @@ class FakeBackend:
 
     def remove(self, container_id, timeout_seconds):
         self._call("remove", container_id, timeout_seconds)
+
+
+class DockerCliBackendTests(unittest.TestCase):
+    def setUp(self):
+        self.invocation = DockerSandboxInvocation(
+            argv=("docker", "run", "--rm", "--pull=never", "image@sha256:" + "a" * 64, "python"),
+            image="image@sha256:" + "a" * 64, workspace_mount="ro",
+            writable_mounts=(), workspace_root="/srv/work", cpu_count=1, pids_limit=64,
+        )
+        self.backend = DockerCliBackend(lambda argv: None)
+
+    @patch("orchestrator.docker_container_lifecycle.supervise_process")
+    def test_create_converts_run_to_create_and_removes_auto_remove(self, supervise):
+        supervise.return_value = ProcessResult(0, b"a" * 64, b"", 64, False, False, False)
+        self.assertEqual(self.backend.create(self.invocation, 5), "a" * 64)
+        self.assertEqual(supervise.call_args.args[0], (
+            "docker", "create", "--pull=never", "image@sha256:" + "a" * 64, "python",
+        ))
+
+    @patch("orchestrator.docker_container_lifecycle.supervise_process")
+    def test_logs_preserves_bounded_partial_output_after_output_limit(self, supervise):
+        expected = ProcessResult(-15, b"partial", b"", 7, False, True, True)
+        supervise.return_value = expected
+        self.assertEqual(self.backend.logs("a" * 64, 5, 7), expected)
+
+    @patch("orchestrator.docker_container_lifecycle.supervise_process")
+    def test_logs_rejects_nonzero_exit_without_output_limit(self, supervise):
+        supervise.return_value = ProcessResult(1, b"", b"", 0, False, False, False)
+        with self.assertRaises(DockerLifecycleError):
+            self.backend.logs("a" * 64, 5, 7)
 
 
 class DockerContainerLifecycleTests(unittest.TestCase):

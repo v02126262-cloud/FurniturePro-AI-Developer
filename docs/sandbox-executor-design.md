@@ -1,6 +1,6 @@
 # Trusted sandbox executor — implementation contract
 
-Status: bounded process supervision, a POSIX subprocess adapter, and an explicit Docker container lifecycle controller are implemented. The Docker lifecycle uses `create → start → wait → logs → remove`; it captures and validates the container ID, stops a running container after timeout or intermediate failure, and treats removal failure as a hard execution error. Unit tests use a fake backend. The CLI backend is implemented but has not been exercised against a real Docker daemon in CI or on an operator host.
+Status: bounded process supervision, a POSIX subprocess adapter, and an explicit Docker container lifecycle controller are implemented. The Docker lifecycle uses `create → start → wait → logs → remove`; it captures and validates the container ID, stops a running container after timeout or intermediate failure, and treats removal failure as a hard execution error. Unit tests use a fake backend. The CLI backend is covered by mocked adapter tests, including `run`→`create` argument conversion and bounded partial-log handling. It has not been exercised against a real Docker daemon in CI or on an operator host.
 
 ## Mandatory caller-side gates
 
