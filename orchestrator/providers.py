@@ -147,14 +147,14 @@ class ProviderGateway:
         if adapter.provider_id != config.provider_id or adapter.model_id != config.model_id:
             raise ProviderError("Adapter identity does not match explicit provider configuration.")
         if (config.free_tier_only or config.require_verified_free_tier) and free_tier_registry is None:
-            raise ProviderError("An SQLiteFreeTierRegistry is required for verified free-tier mode.")
+            raise ProviderError("A free-tier verification store is required for verified free-tier mode.")
         self.free_tier_registry = free_tier_registry
         self.config = config
         self.adapter = adapter
         self.budget = UsageBudget(config)
         self.usage_ledger = usage_ledger
         if config.max_tokens_per_day is not None and token_usage_ledger is None:
-            raise ProviderError("A DailyTokenUsageLedger is required when max_tokens_per_day is configured.")
+            raise ProviderError("A token-budget store is required when max_tokens_per_day is configured.")
         self.token_usage_ledger = token_usage_ledger
         if token_usage_ledger is not None and config.max_tokens_per_day is not None:
             try:
