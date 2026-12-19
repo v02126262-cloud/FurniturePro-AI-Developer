@@ -26,7 +26,6 @@ class TaskQueueRecoveryTests(unittest.TestCase):
 
     def test_classifies_pending_active_expired_and_terminal_tasks_read_only(self):
         with SQLiteTaskQueue(self.path) as queue:
-            queue.enqueue("pending", TASK, now=self.now)
             queue.enqueue("active", TASK, now=self.now)
             queue.claim_next("worker-a", now=self.now, lease_seconds=300)
             queue.enqueue("expired", TASK, now=self.now)
@@ -34,6 +33,7 @@ class TaskQueueRecoveryTests(unittest.TestCase):
             queue.enqueue("terminal", TASK, now=self.now)
             claim = queue.claim_next("worker-c", now=self.now, lease_seconds=300)
             queue.complete(claim.task_id, "worker-c", now=self.now + timedelta(seconds=1))
+            queue.enqueue("pending", TASK, now=self.now)
         report = inspect_task_queue_recovery(self.path, now=self.now + timedelta(seconds=60))
         self.assertTrue(report["ok"])
         self.assertTrue(report["read_only"])
