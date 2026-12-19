@@ -1,0 +1,92 @@
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from orchestrator.execution_recovery_journal import (
+    RecoveryJournalError, SQLiteDockerRecoveryJournal,
+)
+
+
+class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.path = Path(self.temp.name) / "recovery.sqlite"
+        self.execution = "exec-001"
+        self.container = "a" * 64
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_claim_is_exclusive_and_duplicate_completion_is_blocked(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            self.assertIsNotNone(claim)
+            self.assertIsNone(journal.claim(self.execution, self.container, "worker-b", now_epoch=101))
+            journal.finish(claim, outcome="completed", now_epoch=110)
+            self.assertIsNone(journal.claim(self.execution, self.container, "worker-b", now_epoch=500))
+            self.assertEqual([e.event_type for e in journal.events(self.execution)],
+                             ["reserved", "completed"])
+
+    def test_expired_lease_is_reclaimed_with_new_fencing_generation(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            first = journal.claim(self.execution, self.container, "worker-a", now_epoch=100, lease_seconds=30)
+            second = journal.claim(self.execution, self.container, "worker-b", now_epoch=130, lease_seconds=30)
+            self.assertEqual(second.generation, first.generation + 1)
+            with self.assertRaises(RecoveryJournalError):
+                journal.finish(first, outcome="completed", now_epoch=131)
+            journal.finish(second, outcome="blocked", now_epoch=140, reason="operator review required")
+            self.assertEqual([e.event_type for e in journal.events(self.execution)],
+                             ["reserved", "lease_expired", "reserved", "blocked"])
+
+    def test_repeated_event_is_idempotent_and_payload_conflict_fails(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            payload = {"reason": "stale container"}
+            self.assertTrue(journal.record(claim, "candidate_recorded", payload=payload, now_epoch=101))
+            self.assertFalse(journal.record(claim, "candidate_recorded", payload=payload, now_epoch=102))
+            with self.assertRaises(RecoveryJournalError):
+                journal.record(claim, "candidate_recorded", payload={"reason": "different"}, now_epoch=102)
+            self.assertEqual(len(journal.events(self.execution)), 2)
+
+    def test_execution_id_cannot_be_rebound_to_another_container(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            with self.assertRaises(RecoveryJournalError):
+                journal.claim(self.execution, "b" * 64, "worker-b", now_epoch=101)
+
+    def test_stale_worker_cannot_append_after_lease_expiry_or_reclaim(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            first = journal.claim(self.execution, self.container, "worker-a", now_epoch=100, lease_seconds=30)
+            second = journal.claim(self.execution, self.container, "worker-b", now_epoch=130, lease_seconds=30)
+            with self.assertRaises(RecoveryJournalError):
+                journal.record(first, "candidate_recorded", payload={}, now_epoch=131)
+            journal.record(second, "rejected_recorded", payload={"reason": "duplicate"}, now_epoch=132)
+            self.assertEqual([e.event_type for e in journal.events(self.execution)],
+                             ["reserved", "lease_expired", "reserved", "rejected_recorded"])
+
+    def test_events_are_persisted_across_reopen_and_database_is_append_only_by_api(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            journal.finish(claim, outcome="blocked", now_epoch=110)
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            self.assertEqual(len(journal.events(self.execution)), 2)
+        with sqlite3.connect(self.path) as connection:
+            count = connection.execute("SELECT COUNT(*) FROM docker_recovery_events").fetchone()[0]
+            self.assertEqual(count, 2)
+
+    def test_invalid_claim_inputs_and_outcomes_fail_closed(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            with self.assertRaises(RecoveryJournalError):
+                journal.claim("../bad", self.container, "worker-a", now_epoch=1)
+            with self.assertRaises(RecoveryJournalError):
+                journal.claim(self.execution, "short", "worker-a", now_epoch=1)
+            with self.assertRaises(RecoveryJournalError):
+                journal.claim(self.execution, self.container, "worker-a", now_epoch=1, lease_seconds=5)
+            claim = journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            with self.assertRaises(RecoveryJournalError):
+                journal.finish(claim, outcome="deleted", now_epoch=101)
+
+
+if __name__ == "__main__":
+    unittest.main()
