@@ -15,7 +15,7 @@ from .agents import Phase, Role, WorkflowState
 from .dispatcher import Artifact, Assignment, TaskRun
 from .task_contract import TaskSpec
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 class RunStoreError(ValueError):
@@ -109,9 +109,37 @@ class SQLiteRunStore:
                 BEGIN
                     SELECT RAISE(ABORT, 'saved artifacts are immutable');
                 END;
-                PRAGMA user_version = 1;
+                PRAGMA user_version = 2;
                 """
             )
+        elif version == 1:
+            # Upgrade existing run stores in place; conflicting legacy identities
+            # abort the migration rather than silently discarding artifacts.
+            try:
+                with self._connection:
+                    self._connection.execute(
+                        "CREATE UNIQUE INDEX artifacts_task_role_kind_uq "
+                        "ON artifacts(task_id, role, kind)"
+                    )
+                    self._connection.executescript(
+                        """
+                        CREATE TRIGGER artifacts_no_update
+                        BEFORE UPDATE ON artifacts
+                        BEGIN
+                            SELECT RAISE(ABORT, 'saved artifacts are immutable');
+                        END;
+                        CREATE TRIGGER artifacts_no_delete
+                        BEFORE DELETE ON artifacts
+                        BEGIN
+                            SELECT RAISE(ABORT, 'saved artifacts are immutable');
+                        END;
+                        """
+                    )
+                    self._connection.execute("PRAGMA user_version = 2")
+            except sqlite3.IntegrityError as exc:
+                raise RunStoreError(
+                    "Legacy artifacts contain duplicate task/role/kind identities; migration stopped."
+                ) from exc
 
     def save(self, run: TaskRun) -> None:
         """Atomically persist state; existing artifact rows can never be changed or removed."""
