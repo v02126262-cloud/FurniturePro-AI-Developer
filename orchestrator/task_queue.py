@@ -99,6 +99,7 @@ class LeaseHeartbeat:
         self.lease_seconds = lease_seconds
         self.interval_seconds = float(interval)
         self._stop = threading.Event()
+        self._ready = threading.Event()
         self._lost = threading.Event()
         self._error: QueueError | None = None
         self._thread: threading.Thread | None = None
@@ -108,12 +109,17 @@ class LeaseHeartbeat:
             raise QueueError("Lease heartbeat has already been started.")
         self._thread = threading.Thread(target=self._run, name="task-lease-heartbeat", daemon=True)
         self._thread.start()
+        if not self._ready.wait(timeout=5.0):
+            self._lost.set()
+            self._error = QueueError("Lease heartbeat did not initialize in time.")
+        self.require_live()
         return self
 
     def _run(self) -> None:
         queue = None
         try:
             queue = SQLiteTaskQueue(self.db_path)
+            self._ready.set()
             while not self._stop.wait(self.interval_seconds):
                 try:
                     queue.renew_lease(
@@ -126,6 +132,7 @@ class LeaseHeartbeat:
         except Exception as exc:
             self._error = QueueError(f"Lease heartbeat failed: {type(exc).__name__}")
             self._lost.set()
+            self._ready.set()
         finally:
             if queue is not None:
                 queue.close()
