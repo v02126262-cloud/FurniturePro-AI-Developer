@@ -81,6 +81,13 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
                     "VALUES(?,?,?,?,?)", (attempt, task, phase, role, event),
                 )
 
+    def add_reconciliation(self, attempt="attempt-1", resolution="confirmed_not_received"):
+        with sqlite3.connect(self.provider) as db:
+            db.execute(
+                "INSERT INTO provider_request_reconciliations VALUES(?,?)",
+                (attempt, resolution),
+            )
+
     def report(self, **kwargs):
         return inspect_task_resume_state(
             self.queue, self.runs, self.provider,
@@ -139,6 +146,34 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
         self.add_task(retry="2026-12-20T00:00:00+00:00")
         item = self.report()["items"][0]
         self.assertEqual(item["classification"], "scheduled_wait")
+
+    def test_operator_confirmed_not_received_clears_ambiguous_attempt(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider()
+        self.add_reconciliation(resolution="confirmed_not_received")
+        item = self.report()["items"][0]
+        self.assertEqual(item["classification"], "ready_for_normal_dispatch")
+
+    def test_operator_confirmed_received_does_not_authorize_reissue(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider()
+        self.add_reconciliation(resolution="confirmed_received")
+        item = self.report()["items"][0]
+        self.assertEqual(item["classification"], "provider_outcome_unknown")
+        self.assertEqual(item["recommendation"], "manual_provider_reconciliation_no_reissue")
+
+    def test_artifact_from_another_role_does_not_hide_missing_provider_output(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider(events=("started", "response_received"))
+        with sqlite3.connect(self.runs) as db:
+            db.execute(
+                "INSERT INTO artifacts VALUES('a1','task-1','QA_ENGINEER','qa_report','SPECIALIST_WORK')"
+            )
+        item = self.report()["items"][0]
+        self.assertEqual(item["classification"], "provider_response_without_artifact")
 
     def test_corrupt_provider_history_fails_closed(self):
         self.add_task()
