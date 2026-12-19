@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Callable
 
 from .approvals import ApprovalError, ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
+from .storage_interfaces import ApprovalStore, RunStore, TaskQueueStore
 from .agents import Phase
 from .dispatcher import TaskRun, current_assignments, artifacts_for_role
 from .engine import AgentExecution, execute_current_role
@@ -36,8 +37,8 @@ class PhaseExecution:
 def execute_current_phase(
     run: TaskRun,
     gateway: ProviderGateway,
-    store: SQLiteRunStore,
-    approval_ledger: SQLiteApprovalLedger | None = None,
+    store: RunStore,
+    approval_ledger: ApprovalStore | None = None,
     learning_ledger: SQLiteLearningLedger | None = None,
     learning_scope: str | None = None,
     *,
@@ -50,15 +51,11 @@ def execute_current_phase(
     fails, all earlier role outputs remain durable and the exception propagates;
     call this function again with the loaded run to resume safely.
     """
-    if not isinstance(store, SQLiteRunStore):
-        raise ControllerError("An explicit SQLiteRunStore is required for resumable execution.")
     if lease_owner is not None and (
         not isinstance(lease_owner, tuple) or len(lease_owner) != 2
         or any(not isinstance(item, str) or not item.strip() for item in lease_owner)
     ):
         raise ControllerError("lease_owner must contain the queue database path and worker ID.")
-    if approval_ledger is not None and not isinstance(approval_ledger, SQLiteApprovalLedger):
-        raise ControllerError("approval_ledger must be an SQLiteApprovalLedger when supplied.")
     if approval_ledger is not None:
         required_stage = {
             Phase.INTAKE: ApprovalStage.INTAKE,
@@ -122,8 +119,8 @@ def execute_current_phase(
 
 
 def resume_task(
-    task_id: str, gateway: ProviderGateway, store: SQLiteRunStore,
-    approval_ledger: SQLiteApprovalLedger | None = None,
+    task_id: str, gateway: ProviderGateway, store: RunStore,
+    approval_ledger: ApprovalStore | None = None,
     learning_ledger: SQLiteLearningLedger | None = None,
     learning_scope: str | None = None,
 ) -> PhaseExecution:
