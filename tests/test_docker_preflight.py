@@ -42,7 +42,53 @@ class DockerPreflightTests(unittest.TestCase):
         self.assertEqual(report.image_digest, IMAGE)
         self.assertTrue(report.rootless)
         self.assertTrue(report.image_preloaded)
-        self.assertEqual(probe.calls, ["info", ("inspect_image", IMAGE)])
+        self.assertEqual(probe.calls, ["info", ("inspect_image", IMAGE), "info"])
+
+    def test_rejects_daemon_identity_change_during_image_inspection(self):
+        class SwitchingProbe(FakeDockerProbe):
+            def __init__(self):
+                super().__init__()
+                self.info_calls = 0
+
+            def daemon_info(self):
+                self.info_calls += 1
+                self.calls.append("info")
+                if self.info_calls == 2:
+                    return {
+                        "ID": "SWITCHED-DAEMON",
+                        "ServerVersion": "27.5.1",
+                        "SecurityOptions": ["name=rootless"],
+                    }
+                return self.info
+
+        probe = SwitchingProbe()
+        with self.assertRaises(DockerPreflightError):
+            verify_docker_host(
+                probe, expected_daemon_id=DAEMON_ID, image_digest=IMAGE,
+            )
+        self.assertEqual(probe.calls, ["info", ("inspect_image", IMAGE), "info"])
+
+    def test_rejects_rootless_mode_change_during_image_inspection(self):
+        class SwitchingProbe(FakeDockerProbe):
+            def __init__(self):
+                super().__init__()
+                self.info_calls = 0
+
+            def daemon_info(self):
+                self.info_calls += 1
+                self.calls.append("info")
+                if self.info_calls == 2:
+                    return {
+                        "ID": DAEMON_ID,
+                        "ServerVersion": "27.5.1",
+                        "SecurityOptions": ["name=seccomp"],
+                    }
+                return self.info
+
+        with self.assertRaises(DockerPreflightError):
+            verify_docker_host(
+                SwitchingProbe(), expected_daemon_id=DAEMON_ID, image_digest=IMAGE,
+            )
 
     def test_rejects_rootful_daemon_before_inspecting_image(self):
         probe = FakeDockerProbe(info={

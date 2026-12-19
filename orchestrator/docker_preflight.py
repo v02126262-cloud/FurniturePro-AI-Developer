@@ -95,6 +95,26 @@ def verify_docker_host(
             "The locally cached image does not contain the exact approved repository digest."
         )
 
+    # Re-read the trust anchor after image inspection. If the configured socket
+    # or daemon changes between API calls, do not combine evidence from two hosts.
+    try:
+        final_info = probe.daemon_info()
+    except Exception as exc:
+        raise DockerPreflightError("Docker daemon identity could not be revalidated.") from exc
+    if not isinstance(final_info, Mapping):
+        raise DockerPreflightError("Docker daemon revalidation returned an invalid shape.")
+    final_daemon_id = _required_text(final_info.get("ID"), "ID")
+    final_version = _required_text(final_info.get("ServerVersion"), "ServerVersion")
+    final_options = final_info.get("SecurityOptions")
+    if not isinstance(final_options, Sequence) or isinstance(final_options, (str, bytes)):
+        raise DockerPreflightError("Docker daemon security options could not be revalidated.")
+    final_rootless = any(
+        isinstance(item, str) and "rootless" in item.lower()
+        for item in final_options
+    )
+    if final_daemon_id != daemon_id or final_version != server_version or not final_rootless:
+        raise DockerPreflightError("Docker daemon trust anchor changed during preflight.")
+
     return DockerPreflightReport(
         daemon_id=daemon_id,
         server_version=server_version,
