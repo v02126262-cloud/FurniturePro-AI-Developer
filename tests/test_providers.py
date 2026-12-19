@@ -27,9 +27,122 @@ class FakeAdapter:
         return self.output
 
 
+class FakeRequestQuotaStore:
+    def __init__(self, error=None):
+        self.error = error
+        self.reservations = 0
+
+    def reserve(self, provider_id, daily_limit, now=None):
+        if self.error:
+            raise self.error
+        self.reservations += 1
+        return self.reservations
+
+
+class FakeTokenBudgetStore:
+    def __init__(self):
+        self.configured = []
+        self.reservations = 0
+        self.settlements = []
+
+    def configure_limit(self, provider_id, model_id, daily_limit, now=None):
+        self.configured.append((provider_id, model_id, daily_limit))
+
+    def reserve(self, provider_id, model_id, daily_limit, max_tokens_per_request, now=None):
+        self.reservations += 1
+        return f"reservation-{self.reservations}"
+
+    def settle(self, reservation_id, input_tokens, output_tokens, now=None):
+        self.settlements.append((reservation_id, input_tokens, output_tokens))
+        if input_tokens is None or output_tokens is None:
+            return {"unmetered_attempts": 1, "total_tokens": 0}
+        return {
+            "unmetered_attempts": 0,
+            "total_tokens": input_tokens + output_tokens,
+        }
+
+
+class FakeFreeTierRegistry:
+    def __init__(self, error=None):
+        self.error = error
+        self.checks = 0
+
+    def require_current_free(self, provider_id, model_id, now=None):
+        self.checks += 1
+        if self.error:
+            raise self.error
+        return {"provider_id": provider_id, "model_id": model_id, "status": "free"}
+
+
+class FakeProviderUsageStore:
+    def __init__(self):
+        self.attempts = []
+        self.requests = []
+
+    def record_attempt(self, **kwargs):
+        self.attempts.append(kwargs)
+        return len(self.attempts)
+
+    def begin_request(self, **kwargs):
+        self.requests.append(("started", kwargs))
+        return f"attempt-{len(self.requests)}"
+
+    def finish_request(self, attempt_id, event_type, **kwargs):
+        self.requests.append((event_type, attempt_id))
+        return len(self.requests)
+
+
 class ProviderGatewayTests(unittest.TestCase):
     def config(self, **kwargs):
         return ProviderConfig("offline-test", "deterministic-v1", free_tier_only=False, **kwargs)
+
+    def test_gateway_accepts_duck_typed_non_sqlite_stores(self):
+        adapter = FakeAdapter(AdapterResponse("answer", 12, 7))
+        quota = FakeRequestQuotaStore()
+        telemetry = FakeProviderUsageStore()
+        tokens = FakeTokenBudgetStore()
+        free = FakeFreeTierRegistry()
+        config = self.config(
+            max_tokens_per_day=100,
+            max_tokens_per_request=50,
+            require_verified_free_tier=True,
+        )
+        gateway = ProviderGateway(
+            config, adapter, usage_ledger=quota,
+            telemetry_ledger=telemetry, token_usage_ledger=tokens,
+            free_tier_registry=free,
+        )
+
+        result = gateway.generate(GenerationRequest("qa", "task"))
+
+        self.assertEqual(result.text, "answer")
+        self.assertEqual(quota.reservations, 1)
+        self.assertEqual(free.checks, 1)
+        self.assertEqual(tokens.configured, [("offline-test", "deterministic-v1", 100)])
+        self.assertEqual(tokens.settlements, [("reservation-1", 12, 7)])
+        self.assertEqual([event[0] for event in telemetry.requests],
+                         ["started", "response_received"])
+        self.assertEqual(len(telemetry.attempts), 1)
+
+    def test_non_sqlite_free_tier_store_failure_blocks_provider_call(self):
+        adapter = FakeAdapter()
+        gateway = ProviderGateway(
+            self.config(require_verified_free_tier=True), adapter,
+            free_tier_registry=FakeFreeTierRegistry(RuntimeError("registry unavailable")),
+        )
+        with self.assertRaises(ProviderError):
+            gateway.generate(GenerationRequest("qa", "task"))
+        self.assertEqual(adapter.calls, 0)
+
+    def test_non_sqlite_quota_store_failure_blocks_provider_call(self):
+        adapter = FakeAdapter()
+        gateway = ProviderGateway(
+            self.config(), adapter,
+            usage_ledger=FakeRequestQuotaStore(RuntimeError("quota unavailable")),
+        )
+        with self.assertRaises(ProviderError):
+            gateway.generate(GenerationRequest("qa", "task"))
+        self.assertEqual(adapter.calls, 0)
 
     def test_explicit_adapter_identity_and_result_metadata(self):
         adapter = FakeAdapter()

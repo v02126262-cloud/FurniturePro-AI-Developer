@@ -8,10 +8,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
-from .quota_ledger import DailyQuotaExceeded
-from .provider_usage import ProviderUsageLedgerError
-from .token_quota import DailyTokenBudgetExceeded, TokenUsageUnavailable
-from .free_tier_registry import FreeTierVerificationError
 from .storage_interfaces import (
     FreeTierRegistry, ProviderUsageStore, RequestQuotaStore, TokenBudgetStore,
 )
@@ -177,7 +173,7 @@ class ProviderGateway:
                 output_chars=output_chars, outcome=outcome, error_type=error_type,
                 input_tokens=input_tokens, output_tokens=output_tokens,
             )
-        except (ProviderUsageLedgerError, ValueError) as exc:
+        except (RuntimeError, ValueError) as exc:
             raise ProviderError("Provider usage telemetry could not be persisted.") from exc
 
     def generate(self, request: GenerationRequest) -> GenerationResult:
@@ -189,13 +185,11 @@ class ProviderGateway:
         if self.config.free_tier_only or self.config.require_verified_free_tier:
             try:
                 self.free_tier_registry.require_current_free(self.config.provider_id, self.config.model_id)
-            except FreeTierVerificationError as exc:
+            except (RuntimeError, ValueError) as exc:
                 raise ProviderError(str(exc)) from exc
         if self.usage_ledger is not None:
             try:
                 self.usage_ledger.reserve(self.config.provider_id, self.config.max_requests_per_day)
-            except DailyQuotaExceeded as exc:
-                raise ProviderError("Persistent daily provider request limit reached.") from exc
             except (RuntimeError, ValueError) as exc:
                 raise ProviderError("Persistent daily provider quota could not be reserved.") from exc
         token_reservation = None
@@ -205,8 +199,6 @@ class ProviderGateway:
                     self.config.provider_id, self.config.model_id,
                     self.config.max_tokens_per_day, self.config.max_tokens_per_request,
                 )
-            except (DailyTokenBudgetExceeded, TokenUsageUnavailable) as exc:
-                raise ProviderError(str(exc)) from exc
             except (RuntimeError, ValueError) as exc:
                 raise ProviderError("Persistent daily token budget could not be reserved.") from exc
         request_attempt_id = None
