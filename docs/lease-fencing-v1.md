@@ -1,6 +1,6 @@
 # Portable Lease Fencing v1
 
-**Status:** partially implemented in SQLite. Queue rows and events carry a monotonic generation; fenced claim, renew, assert, finish, heartbeat, and run-persistence APIs are implemented. The controller's queued-resume path uses the generation-bearing claim. Legacy worker-ID APIs remain for local compatibility, and SQLite is still the only implemented adapter. This is not a portable distributed-worker implementation.
+**Status:** partially implemented in SQLite. Queue rows and events carry a monotonic generation; fenced claim, renew, assert, finish, heartbeat, and run-persistence APIs are implemented. The controller's queued-resume path requires the original generation-bearing claim returned by `claim_next_fenced`; it never reconstructs a claim from the latest queue row. Legacy worker-ID APIs remain for local compatibility, and SQLite is still the only implemented adapter. This is not a portable distributed-worker implementation.
 
 ## Decision
 
@@ -39,7 +39,7 @@ The SQLite fenced queue API exposes operations shaped around this value rather t
 - `complete_claim(claim, now=...) -> QueuedTask`
 - `block_claim(claim, reason=..., now=...) -> QueuedTask`
 
-A queue implementation must validate non-empty identifiers, positive integer generation (booleans are not integers for this contract), timezone-aware timestamps, and a still-live lease. The controller and heartbeat must retain and pass the same claim value. Heartbeat renewal may return an updated expiry but must retain the generation.
+A queue implementation must validate non-empty identifiers, positive integer generation (booleans are not integers for this contract), timezone-aware timestamps, and a still-live lease. The controller and heartbeat must retain and pass the same original claim value. A controller entrypoint must never reconstruct a claim from a queue row, because a stale process with a reused worker ID could otherwise adopt a later generation. Heartbeat renewal may return an updated expiry but must retain the generation.
 
 ## Atomic persistence invariant
 

@@ -17,7 +17,7 @@ from .dispatcher import TaskRun, current_assignments, artifacts_for_role
 from .engine import AgentExecution, execute_current_role
 from .providers import ProviderGateway
 from .storage import SQLiteRunStore, RunStoreError
-from .task_queue import QueueError, QueueStatus, SQLiteTaskQueue
+from .task_queue import LeaseClaim, LeaseHeartbeat, QueueError, QueueStatus, SQLiteTaskQueue
 from .learning import SQLiteLearningLedger
 from .learning_regression import build_approved_lesson_dataset
 from .learning_evaluator import evaluate_declared_lesson_use, report_to_json
@@ -156,8 +156,9 @@ def resume_claimed_task(
     *,
     lease_seconds: int = 900,
     now: datetime | None = None,
+    lease_claim: LeaseClaim | None = None,
 ) -> PhaseExecution:
-    """Resume a saved workflow only when its matching queue claim is still owned.
+    """Resume a saved workflow only with the original generation-bearing claim.
 
     The queue payload and persisted run specification must match exactly, and
     durable human intake approval is mandatory before the first provider call.
@@ -194,11 +195,13 @@ def resume_claimed_task(
         raise ControllerError(
             "Current human intake approval for this exact task scope is required before provider work."
         ) from exc
-    from .task_queue import LeaseClaim, LeaseHeartbeat
+    if (not isinstance(lease_claim, LeaseClaim)
+            or lease_claim.task_id != task_id
+            or lease_claim.worker_id != worker_id):
+        raise ControllerError("The original generation-bearing LeaseClaim is required; a claim cannot be reconstructed from the current queue row.")
     try:
         claim = queue.renew_claim(
-            LeaseClaim(task_id, worker_id, queued.lease_generation, queued.lease_until),
-            lease_seconds=lease_seconds, now=now,
+            lease_claim, lease_seconds=lease_seconds, now=now,
         )
     except (QueueError, ValueError) as exc:
         raise ControllerError("The exact queue claim could not be renewed; provider work was not started.") from exc

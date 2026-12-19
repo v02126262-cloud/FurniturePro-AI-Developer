@@ -112,7 +112,7 @@ class ResumableControllerTests(unittest.TestCase):
                 "project": self.run.spec.project,
                 "allowed_paths": list(self.run.spec.allowed_paths),
             })
-            queue.claim_next("worker-1")
+            claim = queue.claim_next_fenced("worker-1")
             gateway, adapter = make_gateway([coordinator_output()])
             with SQLiteApprovalLedger(Path(self.temp.name) / "intake-approval.sqlite") as approvals:
                 approvals.record_decision(
@@ -121,7 +121,7 @@ class ResumableControllerTests(unittest.TestCase):
                 )
                 result = resume_claimed_task(
                     self.run.task_id, "worker-1", gateway, queue, self.store,
-                    approval_ledger=approvals,
+                    approval_ledger=approvals, lease_claim=claim,
                 )
             self.assertEqual(result.completed_roles, (Role.COORDINATOR.value,))
             self.assertEqual(adapter.calls, 1)
@@ -139,7 +139,7 @@ class ResumableControllerTests(unittest.TestCase):
                 "project": self.run.spec.project,
                 "allowed_paths": list(self.run.spec.allowed_paths),
             })
-            queue.claim_next("worker-1", lease_seconds=30)
+            claim = queue.claim_next_fenced("worker-1", lease_seconds=30)
             class ReclaimingAdapter(SequenceAdapter):
                 def generate(inner_self, request):
                     response = super(ReclaimingAdapter, inner_self).generate(request)
@@ -166,6 +166,37 @@ class ResumableControllerTests(unittest.TestCase):
                         approval_ledger=approvals,
                     )
             self.assertEqual(adapter.calls, 1)
+            self.assertEqual(self.store.load(self.run.task_id).artifacts, ())
+        finally:
+            queue.close()
+
+    def test_old_original_claim_cannot_resume_after_worker_id_is_reused(self):
+        from datetime import datetime, timedelta, timezone
+        queue = SQLiteTaskQueue(Path(self.store.db_path))
+        try:
+            self.store.save(self.run)
+            queue.enqueue(self.run.task_id, {
+                "task": self.run.spec.task,
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            now = datetime.now(timezone.utc)
+            stale = queue.claim_next_fenced("worker-1", lease_seconds=30, now=now)
+            queue.claim_next("worker-2", lease_seconds=30, now=now + timedelta(seconds=31))
+            queue.claim_next_fenced("worker-1", now=now + timedelta(seconds=62))
+            gateway, adapter = make_gateway([coordinator_output()])
+            with SQLiteApprovalLedger(Path(self.temp.name) / "old-claim-reuse.sqlite") as approvals:
+                approvals.record_decision(
+                    self.run.task_id, ApprovalStage.INTAKE, "human-reviewer",
+                    scope_fingerprint(self.run.spec), True,
+                )
+                with self.assertRaises(ControllerError):
+                    resume_claimed_task(
+                        self.run.task_id, "worker-1", gateway, queue, self.store,
+                        approval_ledger=approvals, now=now + timedelta(seconds=63),
+                        lease_claim=stale,
+                    )
+            self.assertEqual(adapter.calls, 0)
             self.assertEqual(self.store.load(self.run.task_id).artifacts, ())
         finally:
             queue.close()
@@ -202,7 +233,7 @@ class ResumableControllerTests(unittest.TestCase):
             gateway, adapter = make_gateway([coordinator_output()])
             with self.assertRaises(ControllerError):
                 resume_claimed_task(
-                    self.run.task_id, "worker-1", gateway, queue, self.store
+                    self.run.task_id, "worker-1", gateway, queue, self.store, lease_claim=claim
                 )
             self.assertEqual(adapter.calls, 0)
         finally:
@@ -246,7 +277,7 @@ class ResumableControllerTests(unittest.TestCase):
             gateway, adapter = make_gateway([coordinator_output()])
             with self.assertRaises(ControllerError):
                 resume_claimed_task(
-                    self.run.task_id, "worker-2", gateway, queue, self.store
+                    self.run.task_id, "worker-2", gateway, queue, self.store, lease_claim=claim
                 )
             self.assertEqual(adapter.calls, 0)
         finally:
