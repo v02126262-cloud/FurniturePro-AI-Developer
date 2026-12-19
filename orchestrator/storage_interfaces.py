@@ -1,0 +1,77 @@
+"""Structural persistence contracts shared by local and future remote adapters.
+
+These protocols describe behavior, not a promise that a remote backend exists.
+SQLite classes remain the only implemented adapters in this repository.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Protocol, runtime_checkable
+
+from .dispatcher import TaskRun
+
+
+@runtime_checkable
+class RunStore(Protocol):
+    """Durable run state and immutable artifact persistence."""
+
+    def save(self, run: TaskRun) -> None: ...
+    def load(self, task_id: str) -> TaskRun | None: ...
+    def save_if_lease_owned(
+        self, run: TaskRun, queue_database: str, worker_id: str,
+        *, now: datetime | None = None,
+    ) -> None: ...
+
+
+@runtime_checkable
+class TaskQueueStore(Protocol):
+    """Queue operations required by a worker and its independent heartbeat."""
+
+    def get(self, task_id: str) -> Any | None: ...
+    def claim_next(self, worker_id: str, **kwargs: Any) -> Any | None: ...
+    def renew_lease(
+        self, task_id: str, worker_id: str, *, lease_seconds: int = 900,
+        now: datetime | None = None,
+    ) -> Any: ...
+    def assert_lease(self, task_id: str, worker_id: str, *, now: datetime | None = None) -> Any: ...
+    def heartbeat(self, task_id: str, worker_id: str, *, lease_seconds: int = 900) -> Any: ...
+
+
+@runtime_checkable
+class ApprovalStore(Protocol):
+    """Append-only human decisions bound to an exact task-scope digest."""
+
+    def require_approved(self, task_id: str, stage: Any, scope_digest: str) -> Any: ...
+
+
+@runtime_checkable
+class RequestQuotaStore(Protocol):
+    """Atomic provider request-count reservation."""
+
+    def reserve(
+        self, provider_id: str, daily_limit: int, now: datetime | None = None
+    ) -> int: ...
+
+
+@runtime_checkable
+class TokenBudgetStore(Protocol):
+    """Atomic token reservation and exact settlement."""
+
+    def reserve(
+        self, provider_id: str, model_id: str, daily_limit: int,
+        max_tokens_per_request: int, now: datetime | None = None,
+    ) -> str: ...
+    def settle(
+        self, reservation_id: str, input_tokens: int | None,
+        output_tokens: int | None, now: datetime | None = None,
+    ) -> dict: ...
+
+
+@runtime_checkable
+class ProviderRequestJournal(Protocol):
+    """Content-free append-only provider request lifecycle and reconciliation."""
+
+    def begin_request(self, **kwargs: Any) -> Any: ...
+    def finish_request(self, **kwargs: Any) -> Any: ...
+    def unresolved_requests(self) -> tuple[dict, ...]: ...
+    def reconcile_request(self, **kwargs: Any) -> Any: ...

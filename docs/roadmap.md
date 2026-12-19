@@ -33,7 +33,7 @@
 - [x] Add a read-only GitHub Issues adapter with strict issue-body validation and bounded responses.
 - [x] Add idempotent issue-to-SQLite-queue ingestion; changed task bodies are reported as conflicts, never silently overwritten.
 - [x] Add an explicit manual CLI for issue ingestion with a required database path and no task execution.
-- [ ] Integrate read-only issue intake with durable cross-run idempotency, queue leases, and quota storage for ephemeral GitHub Actions workers. See [Durable cross-run state contract](durable-state-contract.md) for required invariants and rollout gates.
+- [ ] Implement a transactional PostgreSQL adapter behind the persistence contracts, including cross-store fencing and atomic quota reservations.\n- [ ] Integrate read-only issue intake with durable cross-run idempotency, queue leases, and quota storage for ephemeral GitHub Actions workers. See [Durable cross-run state contract](durable-state-contract.md) for required invariants and rollout gates.
 - [x] Add an append-only, scope-bound SQLite approval ledger for intake, plan, implementation, sandbox execution, and final acceptance; enforce it in the controller and final queue-completion gate when configured.
 - [x] Add a local manual approval-recording CLI that requires explicit database paths and never starts execution.
 - [x] Require exact-scope durable human intake approval before a queued task can enter its first provider call; blocked-task requeue remains explicit and audited.

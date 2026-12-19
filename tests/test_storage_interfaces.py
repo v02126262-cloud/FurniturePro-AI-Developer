@@ -1,0 +1,51 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from orchestrator.approvals import SQLiteApprovalLedger
+from orchestrator.provider_usage import SQLiteProviderUsageLedger
+from orchestrator.quota_ledger import DailyUsageLedger
+from orchestrator.storage import SQLiteRunStore
+from orchestrator.task_queue import SQLiteTaskQueue
+from orchestrator.token_quota import DailyTokenUsageLedger
+from orchestrator.storage_interfaces import (
+    ApprovalStore, ProviderRequestJournal, RequestQuotaStore, RunStore,
+    TaskQueueStore, TokenBudgetStore,
+)
+
+
+class SQLiteStorageProtocolTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = Path(self.temp.name) / "shared.sqlite"
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_sqlite_run_store_implements_run_store_contract(self):
+        with SQLiteRunStore(self.db) as store:
+            self.assertIsInstance(store, RunStore)
+
+    def test_sqlite_queue_implements_queue_contract(self):
+        with SQLiteTaskQueue(self.db) as queue:
+            self.assertIsInstance(queue, TaskQueueStore)
+
+    def test_sqlite_approval_ledger_implements_approval_contract(self):
+        with SQLiteApprovalLedger(self.db) as ledger:
+            self.assertIsInstance(ledger, ApprovalStore)
+
+    def test_sqlite_request_quota_implements_request_quota_contract(self):
+        with DailyUsageLedger(self.db) as ledger:
+            self.assertIsInstance(ledger, RequestQuotaStore)
+
+    def test_sqlite_token_ledger_implements_token_budget_contract(self):
+        with DailyTokenUsageLedger(self.db) as ledger:
+            self.assertIsInstance(ledger, TokenBudgetStore)
+
+    def test_sqlite_provider_journal_implements_request_journal_contract(self):
+        with SQLiteProviderUsageLedger(self.db) as ledger:
+            self.assertIsInstance(ledger, ProviderRequestJournal)
+
+
+if __name__ == "__main__":
+    unittest.main()
