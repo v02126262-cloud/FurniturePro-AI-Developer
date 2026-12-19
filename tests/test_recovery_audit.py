@@ -8,6 +8,7 @@ from pathlib import Path
 from orchestrator.recovery_audit import build_recovery_audit, recovery_audit_json
 from orchestrator.task_queue import SQLiteTaskQueue
 from orchestrator.token_quota import DailyTokenUsageLedger
+from orchestrator.provider_usage import SQLiteProviderUsageLedger
 
 
 TASK = {
@@ -62,6 +63,29 @@ class RecoveryAuditTests(unittest.TestCase):
         )
         self.assertEqual(report["actions_taken"], [])
 
+    def test_reports_unresolved_provider_request_without_mutating_database(self):
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            attempt_id = ledger.begin_request(
+                provider_id="provider", model_id="model", role="SPECIALIST_ENGINEER"
+            )
+            resolved_id = ledger.begin_request(
+                provider_id="provider", model_id="model", role="QA_ENGINEER"
+            )
+            ledger.finish_request(resolved_id, "response_received")
+
+        before = self.path.read_bytes()
+        report = build_recovery_audit(self.path, now=self.now)
+        after = self.path.read_bytes()
+
+        self.assertEqual(before, after)
+        self.assertEqual(report["provider_requests"]["unresolved_count"], 1)
+        item = report["provider_requests"]["items"][0]
+        self.assertEqual(item["attempt_id"], attempt_id)
+        self.assertEqual(item["provider_id"], "provider")
+        self.assertEqual(item["role"], "SPECIALIST_ENGINEER")
+        self.assertNotIn("prompt", str(item))
+        self.assertEqual(report["actions_taken"], [])
+
     def test_claimed_task_without_lease_timestamp_is_reported(self):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("broken-lease", TASK, now=self.now)
@@ -83,6 +107,7 @@ class RecoveryAuditTests(unittest.TestCase):
         report = build_recovery_audit(self.path, now=self.now)
         self.assertFalse(report["queue"]["available"])
         self.assertFalse(report["token_reservations"]["available"])
+        self.assertFalse(report["provider_requests"]["available"])
 
     def test_json_output_is_deterministic(self):
         with SQLiteTaskQueue(self.path):
