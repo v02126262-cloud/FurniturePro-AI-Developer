@@ -1,4 +1,6 @@
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 import tempfile
 import time
 import unittest
@@ -35,6 +37,38 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             self.assertEqual(completed.status, QueueStatus.COMPLETED)
         with SQLiteTaskQueue(self.path) as reopened:
             self.assertEqual(reopened.get("task-001").status, QueueStatus.COMPLETED)
+
+    def test_concurrent_claimers_cannot_both_acquire_one_task(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("race-one", TASK, now=self.now)
+        barrier = threading.Barrier(2)
+
+        def claim(worker_id):
+            with SQLiteTaskQueue(self.path) as queue:
+                barrier.wait(timeout=5)
+                return queue.claim_next_fenced(worker_id, now=self.now)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(claim, ("race-a", "race-b")))
+        winners = [item for item in results if item is not None]
+        self.assertEqual(len(winners), 1)
+        self.assertEqual(winners[0].lease_generation, 1)
+        with SQLiteTaskQueue(self.path) as queue:
+            self.assertEqual(
+                [event.event_type for event in queue.events_for("race-one")],
+                ["enqueued", "claimed"],
+            )
+
+    def test_claim_is_reclaimed_at_exact_lease_expiry_boundary(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("expiry-boundary", TASK, now=self.now)
+            first = queue.claim_next_fenced("worker-a", lease_seconds=30, now=self.now)
+            second = queue.claim_next_fenced(
+                "worker-b", now=self.now + timedelta(seconds=30)
+            )
+            self.assertEqual(second.lease_generation, first.lease_generation + 1)
+            with self.assertRaises(QueueError):
+                queue.assert_claim(first, now=self.now + timedelta(seconds=30))
 
     def test_two_queue_instances_cannot_claim_same_live_task(self):
 
