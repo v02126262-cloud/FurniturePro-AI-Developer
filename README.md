@@ -42,6 +42,6 @@ The project now specifies an evidence-based learning loop: collect scoped run ev
 1. Finish SQLite schema migration coverage and verify the full branch review.
 2. Connect the GitHub Issue Form to a durable cross-run queue and quota ledger for ephemeral GitHub Actions workers.
 3. Implement an actual isolated, opt-in sandbox backend that enforces the validated plan and explicit approval gates.
-4. Expand role-specific evaluation fixtures and adversarial regression tests; deterministic output-contract fixtures now cover all six roles. A bounded post-run workspace audit now verifies that only explicitly writable files changed.
+4. Expand role-specific evaluation fixtures and adversarial regression tests; deterministic output-contract fixtures now cover all six roles. A bounded post-run workspace audit now verifies that only explicitly writable files changed. A deterministic independent auditor now checks required planning/implementation/QA evidence, explicit QA status, observed changed paths against task scope and the engineer's declared file list, and supplied security findings; it emits severity-ranked blockers. A coordinator-facing audit handoff converts that report into either a remediation request or a recommendation for human acceptance review. This handoff does not advance workflow state, retry work, or grant approval.
 
 See [Architecture](docs/architecture.md), [Roadmap](docs/roadmap.md), [Provider setup](docs/provider-setup.md), [Autonomous operations](docs/autonomous-operations.md), and [Agent rules](AGENTS.md).
