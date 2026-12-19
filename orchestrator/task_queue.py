@@ -42,6 +42,7 @@ class QueueEvent:
     new_status: str
     attempt: int
     reason: str | None
+    lease_generation: int = 0
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,7 @@ class QueuedTask:
     worker_id: str | None
     lease_until: str | None
     attempts: int
+    lease_generation: int = 0
 
 
 def _utc(value: datetime | None = None) -> datetime:
@@ -77,7 +79,7 @@ def _decode(row: sqlite3.Row) -> QueuedTask:
         task_id=row["task_id"], spec=spec, status=QueueStatus(row["status"]),
         created_at=row["created_at"], updated_at=row["updated_at"],
         worker_id=row["worker_id"], lease_until=row["lease_until"],
-        attempts=row["attempts"],
+        attempts=row["attempts"], lease_generation=row["lease_generation"],
     )
 
 
@@ -185,6 +187,9 @@ class SQLiteTaskQueue:
                 )
                 """
             )
+            task_columns = {row["name"] for row in self._connection.execute("PRAGMA table_info(queued_tasks)")}
+            if "lease_generation" not in task_columns:
+                self._connection.execute("ALTER TABLE queued_tasks ADD COLUMN lease_generation INTEGER NOT NULL DEFAULT 0 CHECK(lease_generation >= 0)")
             self._connection.execute(
                 "CREATE INDEX IF NOT EXISTS queued_tasks_status_idx ON queued_tasks(status, created_at)"
             )
@@ -240,6 +245,8 @@ class SQLiteTaskQueue:
             }
             if "reason" not in event_columns:
                 self._connection.execute("ALTER TABLE queue_events ADD COLUMN reason TEXT")
+            if "lease_generation" not in event_columns:
+                self._connection.execute("ALTER TABLE queue_events ADD COLUMN lease_generation INTEGER NOT NULL DEFAULT 0 CHECK(lease_generation >= 0)")
             self._connection.execute(
                 "CREATE INDEX IF NOT EXISTS queue_events_task_idx ON queue_events(task_id, event_id)"
             )
@@ -265,12 +272,16 @@ class SQLiteTaskQueue:
         previous_status: str | None, new_status: str, attempt: int,
         reason: str | None = None,
     ) -> None:
-        """Append a minimal lifecycle fact inside the caller's transaction."""
+        """Append a lifecycle fact with the task's current fencing generation."""
+        current = self._connection.execute(
+            "SELECT lease_generation FROM queued_tasks WHERE task_id=?", (task_id,)
+        ).fetchone()
+        generation = current["lease_generation"] if current else 0
         self._connection.execute(
             """INSERT INTO queue_events(
-                task_id,event_type,actor_id,occurred_at,previous_status,new_status,attempt,reason
-            ) VALUES(?,?,?,?,?,?,?,?)""",
-            (task_id, event_type, actor_id, occurred_at, previous_status, new_status, attempt, reason),
+                task_id,event_type,actor_id,occurred_at,previous_status,new_status,attempt,reason,lease_generation
+            ) VALUES(?,?,?,?,?,?,?,?,?)""",
+            (task_id, event_type, actor_id, occurred_at, previous_status, new_status, attempt, reason, generation),
         )
 
     def events_for(self, task_id: str) -> tuple[QueueEvent, ...]:
@@ -284,6 +295,7 @@ class SQLiteTaskQueue:
                 event_type=row["event_type"], actor_id=row["actor_id"],
                 occurred_at=row["occurred_at"], previous_status=row["previous_status"],
                 new_status=row["new_status"], attempt=row["attempt"], reason=row["reason"],
+                lease_generation=row["lease_generation"],
             ) for row in rows)
         except sqlite3.Error as exc:
             raise QueueError(f"Could not read queue event journal: {type(exc).__name__}") from exc
@@ -347,7 +359,8 @@ class SQLiteTaskQueue:
             self._connection.execute(
                 """
                 UPDATE queued_tasks
-                SET status='claimed', worker_id=?, lease_until=?, updated_at=?, attempts=attempts+1
+                SET status='claimed', worker_id=?, lease_until=?, updated_at=?, attempts=attempts+1,
+                    lease_generation=lease_generation+1
                 WHERE task_id=?
                 """, (worker_id, lease, stamp, row["task_id"]),
             )

@@ -49,6 +49,45 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             first.close()
             second.close()
 
+    def test_lease_generation_increments_on_claim_and_reclaim_and_is_journaled(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("task-generation", TASK, now=self.now)
+            first = queue.claim_next("worker-a", lease_seconds=30, now=self.now)
+            self.assertEqual(first.lease_generation, 1)
+            reclaimed = queue.claim_next("worker-b", now=self.now + timedelta(seconds=31))
+            self.assertEqual(reclaimed.lease_generation, 2)
+            self.assertEqual([e.lease_generation for e in queue.events_for("task-generation")], [0, 1, 2])
+
+    def test_lease_generation_survives_requeue_and_increments_on_next_claim(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("task-generation-requeue", TASK, now=self.now)
+            first = queue.claim_next("worker-a", now=self.now)
+            queue.block("task-generation-requeue", "worker-a", now=self.now + timedelta(seconds=1))
+            pending = queue.requeue("task-generation-requeue", "operator", now=self.now + timedelta(seconds=2))
+            self.assertEqual(pending.lease_generation, first.lease_generation)
+            second = queue.claim_next("worker-b", now=self.now + timedelta(seconds=3))
+            self.assertEqual(second.lease_generation, first.lease_generation + 1)
+
+    def test_existing_queue_schema_migrates_generation_without_losing_tasks(self):
+        import json
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("""
+                CREATE TABLE queued_tasks (
+                    task_id TEXT PRIMARY KEY, spec_json TEXT NOT NULL, status TEXT NOT NULL,
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, worker_id TEXT,
+                    lease_until TEXT, attempts INTEGER NOT NULL DEFAULT 0
+                )
+            """)
+            connection.execute(
+                "INSERT INTO queued_tasks VALUES(?,?,?,?,?,?,?,?)",
+                ("legacy-generation", json.dumps(TASK), "pending", self.now.isoformat(),
+                 self.now.isoformat(), None, None, 0),
+            )
+        with SQLiteTaskQueue(self.path) as queue:
+            self.assertEqual(queue.get("legacy-generation").lease_generation, 0)
+            columns = {row["name"] for row in queue._connection.execute("PRAGMA table_info(queued_tasks)")}
+            self.assertIn("lease_generation", columns)
+
     def test_expired_lease_can_be_reclaimed_and_old_owner_rejected(self):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("task-003", TASK, now=self.now)
