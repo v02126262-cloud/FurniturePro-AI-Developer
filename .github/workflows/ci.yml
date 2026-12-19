@@ -6,6 +6,7 @@ on:
       - main
       - feature/ai-developer-3-foundation
       - feature/ai-developer-autonomous-core
+      - feature/docker-daemon-preflight
   pull_request:
     branches:
       - main
