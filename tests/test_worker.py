@@ -55,3 +55,55 @@ class WorkerIterationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WorkerLoopTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = str(Path(self.temp.name) / "loop.sqlite3")
+        self.queue = SQLiteTaskQueue(self.db)
+        self.store = SQLiteRunStore(self.db)
+        self.approvals = SQLiteApprovalLedger(self.db)
+
+    def tearDown(self):
+        self.approvals.close()
+        self.store.close()
+        self.queue.close()
+        self.temp.cleanup()
+
+    def test_idle_backoff_is_capped_and_loop_is_bounded(self):
+        from orchestrator.worker import WorkerIteration, run_worker_loop
+
+        sleeps = []
+        def idle_runner(worker_id, gateway, queue, store, approvals, **kwargs):
+            return WorkerIteration(None, worker_id, "IDLE")
+
+        report = run_worker_loop(
+            "worker-loop", NeverCalledGateway(), self.queue, self.store, self.approvals,
+            max_iterations=4, idle_sleep_seconds=1, max_idle_sleep_seconds=3,
+            sleeper=sleeps.append, iteration_runner=idle_runner,
+        )
+        self.assertEqual(report.iterations, 4)
+        self.assertEqual(report.idle, 4)
+        self.assertEqual(report.stop_reason, "iteration_limit")
+        self.assertEqual(sleeps, [1.0, 2.0, 3.0, 3.0])
+
+    def test_stop_is_checked_before_claiming(self):
+        from orchestrator.worker import run_worker_loop
+
+        report = run_worker_loop(
+            "worker-stop", NeverCalledGateway(), self.queue, self.store, self.approvals,
+            max_iterations=5, should_stop=lambda: True,
+            sleeper=lambda _: self.fail("must not sleep"),
+        )
+        self.assertEqual(report.iterations, 0)
+        self.assertEqual(report.stop_reason, "stop_requested")
+
+    def test_invalid_unbounded_loop_limit_is_rejected(self):
+        from orchestrator.worker import WorkerError, run_worker_loop
+
+        with self.assertRaises(WorkerError):
+            run_worker_loop(
+                "worker-invalid", NeverCalledGateway(), self.queue, self.store, self.approvals,
+                max_iterations=0,
+            )
