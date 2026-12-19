@@ -136,7 +136,8 @@ def resume_claimed_task(
 ) -> PhaseExecution:
     """Resume a saved workflow only when its matching queue claim is still owned.
 
-    The queue payload and persisted run specification must match exactly.
+    The queue payload and persisted run specification must match exactly, and
+    durable human intake approval is mandatory before the first provider call.
     This function renews the lease before provider work, runs an independent
     heartbeat during provider calls, and checks ownership before persistence.
     Separate queue/run databases still prevent atomic cross-database fencing;
