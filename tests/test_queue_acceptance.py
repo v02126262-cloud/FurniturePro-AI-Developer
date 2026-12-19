@@ -16,7 +16,7 @@ class QueueAcceptanceTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.queue = SQLiteTaskQueue(Path(self.temp.name) / "queue.sqlite")
-        self.now = datetime(2026, 12, 18, tzinfo=timezone.utc)
+        self.now = datetime.now(timezone.utc)
         self.queue.enqueue("task-1", {
             "project": "demo", "task": "Build a bounded feature",
             "allowed_paths": ["src/feature.py"],
