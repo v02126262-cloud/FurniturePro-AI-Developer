@@ -72,7 +72,7 @@ SQLite remains supported and is still the only implemented backend. The migratio
 2. Implemented: generation migration and SQLite fenced claim/renew/assert/finish methods.
 3. Implemented: queued controller resume, heartbeat, and run persistence use the generation-bearing claim.
 4. Implemented: stale-generation renew, finish, and save rejection tests, including worker-ID reuse.
-5. Remaining: broader simultaneous-claimer and expiry-boundary race tests.
+5. Implemented: two concurrent SQLite claimers cannot acquire the same task, and exact lease-expiry boundary behavior is tested. Remaining: higher-contention stress and multi-process integration tests.
 6. Not implemented: PostgreSQL adapter, migrations, or remote DB integration.
 7. Remaining: shared adapter contract suite before advertising remote worker support.
 
