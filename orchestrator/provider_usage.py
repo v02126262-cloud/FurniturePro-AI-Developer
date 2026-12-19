@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
+import uuid
 
 
 class ProviderUsageLedgerError(RuntimeError):
@@ -27,6 +28,18 @@ class SQLiteProviderUsageLedger:
             self._connection.execute("PRAGMA busy_timeout = 10000")
             self._connection.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS provider_request_events (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    attempt_id TEXT NOT NULL,
+                    occurred_at TEXT NOT NULL,
+                    provider_id TEXT NOT NULL,
+                    model_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    event_type TEXT NOT NULL CHECK (event_type IN
+                        ('started', 'response_received', 'transport_error_unknown'))
+                );
+                CREATE INDEX IF NOT EXISTS provider_request_attempt_idx
+                    ON provider_request_events(attempt_id, event_id);
                 CREATE TABLE IF NOT EXISTS provider_usage_events (
                     event_id INTEGER PRIMARY KEY AUTOINCREMENT,
                     occurred_at TEXT NOT NULL,
@@ -57,6 +70,12 @@ class SQLiteProviderUsageLedger:
                 )
             self._connection.executescript(
                 """
+                CREATE TRIGGER IF NOT EXISTS provider_request_no_update
+                BEFORE UPDATE ON provider_request_events
+                BEGIN SELECT RAISE(ABORT, 'provider request events are immutable'); END;
+                CREATE TRIGGER IF NOT EXISTS provider_request_no_delete
+                BEFORE DELETE ON provider_request_events
+                BEGIN SELECT RAISE(ABORT, 'provider request events are immutable'); END;
                 CREATE TRIGGER IF NOT EXISTS provider_usage_no_update
                 BEFORE UPDATE ON provider_usage_events
                 BEGIN SELECT RAISE(ABORT, 'provider usage events are immutable'); END;
@@ -68,6 +87,91 @@ class SQLiteProviderUsageLedger:
         except (sqlite3.Error, OSError) as exc:
             raise ProviderUsageLedgerError(
                 f"Could not initialize provider usage ledger: {type(exc).__name__}"
+            ) from exc
+
+    def begin_request(
+        self, *, provider_id: str, model_id: str, role: str,
+        now: datetime | None = None,
+    ) -> str:
+        """Durably mark an outbound request before network I/O; stores no prompt."""
+        for name, value in (("provider_id", provider_id), ("model_id", model_id), ("role", role)):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be non-empty text.")
+        moment = now or datetime.now(timezone.utc)
+        if not isinstance(moment, datetime) or moment.tzinfo is None:
+            raise ValueError("now must be a timezone-aware datetime.")
+        attempt_id = uuid.uuid4().hex
+        try:
+            with self._connection:
+                self._connection.execute(
+                    """INSERT INTO provider_request_events
+                    (attempt_id, occurred_at, provider_id, model_id, role, event_type)
+                    VALUES (?, ?, ?, ?, ?, 'started')""",
+                    (attempt_id, moment.astimezone(timezone.utc).isoformat(),
+                     provider_id, model_id, role),
+                )
+            return attempt_id
+        except sqlite3.Error as exc:
+            raise ProviderUsageLedgerError(
+                f"Could not persist provider request start: {type(exc).__name__}"
+            ) from exc
+
+    def finish_request(
+        self, attempt_id: str, event_type: str, *, now: datetime | None = None,
+    ) -> int:
+        """Append response/ambiguous-failure evidence once; never retries a request."""
+        if not isinstance(attempt_id, str) or not attempt_id.strip():
+            raise ValueError("attempt_id must be non-empty text.")
+        if event_type not in ("response_received", "transport_error_unknown"):
+            raise ValueError("Unsupported provider request terminal event.")
+        moment = now or datetime.now(timezone.utc)
+        if not isinstance(moment, datetime) or moment.tzinfo is None:
+            raise ValueError("now must be a timezone-aware datetime.")
+        stamp = moment.astimezone(timezone.utc).isoformat()
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            started = self._connection.execute(
+                "SELECT * FROM provider_request_events WHERE attempt_id=? AND event_type='started' ORDER BY event_id LIMIT 1",
+                (attempt_id,),
+            ).fetchone()
+            terminal = self._connection.execute(
+                "SELECT 1 FROM provider_request_events WHERE attempt_id=? AND event_type!='started' LIMIT 1",
+                (attempt_id,),
+            ).fetchone()
+            if started is None or terminal is not None:
+                raise ValueError("Unknown or already finalized provider request attempt.")
+            cursor = self._connection.execute(
+                """INSERT INTO provider_request_events
+                (attempt_id, occurred_at, provider_id, model_id, role, event_type)
+                VALUES (?, ?, ?, ?, ?, ?)""",
+                (attempt_id, stamp, started["provider_id"], started["model_id"],
+                 started["role"], event_type),
+            )
+            self._connection.commit()
+            return int(cursor.lastrowid)
+        except ValueError:
+            self._connection.rollback()
+            raise
+        except sqlite3.Error as exc:
+            self._connection.rollback()
+            raise ProviderUsageLedgerError(
+                f"Could not persist provider request result: {type(exc).__name__}"
+            ) from exc
+
+    def unresolved_requests(self) -> tuple[dict, ...]:
+        """Return started attempts without a terminal event for manual reconciliation."""
+        try:
+            rows = self._connection.execute(
+                """SELECT s.* FROM provider_request_events s
+                WHERE s.event_type='started' AND NOT EXISTS (
+                    SELECT 1 FROM provider_request_events t
+                    WHERE t.attempt_id=s.attempt_id AND t.event_type!='started'
+                ) ORDER BY s.event_id"""
+            ).fetchall()
+            return tuple(dict(row) for row in rows)
+        except sqlite3.Error as exc:
+            raise ProviderUsageLedgerError(
+                f"Could not read unresolved provider requests: {type(exc).__name__}"
             ) from exc
 
     def record_attempt(
