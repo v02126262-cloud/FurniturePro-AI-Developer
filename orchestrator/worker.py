@@ -1,24 +1,24 @@
-"""One-shot durable worker entrypoint for the human-supervised task queue.
+"""One-shot and bounded polling workers for the human-supervised queue.
 
-This module claims at most one task, resumes its persisted workflow under a
-generation-fenced lease, and deliberately does not advance workflow phases or
-mark tasks complete. Human approval and acceptance remain separate gates.
+The loop is intentionally bounded per invocation. A process supervisor may
+restart it, but this module does not daemonize, install services, or auto-approve.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Callable
 
 from .approvals import SQLiteApprovalLedger
-from .controller import ControllerError, PhaseExecution, resume_claimed_task
+from .controller import PhaseExecution, resume_claimed_task
 from .learning import SQLiteLearningLedger
 from .providers import ProviderGateway
 from .storage import SQLiteRunStore
-from .task_queue import LeaseClaim, QueueError, QueueStatus, SQLiteTaskQueue
+from .task_queue import QueueError, QueueStatus, SQLiteTaskQueue
 
 
 class WorkerError(RuntimeError):
-    """Raised when a single worker iteration cannot safely proceed."""
+    """Raised when a worker iteration or loop configuration is unsafe."""
 
 
 @dataclass(frozen=True)
@@ -28,6 +28,16 @@ class WorkerIteration:
     outcome: str
     phase_execution: PhaseExecution | None = None
     reason_code: str | None = None
+
+
+@dataclass(frozen=True)
+class WorkerLoopReport:
+    worker_id: str
+    iterations: int
+    executed: int
+    idle: int
+    blocked: int
+    stop_reason: str
 
 
 def run_one_iteration(
@@ -42,13 +52,7 @@ def run_one_iteration(
     lease_seconds: int = 900,
     now: datetime | None = None,
 ) -> WorkerIteration:
-    """Claim and execute at most one task phase; never auto-approve or complete.
-
-    A task must already have a durable run and an exact-scope intake approval.
-    A failed attempt is moved to BLOCKED with a type-only reason; a human must
-    inspect and explicitly requeue it. No task text or provider response is
-    copied into queue event reasons.
-    """
+    """Claim and execute at most one task phase; never auto-approve or complete."""
     if not isinstance(worker_id, str) or not worker_id.strip() or len(worker_id) > 100:
         raise WorkerError("worker_id must be non-empty text within 100 characters.")
     if not isinstance(queue, SQLiteTaskQueue):
@@ -74,17 +78,81 @@ def run_one_iteration(
             claim.task_id, worker_id, "PHASE_EXECUTED", phase_execution=execution
         )
     except Exception as exc:
-        # Fail closed. The exact claim prevents a stale worker from blocking a
-        # task that has already been reclaimed by another worker.
+        # Exact claim fencing prevents a stale worker from blocking a reclaimed task.
         try:
-            queue.block_claim(
-                claim,
-                reason="Worker iteration failed: " + type(exc).__name__,
-            )
+            queue.block_claim(claim, reason="Worker iteration failed: " + type(exc).__name__)
         except QueueError:
-            # Lease may have expired/reclaimed; never overwrite the new owner's state.
             pass
         return WorkerIteration(
-            claim.task_id, worker_id, "BLOCKED",
-            reason_code=type(exc).__name__,
+            claim.task_id, worker_id, "BLOCKED", reason_code=type(exc).__name__
         )
+
+
+def run_worker_loop(
+    worker_id: str,
+    gateway: ProviderGateway,
+    queue: SQLiteTaskQueue,
+    store: SQLiteRunStore,
+    approvals: SQLiteApprovalLedger,
+    *,
+    max_iterations: int,
+    should_stop: Callable[[], bool] | None = None,
+    idle_sleep_seconds: float = 2.0,
+    max_idle_sleep_seconds: float = 30.0,
+    sleeper: Callable[[float], None] | None = None,
+    iteration_runner: Callable[..., WorkerIteration] = run_one_iteration,
+    learning_ledger: SQLiteLearningLedger | None = None,
+    learning_scope: str | None = None,
+    lease_seconds: int = 900,
+) -> WorkerLoopReport:
+    """Poll a shared SQLite queue for a bounded number of iterations.
+
+    Idle polling uses capped exponential backoff. Stop is checked between
+    iterations; an in-flight provider call is governed by its lease heartbeat.
+    The loop never advances phases, completes tasks, or changes approvals.
+    """
+    import time
+
+    if not isinstance(max_iterations, int) or isinstance(max_iterations, bool) or not 1 <= max_iterations <= 100_000:
+        raise WorkerError("max_iterations must be an integer between 1 and 100000.")
+    if (not isinstance(idle_sleep_seconds, (int, float)) or isinstance(idle_sleep_seconds, bool)
+            or idle_sleep_seconds <= 0 or idle_sleep_seconds > 300):
+        raise WorkerError("idle_sleep_seconds must be greater than zero and at most 300.")
+    if (not isinstance(max_idle_sleep_seconds, (int, float)) or isinstance(max_idle_sleep_seconds, bool)
+            or max_idle_sleep_seconds < idle_sleep_seconds or max_idle_sleep_seconds > 900):
+        raise WorkerError("max_idle_sleep_seconds must be >= idle_sleep_seconds and <= 900.")
+    if should_stop is not None and not callable(should_stop):
+        raise WorkerError("should_stop must be callable.")
+    if sleeper is None:
+        sleeper = time.sleep
+    if not callable(sleeper) or not callable(iteration_runner):
+        raise WorkerError("sleeper and iteration_runner must be callable.")
+
+    executed = idle = blocked = iterations = 0
+    delay = float(idle_sleep_seconds)
+    stop_reason = "iteration_limit"
+    for _ in range(max_iterations):
+        if should_stop is not None and should_stop():
+            stop_reason = "stop_requested"
+            break
+        result = iteration_runner(
+            worker_id, gateway, queue, store, approvals,
+            learning_ledger=learning_ledger, learning_scope=learning_scope,
+            lease_seconds=lease_seconds,
+        )
+        iterations += 1
+        if result.outcome == "IDLE":
+            idle += 1
+            sleeper(delay)
+            delay = min(float(max_idle_sleep_seconds), delay * 2)
+        elif result.outcome == "PHASE_EXECUTED":
+            executed += 1
+            delay = float(idle_sleep_seconds)
+        elif result.outcome == "BLOCKED":
+            blocked += 1
+            delay = float(idle_sleep_seconds)
+        else:
+            raise WorkerError("Iteration runner returned an unknown outcome.")
+    return WorkerLoopReport(
+        worker_id, iterations, executed, idle, blocked, stop_reason
+    )
