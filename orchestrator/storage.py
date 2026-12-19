@@ -6,6 +6,7 @@ with an explicit path and close it when finished.
 from __future__ import annotations
 
 from pathlib import Path
+from datetime import datetime, timezone
 import json
 import sqlite3
 from typing import Any
@@ -156,6 +157,47 @@ class SQLiteRunStore:
                         )
         except sqlite3.Error as exc:
             raise RunStoreError(f"Could not save task run: {exc}") from exc
+
+    def save_if_lease_owned(
+        self, run: TaskRun, queue_database: str | Path, worker_id: str,
+        *, now: datetime | None = None,
+    ) -> None:
+        """Atomically verify a live queue claim and persist run state in the same SQLite file."""
+        if not isinstance(run, TaskRun):
+            raise RunStoreError("save_if_lease_owned() requires a TaskRun.")
+        if not isinstance(worker_id, str) or not worker_id.strip():
+            raise RunStoreError("A non-empty worker ID is required for fenced persistence.")
+        if not isinstance(queue_database, (str, Path)) or not str(queue_database).strip():
+            raise RunStoreError("An explicit queue database path is required for fenced persistence.")
+        if Path(self.db_path).expanduser().resolve() != Path(queue_database).expanduser().resolve():
+            raise RunStoreError("Queue and run stores must share the same SQLite database for atomic lease fencing.")
+        moment = now or datetime.now(timezone.utc)
+        if not isinstance(moment, datetime) or moment.tzinfo is None:
+            raise RunStoreError("Lease verification time must be timezone-aware.")
+        stamp = moment.astimezone(timezone.utc)
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            row = self._connection.execute(
+                "SELECT status,worker_id,lease_until FROM queued_tasks WHERE task_id=?",
+                (run.task_id,),
+            ).fetchone()
+            if row is None:
+                raise RunStoreError("The queue claim does not exist in the shared database.")
+            if row["status"] != "claimed" or row["worker_id"] != worker_id:
+                raise RunStoreError("The worker no longer owns the queue claim; run state was not saved.")
+            try:
+                lease = datetime.fromisoformat(row["lease_until"]) if row["lease_until"] else None
+            except (TypeError, ValueError) as exc:
+                raise RunStoreError("The queue lease timestamp is invalid; run state was not saved.") from exc
+            if lease is None or lease.tzinfo is None or lease.astimezone(timezone.utc) <= stamp:
+                raise RunStoreError("The queue lease expired; run state was not saved.")
+            # save() uses this same connection. Its transaction commits the claim
+            # check and run/artifact writes together under the IMMEDIATE lock.
+            self.save(run)
+        except Exception:
+            if self._connection.in_transaction:
+                self._connection.rollback()
+            raise
 
     def load(self, task_id: str) -> TaskRun | None:
         """Load a run and its artifacts, returning None when the ID is unknown."""
