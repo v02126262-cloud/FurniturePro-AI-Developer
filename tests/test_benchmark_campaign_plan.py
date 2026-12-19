@@ -19,6 +19,11 @@ class Adapter:
         return "unused"
 
 
+class TokenLedgerStub:
+    def configure_limit(self, provider_id, model_id, limit):
+        self.configuration = (provider_id, model_id, limit)
+
+
 def make_gateway(provider="offline", model="model-a", **overrides):
     values = {
         "provider_id": provider,
@@ -31,7 +36,8 @@ def make_gateway(provider="offline", model="model-a", **overrides):
     }
     values.update(overrides)
     adapter = Adapter(provider, model)
-    return ProviderGateway(ProviderConfig(**values), adapter), adapter
+    ledger = TokenLedgerStub() if values.get("max_tokens_per_day") is not None else None
+    return ProviderGateway(ProviderConfig(**values), adapter, token_usage_ledger=ledger), adapter
 
 
 class BenchmarkCampaignPlanTests(unittest.TestCase):
@@ -81,7 +87,9 @@ class BenchmarkCampaignPlanTests(unittest.TestCase):
         with self.assertRaises(BenchmarkCampaignPlanError):
             build_benchmark_campaign_plan((input_limited,), tasks=BENCHMARK_TASKS[:1])
 
-        total_limited, _ = make_gateway(max_total_chars_per_run=20000)
+        total_limited, _ = make_gateway(
+            max_output_chars=19000, max_total_chars_per_run=20000,
+        )
         with self.assertRaises(BenchmarkCampaignPlanError):
             build_benchmark_campaign_plan((total_limited,), tasks=BENCHMARK_TASKS[:1])
 
