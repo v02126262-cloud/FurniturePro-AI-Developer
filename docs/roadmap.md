@@ -70,7 +70,7 @@
 - [x] Add append-only SQLite storage for content-free campaign reports.
 - [x] Persist reviewer-attributed rubric scores bound to exact successful campaign outputs.
 - [x] Add read-only historical analytics by model and furniture-engineering category.\n- [x] Add read-only benchmark timelines and cautious candidate quality-regression signals requiring multiple reviewers.\n- [x] Add a unified read-only JSON report command for local benchmark history.\n- [x] Capture exact provider-reported token counts and add source-attributed, effective-dated token cost accounting (no default prices).
-- [x] Journal provider request start and response/ambiguous transport outcomes without storing prompt or completion text; expose unresolved requests for manual reconciliation.\n- [ ] Add provider-backed quality scoring with reproducible datasets and explicit cost accounting.
+- [x] Journal provider request start and response/ambiguous transport outcomes without storing prompt or completion text; keep crash/timeout ambiguity visible until append-only operator reconciliation.\n- [ ] Add provider-backed quality scoring with reproducible datasets and explicit cost accounting.
 - [x] Add regression coverage for prompt injection, malformed outputs, missing approvals, and provider failures.
 - [ ] Measure task completion quality and cost with verified token/pricing data and independently reviewed benchmark outcomes.
 - [ ] Require independent review before a task is marked complete.

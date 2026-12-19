@@ -94,12 +94,22 @@ For any long-lived worker, pass a `DailyUsageLedger` backed by durable storage t
 
 ## Ambiguous provider requests and recovery
 
-When an `SQLiteProviderUsageLedger` is supplied, the gateway durably appends a content-free `started` event before network I/O, then records either `response_received` or `transport_error_unknown`. Prompts, completions, credentials, and raw provider error messages are not stored. If the process crashes after recording `started` but before a terminal event, the attempt remains unresolved. Do not automatically replay it: the provider may already have accepted and billed the request. Check provider-side request history and reconcile manually.
+When an `SQLiteProviderUsageLedger` is supplied, the gateway durably appends a content-free `started` event before network I/O, then records either `response_received` or `transport_error_unknown`. Prompts, completions, credentials, and raw provider error messages are not stored. A process crash after `started`, or a timeout recorded as `transport_error_unknown`, remains unresolved. A transport exception is not proof that the provider never received the request. Do not automatically replay it: the provider may already have accepted and billed the request.
 
-The read-only recovery audit reports these unresolved attempts when its database contains `provider_request_events`:
+The read-only recovery audit reports both cases:
 
 ```bash
 python -m orchestrator.recovery_audit --db ./provider-controls.sqlite
 ```
 
-The audit never releases token reservations, marks requests resolved, or retries calls. Keep the provider usage ledger on the same durable, access-controlled database used by the audit, or inspect the ledger's `unresolved_requests()` method directly when using a separate file.
+After checking the provider's own request history, a trusted operator can append a reconciliation attestation:
+
+```bash
+python -m orchestrator.reconcile_provider_request --db ./provider-controls.sqlite \\
+  --attempt-id <attempt-id> --actor-id <trusted-operator> \\
+  --resolution confirmed_not_received --evidence-ref <provider-case-reference>
+```
+
+Choose `confirmed_received`, `confirmed_not_received`, or `indeterminate`. An indeterminate result remains unresolved. Reconciliation records are append-only and do not retry requests; even a confirmed-not-received result requires a separate explicit decision before any new task is queued. The CLI does not authenticate the actor or verify the provider's records—it stores the trusted operator's attestation and opaque evidence reference. Do not put credentials, URLs, prompts, or free-form notes in the evidence reference.
+
+The audit never releases token reservations, marks requests resolved, or retries calls. Keep the provider usage and reconciliation ledgers on the same durable, access-controlled database used by the audit, or inspect the ledger directly when using a separate file.
