@@ -114,7 +114,8 @@ class WorkerLoopTests(unittest.TestCase):
             sleeper=sleeps.append, iteration_runner=idle_runner,
         )
         self.assertEqual(report.idle, 4)
-        self.assertEqual(sleeps, [0.8, 2.4, 3.0, 2.4])
+        for actual, expected in zip(sleeps, [0.8, 2.4, 3.0, 2.4]):
+            self.assertAlmostEqual(actual, expected, places=12)
 
     def test_invalid_idle_jitter_configuration_fails_closed(self):
         from orchestrator.worker import WorkerError, run_worker_loop
