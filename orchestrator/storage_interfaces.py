@@ -17,10 +17,6 @@ class RunStore(Protocol):
 
     def save(self, run: TaskRun) -> None: ...
     def load(self, task_id: str) -> TaskRun | None: ...
-    def save_if_lease_owned(
-        self, run: TaskRun, queue_database: str, worker_id: str,
-        *, now: datetime | None = None,
-    ) -> None: ...
 
 
 @runtime_checkable
@@ -95,3 +91,17 @@ class ProviderUsageStore(Protocol):
     def record_attempt(self, **kwargs: Any) -> int: ...
     def begin_request(self, **kwargs: Any) -> str: ...
     def finish_request(self, attempt_id: str, event_type: str, **kwargs: Any) -> Any: ...
+
+
+@runtime_checkable
+class SQLiteLeaseFencedRunStore(Protocol):
+    """SQLite-only atomic fence; queue and run rows must share one database file.
+
+    This is deliberately separate from RunStore: its database-path argument is
+    an implementation detail and is not a portable distributed lease contract.
+    """
+
+    def save_if_lease_owned(
+        self, run: TaskRun, queue_database: str, worker_id: str,
+        *, now: datetime | None = None,
+    ) -> None: ...

@@ -11,7 +11,7 @@ from orchestrator.task_queue import SQLiteTaskQueue
 from orchestrator.token_quota import DailyTokenUsageLedger
 from orchestrator.storage_interfaces import (
     ApprovalStore, ProviderRequestJournal, RequestQuotaStore, RunStore,
-    TaskQueueStore, TokenBudgetStore, FreeTierRegistry, ProviderUsageStore,
+    TaskQueueStore, TokenBudgetStore, FreeTierRegistry, ProviderUsageStore, SQLiteLeaseFencedRunStore,
 )
 
 
@@ -26,6 +26,7 @@ class SQLiteStorageProtocolTests(unittest.TestCase):
     def test_sqlite_run_store_implements_run_store_contract(self):
         with SQLiteRunStore(self.db) as store:
             self.assertIsInstance(store, RunStore)
+            self.assertIsInstance(store, SQLiteLeaseFencedRunStore)
 
     def test_sqlite_queue_implements_queue_contract(self):
         with SQLiteTaskQueue(self.db) as queue:
