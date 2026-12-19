@@ -37,6 +37,7 @@ from orchestrator.providers import ProviderConfig, ProviderGateway, GenerationRe
 from orchestrator.openrouter import OpenRouterFreeAdapter
 from orchestrator.quota_ledger import DailyUsageLedger
 from orchestrator.token_quota import DailyTokenUsageLedger
+from orchestrator.provider_usage import SQLiteProviderUsageLedger
 from orchestrator.free_tier_registry import SQLiteFreeTierRegistry
 
 db = "/persistent-data/provider-controls.sqlite"
@@ -55,6 +56,7 @@ registry.record_verification(
 adapter = OpenRouterFreeAdapter(model_id=model, max_tokens=1024)
 request_ledger = DailyUsageLedger(db)
 token_ledger = DailyTokenUsageLedger(db)
+telemetry_ledger = SQLiteProviderUsageLedger(db)
 
 gateway = ProviderGateway(
     ProviderConfig(
@@ -66,6 +68,7 @@ gateway = ProviderGateway(
     ),
     adapter, usage_ledger=request_ledger,
     token_usage_ledger=token_ledger, free_tier_registry=registry,
+    telemetry_ledger=telemetry_ledger,
 )
 
 # Set OPENROUTER_API_KEY in the process environment before calling generate().
@@ -76,6 +79,7 @@ print(result.provider_id, result.model_id, result.text)
 registry.close()
 request_ledger.close()
 token_ledger.close()
+telemetry_ledger.close()
 ```
 
 Keep the SQLite file on durable, access-controlled storage. The sample's 5,000-token per-request reservation is an operator-declared ceiling; the adapter's provider-side output cap is 1,024 tokens, and actual input usage still depends on the request. Tune the daily ceiling and input limits conservatively. The example uses one database file for all ledgers, but each ledger can also use its own explicit path.
@@ -87,3 +91,15 @@ Do not commit credentials or paste them into chat. The core does not load a `.en
 `DailyUsageLedger` atomically reserves a provider request against a UTC-day ceiling, shared by multiple gateway instances that open the same SQLite database. The default ceiling is 40 requests per provider per UTC day, intentionally below the currently documented 50-request OpenRouter free-account allowance. Failed provider calls still consume a reserved slot, preventing retries from silently spending past the cap.
 
 For any long-lived worker, pass a `DailyUsageLedger` backed by durable storage to `ProviderGateway`. **Do not treat a runner-local SQLite file as durable across GitHub Actions jobs**: hosted runners are ephemeral. The scheduled workflow therefore remains health-check-only until a durable cross-run ledger and task queue are connected and tested. The daily ledger is a local primitive, not yet a cross-run GitHub Actions service.
+
+## Ambiguous provider requests and recovery
+
+When an `SQLiteProviderUsageLedger` is supplied, the gateway durably appends a content-free `started` event before network I/O, then records either `response_received` or `transport_error_unknown`. Prompts, completions, credentials, and raw provider error messages are not stored. If the process crashes after recording `started` but before a terminal event, the attempt remains unresolved. Do not automatically replay it: the provider may already have accepted and billed the request. Check provider-side request history and reconcile manually.
+
+The read-only recovery audit reports these unresolved attempts when its database contains `provider_request_events`:
+
+```bash
+python -m orchestrator.recovery_audit --db ./provider-controls.sqlite
+```
+
+The audit never releases token reservations, marks requests resolved, or retries calls. Keep the provider usage ledger on the same durable, access-controlled database used by the audit, or inspect the ledger's `unresolved_requests()` method directly when using a separate file.
