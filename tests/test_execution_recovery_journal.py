@@ -31,28 +31,22 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
                              ["reserved", "completed"])
 
     def test_two_independent_journal_connections_cannot_claim_same_execution(self):
-        first = SQLiteDockerRecoveryJournal(self.path)
-        second = SQLiteDockerRecoveryJournal(self.path)
         barrier = Barrier(2)
 
-        def attempt(journal, worker):
-            barrier.wait(timeout=5)
-            return journal.claim(
-                self.execution, self.container, worker, now_epoch=100,
-            )
+        def attempt(worker):
+            # Each thread owns its own SQLite connection.
+            with SQLiteDockerRecoveryJournal(self.path) as journal:
+                barrier.wait(timeout=5)
+                return journal.claim(
+                    self.execution, self.container, worker, now_epoch=100,
+                )
 
-        try:
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                results = list(pool.map(
-                    lambda args: attempt(*args),
-                    [(first, "worker-a"), (second, "worker-b")],
-                ))
-            self.assertEqual(sum(claim is not None for claim in results), 1)
-            self.assertEqual(sum(claim is None for claim in results), 1)
-            self.assertEqual(len(first.events(self.execution)), 1)
-        finally:
-            first.close()
-            second.close()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(attempt, ("worker-a", "worker-b")))
+        self.assertEqual(sum(claim is not None for claim in results), 1)
+        self.assertEqual(sum(claim is None for claim in results), 1)
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            self.assertEqual(len(journal.events(self.execution)), 1)
 
     def test_expired_lease_is_reclaimed_with_new_fencing_generation(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
