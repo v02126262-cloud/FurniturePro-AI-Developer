@@ -1,0 +1,59 @@
+name: Autonomous Maintenance
+
+on:
+  workflow_dispatch:
+  schedule:
+    # GitHub scheduled workflows run from the default branch.
+    # A 15-minute cadence is a target, not a real-time guarantee.
+    - cron: "*/15 * * * *"
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: autonomous-maintenance-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  health-check:
+    name: Repository health check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Compile Python modules
+        run: python -m compileall -q orchestrator tests
+
+      - name: Run offline test suite
+        run: python -m unittest discover -s tests -v
+
+      - name: Verify patch whitespace
+        if: github.event_name == 'pull_request'
+        run: git diff --check "${{ github.event.pull_request.base.sha }}" "${{ github.sha }}"
+
+      - name: Write health summary
+        if: always()
+        run: |
+          {
+            echo "## Furniture PRO AI Developer — health check"
+            echo ""
+            echo "- Trigger: \`${{ github.event_name }}\`"
+            echo "- Commit: \`${{ github.sha }}\`"
+            echo "- Python: 3.12"
+            echo "- Offline tests and compile check: see job steps above"
+            echo ""
+            echo "This workflow does not call an AI provider, access another repository, execute generated code, or write Git refs."
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,404 @@
+import json
+import tempfile
+from dataclasses import replace
+import unittest
+from pathlib import Path
+
+from orchestrator.agents import Role, WorkflowState
+from orchestrator.approvals import ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
+from orchestrator.controller import ControllerError, build_run_report, build_learning_report, execute_current_phase, resume_task, resume_claimed_task
+from orchestrator.dispatcher import advance_run, create_run
+from orchestrator.agents import Phase
+from orchestrator.providers import ProviderConfig, ProviderGateway
+from orchestrator.storage import SQLiteRunStore
+from orchestrator.learning import SQLiteLearningLedger, EvidenceKind, LessonDecision
+from orchestrator.task_contract import TaskSpec
+from orchestrator.task_queue import QueueStatus, SQLiteTaskQueue
+
+
+class SequenceAdapter:
+    provider_id = "offline"
+    model_id = "fixture"
+
+    def __init__(self, outputs, fail_at=None):
+        self.outputs = list(outputs)
+        self.calls = 0
+        self.fail_at = fail_at
+        self.last_request = None
+
+    def generate(self, request):
+        self.calls += 1
+        self.last_request = request
+        if self.calls == self.fail_at:
+            raise RuntimeError("simulated interruption")
+        return self.outputs.pop(0)
+
+
+def make_gateway(outputs, fail_at=None):
+    adapter = SequenceAdapter(outputs, fail_at=fail_at)
+    return ProviderGateway(ProviderConfig(
+        "offline", "fixture", max_requests_per_run=10,
+        max_input_chars=20_000, max_output_chars=8_000,
+        max_total_chars_per_run=60_000,
+     free_tier_only=False), adapter), adapter
+
+
+def coordinator_output():
+    return json.dumps({"task_record": "Scope captured", "status_report": "Ready"})
+
+
+def lead_output():
+    return json.dumps({"technical_plan": "Plan", "acceptance_criteria": "Criteria"})
+
+
+class ResumableControllerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = SQLiteRunStore(Path(self.temp.name) / "runs.sqlite")
+        self.run = create_run(
+            TaskSpec("Create a bounded feature", "Demo", ("src/feature.py",)),
+            "resume-run-001",
+        )
+
+    def tearDown(self):
+        self.store.close()
+        self.temp.cleanup()
+
+    def test_runs_current_phase_and_persists_role_output(self):
+        gateway, adapter = make_gateway([coordinator_output()])
+        result = execute_current_phase(self.run, gateway, self.store)
+        self.assertEqual(result.completed_roles, (Role.COORDINATOR.value,))
+        self.assertEqual(len(self.store.load(self.run.task_id).artifacts), 2)
+        self.assertEqual(adapter.calls, 1)
+
+    def test_resume_skips_already_saved_roles(self):
+        gateway, _ = make_gateway([coordinator_output()])
+        first = execute_current_phase(self.run, gateway, self.store)
+        next_phase = advance_run(first.run, Phase.PLANNING)
+        self.store.save(next_phase)
+        second_gateway, second_adapter = make_gateway([lead_output()])
+        resumed = resume_task(self.run.task_id, second_gateway, self.store)
+        self.assertEqual(first.completed_roles, (Role.COORDINATOR.value,))
+        self.assertEqual(resumed.completed_roles, (Role.TECHNICAL_LEAD.value,))
+        self.assertEqual(resumed.skipped_roles, ())
+        self.assertEqual(len([a for a in self.store.load(self.run.task_id).artifacts if a.role == Role.COORDINATOR]), 2)
+        self.assertEqual(second_adapter.calls, 1)
+
+    def test_interruption_preserves_completed_role_for_resume(self):
+        gateway, adapter = make_gateway([coordinator_output()])
+        first = execute_current_phase(self.run, gateway, self.store)
+        next_phase = advance_run(first.run, Phase.PLANNING)
+        self.store.save(next_phase)
+        interrupted_gateway, interrupted_adapter = make_gateway([lead_output()], fail_at=1)
+        from orchestrator.providers import ProviderError
+        with self.assertRaises(ProviderError):
+            execute_current_phase(next_phase, interrupted_gateway, self.store)
+        saved = self.store.load(self.run.task_id)
+        self.assertEqual(len(saved.artifacts), 2)
+        self.assertEqual(interrupted_adapter.calls, 1)
+        next_gateway, next_adapter = make_gateway([lead_output()])
+        resumed = resume_task(self.run.task_id, next_gateway, self.store)
+        self.assertEqual(resumed.skipped_roles, ())
+        self.assertEqual(len([a for a in self.store.load(self.run.task_id).artifacts if a.role == Role.COORDINATOR]), 2)
+        self.assertEqual(resumed.completed_roles, (Role.TECHNICAL_LEAD.value,))
+        self.assertEqual(next_adapter.calls, 1)
+
+    def test_resume_claimed_queue_task_renews_lease_and_resumes_saved_run(self):
+        self.store.save(self.run)
+        queue = SQLiteTaskQueue(Path(self.store.db_path))
+        try:
+            queue.enqueue(self.run.task_id, {
+                "task": self.run.spec.task,
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            claim = queue.claim_next_fenced("worker-1")
+            gateway, adapter = make_gateway([coordinator_output()])
+            with SQLiteApprovalLedger(Path(self.temp.name) / "intake-approval.sqlite") as approvals:
+                approvals.record_decision(
+                    self.run.task_id, ApprovalStage.INTAKE, "human-reviewer",
+                    scope_fingerprint(self.run.spec), True,
+                )
+                result = resume_claimed_task(
+                    self.run.task_id, "worker-1", gateway, queue, self.store,
+                    approval_ledger=approvals, lease_claim=claim,
+                )
+            self.assertEqual(result.completed_roles, (Role.COORDINATOR.value,))
+            self.assertEqual(adapter.calls, 1)
+            self.assertEqual(queue.get(self.run.task_id).status, QueueStatus.CLAIMED)
+            self.assertEqual(queue.events_for(self.run.task_id)[-1].event_type, "lease_renewed")
+        finally:
+            queue.close()
+
+    def test_reclaimed_generation_with_same_worker_id_blocks_provider_output(self):
+        queue = SQLiteTaskQueue(Path(self.store.db_path))
+        try:
+            self.store.save(self.run)
+            queue.enqueue(self.run.task_id, {
+                "task": self.run.spec.task,
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            claim = queue.claim_next_fenced("worker-1", lease_seconds=30)
+            class ReclaimingAdapter(SequenceAdapter):
+                def generate(inner_self, request):
+                    response = super(ReclaimingAdapter, inner_self).generate(request)
+                    queue._connection.execute(
+                        "UPDATE queued_tasks SET lease_generation=lease_generation+1 WHERE task_id=?",
+                        (self.run.task_id,),
+                    )
+                    queue._connection.commit()
+                    return response
+            adapter = ReclaimingAdapter([coordinator_output()])
+            gateway = ProviderGateway(ProviderConfig(
+                "offline", "fixture", max_requests_per_run=10,
+                max_input_chars=20_000, max_output_chars=8_000,
+                max_total_chars_per_run=60_000, free_tier_only=False,
+            ), adapter)
+            with SQLiteApprovalLedger(Path(self.temp.name) / "same-worker-reclaim.sqlite") as approvals:
+                approvals.record_decision(
+                    self.run.task_id, ApprovalStage.INTAKE, "human-reviewer",
+                    scope_fingerprint(self.run.spec), True,
+                )
+                with self.assertRaises(ControllerError):
+                    resume_claimed_task(
+                        self.run.task_id, "worker-1", gateway, queue, self.store,
+                        approval_ledger=approvals, lease_claim=claim,
+                    )
+            self.assertEqual(adapter.calls, 1)
+            self.assertEqual(self.store.load(self.run.task_id).artifacts, ())
+        finally:
+            queue.close()
+
+    def test_old_original_claim_cannot_resume_after_worker_id_is_reused(self):
+        from datetime import datetime, timedelta, timezone
+        queue = SQLiteTaskQueue(Path(self.store.db_path))
+        try:
+            self.store.save(self.run)
+            queue.enqueue(self.run.task_id, {
+                "task": self.run.spec.task,
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            now = datetime.now(timezone.utc)
+            stale = queue.claim_next_fenced("worker-1", lease_seconds=30, now=now)
+            queue.claim_next("worker-2", lease_seconds=30, now=now + timedelta(seconds=31))
+            queue.claim_next_fenced("worker-1", now=now + timedelta(seconds=62))
+            gateway, adapter = make_gateway([coordinator_output()])
+            with SQLiteApprovalLedger(Path(self.temp.name) / "old-claim-reuse.sqlite") as approvals:
+                approvals.record_decision(
+                    self.run.task_id, ApprovalStage.INTAKE, "human-reviewer",
+                    scope_fingerprint(self.run.spec), True,
+                )
+                with self.assertRaises(ControllerError):
+                    resume_claimed_task(
+                        self.run.task_id, "worker-1", gateway, queue, self.store,
+                        approval_ledger=approvals, now=now + timedelta(seconds=63),
+                        lease_claim=stale,
+                    )
+            self.assertEqual(adapter.calls, 0)
+            self.assertEqual(self.store.load(self.run.task_id).artifacts, ())
+        finally:
+            queue.close()
+
+    def test_expired_claim_prevents_provider_output_from_being_persisted(self):
+        gateway, adapter = make_gateway([coordinator_output()])
+        guard_calls = 0
+
+        def lose_claim_after_provider_returns():
+            nonlocal guard_calls
+            guard_calls += 1
+            if guard_calls == 3:
+                raise ControllerError("The queue claim was lost.")
+
+        with self.assertRaises(ControllerError):
+            execute_current_phase(
+                self.run, gateway, self.store, lease_guard=lose_claim_after_provider_returns
+            )
+        saved = self.store.load(self.run.task_id)
+        self.assertEqual(adapter.calls, 1)
+        self.assertEqual(saved.artifacts, ())
+        self.assertEqual(guard_calls, 3)
+
+    def test_queued_task_requires_explicit_intake_approval_before_provider_call(self):
+        queue = SQLiteTaskQueue(Path(self.store.db_path))
+        try:
+            self.store.save(self.run)
+            queue.enqueue(self.run.task_id, {
+                "task": self.run.spec.task,
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            claim = queue.claim_next_fenced("worker-1")
+            gateway, adapter = make_gateway([coordinator_output()])
+            with self.assertRaises(ControllerError):
+                resume_claimed_task(
+                    self.run.task_id, "worker-1", gateway, queue, self.store, lease_claim=claim
+                )
+            self.assertEqual(adapter.calls, 0)
+        finally:
+            queue.close()
+
+    def test_rejected_intake_approval_blocks_queued_provider_call(self):
+        queue = SQLiteTaskQueue(Path(self.store.db_path))
+        try:
+            self.store.save(self.run)
+            queue.enqueue(self.run.task_id, {
+                "task": self.run.spec.task,
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            claim = queue.claim_next_fenced("worker-1")
+            gateway, adapter = make_gateway([coordinator_output()])
+            with SQLiteApprovalLedger(Path(self.temp.name) / "rejected-approval.sqlite") as approvals:
+                approvals.record_decision(
+                    self.run.task_id, ApprovalStage.INTAKE, "human-reviewer",
+                    scope_fingerprint(self.run.spec), False,
+                )
+                with self.assertRaises(ControllerError):
+                    resume_claimed_task(
+                        self.run.task_id, "worker-1", gateway, queue, self.store,
+                        approval_ledger=approvals,
+                    )
+            self.assertEqual(adapter.calls, 0)
+        finally:
+            queue.close()
+
+    def test_resume_claimed_queue_task_rejects_non_owner_before_provider_call(self):
+        queue = SQLiteTaskQueue(Path(self.store.db_path))
+        try:
+            self.store.save(self.run)
+            queue.enqueue(self.run.task_id, {
+                "task": self.run.spec.task,
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            claim = queue.claim_next_fenced("worker-1")
+            gateway, adapter = make_gateway([coordinator_output()])
+            with self.assertRaises(ControllerError):
+                resume_claimed_task(
+                    self.run.task_id, "worker-2", gateway, queue, self.store, lease_claim=claim
+                )
+            self.assertEqual(adapter.calls, 0)
+        finally:
+            queue.close()
+
+    def test_resume_claimed_queue_task_rejects_scope_mismatch_before_provider_call(self):
+        queue = SQLiteTaskQueue(Path(self.store.db_path))
+        try:
+            self.store.save(self.run)
+            queue.enqueue(self.run.task_id, {
+                "task": "Different task",
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            claim = queue.claim_next_fenced("worker-1")
+            gateway, adapter = make_gateway([coordinator_output()])
+            with self.assertRaises(ControllerError):
+                resume_claimed_task(
+                    self.run.task_id, "worker-1", gateway, queue, self.store, lease_claim=claim
+                )
+            self.assertEqual(adapter.calls, 0)
+        finally:
+            queue.close()
+
+    def test_report_shows_phase_and_approval_state(self):
+        gateway, _ = make_gateway([coordinator_output()])
+        result = execute_current_phase(self.run, gateway, self.store)
+        report = build_run_report(result.run)
+        self.assertIn("Phase: intake", report)
+        self.assertIn("coordinator: saved (2 artifacts)", report)
+        self.assertIn("Plan approved: False", report)
+
+    def test_only_human_approved_lessons_for_explicit_scope_reach_agent(self):
+        learning_path = Path(self.temp.name) / "learning.sqlite"
+        gateway, adapter = make_gateway([coordinator_output()])
+        with SQLiteLearningLedger(learning_path) as ledger:
+            ledger.record_evidence(
+                "evidence-1", self.run.task_id, "artifact-1",
+                EvidenceKind.HUMAN_REVIEW, "review-1", "a" * 64,
+                "human-review-v1",
+            )
+            ledger.propose_lesson(
+                "lesson-1", "Demo", "Keep database writes transactional.",
+                0.9, ("evidence-1",),
+            )
+            self.assertEqual(ledger.approved_lessons("Demo"), ())
+            ledger.decide_human(
+                "lesson-1", "reviewer", LessonDecision.ACCEPT, "Reviewed and accepted."
+            )
+            lesson_digest = ledger.approved_lessons("Demo")[0].lesson_digest
+            adapter.outputs[0] = json.dumps({
+                "task_record": "Scope captured",
+                "status_report": "Ready; applied lesson " + lesson_digest,
+            })
+            result = execute_current_phase(
+                self.run, gateway, self.store,
+                learning_ledger=ledger, learning_scope="Demo",
+            )
+            self.assertEqual(result.completed_roles, (Role.COORDINATOR.value,))
+            self.assertIn("Keep database writes transactional.", adapter.last_request.prompt)
+            self.assertIn(ledger.approved_lessons("Demo")[0].lesson_digest,
+                          adapter.last_request.prompt)
+            report = json.loads(build_learning_report(result.run, ledger, "Demo"))
+            self.assertEqual(report["total_cases"], 1)
+            self.assertEqual(report["declared_cases"], 1)
+            self.assertEqual(report["evaluator_version"], "declared-lesson-use-v2")
+
+    def test_learning_ledger_requires_explicit_scope_before_provider_call(self):
+        learning_path = Path(self.temp.name) / "learning-scope.sqlite"
+        gateway, adapter = make_gateway([coordinator_output()])
+        with SQLiteLearningLedger(learning_path) as ledger:
+            with self.assertRaises(ControllerError):
+                execute_current_phase(
+                    self.run, gateway, self.store, learning_ledger=ledger
+                )
+            self.assertEqual(adapter.calls, 0)
+
+    def test_missing_task_cannot_be_resumed(self):
+        gateway, _ = make_gateway([])
+        with self.assertRaises(ControllerError):
+            resume_task("missing-task", gateway, self.store)
+
+    def test_intake_phase_requires_human_authorization_before_any_provider_call(self):
+        approval_path = Path(self.temp.name) / "intake-approvals.sqlite"
+        gateway, adapter = make_gateway([coordinator_output()])
+        with SQLiteApprovalLedger(approval_path) as ledger:
+            with self.assertRaises(ControllerError):
+                execute_current_phase(self.run, gateway, self.store, ledger)
+            self.assertEqual(adapter.calls, 0)
+            ledger.record_decision(
+                self.run.task_id, ApprovalStage.INTAKE, "human-reviewer",
+                scope_fingerprint(self.run.spec), True,
+            )
+            result = execute_current_phase(self.run, gateway, self.store, ledger)
+            self.assertEqual(result.completed_roles, (Role.COORDINATOR.value,))
+            self.assertEqual(adapter.calls, 1)
+
+    def test_specialist_phase_requires_scope_bound_durable_plan_approval(self):
+        approval_path = Path(self.temp.name) / "approvals.sqlite"
+        workflow = WorkflowState(
+            phase=Phase.SPECIALIST_WORK,
+            human_plan_approved=True,
+            history=("intake", "planning", "specialist_work"),
+        )
+        specialist_run = replace(self.run, workflow=workflow)
+        gateway, adapter = make_gateway([json.dumps({
+            "implementation_proposal": "Proposal",
+            "changed_file_list": "src/feature.py",
+        })])
+        with SQLiteApprovalLedger(approval_path) as ledger:
+            with self.assertRaises(ControllerError):
+                execute_current_phase(specialist_run, gateway, self.store, ledger)
+            self.assertEqual(adapter.calls, 0)
+            ledger.record_decision(
+                specialist_run.task_id, ApprovalStage.PLAN, "human-reviewer",
+                scope_fingerprint(specialist_run.spec), True,
+            )
+            result = execute_current_phase(specialist_run, gateway, self.store, ledger)
+            self.assertEqual(result.completed_roles, (Role.SPECIALIST_ENGINEER.value,))
+            self.assertEqual(adapter.calls, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

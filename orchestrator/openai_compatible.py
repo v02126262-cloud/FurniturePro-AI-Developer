@@ -1,0 +1,118 @@
+"""Opt-in OpenAI-compatible HTTPS adapter.
+
+The adapter makes one request to one explicitly configured endpoint. It never
+selects a provider, retries, redirects, or falls back to another model.
+"""
+from __future__ import annotations
+
+import json
+import os
+import urllib.error
+import urllib.request
+from urllib.parse import urlparse
+
+from .providers import AdapterResponse, GenerationRequest, ProviderError
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ProviderError("Provider redirects are disabled to protect credentials.")
+
+
+class OpenAICompatibleAdapter:
+    """Minimal Chat Completions adapter with env-only credentials and strict bounds."""
+
+    def __init__(
+        self,
+        *,
+        provider_id: str,
+        model_id: str,
+        endpoint: str,
+        api_key_env: str,
+        timeout_seconds: float = 30.0,
+        max_response_bytes: int = 256_000,
+        max_tokens: int = 2048,
+    ) -> None:
+        parsed = urlparse(endpoint)
+        if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
+            raise ValueError("Provider endpoint must be an HTTPS URL without embedded credentials.")
+        if parsed.query or parsed.fragment:
+            raise ValueError("Provider endpoint must not contain a query string or fragment.")
+        if not provider_id.strip() or not model_id.strip():
+            raise ValueError("Explicit provider and model identifiers are required.")
+        if not api_key_env or not api_key_env.replace("_", "").isalnum():
+            raise ValueError("api_key_env must be an environment variable name.")
+        if not isinstance(timeout_seconds, (int, float)) or isinstance(timeout_seconds, bool) or not 1 <= timeout_seconds <= 120:
+            raise ValueError("timeout_seconds must be between 1 and 120.")
+        for name, value, maximum in (
+            ("max_response_bytes", max_response_bytes, 2_000_000),
+            ("max_tokens", max_tokens, 16_384),
+        ):
+            if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= maximum:
+                raise ValueError(f"{name} must be between 1 and {maximum}.")
+        self.provider_id = provider_id
+        self.model_id = model_id
+        self.endpoint = endpoint
+        self.api_key_env = api_key_env
+        self.timeout_seconds = float(timeout_seconds)
+        self.max_response_bytes = max_response_bytes
+        self.max_tokens = max_tokens
+        self._opener = urllib.request.build_opener(_NoRedirect)
+
+    def generate(self, request: GenerationRequest) -> AdapterResponse:
+        if not isinstance(request, GenerationRequest) or not request.prompt.strip():
+            raise ProviderError("A non-empty GenerationRequest is required.")
+        api_key = os.environ.get(self.api_key_env)
+        if not api_key:
+            raise ProviderError(f"Required credential environment variable {self.api_key_env} is not set.")
+        payload = json.dumps({
+            "model": self.model_id,
+            "messages": [
+                {"role": "system", "content": f"You are the {request.role} agent. Follow the task scope and report uncertainty."},
+                {"role": "user", "content": request.prompt},
+            ],
+            "max_tokens": self.max_tokens,
+            "stream": False,
+        }).encode("utf-8")
+        http_request = urllib.request.Request(
+            self.endpoint,
+            data=payload,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": "FurniturePro-AI-Developer/0.1",
+            },
+            method="POST",
+        )
+        try:
+            with self._opener.open(http_request, timeout=self.timeout_seconds) as response:
+                raw = response.read(self.max_response_bytes + 1)
+            if len(raw) > self.max_response_bytes:
+                raise ProviderError("Provider response exceeded the configured byte limit.")
+            data = json.loads(raw.decode("utf-8"))
+            text = data["choices"][0]["message"]["content"]
+            if not isinstance(text, str) or not text.strip():
+                raise ProviderError("Provider returned an empty or non-text completion.")
+            usage = data.get("usage")
+            input_tokens = output_tokens = None
+            if usage is not None:
+                if not isinstance(usage, dict):
+                    raise ProviderError("Provider returned invalid token usage metadata.")
+                input_tokens = usage.get("prompt_tokens")
+                output_tokens = usage.get("completion_tokens")
+                for name, value in (("prompt_tokens", input_tokens),
+                                    ("completion_tokens", output_tokens)):
+                    if value is not None and (
+                        not isinstance(value, int) or isinstance(value, bool) or value < 0
+                    ):
+                        raise ProviderError("Provider returned invalid token usage metadata.")
+            return AdapterResponse(text, input_tokens, output_tokens)
+        except ProviderError:
+            raise
+        except urllib.error.HTTPError as exc:
+            raise ProviderError(f"Provider returned HTTP status {exc.code}.") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise ProviderError(f"Provider request failed: {type(exc).__name__}.") from exc
+        except (UnicodeDecodeError, json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
+            raise ProviderError("Provider returned an invalid Chat Completions response.") from exc

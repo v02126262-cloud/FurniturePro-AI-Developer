@@ -1,48 +1,130 @@
 # Roadmap
 
-## Stage 1 — Safe foundation (this PR)
+## Stage 1 — deterministic team core
 
-- [x] Define immutable repository and database boundaries.
-- [x] Define the agent architecture and approval gates.
-- [x] Add strict task contract validation.
-- [x] Add secret-free Python CI.
-- [ ] Human review and merge of this foundation PR.
+- [x] Define provider-neutral agent roles.
+- [x] Define explicit workflow phases and human approval gates.
+- [x] Validate bounded task metadata and explicit path scope.
+- [x] Add regression tests for policy boundaries.
+- [x] Add deterministic phase-based role dispatch and in-memory append-only artifacts.
+- [x] Verify CI on the current branch and review the implementation.
 
-## Stage 2 — Read-only audit
+## Stage 2 — model adapters
 
-- Add a narrowly scoped read-only credential through GitHub Actions secrets.
-- Restrict execution to trusted manual dispatch and protected branch context.
-- Inspect allowlisted text files from `feature/database-migrations`.
-- Redact secrets and enforce file/byte limits before model submission.
-- Produce evidence-backed findings without code changes.
+- [x] Add a provider-neutral interface for text generation.
+- [x] Add an opt-in OpenAI-compatible HTTPS adapter with explicit provider/model/endpoint.
+- [x] Show provider/model identity in generation results.
+- [x] Enforce request, timeout, input/output, response-byte, and aggregate usage ceilings.
+- [x] Disable redirects, automatic retries, and provider fallback.
+- [x] Keep deterministic offline adapters for tests.
+- [x] Document and pin an OpenRouter :free model profile with current free-tier limits; re-verify pricing/availability before live use.
 
-## Stage 3 — Model provider and cost controls
+## Stage 3 — coordinator and artifacts
 
-- Add provider interface and explicit model router.
-- Add request, token, timeout, retry, and spend limits.
-- Do not silently fall back to paid models.
-- Confirm provider data handling before transmitting private source.
+- [x] Add structured in-memory task records, role assignments, and append-only role artifacts.
+- [x] Add an explicit SQLite store for persistent run history and immutable artifacts.
+- [x] Add recovery/resume policy: persist after each role and skip saved role outputs on restart.
+- [x] Add SQLite run-store schema compatibility tests (fresh, legacy-unversioned, and future-version rejection).
+- [x] Add an atomic SQLite daily quota ledger and gateway enforcement for deployments with durable shared storage.
+- [x] Add a lease-based SQLite task queue with atomic claims, lease expiry/reclaim, worker ownership checks, and independent heartbeat renewal during long provider calls.
+- [x] Add an append-only SQLite lifecycle journal committed atomically with queue state transitions, including bounded stop/requeue reasons.
+- [x] Add explicit audited requeue of blocked tasks with backward-compatible event-journal migration.
+- [x] Add a bounded GitHub Issue Form for manual task intake.
+- [x] Add a read-only GitHub Issues adapter with strict issue-body validation and bounded responses.
+- [x] Add idempotent issue-to-SQLite-queue ingestion; changed task bodies are reported as conflicts, never silently overwritten.
+- [x] Add an explicit manual CLI for issue ingestion with a required database path and no task execution.
+- [ ] Implement a transactional PostgreSQL adapter behind the persistence contracts, including cross-store fencing and atomic quota reservations. Keep the existing same-file SQLite fence in its explicitly SQLite-only protocol; do not treat it as a portable remote contract.
+- [ ] Integrate read-only issue intake with durable cross-run idempotency, queue leases, and quota storage for ephemeral GitHub Actions workers. See [Durable cross-run state contract](durable-state-contract.md) for required invariants and rollout gates.
+- [x] Add an append-only, scope-bound SQLite approval ledger for intake, plan, implementation, sandbox execution, and final acceptance; enforce it in the controller and final queue-completion gate when configured.
+- [x] Add a local manual approval-recording CLI that requires explicit database paths and never starts execution.
+- [x] Require exact-scope durable human intake approval before a queued task can enter its first provider call; blocked-task requeue remains explicit and audited.
+- [x] Connect assigned agent roles to the provider gateway with strict JSON output validation.
+- Make every handoff explicit and auditable.
+- Validate structured agent outputs before accepting them.
 
-## Stage 4 — Human-gated implementation
+## Stage 4 — isolated execution sandbox
 
-- Require task-specific approval and an explicit file allowlist.
-- Create isolated task branches only.
-- Keep database paths blocked unless separate database approval is granted.
-- Never write to the application base branch.
+- [x] Add a non-executing sandbox-plan validator for explicit command allowlists, exact writable-path scope, and resource ceilings.
+- [x] Add a non-executing Docker argv builder with digest-pinned images, exact entrypoint override, no image pulls, and hardened container flags.
+- [x] Enforce a 10 MiB per-file write ceiling plus file-descriptor, memory, CPU, PID, and temporary-filesystem limits.
+- [x] Add a deterministic Docker runtime fingerprint covering image digest, workspace, command, mounts, and runtime limits.
+- [x] Bind approval to SHA-256 content digests for every explicitly scoped workspace file; edits invalidate prior approval.
+- [x] Persist and verify the Docker runtime fingerprint in the approval ledger before execution.
+- [x] Bind the image digest and workspace identity into sandbox approvals before any executor exists.
+- [x] Add an explicit approval verifier that rebuilds the exact invocation and rejects stale or superseded decisions.
+- [x] Add a reviewable, data-only sandbox manifest for human inspection before an approval decision.
+- [x] Add a context-managed preparation session that stages exact files and builds the manifest against the staged copy.
+- [x] Add read-only host workspace preflight for canonical paths, symlink components, regular-file-only mounts, and hard-link rejection.
+- [x] Add private staging that copies only explicitly scoped files, rejects symlinks/hard links, checks source stability, and excludes unlisted files/secrets.
+- [x] Add a post-run audit that rejects unapproved file changes and unsafe workspace mutations.
+- [x] Write the trusted executor security contract and failure semantics.
+- [x] Add a bounded process supervisor with aggregate output accounting, wall-clock deadline, terminate/kill escalation, and fake-adapter tests.
+- [ ] Close host path TOCTOU races through private workspace staging or a trusted exclusive workspace lock.
+- [ ] Add a trusted OS process adapter and Docker launcher with rootless-daemon/image preflight, container-ID tracking, and independently enforced limits.
+- [ ] Add isolated workspaces, default-deny networking, and explicit execution approval enforcement.
 
-## Stage 5 — Tests and independent review
+## Stage 5 — quality and evaluation
 
-- Run relevant common, Android, and desktop tests where supported.
-- Capture exact commands, environments, exit codes, and logs.
-- Review the actual diff independently.
-- Block publication on failed tests, missing evidence, or policy violations.
+- [x] Add deterministic output-contract fixtures for all six agent roles and verify exact required keys.
+- [x] Add a data-only comparison report requiring identical benchmark/task digests and explicitly attributed human ratings.
+- [x] Add a versioned synthetic furniture-engineering benchmark suite with task digests and weighted review rubrics.
+- [x] Add data-only weighted human rubric scoring bound to task/output digests and reviewer identity.
+- [x] Add an explicit single-task benchmark runner through a caller-supplied bounded provider gateway.
+- [x] Add sequential multi-model campaign orchestration across the registered benchmark tasks.
+- [x] Add append-only SQLite storage for content-free campaign reports.
+- [x] Add an explicit local review-bundle exporter with output-digest verification, exclusive file creation, and no raw-completion persistence in campaign history.
+- [x] Add a deterministic no-network campaign preflight planner for per-model request, prompt, output, character and declared token ceilings; no provider calls, quota reservations or cost claims.
+- [x] Persist reviewer-attributed rubric scores bound to exact successful campaign outputs.
+- [x] Add read-only historical analytics by model and furniture-engineering category.
+- [x] Add read-only benchmark timelines and cautious candidate quality-regression signals requiring multiple reviewers.
+- [x] Add a unified read-only JSON report command for local benchmark history.
+- [x] Capture exact provider-reported token counts and add source-attributed, effective-dated token cost accounting (no default prices).
+- [x] Journal provider request start and response/ambiguous transport outcomes without storing prompt or completion text; keep crash/timeout ambiguity visible until append-only operator reconciliation.
+- [ ] Add provider-backed quality scoring with reproducible datasets and explicit cost accounting.
+- [x] Add regression coverage for prompt injection, malformed outputs, missing approvals, and provider failures.
+- [ ] Measure task completion quality and cost with verified token/pricing data and independently reviewed benchmark outcomes.
+- [ ] Require independent review before a task is marked complete.
 
-## Stage 6 — Draft PR delivery
+## Stage 6 — safe autonomous learning
 
-- Open a draft PR against `feature/database-migrations` only after separate approval.
-- Include changed files, test evidence, risks, and rollback notes.
-- Require human review and merge.
+- [x] Specify an evidence-based self-improvement loop and autonomy levels in [Self-improvement](self-improvement.md).
+- [x] Add a durable, provenance-bound SQLite evidence and feedback ledger.
+- [x] Separate quarantined candidate lessons from the explicitly human-approved playbook.
+- [x] Add deterministic candidate-risk signals for low evidence diversity, model-only evidence, repeated content, sensitive-data patterns, injection-like instructions, and same-scope approved lessons.
+- [ ] Add semantic contradiction detection, calibrated poisoning thresholds, and broader privacy/overfitting evaluation; current signals are conservative warnings, not proof.
+- [x] Export only latest-human-accepted lessons as deterministic, digest-bound, data-only regression datasets.
+- [x] Add a deterministic declaration-coverage evaluator for versioned cases; it checks explicit lesson-digest references only and is not semantic or behavioral proof.
+- [ ] Generate bounded feature-branch proposals with evidence, cost, and rollback notes.
+- [x] Make approved lessons available to agent prompts through an explicit ledger and scope supplied to the controller; record digest citations in persisted role artifacts for traceability.
+- [x] Generate deterministic citation-coverage reports from persisted role artifacts against the approved lesson dataset.
+- [ ] Integrate the learning loop with a durable worker and explicit provider budgets.
+- [ ] Keep policy changes, permission changes, merges, and deployments human-only.
 
 ## Cost policy
 
-Prefer public-repository GitHub-hosted Linux runners and free model tiers where available. Free tiers and quotas can change; the system must enforce limits rather than assume unlimited usage. Avoid Windows runners unless a Windows-specific test is required.
+Prefer free/local options when available, but never assume free tiers are unlimited or permanent. Enforce configured usage ceilings. No paid fallback without explicit user configuration.
+
+## Out of scope for this core
+
+Private repository credentials, automatic source inspection, application code changes, Git pushes, pull requests, and automatic merges without explicit authorization.
+
+
+## Operational visibility
+
+- [x] Add a deterministic read-only operations report for queue state, run phases, provider outcomes/token totals, latest human decisions, pricing records, and benchmark campaigns.
+- [x] Require an explicit database path; use a read-only SQLite connection and report missing components as unavailable.
+- [x] Exclude task content, prompts, completions, credentials, and provider identities from the report.
+- [x] Persist daily token limits and show exact usage, active reservations, and safe remaining aggregate budget in the read-only dashboard.
+- [ ] Build an interactive UI only after the underlying worker, executor, and budget controls are production-ready.
+
+
+## Daily token-budget controls
+
+- [x] Add append-only exact-token daily usage ledger, separated by provider/model and UTC day.
+- [x] Require exact provider-reported token counts when a daily token limit is configured; unknown usage pauses further calls.
+- [x] Persist immutable daily token-budget policy history and expose deterministic remaining-usage metadata for future dashboard integration.
+- [x] Add atomic SQLite per-request token reservations, exact settlement, fail-closed handling for unknown usage, and dashboard visibility of active reservations.
+- [ ] Integrate provider-specific hard output-token caps where each API supports them; local reservation is only as reliable as the declared per-request bound.
+- [x] Require queue and run state to share one SQLite file for queued execution; atomically verify live claim ownership and persist each run update under one IMMEDIATE transaction. Split-database queued execution is rejected.
+- [x] Add an append-only, source-attributed free-tier verification registry with expiry/recheck dates and opt-in gateway enforcement.
+- [ ] Keep provider switching manual until duplicate-call, request-idempotency, and cross-provider cost semantics are explicitly reviewed.

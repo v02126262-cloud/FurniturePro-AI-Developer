@@ -1,0 +1,106 @@
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from orchestrator.token_quota import (
+    DailyTokenBudgetExceeded, DailyTokenUsageLedger, TokenUsageUnavailable,
+)
+
+
+class DailyTokenUsageLedgerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.path = Path(self.temp.name) / "tokens.sqlite"
+        self.now = datetime(2026, 12, 19, 12, tzinfo=timezone.utc)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_exact_usage_and_remaining_budget(self):
+        with DailyTokenUsageLedger(self.path) as ledger:
+            ledger.record("p", "m", 100, 50, self.now)
+            state = ledger.check_available("p", "m", 200, self.now)
+            self.assertEqual(state["total_tokens"], 150)
+            self.assertEqual(state["remaining_tokens"], 50)
+            ledger.record("p", "m", 30, 20, self.now)
+            with self.assertRaises(DailyTokenBudgetExceeded):
+                ledger.check_available("p", "m", 200, self.now)
+
+    def test_unmetered_attempt_fails_closed(self):
+        with DailyTokenUsageLedger(self.path) as ledger:
+            ledger.record("p", "m", None, None, self.now)
+            with self.assertRaises(TokenUsageUnavailable):
+                ledger.check_available("p", "m", 1000, self.now)
+
+    def test_models_and_utc_days_are_separate(self):
+        with DailyTokenUsageLedger(self.path) as ledger:
+            ledger.record("p", "m1", 10, 5, self.now)
+            self.assertEqual(ledger.usage("p", "m2", self.now)["total_tokens"], 0)
+            tomorrow = self.now + timedelta(days=1)
+            self.assertEqual(ledger.usage("p", "m1", tomorrow)["total_tokens"], 0)
+
+    def test_events_are_immutable(self):
+        with DailyTokenUsageLedger(self.path) as ledger:
+            ledger.record("p", "m", 1, 1, self.now)
+        with DailyTokenUsageLedger(self.path):
+            import sqlite3
+            db = sqlite3.connect(self.path)
+            try:
+                with self.assertRaises(sqlite3.IntegrityError):
+                    db.execute("UPDATE provider_daily_token_events SET input_tokens=0")
+            finally:
+                db.close()
+
+    def test_rejects_partial_or_invalid_counts_and_naive_time(self):
+        with DailyTokenUsageLedger(self.path) as ledger:
+            with self.assertRaises(ValueError):
+                ledger.record("p", "m", 1, None, self.now)
+            with self.assertRaises(ValueError):
+                ledger.record("p", "m", -1, 0, self.now)
+            with self.assertRaises(ValueError):
+                ledger.usage("p", "m", datetime(2026, 12, 19))
+
+
+    def test_reservations_are_atomic_and_settlement_uses_exact_usage(self):
+        with DailyTokenUsageLedger(self.path) as ledger:
+            first = ledger.reserve("p", "m", 100, 60, self.now)
+            with self.assertRaises(DailyTokenBudgetExceeded):
+                ledger.reserve("p", "m", 100, 50, self.now)
+            state = ledger.settle(first, 20, 10, self.now)
+            self.assertEqual(state["total_tokens"], 30)
+            second = ledger.reserve("p", "m", 100, 60, self.now)
+            ledger.settle(second, 30, 30, self.now)
+            with self.assertRaises(DailyTokenBudgetExceeded):
+                ledger.reserve("p", "m", 100, 50, self.now)
+
+    def test_unknown_settlement_pauses_later_reservations(self):
+        with DailyTokenUsageLedger(self.path) as ledger:
+            reservation = ledger.reserve("p", "m", 100, 80, self.now)
+            ledger.settle(reservation, None, None, self.now)
+            with self.assertRaises(TokenUsageUnavailable):
+                ledger.reserve("p", "m", 100, 10, self.now)
+
+    def test_unsettled_reservation_remains_reserved_after_reopen(self):
+        with DailyTokenUsageLedger(self.path) as ledger:
+            ledger.reserve("p", "m", 100, 80, self.now)
+        with DailyTokenUsageLedger(self.path) as ledger:
+            with self.assertRaises(DailyTokenBudgetExceeded):
+                ledger.reserve("p", "m", 100, 30, self.now)
+
+    def test_two_connections_cannot_overreserve_daily_budget(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with DailyTokenUsageLedger(self.path):
+            pass
+        def attempt(_):
+            with DailyTokenUsageLedger(self.path) as ledger:
+                try:
+                    return ledger.reserve("p", "m", 100, 60, self.now)
+                except DailyTokenBudgetExceeded:
+                    return None
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(attempt, (1, 2)))
+        self.assertEqual(sum(value is not None for value in results), 1)
+        with DailyTokenUsageLedger(self.path) as ledger:
+            count = ledger._connection.execute("SELECT COUNT(*) FROM provider_token_reservations").fetchone()[0]
+        self.assertEqual(count, 1)

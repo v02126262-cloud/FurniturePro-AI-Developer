@@ -1,0 +1,664 @@
+"""Persistent, lease-based task queue backed by SQLite.
+
+The queue is safe for multiple workers sharing one durable database file.
+It validates task metadata before enqueueing and never executes task content.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from enum import Enum
+from pathlib import Path
+import json
+import re
+import sqlite3
+import threading
+
+from .task_contract import TaskSpec, parse_task
+
+_TASK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+MAX_WORKER_ID_CHARS = 100
+
+
+class QueueError(RuntimeError):
+    """Raised when a queue operation violates ownership or state rules."""
+
+
+class QueueStatus(str, Enum):
+    PENDING = "pending"
+    CLAIMED = "claimed"
+    COMPLETED = "completed"
+    BLOCKED = "blocked"
+
+
+@dataclass(frozen=True)
+class LeaseClaim:
+    """Immutable fencing identity for one specific queue claim."""
+    task_id: str
+    worker_id: str
+    lease_generation: int
+    lease_until: str
+
+    def __post_init__(self):
+        if not isinstance(self.task_id, str) or not self.task_id.strip():
+            raise ValueError("Lease claim task_id is required.")
+        if not isinstance(self.worker_id, str) or not self.worker_id.strip():
+            raise ValueError("Lease claim worker_id is required.")
+        if not isinstance(self.lease_generation, int) or isinstance(self.lease_generation, bool) or self.lease_generation < 1:
+            raise ValueError("Lease claim generation must be a positive integer.")
+        if not isinstance(self.lease_until, str) or not self.lease_until.strip():
+            raise ValueError("Lease claim expiry is required.")
+        try:
+            expiry = datetime.fromisoformat(self.lease_until)
+        except ValueError as exc:
+            raise ValueError("Lease claim expiry must be an ISO-8601 timestamp.") from exc
+        if expiry.tzinfo is None:
+            raise ValueError("Lease claim expiry must be timezone-aware.")
+
+
+@dataclass(frozen=True)
+class QueueEvent:
+    event_id: int
+    task_id: str
+    event_type: str
+    actor_id: str
+    occurred_at: str
+    previous_status: str | None
+    new_status: str
+    attempt: int
+    reason: str | None
+    lease_generation: int = 0
+
+
+@dataclass(frozen=True)
+class QueuedTask:
+    task_id: str
+    spec: TaskSpec
+    status: QueueStatus
+    created_at: str
+    updated_at: str
+    worker_id: str | None
+    lease_until: str | None
+    attempts: int
+    lease_generation: int = 0
+
+
+def _utc(value: datetime | None = None) -> datetime:
+    moment = value or datetime.now(timezone.utc)
+    if not isinstance(moment, datetime) or moment.tzinfo is None:
+        raise ValueError("Queue timestamps must be timezone-aware.")
+    return moment.astimezone(timezone.utc)
+
+
+def _encode_spec(spec: TaskSpec) -> str:
+    return json.dumps(
+        {"task": spec.task, "project": spec.project, "allowed_paths": list(spec.allowed_paths)},
+        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    )
+
+
+def _decode(row: sqlite3.Row) -> QueuedTask:
+    data = json.loads(row["spec_json"])
+    spec = parse_task(data)
+    return QueuedTask(
+        task_id=row["task_id"], spec=spec, status=QueueStatus(row["status"]),
+        created_at=row["created_at"], updated_at=row["updated_at"],
+        worker_id=row["worker_id"], lease_until=row["lease_until"],
+        attempts=row["attempts"], lease_generation=row["lease_generation"],
+    )
+
+
+class LeaseHeartbeat:
+    """Background lease renewer using its own SQLite connection/thread."""
+
+    def __init__(
+        self, db_path: str, task_id: str | LeaseClaim, worker_id: str | None = None,
+        lease_seconds: int = 900, interval_seconds: float | None = None,
+    ):
+        if not isinstance(lease_seconds, int) or isinstance(lease_seconds, bool) or not 30 <= lease_seconds <= 86_400:
+            raise QueueError("lease_seconds must be between 30 and 86400.")
+        interval = interval_seconds if interval_seconds is not None else lease_seconds / 3
+        if not isinstance(interval, (int, float)) or isinstance(interval, bool) or interval <= 0 or interval >= lease_seconds:
+            raise QueueError("heartbeat interval must be positive and shorter than the lease.")
+        self.db_path = db_path
+        self.claim = task_id if isinstance(task_id, LeaseClaim) else None
+        if self.claim is not None:
+            if worker_id is not None:
+                raise QueueError("Do not supply worker_id separately with a LeaseClaim.")
+            self.task_id = self.claim.task_id
+            self.worker_id = self.claim.worker_id
+        else:
+            if not isinstance(task_id, str) or not isinstance(worker_id, str) or not worker_id.strip():
+                raise QueueError("Legacy heartbeat requires task_id and worker_id.")
+            self.task_id = task_id
+            self.worker_id = worker_id
+        self.lease_seconds = lease_seconds
+        self.interval_seconds = float(interval)
+        self._stop = threading.Event()
+        self._ready = threading.Event()
+        self._lost = threading.Event()
+        self._error: QueueError | None = None
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> "LeaseHeartbeat":
+        if self._thread is not None:
+            raise QueueError("Lease heartbeat has already been started.")
+        self._thread = threading.Thread(target=self._run, name="task-lease-heartbeat", daemon=True)
+        self._thread.start()
+        if not self._ready.wait(timeout=5.0):
+            self._stop.set()
+            self._lost.set()
+            self._error = QueueError("Lease heartbeat did not initialize in time.")
+            self._thread.join(timeout=5.0)
+        self.require_live()
+        return self
+
+    def _run(self) -> None:
+        queue = None
+        try:
+            queue = SQLiteTaskQueue(self.db_path)
+            self._ready.set()
+            while not self._stop.wait(self.interval_seconds):
+                try:
+                    if self.claim is not None:
+                        self.claim = queue.renew_claim(
+                            self.claim, lease_seconds=self.lease_seconds
+                        )
+                    else:
+                        queue.renew_lease(
+                            self.task_id, self.worker_id, lease_seconds=self.lease_seconds
+                        )
+                except QueueError as exc:
+                    self._error = exc
+                    self._lost.set()
+                    return
+        except Exception as exc:
+            self._error = QueueError(f"Lease heartbeat failed: {type(exc).__name__}")
+            self._lost.set()
+            self._ready.set()
+        finally:
+            if queue is not None:
+                queue.close()
+
+    def require_live(self) -> None:
+        if self._lost.is_set():
+            raise QueueError("The task lease heartbeat failed; this worker must stop.") from self._error
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=max(5.0, self.interval_seconds + 1.0))
+            if self._thread.is_alive():
+                self._lost.set()
+                self._error = QueueError("Lease heartbeat thread did not stop cleanly.")
+        self.require_live()
+
+    def __enter__(self) -> "LeaseHeartbeat":
+        return self.start()
+
+    def __exit__(self, exc_type, exc, traceback) -> None:
+        self.stop()
+
+
+class SQLiteTaskQueue:
+    """Transactional queue with expiring worker leases and immutable task payloads."""
+
+    def __init__(self, db_path: str | Path):
+        if not isinstance(db_path, (str, Path)) or not str(db_path).strip():
+            raise QueueError("An explicit non-empty queue database path is required.")
+        self.db_path = str(db_path)
+        try:
+            self._connection = sqlite3.connect(self.db_path, timeout=10)
+            self._connection.row_factory = sqlite3.Row
+            self._connection.execute("PRAGMA busy_timeout = 10000")
+            self._connection.execute("PRAGMA journal_mode = WAL")
+            self._connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS queued_tasks (
+                    task_id TEXT PRIMARY KEY,
+                    spec_json TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('pending','claimed','completed','blocked')),
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    worker_id TEXT,
+                    lease_until TEXT,
+                    attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0)
+                )
+                """
+            )
+            task_columns = {row["name"] for row in self._connection.execute("PRAGMA table_info(queued_tasks)")}
+            if "lease_generation" not in task_columns:
+                self._connection.execute("ALTER TABLE queued_tasks ADD COLUMN lease_generation INTEGER NOT NULL DEFAULT 0 CHECK(lease_generation >= 0)")
+            self._connection.execute(
+                "CREATE INDEX IF NOT EXISTS queued_tasks_status_idx ON queued_tasks(status, created_at)"
+            )
+            self._connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS queue_events (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id TEXT NOT NULL,
+                    event_type TEXT NOT NULL CHECK(event_type IN
+                        ('enqueued','claimed','reclaimed','lease_renewed','completed','blocked','requeued')),
+                    actor_id TEXT NOT NULL,
+                    occurred_at TEXT NOT NULL,
+                    previous_status TEXT,
+                    new_status TEXT NOT NULL,
+                    attempt INTEGER NOT NULL CHECK(attempt >= 0),
+                    reason TEXT
+                )
+                """
+            )
+            schema_row = self._connection.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='queue_events'"
+            ).fetchone()
+            if schema_row and "'requeued'" not in schema_row["sql"]:
+                self._connection.execute("BEGIN IMMEDIATE")
+                self._connection.execute("DROP TRIGGER IF EXISTS queue_events_no_update")
+                self._connection.execute("DROP TRIGGER IF EXISTS queue_events_no_delete")
+                self._connection.execute("DROP INDEX IF EXISTS queue_events_task_idx")
+                self._connection.execute("ALTER TABLE queue_events RENAME TO queue_events_legacy")
+                self._connection.execute(
+                    """
+                    CREATE TABLE queue_events (
+                        event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        task_id TEXT NOT NULL,
+                        event_type TEXT NOT NULL CHECK(event_type IN
+                            ('enqueued','claimed','reclaimed','lease_renewed','completed','blocked','requeued')),
+                        actor_id TEXT NOT NULL,
+                        occurred_at TEXT NOT NULL,
+                        previous_status TEXT,
+                        new_status TEXT NOT NULL,
+                        attempt INTEGER NOT NULL CHECK(attempt >= 0)
+                    )
+                    """
+                )
+                self._connection.execute(
+                    "INSERT INTO queue_events(event_id,task_id,event_type,actor_id,occurred_at,previous_status,new_status,attempt) "
+                    "SELECT event_id,task_id,event_type,actor_id,occurred_at,previous_status,new_status,attempt "
+                    "FROM queue_events_legacy"
+                )
+                self._connection.execute("DROP TABLE queue_events_legacy")
+                self._connection.commit()
+            event_columns = {
+                row["name"] for row in self._connection.execute("PRAGMA table_info(queue_events)")
+            }
+            if "reason" not in event_columns:
+                self._connection.execute("ALTER TABLE queue_events ADD COLUMN reason TEXT")
+            if "lease_generation" not in event_columns:
+                self._connection.execute("ALTER TABLE queue_events ADD COLUMN lease_generation INTEGER NOT NULL DEFAULT 0 CHECK(lease_generation >= 0)")
+            self._connection.execute(
+                "CREATE INDEX IF NOT EXISTS queue_events_task_idx ON queue_events(task_id, event_id)"
+            )
+            self._connection.executescript(
+                """
+                CREATE TRIGGER IF NOT EXISTS queue_events_no_update
+                BEFORE UPDATE ON queue_events
+                BEGIN
+                    SELECT RAISE(ABORT, 'queue event journal is append-only');
+                END;
+                CREATE TRIGGER IF NOT EXISTS queue_events_no_delete
+                BEFORE DELETE ON queue_events
+                BEGIN
+                    SELECT RAISE(ABORT, 'queue event journal is append-only');
+                END;
+                """
+            )
+        except (sqlite3.Error, OSError) as exc:
+            raise QueueError(f"Could not initialize task queue: {type(exc).__name__}") from exc
+
+    def _append_event(
+        self, task_id: str, event_type: str, actor_id: str, occurred_at: str,
+        previous_status: str | None, new_status: str, attempt: int,
+        reason: str | None = None,
+    ) -> None:
+        """Append a lifecycle fact with the task's current fencing generation."""
+        current = self._connection.execute(
+            "SELECT lease_generation FROM queued_tasks WHERE task_id=?", (task_id,)
+        ).fetchone()
+        generation = current["lease_generation"] if current else 0
+        self._connection.execute(
+            """INSERT INTO queue_events(
+                task_id,event_type,actor_id,occurred_at,previous_status,new_status,attempt,reason,lease_generation
+            ) VALUES(?,?,?,?,?,?,?,?,?)""",
+            (task_id, event_type, actor_id, occurred_at, previous_status, new_status, attempt, reason, generation),
+        )
+
+    def events_for(self, task_id: str) -> tuple[QueueEvent, ...]:
+        """Return the immutable lifecycle journal in append order."""
+        try:
+            rows = self._connection.execute(
+                "SELECT * FROM queue_events WHERE task_id=? ORDER BY event_id", (task_id,)
+            ).fetchall()
+            return tuple(QueueEvent(
+                event_id=row["event_id"], task_id=row["task_id"],
+                event_type=row["event_type"], actor_id=row["actor_id"],
+                occurred_at=row["occurred_at"], previous_status=row["previous_status"],
+                new_status=row["new_status"], attempt=row["attempt"], reason=row["reason"],
+                lease_generation=row["lease_generation"],
+            ) for row in rows)
+        except sqlite3.Error as exc:
+            raise QueueError(f"Could not read queue event journal: {type(exc).__name__}") from exc
+
+    def enqueue(self, task_id: str, data: dict, *, now: datetime | None = None) -> QueuedTask:
+        """Validate and enqueue a new task. Duplicate IDs are rejected, never overwritten."""
+        if not isinstance(task_id, str) or not _TASK_ID.fullmatch(task_id):
+            raise QueueError("task_id must be 1-64 safe ASCII letters, digits, dots, underscores, or hyphens.")
+        try:
+            spec = parse_task(data)
+        except (TypeError, ValueError) as exc:
+            raise QueueError(f"Invalid task contract: {exc}") from exc
+        timestamp = _utc(now).isoformat()
+        try:
+            with self._connection:
+                self._connection.execute(
+                    "INSERT INTO queued_tasks(task_id,spec_json,status,created_at,updated_at,worker_id,lease_until,attempts) VALUES(?,?, 'pending',?,?,NULL,NULL,0)",
+                    (task_id, _encode_spec(spec), timestamp, timestamp),
+                )
+                self._append_event(task_id, "enqueued", "system", timestamp, None, "pending", 0)
+            return self.get(task_id)
+        except sqlite3.IntegrityError as exc:
+            raise QueueError("A task with this ID already exists.") from exc
+        except sqlite3.Error as exc:
+            raise QueueError(f"Could not enqueue task: {type(exc).__name__}") from exc
+
+    def get(self, task_id: str) -> QueuedTask | None:
+        try:
+            row = self._connection.execute(
+                "SELECT * FROM queued_tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+            return _decode(row) if row else None
+        except (sqlite3.Error, ValueError, KeyError, TypeError) as exc:
+            raise QueueError(f"Could not read queued task: {type(exc).__name__}") from exc
+
+    def claim_next(
+        self, worker_id: str, *, lease_seconds: int = 900,
+        now: datetime | None = None,
+    ) -> QueuedTask | None:
+        """Atomically claim oldest pending or expired task for one worker."""
+        if not isinstance(worker_id, str) or not worker_id.strip() or len(worker_id) > MAX_WORKER_ID_CHARS:
+            raise QueueError("worker_id must be non-empty text within the length limit.")
+        if not isinstance(lease_seconds, int) or isinstance(lease_seconds, bool) or not 30 <= lease_seconds <= 86_400:
+            raise QueueError("lease_seconds must be between 30 and 86400.")
+        moment = _utc(now)
+        stamp = moment.isoformat()
+        lease = (moment + timedelta(seconds=lease_seconds)).isoformat()
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            row = self._connection.execute(
+                """
+                SELECT * FROM queued_tasks
+                WHERE status='pending'
+                   OR (status='claimed' AND (lease_until IS NULL OR julianday(lease_until) IS NULL OR lease_until <= ?))
+                ORDER BY created_at, task_id LIMIT 1
+                """, (stamp,),
+            ).fetchone()
+            if row is None:
+                self._connection.commit()
+                return None
+            self._connection.execute(
+                """
+                UPDATE queued_tasks
+                SET status='claimed', worker_id=?, lease_until=?, updated_at=?, attempts=attempts+1,
+                    lease_generation=lease_generation+1
+                WHERE task_id=? AND lease_generation < 9223372036854775807
+                """, (worker_id, lease, stamp, row["task_id"]),
+            )
+            if self._connection.execute("SELECT changes()").fetchone()[0] != 1:
+                raise QueueError("Lease generation reached the SQLite integer limit; refusing to wrap.")
+            was_expired_claim = row["status"] == QueueStatus.CLAIMED.value
+            self._append_event(
+                row["task_id"], "reclaimed" if was_expired_claim else "claimed",
+                worker_id, stamp, row["status"], "claimed", row["attempts"] + 1,
+            )
+            self._connection.commit()
+            return self.get(row["task_id"])
+        except QueueError:
+            self._connection.rollback()
+            raise
+        except sqlite3.Error as exc:
+            self._connection.rollback()
+            raise QueueError(f"Could not claim queued task: {type(exc).__name__}") from exc
+
+    def claim_next_fenced(self, worker_id: str, *, lease_seconds: int = 900, now: datetime | None = None) -> LeaseClaim | None:
+        task = self.claim_next(worker_id, lease_seconds=lease_seconds, now=now)
+        if task is None:
+            return None
+        return LeaseClaim(task.task_id, worker_id, task.lease_generation, task.lease_until)
+
+    def _require_claim_row(self, claim: LeaseClaim, stamp: str) -> sqlite3.Row:
+        if not isinstance(claim, LeaseClaim):
+            raise QueueError("A LeaseClaim is required.")
+        row = self._connection.execute(
+            "SELECT * FROM queued_tasks WHERE task_id=?", (claim.task_id,)
+        ).fetchone()
+        if row is None:
+            raise QueueError("Unknown task ID.")
+        if (row["status"] != QueueStatus.CLAIMED.value
+                or row["worker_id"] != claim.worker_id
+                or row["lease_generation"] != claim.lease_generation):
+            raise QueueError("The lease claim was superseded; this worker must stop.")
+        if row["lease_until"] is None or row["lease_until"] <= stamp:
+            raise QueueError("The task lease expired; this worker must stop.")
+        return row
+
+    def assert_claim(self, claim: LeaseClaim, *, now: datetime | None = None) -> QueuedTask:
+        stamp = _utc(now).isoformat()
+        try:
+            return _decode(self._require_claim_row(claim, stamp))
+        except QueueError:
+            raise
+        except sqlite3.Error as exc:
+            raise QueueError(f"Could not verify fenced claim: {type(exc).__name__}") from exc
+
+    def renew_claim(self, claim: LeaseClaim, *, lease_seconds: int = 900, now: datetime | None = None) -> LeaseClaim:
+        if not isinstance(lease_seconds, int) or isinstance(lease_seconds, bool) or not 30 <= lease_seconds <= 86_400:
+            raise QueueError("lease_seconds must be between 30 and 86400.")
+        moment = _utc(now); stamp = moment.isoformat()
+        lease = (moment + timedelta(seconds=lease_seconds)).isoformat()
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            row = self._require_claim_row(claim, stamp)
+            self._connection.execute(
+                "UPDATE queued_tasks SET lease_until=?,updated_at=? WHERE task_id=? AND lease_generation=?",
+                (lease, stamp, claim.task_id, claim.lease_generation),
+            )
+            self._append_event(claim.task_id, "lease_renewed", claim.worker_id, stamp, "claimed", "claimed", row["attempts"])
+            self._connection.commit()
+            return LeaseClaim(claim.task_id, claim.worker_id, claim.lease_generation, lease)
+        except QueueError:
+            self._connection.rollback(); raise
+        except sqlite3.Error as exc:
+            self._connection.rollback()
+            raise QueueError(f"Could not renew fenced claim: {type(exc).__name__}") from exc
+
+    def finish_claim(self, claim: LeaseClaim, *, blocked: bool = False, reason: str | None = None, now: datetime | None = None) -> QueuedTask:
+        status = QueueStatus.BLOCKED if blocked else QueueStatus.COMPLETED
+        if reason is not None and (not isinstance(reason, str) or not reason.strip() or len(reason) > 1000):
+            raise QueueError("reason must be non-empty text within 1000 characters when supplied.")
+        stamp = _utc(now).isoformat()
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            row = self._require_claim_row(claim, stamp)
+            self._connection.execute(
+                "UPDATE queued_tasks SET status=?,updated_at=?,worker_id=NULL,lease_until=NULL WHERE task_id=? AND lease_generation=?",
+                (status.value, stamp, claim.task_id, claim.lease_generation),
+            )
+            self._append_event(claim.task_id, status.value, claim.worker_id, stamp, "claimed", status.value, row["attempts"], reason)
+            self._connection.commit()
+            return self.get(claim.task_id)
+        except QueueError:
+            self._connection.rollback(); raise
+        except sqlite3.Error as exc:
+            self._connection.rollback()
+            raise QueueError(f"Could not finish fenced claim: {type(exc).__name__}") from exc
+
+    def heartbeat(
+        self, task_id: str, worker_id: str, *, lease_seconds: int = 900,
+        interval_seconds: float | None = None,
+    ) -> LeaseHeartbeat:
+        """Create a background renewer; use it as a context manager around provider work."""
+        return LeaseHeartbeat(
+            self.db_path, task_id, worker_id, lease_seconds, interval_seconds
+        )
+
+    def assert_lease(
+        self, task_id: str, worker_id: str, *, now: datetime | None = None,
+    ) -> QueuedTask:
+        """Fail closed unless this worker still owns an unexpired claim."""
+        stamp = _utc(now).isoformat()
+        try:
+            row = self._connection.execute(
+                "SELECT * FROM queued_tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+            if row is None:
+                raise QueueError("Unknown task ID.")
+            if row["status"] != QueueStatus.CLAIMED.value or row["worker_id"] != worker_id:
+                raise QueueError("The worker no longer owns this task claim.")
+            if row["lease_until"] is None or row["lease_until"] <= stamp:
+                raise QueueError("The task lease expired; the worker may not persist results.")
+            return _decode(row)
+        except QueueError:
+            raise
+        except sqlite3.Error as exc:
+            raise QueueError(f"Could not verify task lease: {type(exc).__name__}") from exc
+
+    def renew_lease(
+        self, task_id: str, worker_id: str, *, lease_seconds: int = 900,
+        now: datetime | None = None,
+    ) -> QueuedTask:
+        """Extend a live claim; an expired or superseded worker cannot renew it."""
+        if not isinstance(worker_id, str) or not worker_id.strip() or len(worker_id) > MAX_WORKER_ID_CHARS:
+            raise QueueError("worker_id must be non-empty text within the length limit.")
+        if not isinstance(lease_seconds, int) or isinstance(lease_seconds, bool) or not 30 <= lease_seconds <= 86_400:
+            raise QueueError("lease_seconds must be between 30 and 86400.")
+        moment = _utc(now)
+        stamp = moment.isoformat()
+        lease = (moment + timedelta(seconds=lease_seconds)).isoformat()
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            row = self._connection.execute(
+                "SELECT status,worker_id,lease_until FROM queued_tasks WHERE task_id=?",
+                (task_id,),
+            ).fetchone()
+            if row is None:
+                raise QueueError("Unknown task ID.")
+            if row["status"] != QueueStatus.CLAIMED.value or row["worker_id"] != worker_id:
+                raise QueueError("Only the current lease owner may renew a claim.")
+            if row["lease_until"] is None or row["lease_until"] <= stamp:
+                raise QueueError("The task lease expired; reclaim it before renewing.")
+            self._connection.execute(
+                "UPDATE queued_tasks SET lease_until=?,updated_at=? WHERE task_id=?",
+                (lease, stamp, task_id),
+            )
+            current = self._connection.execute(
+                "SELECT attempts FROM queued_tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+            self._append_event(task_id, "lease_renewed", worker_id, stamp, "claimed", "claimed", current["attempts"])
+            self._connection.commit()
+            return self.get(task_id)
+        except QueueError:
+            self._connection.rollback()
+            raise
+        except sqlite3.Error as exc:
+            self._connection.rollback()
+            raise QueueError(f"Could not renew task lease: {type(exc).__name__}") from exc
+
+    def _finish(
+        self, task_id: str, worker_id: str, status: QueueStatus,
+        *, now: datetime | None = None, reason: str | None = None,
+    ) -> QueuedTask:
+        if reason is not None and (not isinstance(reason, str) or not reason.strip() or len(reason) > 1000):
+            raise QueueError("reason must be non-empty text within 1000 characters when supplied.")
+        stamp = _utc(now).isoformat()
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            row = self._connection.execute(
+                "SELECT status,worker_id,lease_until FROM queued_tasks WHERE task_id=?",
+                (task_id,),
+            ).fetchone()
+            if row is None:
+                raise QueueError("Unknown task ID.")
+            if row["status"] != QueueStatus.CLAIMED.value or row["worker_id"] != worker_id:
+                raise QueueError("Only the current lease owner may finish a claimed task.")
+            if row["lease_until"] is None or row["lease_until"] <= stamp:
+                raise QueueError("The task lease expired; reclaim it before finishing.")
+            self._connection.execute(
+                "UPDATE queued_tasks SET status=?,updated_at=?,worker_id=NULL,lease_until=NULL WHERE task_id=?",
+                (status.value, stamp, task_id),
+            )
+            current = self._connection.execute(
+                "SELECT attempts FROM queued_tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+            self._append_event(task_id, status.value, worker_id, stamp, "claimed", status.value, current["attempts"], reason)
+            self._connection.commit()
+            return self.get(task_id)
+        except QueueError:
+            self._connection.rollback()
+            raise
+        except sqlite3.Error as exc:
+            self._connection.rollback()
+            raise QueueError(f"Could not update queued task: {type(exc).__name__}") from exc
+
+    def complete_claim(self, claim: LeaseClaim, *, now: datetime | None = None) -> QueuedTask:
+        """Complete a task only for the exact live claim generation."""
+        return self.finish_claim(claim, now=now)
+
+    def block_claim(
+        self, claim: LeaseClaim, *, reason: str | None = None,
+        now: datetime | None = None,
+    ) -> QueuedTask:
+        """Block a task only for the exact live claim generation."""
+        return self.finish_claim(claim, blocked=True, reason=reason, now=now)
+
+    def requeue(
+        self, task_id: str, actor_id: str, *, now: datetime | None = None,
+        reason: str | None = None,
+    ) -> QueuedTask:
+        """Return a blocked task to pending through an explicit audited actor action."""
+        if not isinstance(actor_id, str) or not actor_id.strip() or len(actor_id) > MAX_WORKER_ID_CHARS:
+            raise QueueError("actor_id must be non-empty text within the length limit.")
+        if reason is not None and (not isinstance(reason, str) or not reason.strip() or len(reason) > 1000):
+            raise QueueError("reason must be non-empty text within 1000 characters when supplied.")
+        stamp = _utc(now).isoformat()
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            row = self._connection.execute(
+                "SELECT status,attempts FROM queued_tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+            if row is None:
+                raise QueueError("Unknown task ID.")
+            if row["status"] != QueueStatus.BLOCKED.value:
+                raise QueueError("Only a blocked task can be requeued.")
+            self._connection.execute(
+                "UPDATE queued_tasks SET status='pending',updated_at=?,worker_id=NULL,lease_until=NULL WHERE task_id=?",
+                (stamp, task_id),
+            )
+            self._append_event(
+                task_id, "requeued", actor_id, stamp, "blocked", "pending", row["attempts"], reason,
+            )
+            self._connection.commit()
+            return self.get(task_id)
+        except QueueError:
+            self._connection.rollback()
+            raise
+        except sqlite3.Error as exc:
+            self._connection.rollback()
+            raise QueueError(f"Could not requeue task: {type(exc).__name__}") from exc
+
+    def complete(self, task_id: str, worker_id: str, *, now: datetime | None = None) -> QueuedTask:
+        return self._finish(task_id, worker_id, QueueStatus.COMPLETED, now=now)
+
+    def block(
+        self, task_id: str, worker_id: str, *, now: datetime | None = None,
+        reason: str | None = None,
+    ) -> QueuedTask:
+        return self._finish(task_id, worker_id, QueueStatus.BLOCKED, now=now, reason=reason)
+
+    def close(self) -> None:
+        self._connection.close()
+
+    def __enter__(self) -> "SQLiteTaskQueue":
+        return self
+
+    def __exit__(self, exc_type, exc, traceback) -> None:
+        self.close()
