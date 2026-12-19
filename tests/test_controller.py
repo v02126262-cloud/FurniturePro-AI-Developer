@@ -6,13 +6,14 @@ from pathlib import Path
 
 from orchestrator.agents import Role, WorkflowState
 from orchestrator.approvals import ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
-from orchestrator.controller import ControllerError, build_run_report, build_learning_report, execute_current_phase, resume_task
+from orchestrator.controller import ControllerError, build_run_report, build_learning_report, execute_current_phase, resume_task, resume_claimed_task
 from orchestrator.dispatcher import advance_run, create_run
 from orchestrator.agents import Phase
 from orchestrator.providers import ProviderConfig, ProviderGateway
 from orchestrator.storage import SQLiteRunStore
 from orchestrator.learning import SQLiteLearningLedger, EvidenceKind, LessonDecision
 from orchestrator.task_contract import TaskSpec
+from orchestrator.task_queue import QueueStatus, SQLiteTaskQueue
 
 
 class SequenceAdapter:
@@ -101,6 +102,62 @@ class ResumableControllerTests(unittest.TestCase):
         self.assertEqual(len([a for a in self.store.load(self.run.task_id).artifacts if a.role == Role.COORDINATOR]), 2)
         self.assertEqual(resumed.completed_roles, (Role.TECHNICAL_LEAD.value,))
         self.assertEqual(next_adapter.calls, 1)
+
+    def test_resume_claimed_queue_task_renews_lease_and_resumes_saved_run(self):
+        queue = SQLiteTaskQueue(Path(self.temp.name) / "queue.sqlite")
+        try:
+            queue.enqueue(self.run.task_id, {
+                "task": self.run.spec.task,
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            queue.claim_next("worker-1")
+            gateway, adapter = make_gateway([coordinator_output()])
+            result = resume_claimed_task(
+                self.run.task_id, "worker-1", gateway, queue, self.store
+            )
+            self.assertEqual(result.completed_roles, (Role.COORDINATOR.value,))
+            self.assertEqual(adapter.calls, 1)
+            self.assertEqual(queue.get(self.run.task_id).status, QueueStatus.CLAIMED)
+            self.assertEqual(queue.events_for(self.run.task_id)[-1].event_type, "lease_renewed")
+        finally:
+            queue.close()
+
+    def test_resume_claimed_queue_task_rejects_non_owner_before_provider_call(self):
+        queue = SQLiteTaskQueue(Path(self.temp.name) / "queue-owner.sqlite")
+        try:
+            queue.enqueue(self.run.task_id, {
+                "task": self.run.spec.task,
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            queue.claim_next("worker-1")
+            gateway, adapter = make_gateway([coordinator_output()])
+            with self.assertRaises(ControllerError):
+                resume_claimed_task(
+                    self.run.task_id, "worker-2", gateway, queue, self.store
+                )
+            self.assertEqual(adapter.calls, 0)
+        finally:
+            queue.close()
+
+    def test_resume_claimed_queue_task_rejects_scope_mismatch_before_provider_call(self):
+        queue = SQLiteTaskQueue(Path(self.temp.name) / "queue-scope.sqlite")
+        try:
+            queue.enqueue(self.run.task_id, {
+                "task": "Different task",
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            queue.claim_next("worker-1")
+            gateway, adapter = make_gateway([coordinator_output()])
+            with self.assertRaises(ControllerError):
+                resume_claimed_task(
+                    self.run.task_id, "worker-1", gateway, queue, self.store
+                )
+            self.assertEqual(adapter.calls, 0)
+        finally:
+            queue.close()
 
     def test_report_shows_phase_and_approval_state(self):
         gateway, _ = make_gateway([coordinator_output()])
