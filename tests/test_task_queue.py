@@ -145,6 +145,24 @@ class SQLiteTaskQueueTests(unittest.TestCase):
                 queue.claim_next("worker-b", now=self.now + timedelta(seconds=31))
             )
 
+    def test_assert_lease_rejects_expired_or_reclaimed_worker(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("task-lease-check", TASK, now=self.now)
+            queue.claim_next("worker-a", lease_seconds=30, now=self.now)
+            self.assertEqual(
+                queue.assert_lease("task-lease-check", "worker-a", now=self.now).worker_id,
+                "worker-a",
+            )
+            with self.assertRaises(QueueError):
+                queue.assert_lease(
+                    "task-lease-check", "worker-a", now=self.now + timedelta(seconds=31)
+                )
+            queue.claim_next("worker-b", now=self.now + timedelta(seconds=31))
+            with self.assertRaises(QueueError):
+                queue.assert_lease(
+                    "task-lease-check", "worker-a", now=self.now + timedelta(seconds=32)
+                )
+
     def test_wrong_or_expired_worker_cannot_renew_lease(self):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("task-009", TASK, now=self.now)
