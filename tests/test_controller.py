@@ -163,7 +163,7 @@ class ResumableControllerTests(unittest.TestCase):
                 with self.assertRaises(ControllerError):
                     resume_claimed_task(
                         self.run.task_id, "worker-1", gateway, queue, self.store,
-                        approval_ledger=approvals,
+                        approval_ledger=approvals, lease_claim=claim,
                     )
             self.assertEqual(adapter.calls, 1)
             self.assertEqual(self.store.load(self.run.task_id).artifacts, ())
@@ -296,7 +296,7 @@ class ResumableControllerTests(unittest.TestCase):
             gateway, adapter = make_gateway([coordinator_output()])
             with self.assertRaises(ControllerError):
                 resume_claimed_task(
-                    self.run.task_id, "worker-1", gateway, queue, self.store
+                    self.run.task_id, "worker-1", gateway, queue, self.store, lease_claim=claim
                 )
             self.assertEqual(adapter.calls, 0)
         finally:
