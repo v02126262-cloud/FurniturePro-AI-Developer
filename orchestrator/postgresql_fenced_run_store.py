@@ -53,6 +53,24 @@ class PostgreSQLFencedRunStore:
             raise RunStoreError("An explicit PostgreSQL connection factory is required.")
         self._connection_factory = connection_factory
 
+    def _connect(self):
+        connection = self._connection_factory()
+        if not callable(getattr(connection, "cursor", None)):
+            try:
+                connection.close()
+            except Exception:
+                pass
+            raise RunStoreError("Connection factory must return a DB-API connection.")
+        if getattr(connection, "autocommit", False):
+            try:
+                connection.close()
+            except Exception:
+                pass
+            raise RunStoreError(
+                "PostgreSQL fenced run-store connections must have autocommit disabled."
+            )
+        return connection
+
     def load(self, task_id: str) -> TaskRun | None:
         """Load and validate a durable run snapshot and its immutable artifacts."""
         if not isinstance(task_id, str) or not task_id.strip():
@@ -60,9 +78,7 @@ class PostgreSQLFencedRunStore:
         connection = None
         cursor = None
         try:
-            connection = self._connection_factory()
-            if not callable(getattr(connection, "cursor", None)):
-                raise RunStoreError("Connection factory must return a DB-API connection.")
+            connection = self._connect()
             cursor = connection.cursor()
             cursor.execute(
                 "SELECT task_id,spec_json,workflow_json,assignments_json "
@@ -162,9 +178,7 @@ class PostgreSQLFencedRunStore:
         connection = None
         cursor = None
         try:
-            connection = self._connection_factory()
-            if not callable(getattr(connection, "cursor", None)):
-                raise RunStoreError("Connection factory must return a DB-API connection.")
+            connection = self._connect()
             cursor = connection.cursor()
             cursor.execute(
                 """SELECT status,worker_id,lease_until,lease_generation

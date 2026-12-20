@@ -1,0 +1,59 @@
+import unittest
+from datetime import datetime, timezone
+
+from orchestrator.github_issue_source import IssueBatch, IssueTask
+from orchestrator.postgresql_issue_intake import (
+    PostgreSQLIssueIntake, PostgreSQLIssueIntakeError,
+)
+from orchestrator.task_contract import TaskSpec
+
+
+STAMP = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+
+
+class AutocommitConnection:
+    autocommit = True
+
+    def __init__(self):
+        self.cursor_calls = 0
+        self.rollbacks = 0
+        self.closed = False
+
+    def cursor(self):
+        self.cursor_calls += 1
+        raise AssertionError("Issue intake SQL must not run in autocommit mode.")
+
+    def rollback(self):
+        self.rollbacks += 1
+
+    def close(self):
+        self.closed = True
+
+
+class PostgreSQLIssueIntakeConnectionTests(unittest.TestCase):
+    def test_autocommit_connection_is_rejected_before_issue_intake_sql(self):
+        connection = AutocommitConnection()
+        batch = IssueBatch(
+            accepted=(IssueTask(
+                issue_number=17,
+                title="AI task: Add bounded persistence",
+                html_url="https://github.com/example/project/issues/17",
+                task=TaskSpec(
+                    "Add bounded persistence", "Example project",
+                    ("orchestrator/persistence.py",),
+                ),
+            ),),
+            rejected=(),
+        )
+        intake = PostgreSQLIssueIntake(lambda: connection)
+
+        with self.assertRaisesRegex(PostgreSQLIssueIntakeError, "autocommit disabled"):
+            intake.ingest(batch, "example/project", now=STAMP)
+
+        self.assertEqual(connection.cursor_calls, 0)
+        self.assertEqual(connection.rollbacks, 1)
+        self.assertTrue(connection.closed)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -88,6 +88,30 @@ class PostgreSQLFencedRunStoreTests(unittest.TestCase):
         expiry = lease or datetime(2026, 12, 20, 12, 5, tzinfo=timezone.utc)
         return FakeConnection(("claimed", worker, expiry, generation))
 
+    def test_autocommit_connection_is_rejected_before_run_sql(self):
+        class AutocommitConnection(FakeConnection):
+            autocommit = True
+
+            def __init__(self):
+                super().__init__(("claimed", "worker-a", STAMP, 4))
+                self.cursor_calls = 0
+
+            def cursor(self):
+                self.cursor_calls += 1
+                return super().cursor()
+
+        connection = AutocommitConnection()
+        adapter = PostgreSQLFencedRunStore(lambda: connection)
+        run = make_run()
+        claim = LeaseClaim(run.task_id, "worker-a", 4, "2026-12-20T12:05:00+00:00")
+
+        with self.assertRaisesRegex(RunStoreError, "autocommit disabled"):
+            adapter.save_if_claim_owned(run, claim, now=STAMP)
+
+        self.assertEqual(connection.cursor_calls, 0)
+        self.assertEqual(connection.statements, [])
+        self.assertTrue(connection.closed)
+
     def test_adapter_implements_portable_fenced_run_contract(self):
         connection = self._connection()
         adapter = PostgreSQLFencedRunStore(lambda: connection)

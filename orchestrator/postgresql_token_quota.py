@@ -50,6 +50,14 @@ class PostgreSQLDailyTokenUsageLedger:
             except Exception:
                 pass
             raise RuntimeError("Connection factory must return a DB-API connection.")
+        if getattr(connection, "autocommit", False):
+            try:
+                connection.close()
+            except Exception:
+                pass
+            raise RuntimeError(
+                "PostgreSQL token-budget connections must have autocommit disabled."
+            )
         return connection
 
     @staticmethod

@@ -77,6 +77,14 @@ class PostgreSQLIssueIntake:
             connection = None
             try:
                 connection = self._connection_factory()
+                if not callable(getattr(connection, "cursor", None)):
+                    raise PostgreSQLIssueIntakeError(
+                        "Connection factory must return a DB-API connection."
+                    )
+                if getattr(connection, "autocommit", False):
+                    raise PostgreSQLIssueIntakeError(
+                        "PostgreSQL issue-intake connections must have autocommit disabled."
+                    )
                 cursor = connection.cursor()
                 cursor.execute(
                     """INSERT INTO github_issue_intake(

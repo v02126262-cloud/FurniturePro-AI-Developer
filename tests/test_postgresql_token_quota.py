@@ -68,6 +68,28 @@ class FakeConnection:
 
 
 class PostgreSQLTokenBudgetTests(unittest.TestCase):
+    def test_autocommit_connection_is_rejected_before_budget_sql(self):
+        class AutocommitConnection(FakeConnection):
+            autocommit = True
+
+            def __init__(self):
+                super().__init__()
+                self.cursor_calls = 0
+
+            def cursor(self):
+                self.cursor_calls += 1
+                return super().cursor()
+
+        connection = AutocommitConnection()
+        ledger = PostgreSQLDailyTokenUsageLedger(lambda: connection)
+
+        with self.assertRaisesRegex(RuntimeError, "autocommit disabled"):
+            ledger.reserve("provider-a", "model-a", 1000, 100, now=STAMP)
+
+        self.assertEqual(connection.cursor_calls, 0)
+        self.assertEqual(connection.statements, [])
+        self.assertTrue(connection.closed)
+
     def test_adapter_implements_token_budget_protocol(self):
         ledger = PostgreSQLDailyTokenUsageLedger(lambda: FakeConnection())
         self.assertIsInstance(ledger, TokenBudgetStore)
