@@ -1,10 +1,12 @@
 import sqlite3
+from dataclasses import replace
 import tempfile
 import unittest
 from pathlib import Path
 
 from orchestrator.approvals import ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
-from orchestrator.dispatcher import create_run
+from orchestrator.dispatcher import Artifact, create_run
+from orchestrator.agents import Phase, Role
 from orchestrator.providers import ProviderConfig, ProviderFailure, ProviderGateway
 from orchestrator.task_contract import TaskSpec
 from orchestrator.storage import SQLiteRunStore
@@ -244,7 +246,12 @@ class WorkerIterationTests(unittest.TestCase):
     def test_worker_rejects_missing_handoff_journal_when_artifacts_exist(self):
         from orchestrator.worker import WorkerError
         spec = TaskSpec("Existing artifact task", "AI Developer", ("src/a.py",))
-        self.store.save(create_run(spec, "legacy-artifact-task"))
+        run = create_run(spec, "legacy-artifact-task")
+        run = replace(run, artifacts=(Artifact(
+            "legacy-artifact-1", run.task_id, Role.COORDINATOR,
+            "task_record", "Captured task scope", Phase.INTAKE,
+        ),))
+        self.store.save(run)
         with sqlite3.connect(self.db) as connection:
             connection.execute("DROP TABLE IF EXISTS agent_handoff_events")
         with self.assertRaises(WorkerError):
