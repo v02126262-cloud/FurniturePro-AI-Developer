@@ -7,7 +7,6 @@ SELECT pg_advisory_xact_lock(731904221, 1);
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version integer PRIMARY KEY CHECK (version > 0),
     migration_name text NOT NULL UNIQUE,
-    checksum_sha256 char(64) NOT NULL,
     applied_at timestamptz NOT NULL DEFAULT now()
 );
 
@@ -16,8 +15,7 @@ BEGIN
     IF EXISTS (
         SELECT 1 FROM schema_migrations
         WHERE version = 1
-          AND (migration_name <> '0001_core_persistence'
-               OR checksum_sha256 <> 'CORE_PERSISTENCE_V1_PENDING_CHECKSUM')
+          AND migration_name <> '0001_core_persistence'
     ) THEN
         RAISE EXCEPTION 'PostgreSQL migration 0001 identity/checksum mismatch';
     END IF;
@@ -110,8 +108,8 @@ CREATE TRIGGER artifacts_no_update_or_delete
     BEFORE UPDATE OR DELETE ON artifacts
     FOR EACH ROW EXECUTE FUNCTION reject_append_only_mutation();
 
-INSERT INTO schema_migrations (version, migration_name, checksum_sha256)
-VALUES (1, '0001_core_persistence', 'CORE_PERSISTENCE_V1_PENDING_CHECKSUM')
+INSERT INTO schema_migrations (version, migration_name)
+VALUES (1, '0001_core_persistence')
 ON CONFLICT (version) DO NOTHING;
 
 COMMIT;
