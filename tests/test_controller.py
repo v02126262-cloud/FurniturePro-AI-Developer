@@ -75,7 +75,7 @@ class ResumableControllerTests(unittest.TestCase):
         with SQLiteHandoffJournal(self.store.db_path) as journal:
             events = journal.events(self.run.task_id)
         self.assertEqual(events[0]["from_agent"], "orchestrator")
-        self.assertEqual(events[0]["to_agent"], "COORDINATOR")
+        self.assertEqual(events[0]["to_agent"], Role.COORDINATOR.value)
         self.assertEqual(events[0]["phase"], "intake")
         self.assertEqual(result.completed_roles, (Role.COORDINATOR.value,))
         self.assertEqual(len(self.store.load(self.run.task_id).artifacts), 2)
