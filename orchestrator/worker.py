@@ -8,6 +8,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+import sqlite3
+from urllib.parse import quote
 from typing import Callable
 
 from .approvals import SQLiteApprovalLedger
@@ -17,6 +19,46 @@ from .providers import ProviderFailure, ProviderGateway
 from .storage import SQLiteRunStore
 from .task_queue import QueueError, QueueStatus, SQLiteTaskQueue
 from .worker_capabilities import WorkerCapabilityProfile
+
+
+def _handoff_recovery_check(store) -> None:
+    """Verify the durable handoff chain before a worker can claim provider work."""
+    path = Path(store.db_path).expanduser().resolve()
+    uri = f"file:{quote(str(path), safe='/')}?mode=ro"
+    try:
+        connection = sqlite3.connect(uri, uri=True, timeout=5)
+        connection.row_factory = sqlite3.Row
+        try:
+            connection.execute("PRAGMA query_only=ON")
+            tables = {row["name"] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )}
+            if "agent_handoff_events" not in tables:
+                # A brand-new store has no role outputs to reconcile. Existing
+                # artifacts without their journal are ambiguous and fail closed.
+                artifact_count = (
+                    connection.execute("SELECT COUNT(*) FROM artifacts").fetchone()[0]
+                    if "artifacts" in tables else 0
+                )
+                if artifact_count:
+                    raise WorkerError(
+                        "Saved agent artifacts exist but the handoff journal is missing; manual recovery is required."
+                    )
+                return
+        finally:
+            connection.close()
+        from .handoff_journal import verify_handoff_journal, HandoffJournalError
+        report = verify_handoff_journal(path)
+        if not report.get("ok"):
+            raise WorkerError(
+                "Handoff journal integrity check failed; no task was claimed."
+            )
+    except WorkerError:
+        raise
+    except (OSError, sqlite3.Error, HandoffJournalError) as exc:
+        raise WorkerError(
+            "Handoff journal could not be verified; no task was claimed."
+        ) from exc
 
 
 def _provider_recovery_report(gateway, queue, store):
@@ -88,6 +130,7 @@ def run_one_iteration(
         raise WorkerError("An explicit SQLiteRunStore is required.")
     if not isinstance(approvals, SQLiteApprovalLedger):
         raise WorkerError("An explicit SQLiteApprovalLedger is required.")
+    _handoff_recovery_check(store)
     recovery_report = _provider_recovery_report(gateway, queue, store)
     try:
         if capability_profile is not None and (not isinstance(capability_profile, WorkerCapabilityProfile) or capability_profile.worker_id != worker_id):
@@ -102,6 +145,7 @@ def run_one_iteration(
 
     # Re-read after the atomic claim to close the pre-claim inspection race.
     if recovery_report is not None:
+        _handoff_recovery_check(store)
         recovery_report = _provider_recovery_report(gateway, queue, store)
         item = _recovery_item(recovery_report, claim.task_id)
         if item is None:
