@@ -148,6 +148,20 @@ class ProviderUsageStore(Protocol):
 
 
 @runtime_checkable
+class FencedRunStore(Protocol):
+    """Portable atomic run persistence bound to an exact queue claim.
+
+    Implementations must verify the claim generation and persist workflow plus
+    artifacts in the same transaction. A stale claim must write nothing.
+    """
+
+    def save_if_claim_owned(
+        self, run: TaskRun, claim: ClaimIdentity,
+        *, now: datetime | None = None,
+    ) -> None: ...
+
+
+@runtime_checkable
 class SQLiteLeaseFencedRunStore(Protocol):
     """SQLite-only atomic fence; queue and run rows must share one database file.
 
