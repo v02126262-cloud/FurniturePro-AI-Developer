@@ -99,6 +99,29 @@ class FreeTierConnection:
 
 
 class PostgreSQLProviderUsageTests(unittest.TestCase):
+    def test_autocommit_connection_is_rejected_before_provider_journal_sql(self):
+        class AutocommitConnection(UsageConnection):
+            autocommit = True
+
+            def __init__(self):
+                super().__init__()
+                self.cursor_calls = 0
+
+            def cursor(self):
+                self.cursor_calls += 1
+                return super().cursor()
+
+        connection = AutocommitConnection()
+        ledger = PostgreSQLProviderUsageLedger(lambda: connection)
+
+        with self.assertRaisesRegex(Exception, "autocommit disabled"):
+            ledger.finish_request("attempt-1", "response_received", now=STAMP)
+
+        self.assertEqual(connection.cursor_calls, 0)
+        self.assertEqual(connection.statements, [])
+        self.assertEqual(connection.rollbacks, 0)
+        self.assertTrue(connection.closed)
+
     def test_adapter_implements_both_provider_protocols(self):
         ledger = PostgreSQLProviderUsageLedger(lambda: UsageConnection())
         self.assertIsInstance(ledger, ProviderRequestJournal)

@@ -30,6 +30,14 @@ class PostgreSQLProviderUsageLedger:
             except Exception:
                 pass
             raise ProviderUsageLedgerError("Connection factory must return a DB-API connection.")
+        if getattr(connection, "autocommit", False):
+            try:
+                connection.close()
+            except Exception:
+                pass
+            raise ProviderUsageLedgerError(
+                "PostgreSQL provider-journal connections must have autocommit disabled."
+            )
         return connection
 
     @staticmethod
