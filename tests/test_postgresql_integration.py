@@ -69,7 +69,7 @@ def _claim_task_in_process(dsn, schema, worker_id, now_iso):
     def connect():
         conn = psycopg.connect(dsn)
         conn.execute(
-            psycopg_sql("SET search_path TO {}").format(psycopg_sql.Identifier(schema))
+            psycopg_sql.SQL("SET search_path TO {}").format(psycopg_sql.Identifier(schema))
         )
         conn.commit()
         return conn
@@ -89,7 +89,7 @@ def _reserve_quota_in_process(dsn, schema, provider_id, now_iso):
     def connect():
         conn = psycopg.connect(dsn)
         conn.execute(
-            psycopg_sql("SET search_path TO {}").format(psycopg_sql.Identifier(schema))
+            psycopg_sql.SQL("SET search_path TO {}").format(psycopg_sql.Identifier(schema))
         )
         conn.commit()
         return conn
