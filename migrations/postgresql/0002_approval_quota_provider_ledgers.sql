@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS approval_events (
         'intake', 'plan', 'implementation', 'final_acceptance', 'sandbox_execution'
     )),
     actor_id text NOT NULL,
-    scope_digest text NOT NULL CHECK (length(scope_digest) = 64 AND scope_digest ~ '^[0-9a-f]+
+    scope_digest text NOT NULL CHECK (length(scope_digest) = 64 AND scope_digest !~ '[^0-9a-f]'),
     approved boolean NOT NULL,
     decided_at timestamptz NOT NULL
 );
