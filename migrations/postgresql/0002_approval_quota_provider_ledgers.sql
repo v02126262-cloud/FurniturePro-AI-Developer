@@ -198,8 +198,4 @@ CREATE TRIGGER free_tier_no_update_or_delete
     BEFORE UPDATE OR DELETE ON free_tier_verifications
     FOR EACH ROW EXECUTE FUNCTION reject_append_only_mutation();
 
-INSERT INTO schema_migrations (version, migration_name)
-VALUES (2, '0002_approval_quota_provider_ledgers')
-ON CONFLICT (version) DO NOTHING;
-
 COMMIT;
