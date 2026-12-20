@@ -1555,7 +1555,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                         """SELECT EXISTS (
                                SELECT 1 FROM pg_stat_activity
                                WHERE application_name=%s AND state='active'
-                                 AND query ILIKE '%INSERT INTO artifacts%'
+                                 AND position('INSERT INTO ARTIFACTS' in upper(query)) > 0
                            )""",
                         (application_name,),
                     ).fetchone()[0]
