@@ -68,6 +68,15 @@ CREATE TRIGGER provider_daily_token_no_update_or_delete
     BEFORE UPDATE OR DELETE ON provider_daily_token_events
     FOR EACH ROW EXECUTE FUNCTION reject_append_only_mutation();
 
+-- Stable per-provider/model row used to serialize token-budget reservations and
+-- policy changes. Adapters insert it if absent, then SELECT it FOR UPDATE.
+CREATE TABLE IF NOT EXISTS provider_token_budget_guard (
+    provider_id text NOT NULL,
+    model_id text NOT NULL,
+    touched_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (provider_id, model_id)
+);
+
 CREATE TABLE IF NOT EXISTS provider_token_budget_limits (
     limit_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     provider_id text NOT NULL,
@@ -127,6 +136,12 @@ CREATE INDEX IF NOT EXISTS provider_request_attempt_idx
     ON provider_request_events (attempt_id, event_id);
 CREATE INDEX IF NOT EXISTS provider_request_task_idx
     ON provider_request_events (task_id, phase, event_id);
+CREATE UNIQUE INDEX IF NOT EXISTS provider_request_started_once_idx
+    ON provider_request_events (attempt_id)
+    WHERE event_type = 'started';
+CREATE UNIQUE INDEX IF NOT EXISTS provider_request_terminal_once_idx
+    ON provider_request_events (attempt_id)
+    WHERE event_type <> 'started';
 DROP TRIGGER IF EXISTS provider_request_no_update_or_delete ON provider_request_events;
 CREATE TRIGGER provider_request_no_update_or_delete
     BEFORE UPDATE OR DELETE ON provider_request_events
