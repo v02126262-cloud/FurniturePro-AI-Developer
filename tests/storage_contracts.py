@@ -124,7 +124,7 @@ def assert_fenced_run_store_contract(testcase, queue, store, *, now):
     task_id = "contract-run-" + uuid.uuid4().hex[:16]
     spec = TaskSpec(
         "Verify fenced run persistence", "Storage Contract",
-        ("orchestrator/storage.py",), priority=1000,
+        ("orchestrator/storage.py",),
     )
     run = create_run(spec, task_id)
     run = record_role_outputs(run, Role.COORDINATOR, {
@@ -134,7 +134,7 @@ def assert_fenced_run_store_contract(testcase, queue, store, *, now):
     queue.enqueue(task_id, {
         "task": spec.task, "project": spec.project,
         "allowed_paths": list(spec.allowed_paths),
-        "priority": spec.priority,
+        "priority": 1000,
     }, now=now)
 
     stale = queue.claim_next_fenced(
