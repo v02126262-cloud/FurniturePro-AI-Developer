@@ -115,14 +115,30 @@ class PostgreSQLMigrationRunner:
                     raise MigrationError(
                         f"Database contains migration versions absent from this build: {sorted(unknown)}"
                     )
+                applied_versions = sorted(existing)
+                if applied_versions != list(range(1, len(applied_versions) + 1)):
+                    raise MigrationError(
+                        "Database migration ledger has a version gap; refusing automatic repair."
+                    )
+                # Validate the complete applied prefix before applying any new
+                # migration. A later version must never mask a missing earlier one.
+                for version in applied_versions:
+                    expected = known[version]
+                    if existing[version] != (
+                        expected.migration_name, expected.checksum_sha256
+                    ):
+                        raise MigrationError(
+                            f"Migration {expected.migration_name} checksum or identity mismatch."
+                        )
                 previous = existing.get(record.version)
                 if previous is not None:
-                    if previous != (record.migration_name, record.checksum_sha256):
-                        raise MigrationError(
-                            f"Migration {record.migration_name} checksum or identity mismatch."
-                        )
                     connection.commit()
                     continue
+                expected_next = len(applied_versions) + 1
+                if record.version != expected_next:
+                    raise MigrationError(
+                        "Refusing to apply migrations out of order; ledger is not a valid prefix."
+                    )
 
                 body = self._transaction_body(source, record.migration_name)
                 # psycopg 3's simple-query mode permits a trusted migration file
