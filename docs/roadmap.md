@@ -37,7 +37,7 @@
 - [x] Add an explicit manual CLI for issue ingestion with a required database path and no task execution.
 - [x] Add an initial transactional PostgreSQL core migration draft for run snapshots, immutable artifacts, fenced queue rows, and append-only queue events; add static migration-invariant tests. This is not a PostgreSQL adapter or server-side integration test.
 - [x] Add a second PostgreSQL migration draft for approvals, request quotas, exact-token reservations, provider request/usage journals, and free-tier evidence; add stable token-budget serialization guard and per-attempt terminal-event uniqueness. Server-side validation remains open.
-- [ ] Implement a transactional PostgreSQL adapter behind the persistence contracts, including cross-store fencing and atomic quota reservations. Keep the existing same-file SQLite fence in its explicitly SQLite-only protocol; do not treat it as a portable remote contract.
+- [x] Implement PostgreSQL DB-API adapters for queue, fenced run/artifact, approvals, request quota, token budget, provider journal/telemetry, and free-tier evidence. Real PostgreSQL 16 CI covers the current adapter slices; controller/worker migration and broader concurrency validation remain open. Keep the existing same-file SQLite fence explicitly SQLite-only.
 - [ ] Integrate read-only issue intake with durable cross-run idempotency, queue leases, and quota storage for ephemeral GitHub Actions workers. See [Durable cross-run state contract](durable-state-contract.md) for required invariants and rollout gates.
 - [x] Add an append-only, scope-bound SQLite approval ledger for intake, plan, implementation, sandbox execution, and final acceptance; enforce it in the controller and final queue-completion gate when configured.
 - [x] Add a local manual approval-recording CLI that requires explicit database paths and never starts execution.
@@ -145,8 +145,8 @@ Private repository credentials, automatic source inspection, application code ch
 
 ## PostgreSQL persistence implementation
 
-- [x] Add transactional PostgreSQL core schema migration for queue, run snapshots, and immutable artifacts; static contract tests only.
-- [x] Add transactional PostgreSQL migrations for approvals, request quotas, token reservations, provider request/usage journals, and free-tier evidence; static contract tests only.
+- [x] Add transactional PostgreSQL core schema migration for queue, run snapshots, and immutable artifacts; apply it on PostgreSQL 16 in CI.
+- [x] Add transactional PostgreSQL migrations for approvals, request quotas, token reservations, provider request/usage journals, and free-tier evidence; apply them on PostgreSQL 16 in CI.
 - [x] Implement the initial DB-API PostgreSQL fenced task-queue adapter with one-row `FOR UPDATE SKIP LOCKED` claiming, capability/role filtering, monotonically increasing generations, atomic event writes, renewal, assertion, completion, and blocking.
 - [x] Add fake-connection unit tests for PostgreSQL queue protocol conformance, SQL shape, generation behavior, expiry rejection, and transaction rollback.
 - [x] Implement PostgreSQL fenced run/artifact persistence: lock and verify exact live queue generation, then atomically persist workflow state and immutable artifacts in the same PostgreSQL transaction; recheck lease using the database clock before commit; add stale-generation and expiry tests.
@@ -159,6 +159,8 @@ Private repository credentials, automatic source inspection, application code ch
 - [ ] Expand real PostgreSQL validation across additional supported server versions, cross-process worker races, and crash/restart recovery.
 - [ ] Extend PostgreSQL fenced run persistence with real-server tests for concurrent reclaim-versus-save races and SQLite/PostgreSQL artifact conformance.
 - [x] Implement PostgreSQL approval, request quota, token budget, provider journal/telemetry, and free-tier adapters.
-- [x] Add a PostgreSQL migration runner that hashes exact migration bytes, verifies version/name/checksum history, serializes application, and commits each migration with its checksum-ledger row; real PostgreSQL tests cover idempotence and checksum drift.
-- [ ] Add SQLite/PostgreSQL shared adapter-conformance suites and explicit migration upgrade/rollback policy.
+- [x] Add a PostgreSQL migration runner that hashes exact migration bytes, verifies the complete applied prefix, rejects gaps/unknown versions/checksum drift, serializes application, and commits each migration with its checksum-ledger row; real PostgreSQL tests cover idempotence, drift, gaps, and atomic rollback after failure.
+- [ ] Add SQLite/PostgreSQL shared adapter-conformance suites.
+- [x] Define a forward-only migration policy: verified pre-upgrade backup, transactional failure rollback, no destructive down-migrations, and recovery by restoring backup or applying a reviewed forward correction.
+- [ ] Rehearse backup restoration and supported-version upgrade paths before production use.
 - [ ] Migrate controller and workers to portable persistence protocols without enabling remote execution by default.
