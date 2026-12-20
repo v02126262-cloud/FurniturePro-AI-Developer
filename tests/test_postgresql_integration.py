@@ -837,6 +837,82 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             "provider_usage_events", "free_tier_verifications", "github_issue_intake",
         }.issubset(tables))
 
+    def test_migration_runner_upgrades_every_valid_applied_prefix(self):
+        migration_files = sorted(self.migration_dir.glob("*.sql"))
+        expected_names = [path.stem for path in migration_files]
+        self.assertEqual(len(migration_files), 5)
+
+        for prefix_length in range(1, len(migration_files)):
+            with self.subTest(applied_prefix=prefix_length):
+                schema = "fp_upgrade_" + uuid.uuid4().hex
+
+                self.admin.execute(
+                    sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema))
+                )
+                self.admin.commit()
+
+                def connect_isolated():
+                    connection = psycopg.connect(DSN)
+                    connection.execute(
+                        sql.SQL("SET search_path TO {}").format(sql.Identifier(schema))
+                    )
+                    connection.commit()
+                    return connection
+
+                try:
+                    with tempfile.TemporaryDirectory() as directory:
+                        prefix_dir = Path(directory)
+                        for migration in migration_files[:prefix_length]:
+                            shutil.copyfile(migration, prefix_dir / migration.name)
+                        prefix_runner = PostgreSQLMigrationRunner(
+                            connect_isolated, prefix_dir,
+                        )
+                        prefix_applied = prefix_runner.apply_all()
+
+                    self.assertEqual(
+                        tuple(record.version for record in prefix_applied),
+                        tuple(range(1, prefix_length + 1)),
+                    )
+                    upgrade_runner = PostgreSQLMigrationRunner(
+                        connect_isolated, self.migration_dir,
+                    )
+                    upgraded = upgrade_runner.apply_all()
+                    self.assertEqual(
+                        tuple(record.version for record in upgraded),
+                        tuple(range(prefix_length + 1, len(migration_files) + 1)),
+                    )
+
+                    with connect_isolated() as connection:
+                        rows = connection.execute(
+                            """SELECT version,migration_name,checksum_sha256
+                               FROM schema_migrations ORDER BY version"""
+                        ).fetchall()
+                        self.assertEqual(
+                            [row[0] for row in rows],
+                            list(range(1, len(migration_files) + 1)),
+                        )
+                        self.assertEqual(
+                            [row[1] for row in rows], expected_names,
+                        )
+                        self.assertTrue(
+                            all(len(row[2].strip()) == 64 for row in rows)
+                        )
+                        exact_metering_constraint = connection.execute(
+                            """SELECT EXISTS (
+                                   SELECT 1 FROM information_schema.check_constraints
+                                   WHERE constraint_schema=%s
+                                     AND constraint_name=
+                                         'provider_daily_token_metering_shape_chk'
+                               )""",
+                            (schema,),
+                        ).fetchone()[0]
+                        self.assertTrue(exact_metering_constraint)
+                finally:
+                    self.admin.execute(
+                        sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema))
+                    )
+                    self.admin.commit()
+
     def test_concurrent_migration_runners_apply_each_version_once(self):
         schema = "fp_mig_race_" + uuid.uuid4().hex
         with psycopg.connect(DSN) as admin:
