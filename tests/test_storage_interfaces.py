@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from orchestrator.approvals import SQLiteApprovalLedger
@@ -7,7 +8,7 @@ from orchestrator.provider_usage import SQLiteProviderUsageLedger
 from orchestrator.free_tier_registry import SQLiteFreeTierRegistry
 from orchestrator.quota_ledger import DailyUsageLedger
 from orchestrator.storage import SQLiteRunStore
-from orchestrator.task_queue import SQLiteTaskQueue
+from orchestrator.task_queue import QueueError, SQLiteTaskQueue
 from orchestrator.token_quota import DailyTokenUsageLedger
 from orchestrator.storage_interfaces import (
     ApprovalStore, ProviderRequestJournal, RequestQuotaStore, RunStore,
@@ -35,6 +36,38 @@ class SQLiteStorageProtocolTests(unittest.TestCase):
     def test_sqlite_queue_implements_fenced_claim_contract(self):
         with SQLiteTaskQueue(self.db) as queue:
             self.assertIsInstance(queue, FencedTaskQueueStore)
+
+
+    def test_fenced_queue_contract_preserves_and_advances_generations(self):
+        now = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+        task = {
+            "task": "Implement a bounded feature",
+            "project": "AI Developer",
+            "allowed_paths": ["orchestrator/feature.py", "tests/test_feature.py"],
+        }
+        with SQLiteTaskQueue(self.db) as queue:
+            self.assertIsInstance(queue, FencedTaskQueueStore)
+            queue.enqueue("portable-fence", task, now=now)
+            first = queue.claim_next_fenced(
+                "worker-a", lease_seconds=30, now=now,
+            )
+            self.assertIsNotNone(first)
+            self.assertEqual(first.lease_generation, 1)
+            renewed = queue.renew_claim(
+                first, lease_seconds=30, now=now + timedelta(seconds=10),
+            )
+            self.assertEqual(renewed.lease_generation, first.lease_generation)
+            second = queue.claim_next_fenced(
+                "worker-b", lease_seconds=30, now=now + timedelta(seconds=41),
+            )
+            self.assertIsNotNone(second)
+            self.assertGreater(second.lease_generation, renewed.lease_generation)
+            with self.assertRaises(QueueError):
+                queue.complete_claim(renewed, now=now + timedelta(seconds=42))
+            self.assertEqual(
+                queue.complete_claim(second, now=now + timedelta(seconds=43)).status.value,
+                "completed",
+            )
 
     def test_sqlite_approval_ledger_implements_approval_contract(self):
         with SQLiteApprovalLedger(self.db) as ledger:
