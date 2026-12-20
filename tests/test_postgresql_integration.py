@@ -636,11 +636,11 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         with self.connect() as conn:
             conn.execute(
                 """CREATE FUNCTION reject_existing_run_artifact_insert()
-                   RETURNS trigger LANGUAGE plpgsql AS $
+                   RETURNS trigger LANGUAGE plpgsql AS $trigger$
                    BEGIN
                        RAISE EXCEPTION 'injected append failure after workflow update';
                    END
-                   $"""
+                   $trigger$"""
             )
             conn.execute(
                 """CREATE TRIGGER reject_existing_run_artifact_insert
