@@ -82,6 +82,51 @@ class WorkerIterationTests(unittest.TestCase):
         )
         self.assertEqual(self.queue.events_for(task_id)[-1].event_type, "retry_scheduled")
 
+    def test_confirmed_429_with_journal_remains_retryable_after_due_time(self):
+        from datetime import datetime, timedelta, timezone
+        task_id = "worker-rate-limit-journaled"
+        spec = TaskSpec("Implement a bounded worker.", "AI Developer", ("orchestrator/worker.py",))
+        run = create_run(spec, task_id)
+        self.store.save(run)
+        self.queue.enqueue(task_id, {
+            "task": spec.task, "project": spec.project,
+            "allowed_paths": list(spec.allowed_paths),
+        })
+        self.approvals.record_decision(
+            task_id, ApprovalStage.INTAKE, "human-reviewer",
+            scope_fingerprint(spec), True,
+        )
+        failure = ProviderFailure(
+            "rate limited", failure_class="rate_limited",
+            request_outcome="rejected", safe_to_retry=True,
+            retry_after_seconds=30,
+        )
+        ledger = SQLiteProviderUsageLedger(str(Path(self.temp.name) / "provider-rate-limit.sqlite"))
+        gateway = ProviderGateway(
+            ProviderConfig("offline", "fixture", free_tier_only=False),
+            RateLimitedAdapter(failure), telemetry_ledger=ledger,
+        )
+        now = datetime.now(timezone.utc)
+        try:
+            first = run_one_iteration(
+                "worker-rate-limit-journaled", gateway, self.queue, self.store,
+                self.approvals, now=now,
+            )
+            self.assertEqual(first.outcome, "RETRY_SCHEDULED")
+            second = run_one_iteration(
+                "worker-rate-limit-journaled", gateway, self.queue, self.store,
+                self.approvals, now=now + timedelta(seconds=60),
+            )
+            self.assertEqual(second.outcome, "RETRY_SCHEDULED")
+            events = ledger.list_request_events(task_id=task_id, phase=run.workflow.phase.value)
+            self.assertEqual(
+                [event["event_type"] for event in events],
+                ["started", "provider_rejected", "started", "provider_rejected"],
+            )
+            self.assertEqual(self.queue.get(task_id).status, QueueStatus.PENDING)
+        finally:
+            ledger.close()
+
     def test_ambiguous_provider_failure_blocks_real_worker_iteration(self):
         from datetime import datetime, timezone
         task_id = "worker-ambiguous"
