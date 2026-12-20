@@ -13,7 +13,7 @@ import hashlib
 import hmac
 import json
 import re
-from typing import Protocol
+from typing import Mapping, Protocol
 
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _MAX_ENVELOPE_BYTES = 4096
@@ -62,14 +62,31 @@ class SignedHandoffAnchor:
     access control. The caller must verify the journal before anchoring it.
     """
 
-    def __init__(self, store: AnchorStore, signing_key: bytes):
+    def __init__(
+        self, store: AnchorStore, signing_key: bytes, *,
+        key_id: str = "primary",
+        verification_keys: Mapping[str, bytes] | None = None,
+    ):
         if not callable(getattr(store, "read", None)) or not callable(
             getattr(store, "compare_and_swap", None)
         ):
             raise AnchorError("A trusted AnchorStore with atomic compare-and-swap is required.")
         if not isinstance(signing_key, bytes) or len(signing_key) < 32:
             raise AnchorError("The runtime signing key must contain at least 32 bytes.")
+        if (not isinstance(key_id, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", key_id)):
+            raise AnchorError("key_id must be 1-64 safe ASCII characters.")
+        if verification_keys is not None and not isinstance(verification_keys, Mapping):
+            raise AnchorError("verification_keys must be a mapping of key IDs to key bytes.")
+        keys = dict(verification_keys or {})
+        for candidate_id, candidate_key in keys.items():
+            if (not isinstance(candidate_id, str)
+                    or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", candidate_id)
+                    or not isinstance(candidate_key, bytes) or len(candidate_key) < 32):
+                raise AnchorError("Every verification key needs a safe ID and at least 32 bytes.")
+        keys[key_id] = signing_key
         self._store = store
+        self._key_id = key_id
+        self._keys = keys
         self._key = signing_key
 
     @staticmethod
@@ -93,8 +110,11 @@ class SignedHandoffAnchor:
             "sequence": snapshot.sequence,
             "last_hash": snapshot.last_hash,
         }
-        signature = hmac.new(self._key, _canonical(body), hashlib.sha256).hexdigest()
-        envelope = _canonical({"body": body, "hmac_sha256": signature})
+        signed = {"key_id": self._key_id, "body": body}
+        signature = hmac.new(self._key, _canonical(signed), hashlib.sha256).hexdigest()
+        envelope = _canonical({
+            "key_id": self._key_id, "body": body, "hmac_sha256": signature,
+        })
         if len(envelope) > _MAX_ENVELOPE_BYTES:
             raise AnchorError("Signed anchor envelope exceeds its size limit.")
         return envelope
@@ -106,14 +126,29 @@ class SignedHandoffAnchor:
             envelope = json.loads(payload)
             body = envelope["body"]
             signature = envelope["hmac_sha256"]
-            if set(envelope) != {"body", "hmac_sha256"} or set(body) != {
-                "format", "journal_id", "sequence", "last_hash"
-            }:
-                raise ValueError("unexpected envelope fields")
+            if set(body) != {"format", "journal_id", "sequence", "last_hash"}:
+                raise ValueError("unexpected checkpoint fields")
             if body["format"] != _FORMAT or body["journal_id"] != expected_journal_id:
                 raise ValueError("anchor identity or format mismatch")
-            expected = hmac.new(self._key, _canonical(body), hashlib.sha256).hexdigest()
-            if not isinstance(signature, str) or not hmac.compare_digest(signature, expected):
+            if set(envelope) == {"body", "hmac_sha256"}:
+                # Backward-compatible verification for pre-key-ID v1 envelopes.
+                candidates = self._keys.values()
+                signed = body
+            elif set(envelope) == {"key_id", "body", "hmac_sha256"}:
+                key_id = envelope["key_id"]
+                if not isinstance(key_id, str) or key_id not in self._keys:
+                    raise ValueError("unknown signing key ID")
+                candidates = (self._keys[key_id],)
+                signed = {"key_id": key_id, "body": body}
+            else:
+                raise ValueError("unexpected envelope fields")
+            if not isinstance(signature, str):
+                raise ValueError("invalid signature encoding")
+            valid = False
+            for candidate in candidates:
+                expected = hmac.new(candidate, _canonical(signed), hashlib.sha256).hexdigest()
+                valid = hmac.compare_digest(signature, expected) or valid
+            if not valid:
                 raise ValueError("anchor signature mismatch")
             snapshot = AnchorSnapshot(
                 sequence=body["sequence"], last_hash=body["last_hash"],
