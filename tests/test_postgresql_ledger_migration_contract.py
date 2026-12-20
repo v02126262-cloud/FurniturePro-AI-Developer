@@ -69,5 +69,44 @@ class PostgreSQLLedgerMigrationContractTests(unittest.TestCase):
         self.assertNotIn("insert into schema_migrations", self.normalized)
 
 
+
+TOKEN_METERING_MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "postgresql"
+    / "0005_require_exact_metered_token_counts.sql"
+)
+
+
+class PostgreSQLTokenMeteringMigrationContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sql = TOKEN_METERING_MIGRATION.read_text(encoding="utf-8")
+        cls.normalized = " ".join(cls.sql.lower().split())
+
+    def test_migration_is_transactional_serialized_and_follows_ledger_protection(self):
+        self.assertTrue(self.sql.lstrip().startswith("-- PostgreSQL migration"))
+        self.assertIn("begin;", self.normalized)
+        self.assertTrue(self.normalized.endswith("commit;"))
+        self.assertIn("pg_advisory_xact_lock(731904221, 0)", self.normalized)
+        self.assertIn(
+            "version = 4 and migration_name = '0004_immutable_schema_migration_ledger'",
+            self.normalized,
+        )
+        self.assertIn("version = 5 and migration_name <>", self.normalized)
+
+    def test_metered_usage_requires_both_exact_token_counts(self):
+        self.assertIn("alter table provider_daily_token_events", self.normalized)
+        self.assertIn("add constraint provider_daily_token_metering_shape_chk", self.normalized)
+        self.assertIn("metered = false and input_tokens is null and output_tokens is null", self.normalized)
+        self.assertIn(
+            "metered = true and input_tokens is not null and output_tokens is not null",
+            self.normalized,
+        )
+        self.assertIn("input_tokens >= 0 and output_tokens >= 0", self.normalized)
+        self.assertNotIn("drop table", self.normalized)
+        self.assertNotIn("drop constraint", self.normalized)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -327,7 +327,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             cls.connect, cls.migration_dir,
         )
         applied = self.migration_runner.apply_all()
-        if tuple(item.version for item in applied) != (1, 2, 3, 4):
+        if tuple(item.version for item in applied) != (1, 2, 3, 4, 5):
             raise AssertionError("Fresh PostgreSQL schema did not apply all migrations.")
         self.now = datetime.now(timezone.utc)
 
@@ -773,7 +773,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 "SELECT version,migration_name,checksum_sha256 FROM schema_migrations ORDER BY version"
             ).fetchall()
         tables = {row[0] for row in rows}
-        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4])
+        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5])
         self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
         self.assertTrue({
             "schema_migrations", "queued_tasks", "queue_events",
@@ -813,12 +813,12 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             applied_versions = sorted(
                 record.version for batch in results for record in batch
             )
-            self.assertEqual(applied_versions, [1, 2, 3, 4])
+            self.assertEqual(applied_versions, [1, 2, 3, 4, 5])
             with connect_isolated() as connection:
                 rows = connection.execute(
                     "SELECT version FROM schema_migrations ORDER BY version"
                 ).fetchall()
-            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4])
+            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4, 5])
         finally:
             with psycopg.connect(DSN) as admin:
                 admin.execute(
@@ -865,7 +865,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect_source, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5))
 
             with connect_source() as connection:
                 connection.execute(
@@ -989,7 +989,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ("backup-restore-task",),
                 ).fetchone()[0]
                 expected_table_rows = {
-                    "schema_migrations": 4,
+                    "schema_migrations": 5,
                     "queued_tasks": 1,
                     "queue_events": 1,
                     "task_runs": 1,
@@ -1016,7 +1016,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ).fetchone()[0]
                     restored_table_rows[table_name] = count
             self.assertEqual(restored_table_rows, expected_table_rows)
-            self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4])
+            self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5])
             self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
             self.assertEqual(run, ('{"task":"backup probe"}', '{"phase":"complete"}', '{"lead":"test"}'))
             self.assertEqual(artifact, ("durable evidence",))
@@ -2334,7 +2334,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         try:
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5))
 
             task_id = "postgres-process-race-" + uuid.uuid4().hex[:12]
             run = make_run(task_id)
@@ -2585,6 +2585,41 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
     def test_shared_token_budget_behavior_contract(self):
         ledger = PostgreSQLDailyTokenUsageLedger(self.connect)
         assert_token_budget_contract(self, ledger, now=self.now)
+
+    def test_metered_token_events_require_both_exact_token_counts(self):
+        invalid_shapes = (
+            ("missing-input", None, 5),
+            ("missing-output", 5, None),
+        )
+        for suffix, input_tokens, output_tokens in invalid_shapes:
+            with self.subTest(suffix=suffix):
+                with self.assertRaises(psycopg.errors.CheckViolation):
+                    with self.connect() as conn:
+                        conn.execute(
+                            """INSERT INTO provider_daily_token_events(
+                                   provider_id,model_id,utc_date,input_tokens,
+                                   output_tokens,metered,recorded_at
+                               ) VALUES (%s,%s,%s,%s,%s,true,now())""",
+                            ("strict-token-metering-" + suffix, "model-a",
+                             self.now.date(), input_tokens, output_tokens),
+                        )
+
+        # Unknown usage remains valid only when explicitly marked unmetered.
+        with self.connect() as conn:
+            conn.execute(
+                """INSERT INTO provider_daily_token_events(
+                       provider_id,model_id,utc_date,input_tokens,
+                       output_tokens,metered,recorded_at
+                   ) VALUES (%s,%s,%s,NULL,NULL,false,now())""",
+                ("strict-token-metering-unmetered", "model-a", self.now.date()),
+            )
+            row = conn.execute(
+                """SELECT input_tokens,output_tokens,metered
+                   FROM provider_daily_token_events
+                   WHERE provider_id=%s AND model_id=%s""",
+                ("strict-token-metering-unmetered", "model-a"),
+            ).fetchone()
+        self.assertEqual(row, (None, None, False))
 
     def test_shared_fenced_run_store_behavior_contract(self):
         queue = PostgreSQLTaskQueue(self.connect)
