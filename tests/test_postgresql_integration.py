@@ -10,6 +10,7 @@ import multiprocessing
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
+from threading import Event
 import shutil
 import tempfile
 import uuid
@@ -298,6 +299,103 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         queue.complete_claim(claim, now=self.now + timedelta(seconds=1))
         locker.rollback()
         locker.close()
+
+    def test_reclaim_cannot_overtake_a_fenced_writer_holding_the_queue_row(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        run = make_run("writer-reclaim-race")
+        task = {
+            "task": run.spec.task,
+            "project": run.spec.project,
+            "allowed_paths": list(run.spec.allowed_paths),
+        }
+        queue.enqueue(run.task_id, task, now=self.now)
+        claim = queue.claim_next_fenced(
+            "writer-worker", lease_seconds=300, now=self.now,
+        )
+        self.assertIsNotNone(claim)
+
+        # Pause the real persistence transaction immediately after it locks
+        # the authoritative queue row. A simulated later-time reclaimer must
+        # skip that row rather than supersede the writer's generation.
+        row_locked = Event()
+        release_writer = Event()
+
+        class BlockingCursor:
+            def __init__(self, inner):
+                self.inner = inner
+
+            def execute(self, statement, params=()):
+                result = self.inner.execute(statement, params)
+                normalized = " ".join(statement.lower().split())
+                if normalized.startswith(
+                    "select status,worker_id,lease_until,lease_generation"
+                ) and "for update" in normalized:
+                    row_locked.set()
+                    if not release_writer.wait(timeout=15):
+                        raise AssertionError("Timed out waiting to release fenced writer.")
+                return result
+
+            def __getattr__(self, name):
+                return getattr(self.inner, name)
+
+        class BlockingConnection:
+            def __init__(self, inner):
+                self.inner = inner
+
+            def cursor(self):
+                return BlockingCursor(self.inner.cursor())
+
+            def __getattr__(self, name):
+                return getattr(self.inner, name)
+
+        def blocking_connect():
+            return BlockingConnection(self.connect())
+
+        store = PostgreSQLFencedRunStore(blocking_connect)
+        outcomes = []
+
+        def persist():
+            try:
+                store.save_if_claim_owned(run, claim, now=self.now)
+                outcomes.append("saved")
+            except Exception as exc:
+                outcomes.append(exc)
+
+        writer = ThreadPoolExecutor(max_workers=1)
+        future = writer.submit(persist)
+        try:
+            self.assertTrue(
+                row_locked.wait(timeout=10),
+                "Writer did not acquire the queue-row lock.",
+            )
+            skipped = queue.claim_next_fenced(
+                "reclaimer-worker", lease_seconds=300,
+                now=self.now + timedelta(seconds=400),
+            )
+            self.assertIsNone(skipped)
+        finally:
+            release_writer.set()
+        try:
+            future.result(timeout=15)
+        finally:
+            writer.shutdown(wait=True)
+
+        self.assertEqual(outcomes, ["saved"])
+        self.assertEqual(store.load(run.task_id), run)
+
+        # Once the writer commits and releases its row lock, the expired
+        # generation can be reclaimed and receives a strictly higher fence.
+        reclaimed = queue.claim_next_fenced(
+            "reclaimer-worker", lease_seconds=300,
+            now=self.now + timedelta(seconds=400),
+        )
+        self.assertIsNotNone(reclaimed)
+        self.assertGreater(reclaimed.lease_generation, claim.lease_generation)
+        with self.assertRaises(RunStoreError):
+            store.save_if_claim_owned(
+                run, claim, now=self.now + timedelta(seconds=401),
+            )
+        self.assertEqual(store.load(run.task_id), run)
 
     def test_two_workers_racing_for_one_task_produce_exactly_one_claim(self):
         queue = PostgreSQLTaskQueue(self.connect)
