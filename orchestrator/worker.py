@@ -144,6 +144,17 @@ def run_one_iteration(
         return WorkerIteration(None, worker_id, "IDLE")
 
     # Re-read after the atomic claim to close the pre-claim inspection race.
+    try:
+        _handoff_recovery_check(store)
+    except WorkerError:
+        try:
+            queue.block_claim(claim, reason="Handoff journal verification failed after claim.")
+        except QueueError:
+            pass
+        return WorkerIteration(
+            claim.task_id, worker_id, "BLOCKED",
+            reason_code="HandoffJournalIntegrityFailure",
+        )
     if recovery_report is not None:
         _handoff_recovery_check(store)
         recovery_report = _provider_recovery_report(gateway, queue, store)
