@@ -1,0 +1,67 @@
+from pathlib import Path
+import unittest
+
+
+MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "postgresql"
+    / "0002_approval_quota_provider_ledgers.sql"
+)
+
+
+class PostgreSQLLedgerMigrationContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sql = MIGRATION.read_text(encoding="utf-8")
+        cls.normalized = " ".join(cls.sql.lower().split())
+
+    def test_migration_is_serialized_and_requires_core_schema(self):
+        self.assertTrue(self.sql.lstrip().startswith("-- PostgreSQL migration"))
+        self.assertIn("\nbegin;", self.normalized)
+        self.assertTrue(self.normalized.endswith("commit;"))
+        self.assertIn("pg_advisory_xact_lock(731904221, 0)", self.normalized)
+        self.assertIn("version = 1 and migration_name = '0001_core_persistence'", self.normalized)
+        self.assertIn("version = 2 and migration_name <>", self.normalized)
+
+    def test_approval_and_request_quota_constraints(self):
+        self.assertIn("create table if not exists approval_events", self.normalized)
+        self.assertIn("'sandbox_execution'", self.normalized)
+        self.assertIn("scope_digest text not null check", self.normalized)
+        self.assertIn("create table if not exists provider_daily_usage", self.normalized)
+        self.assertIn("primary key (provider_id, utc_date)", self.normalized)
+        self.assertIn("requests bigint not null check (requests >= 0)", self.normalized)
+
+    def test_token_budget_preserves_unknown_usage_and_reservations(self):
+        self.assertIn("create table if not exists provider_daily_token_events", self.normalized)
+        self.assertIn("metered = false and input_tokens is null and output_tokens is null", self.normalized)
+        self.assertIn("create table if not exists provider_token_budget_limits", self.normalized)
+        self.assertIn("create table if not exists provider_token_reservations", self.normalized)
+        self.assertIn("create table if not exists provider_token_reservation_events", self.normalized)
+        self.assertIn("event_type in ('reserved', 'settled', 'unknown')", self.normalized)
+
+    def test_provider_journal_and_evidence_are_append_only(self):
+        for table in (
+            "provider_request_events",
+            "provider_request_reconciliations",
+            "provider_usage_events",
+            "free_tier_verifications",
+        ):
+            self.assertIn(f"create table if not exists {table}", self.normalized)
+        self.assertIn("'transport_error_unknown'", self.normalized)
+        self.assertIn("'confirmed_not_received'", self.normalized)
+        self.assertIn("'not_free'", self.normalized)
+        self.assertGreaterEqual(
+            self.normalized.count("before update or delete on"),
+            7,
+        )
+
+    def test_migration_contains_no_secrets_or_external_dependencies(self):
+        self.assertNotIn("create extension", self.normalized)
+        self.assertNotIn("password", self.normalized)
+        self.assertNotIn("api_key", self.normalized)
+        self.assertIn("values (2, '0002_approval_quota_provider_ledgers')", self.normalized)
+
+
+if __name__ == "__main__":
+    unittest.main()
