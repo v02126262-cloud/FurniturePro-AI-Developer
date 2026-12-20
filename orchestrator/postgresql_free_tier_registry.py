@@ -79,18 +79,18 @@ class PostgreSQLFreeTierRegistry:
 
     def require_current_free(self, provider_id: str, model_id: str,
                              now: datetime | None = None) -> dict:
-        moment = now or datetime.now(timezone.utc)
-        current_time = self._time(moment, "now")
+        current_time = self._time(now, "now") if now is not None else None
         connection = self._connect()
         cursor = None
         try:
             cursor = connection.cursor()
+            clock_column = ",clock_timestamp()" if current_time is None else ""
             cursor.execute(
-                """SELECT verification_id,provider_id,model_id,status,verified_at,
-                          recheck_after,source_name,source_url
-                   FROM free_tier_verifications
-                   WHERE provider_id=%s AND model_id=%s
-                   ORDER BY verified_at DESC,verification_id DESC LIMIT 1""",
+                f"""SELECT verification_id,provider_id,model_id,status,verified_at,
+                           recheck_after,source_name,source_url{clock_column}
+                    FROM free_tier_verifications
+                    WHERE provider_id=%s AND model_id=%s
+                    ORDER BY verified_at DESC,verification_id DESC LIMIT 1""",
                 (provider_id,model_id),
             )
             row = cursor.fetchone()
@@ -98,6 +98,8 @@ class PostgreSQLFreeTierRegistry:
                 raise FreeTierVerificationError(
                     "No operator-verified free-tier record exists for this provider/model."
                 )
+            if current_time is None:
+                current_time = self._time(row[8], "PostgreSQL clock timestamp")
             verified_at, recheck_after = row[4], row[5]
             if isinstance(verified_at, str):
                 verified_at = datetime.fromisoformat(verified_at)
@@ -114,7 +116,7 @@ class PostgreSQLFreeTierRegistry:
                 )
             columns = ("verification_id","provider_id","model_id","status",
                        "verified_at","recheck_after","source_name","source_url")
-            return dict(zip(columns, row))
+            return dict(zip(columns, row[:8]))
         except Exception as exc:
             if isinstance(exc, FreeTierVerificationError):
                 raise

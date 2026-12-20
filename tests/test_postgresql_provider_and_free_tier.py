@@ -75,15 +75,19 @@ class FreeTierCursor:
     def fetchone(self):
         if "returning verification_id" in self.last_sql:
             return (self.connection.returned_id,)
-        return self.connection.verification_row
+        row = self.connection.verification_row
+        if row is not None and "clock_timestamp()" in self.last_sql:
+            return (*row, self.connection.server_time)
+        return row
 
     def close(self):
         pass
 
 
 class FreeTierConnection:
-    def __init__(self, row=None):
+    def __init__(self, row=None, server_time=STAMP):
         self.verification_row = row
+        self.server_time = server_time
         self.statements = []
         self.commits = 0
         self.rollbacks = 0
@@ -275,6 +279,22 @@ class PostgreSQLFreeTierTests(unittest.TestCase):
         self.assertEqual(result["status"], "free")
         self.assertIn("order by verified_at desc,verification_id desc limit 1",
                       connection.statements[0][0])
+
+    def test_default_validity_check_uses_database_clock_not_worker_clock(self):
+        row = (
+            1, "provider-a", "model-a", "free", STAMP,
+            STAMP + timedelta(days=1), "Official docs",
+            "https://provider.example/pricing",
+        )
+        connection = FreeTierConnection(
+            row, server_time=STAMP + timedelta(days=2),
+        )
+        registry = PostgreSQLFreeTierRegistry(lambda: connection)
+
+        with self.assertRaises(FreeTierVerificationError):
+            registry.require_current_free("provider-a", "model-a")
+
+        self.assertIn("clock_timestamp()", connection.statements[0][0])
 
     def test_expired_or_non_free_evidence_fails_closed(self):
         row = (

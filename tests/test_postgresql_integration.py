@@ -2718,6 +2718,51 @@ COMMIT;
         ledger = PostgreSQLDailyTokenUsageLedger(self.connect)
         assert_token_budget_contract(self, ledger, now=self.now)
 
+    def test_default_quota_and_free_tier_checks_use_postgresql_clock(self):
+        request_provider = "server-clock-request-" + uuid.uuid4().hex[:8]
+        token_provider = "server-clock-token-" + uuid.uuid4().hex[:8]
+        token_model = "server-clock-model"
+
+        with self.connect() as conn:
+            request_day_before = conn.execute(
+                "SELECT (clock_timestamp() AT TIME ZONE 'UTC')::date"
+            ).fetchone()[0]
+        request_ledger = PostgreSQLDailyUsageLedger(self.connect)
+        self.assertEqual(request_ledger.reserve(request_provider, 5), 1)
+        with self.connect() as conn:
+            request_day_after = conn.execute(
+                "SELECT (clock_timestamp() AT TIME ZONE 'UTC')::date"
+            ).fetchone()[0]
+            request_day = conn.execute(
+                "SELECT utc_date FROM provider_daily_usage WHERE provider_id=%s",
+                (request_provider,),
+            ).fetchone()[0]
+        self.assertIn(request_day, {request_day_before, request_day_after})
+
+        token_ledger = PostgreSQLDailyTokenUsageLedger(self.connect)
+        token_ledger.reserve(token_provider, token_model, 1000, 100)
+        with self.connect() as conn:
+            token_day, created_at = conn.execute(
+                """SELECT utc_date,created_at FROM provider_token_reservations
+                   WHERE provider_id=%s AND model_id=%s""",
+                (token_provider, token_model),
+            ).fetchone()
+        self.assertEqual(token_day, created_at.astimezone(timezone.utc).date())
+
+        free_provider = "server-clock-free-tier-" + uuid.uuid4().hex[:8]
+        with self.connect() as conn:
+            server_now = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+        registry = PostgreSQLFreeTierRegistry(self.connect)
+        registry.record_verification(
+            provider_id=free_provider, model_id="model-a", status="free",
+            verified_at=server_now - timedelta(days=1),
+            recheck_after=server_now - timedelta(seconds=1),
+            source_name="Integration fixture",
+            source_url="https://provider.example/pricing",
+        )
+        with self.assertRaises(FreeTierVerificationError):
+            registry.require_current_free(free_provider, "model-a")
+
     def test_metered_token_events_require_both_exact_token_counts(self):
         invalid_shapes = (
             ("missing-input", None, 5),

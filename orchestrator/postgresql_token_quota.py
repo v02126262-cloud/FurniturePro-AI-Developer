@@ -12,11 +12,27 @@ def _identity(provider_id: str, model_id: str, now: datetime | None):
     for name, value in (("provider_id", provider_id), ("model_id", model_id)):
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"{name} must be non-empty text.")
-    moment = now or datetime.now(timezone.utc)
-    if not isinstance(moment, datetime) or moment.tzinfo is None:
+    if now is None:
+        return None, None
+    if not isinstance(now, datetime) or now.tzinfo is None:
         raise ValueError("now must be a timezone-aware datetime.")
-    utc = moment.astimezone(timezone.utc)
+    utc = now.astimezone(timezone.utc)
     return utc.date(), utc
+
+
+def _database_identity(cursor, provider_id: str, model_id: str,
+                       now: datetime | None):
+    """Resolve the UTC accounting day from PostgreSQL unless explicitly overridden."""
+    utc_day, moment = _identity(provider_id, model_id, now)
+    if moment is not None:
+        return utc_day, moment
+    cursor.execute("SELECT clock_timestamp()")
+    row = cursor.fetchone()
+    if (row is None or len(row) != 1
+            or not isinstance(row[0], datetime) or row[0].tzinfo is None):
+        raise ValueError("PostgreSQL did not return an aware current clock timestamp.")
+    moment = row[0].astimezone(timezone.utc)
+    return moment.date(), moment
 
 
 def _positive_int(name: str, value: int):
@@ -77,13 +93,14 @@ class PostgreSQLDailyTokenUsageLedger:
 
     def configure_limit(self, provider_id: str, model_id: str, daily_limit: int,
                         now: datetime | None = None) -> None:
-        _, moment = _identity(provider_id, model_id, now)
+        _identity(provider_id, model_id, now)
         _positive_int("daily_limit", daily_limit)
         connection = self._connect()
         cursor = None
         try:
             cursor = connection.cursor()
             self._lock_budget(cursor, provider_id, model_id)
+            _, moment = _database_identity(cursor, provider_id, model_id, now)
             cursor.execute(
                 """SELECT daily_limit FROM provider_token_budget_limits
                    WHERE provider_id=%s AND model_id=%s
@@ -111,7 +128,7 @@ class PostgreSQLDailyTokenUsageLedger:
 
     def reserve(self, provider_id: str, model_id: str, daily_limit: int,
                 max_tokens_per_request: int, now: datetime | None = None) -> str:
-        utc_day, moment = _identity(provider_id, model_id, now)
+        _identity(provider_id, model_id, now)
         _positive_int("daily_limit", daily_limit)
         _positive_int("max_tokens_per_request", max_tokens_per_request)
         if max_tokens_per_request > daily_limit:
@@ -122,6 +139,7 @@ class PostgreSQLDailyTokenUsageLedger:
         try:
             cursor = connection.cursor()
             self._lock_budget(cursor, provider_id, model_id)
+            utc_day, moment = _database_identity(cursor, provider_id, model_id, now)
             cursor.execute(
                 """SELECT daily_limit FROM provider_token_budget_limits
                    WHERE provider_id=%s AND model_id=%s
@@ -212,8 +230,9 @@ class PostgreSQLDailyTokenUsageLedger:
             if reservation is None:
                 raise ValueError("Unknown or already settled token reservation.")
             provider_id, model_id, utc_day, reserved_tokens = reservation
-            _, moment = _identity(provider_id, model_id, now)
+            _identity(provider_id, model_id, now)
             self._lock_budget(cursor, provider_id, model_id)
+            _, moment = _database_identity(cursor, provider_id, model_id, now)
             cursor.execute(
                 """INSERT INTO provider_daily_token_events(
                        provider_id,model_id,utc_date,input_tokens,output_tokens,metered,recorded_at
@@ -272,11 +291,12 @@ class PostgreSQLDailyTokenUsageLedger:
         }
 
     def usage(self, provider_id: str, model_id: str, now: datetime | None = None) -> dict:
-        utc_day, _ = _identity(provider_id, model_id, now)
+        _identity(provider_id, model_id, now)
         connection = self._connect()
         cursor = None
         try:
             cursor = connection.cursor()
+            utc_day, _ = _database_identity(cursor, provider_id, model_id, now)
             return self._usage_from_cursor(cursor, provider_id, model_id, utc_day)
         except Exception as exc:
             raise RuntimeError(f"Could not read daily token usage: {type(exc).__name__}") from exc
@@ -319,7 +339,7 @@ class PostgreSQLDailyTokenUsageLedger:
 
     def record(self, provider_id: str, model_id: str, input_tokens: int | None,
                output_tokens: int | None, now: datetime | None = None) -> dict:
-        utc_day, moment = _identity(provider_id, model_id, now)
+        _identity(provider_id, model_id, now)
         metered = input_tokens is not None and output_tokens is not None
         if not metered and (input_tokens is not None or output_tokens is not None):
             raise ValueError("Both exact input and output token counts are required.")
@@ -330,6 +350,7 @@ class PostgreSQLDailyTokenUsageLedger:
         try:
             cursor = connection.cursor()
             self._lock_budget(cursor, provider_id, model_id)
+            utc_day, moment = _database_identity(cursor, provider_id, model_id, now)
             cursor.execute(
                 """INSERT INTO provider_daily_token_events(
                        provider_id,model_id,utc_date,input_tokens,output_tokens,metered,recorded_at

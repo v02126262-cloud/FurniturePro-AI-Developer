@@ -1,5 +1,5 @@
 import unittest
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from orchestrator.postgresql_token_quota import PostgreSQLDailyTokenUsageLedger
 from orchestrator.storage_interfaces import TokenBudgetStore
@@ -23,6 +23,8 @@ class FakeCursor:
 
     def fetchone(self):
         sql = self.last_sql
+        if sql.startswith("select clock_timestamp()"):
+            return (self.connection.server_time,)
         if sql.startswith("select provider_id from provider_token_budget_guard"):
             return ("provider-a",)
         if sql.startswith("select coalesce(sum(input_tokens+output_tokens)"):
@@ -43,7 +45,9 @@ class FakeCursor:
 
 class FakeConnection:
     def __init__(self, *, usage=(0, 0), reserved=(0,), reservation=None,
-                 usage_summary=(0, 0, 0, 0), latest_limit=None):
+                 usage_summary=(0, 0, 0, 0), latest_limit=None,
+                 server_time=datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)):
+        self.server_time = server_time
         self.usage_row = usage
         self.reserved_row = reserved
         self.reservation_row = reservation
@@ -93,6 +97,32 @@ class PostgreSQLTokenBudgetTests(unittest.TestCase):
     def test_adapter_implements_token_budget_protocol(self):
         ledger = PostgreSQLDailyTokenUsageLedger(lambda: FakeConnection())
         self.assertIsInstance(ledger, TokenBudgetStore)
+
+    def test_default_reservation_uses_postgresql_utc_clock_after_budget_lock(self):
+        server_time = datetime(
+            2026, 12, 21, 0, 30, tzinfo=timezone(timedelta(hours=2)),
+        )
+        connection = FakeConnection(server_time=server_time)
+        ledger = PostgreSQLDailyTokenUsageLedger(lambda: connection)
+
+        ledger.reserve("provider-a", "model-a", 1000, 100)
+
+        statements = [statement for statement, _ in connection.statements]
+        lock_index = next(i for i, statement in enumerate(statements)
+                          if statement.startswith("select provider_id from provider_token_budget_guard"))
+        clock_index = statements.index("select clock_timestamp()")
+        reservation_index = next(i for i, statement in enumerate(statements)
+                                 if statement.startswith("insert into provider_token_reservations"))
+        reservation_params = connection.statements[reservation_index][1]
+        self.assertLess(lock_index, clock_index)
+        self.assertLess(clock_index, reservation_index)
+        self.assertEqual(reservation_params[3], date(2026, 12, 20))
+        self.assertEqual(
+            reservation_params[5],
+            datetime(2026, 12, 20, 22, 30, tzinfo=timezone.utc),
+        )
+        self.assertEqual(connection.commits, 1)
+        self.assertEqual(connection.rollbacks, 0)
 
     def test_reservation_serializes_and_records_capacity_atomically(self):
         connection = FakeConnection(usage=(100, 0), reserved=(200,))

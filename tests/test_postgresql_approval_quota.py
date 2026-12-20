@@ -116,6 +116,18 @@ class PostgreSQLDailyQuotaTests(unittest.TestCase):
         self.assertEqual(connection.commits, 1)
         self.assertEqual(connection.rollbacks, 0)
 
+    def test_default_request_quota_uses_postgresql_utc_date_expression(self):
+        connection = FakeConnection(quota_row=(2,))
+        ledger = PostgreSQLDailyUsageLedger(lambda: connection)
+
+        self.assertEqual(ledger.reserve("provider-a", 5), 2)
+
+        sql, params = connection.statements[0]
+        self.assertIn("(clock_timestamp() at time zone 'utc')::date", sql)
+        self.assertEqual(params, ("provider-a", 5))
+        self.assertEqual(connection.commits, 1)
+        self.assertEqual(connection.rollbacks, 0)
+
     def test_quota_exhaustion_rolls_back_without_refund_or_increment(self):
         connection = FakeConnection(quota_row=None)
         ledger = PostgreSQLDailyUsageLedger(lambda: connection)

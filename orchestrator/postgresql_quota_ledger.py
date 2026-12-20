@@ -21,10 +21,11 @@ class PostgreSQLDailyUsageLedger:
             raise ValueError("provider_id must be non-empty text.")
         if not isinstance(daily_limit, int) or isinstance(daily_limit, bool) or daily_limit <= 0:
             raise ValueError("daily_limit must be a positive integer.")
-        moment = now or datetime.now(timezone.utc)
-        if not isinstance(moment, datetime) or moment.tzinfo is None:
-            raise ValueError("now must be a timezone-aware datetime.")
-        utc_day = moment.astimezone(timezone.utc).date()
+        utc_day = None
+        if now is not None:
+            if not isinstance(now, datetime) or now.tzinfo is None:
+                raise ValueError("now must be a timezone-aware datetime.")
+            utc_day = now.astimezone(timezone.utc).date()
         try:
             connection = self._connection_factory()
         except Exception as exc:
@@ -32,14 +33,22 @@ class PostgreSQLDailyUsageLedger:
         cursor = None
         try:
             cursor = connection.cursor()
+            if utc_day is None:
+                # Use the database UTC date so skewed workers cannot split
+                # one provider's daily request budget across different dates.
+                date_expression = "(clock_timestamp() AT TIME ZONE 'UTC')::date"
+                parameters = (provider_id, daily_limit)
+            else:
+                date_expression = "%s"
+                parameters = (provider_id, utc_day, daily_limit)
             cursor.execute(
-                """INSERT INTO provider_daily_usage(provider_id,utc_date,requests)
-                   VALUES (%s,%s,1)
-                   ON CONFLICT(provider_id,utc_date)
-                   DO UPDATE SET requests=provider_daily_usage.requests+1
-                   WHERE provider_daily_usage.requests < %s
-                   RETURNING requests""",
-                (provider_id, utc_day, daily_limit),
+                f"""INSERT INTO provider_daily_usage(provider_id,utc_date,requests)
+                    VALUES (%s,{date_expression},1)
+                    ON CONFLICT(provider_id,utc_date)
+                    DO UPDATE SET requests=provider_daily_usage.requests+1
+                    WHERE provider_daily_usage.requests < %s
+                    RETURNING requests""",
+                parameters,
             )
             row = cursor.fetchone()
             if row is None:
