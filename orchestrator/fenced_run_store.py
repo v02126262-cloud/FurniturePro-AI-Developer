@@ -43,3 +43,7 @@ class SQLiteFencedRunStoreAdapter:
         self._run_store.save_if_claim_owned(
             run, self._queue_database, claim, now=now,
         )
+
+    def load(self, task_id: str) -> TaskRun | None:
+        """Load a run through the underlying SQLite run-store contract."""
+        return self._run_store.load(task_id)
