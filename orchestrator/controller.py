@@ -14,13 +14,15 @@ from pathlib import Path
 from typing import Callable
 
 from .approvals import ApprovalError, ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
-from .storage_interfaces import ApprovalStore, RunStore, TaskQueueStore
+from .storage_interfaces import ApprovalStore, FencedRunStore, FencedTaskQueueStore, RunStore, TaskQueueStore
 from .agents import Phase
 from .dispatcher import TaskRun, current_assignments, artifacts_for_role
 from .engine import AgentExecution, execute_current_role
 from .providers import ProviderGateway
 from .storage import SQLiteRunStore, RunStoreError
-from .task_queue import LeaseClaim, LeaseHeartbeat, QueueError, QueueStatus, SQLiteTaskQueue
+from .task_queue import LeaseClaim, QueueError, QueueStatus, SQLiteTaskQueue
+from .fenced_lease_heartbeat import FencedLeaseHeartbeat
+from .fenced_run_store import SQLiteFencedRunStoreAdapter
 from .learning import SQLiteLearningLedger
 from .learning_regression import build_approved_lesson_dataset
 from .learning_evaluator import evaluate_declared_lesson_use, report_to_json
@@ -96,6 +98,7 @@ def execute_current_phase(
     lease_guard: Callable[[], None] | None = None,
     lease_owner: tuple[str, str] | None = None,
     lease_claim=None,
+    fenced_store: FencedRunStore | None = None,
     handoff_anchor: SignedHandoffAnchor | None = None,
     anchor_journal_id: str | None = None,
 ) -> PhaseExecution:
@@ -146,8 +149,21 @@ def execute_current_phase(
     completed: list[str] = []
     skipped: list[str] = []
 
+    if fenced_store is not None and (
+        not isinstance(fenced_store, FencedRunStore)
+        or not isinstance(lease_claim, LeaseClaim)
+    ):
+        raise ControllerError("Fenced persistence requires a FencedRunStore and the original LeaseClaim.")
+
     def persist_current() -> None:
-        if lease_owner is None:
+        if fenced_store is not None:
+            try:
+                fenced_store.save_if_claim_owned(current, lease_claim)
+            except RunStoreError as exc:
+                raise ControllerError(
+                    "The exact queue claim could not be atomically verified with run persistence."
+                ) from exc
+        elif lease_owner is None:
             store.save(current)
         elif lease_claim is not None:
             try:
@@ -263,9 +279,9 @@ def resume_claimed_task(
     task_id: str,
     worker_id: str,
     gateway: ProviderGateway,
-    queue: SQLiteTaskQueue,
-    store: SQLiteRunStore,
-    approval_ledger: SQLiteApprovalLedger | None = None,
+    queue: FencedTaskQueueStore,
+    store: RunStore,
+    approval_ledger: ApprovalStore | None = None,
     learning_ledger: SQLiteLearningLedger | None = None,
     learning_scope: str | None = None,
     *,
@@ -275,21 +291,22 @@ def resume_claimed_task(
     handoff_anchor: SignedHandoffAnchor | None = None,
     anchor_journal_id: str | None = None,
 ) -> PhaseExecution:
-    """Resume a saved workflow only with the original generation-bearing claim.
+    """Resume a saved workflow under a portable, exact-generation queue claim.
 
-    The queue payload and persisted run specification must match exactly, and
-    durable human intake approval is mandatory before the first provider call.
-    This function renews the lease before provider work, runs an independent
-    heartbeat during provider calls, and checks ownership before persistence.
-    Fenced run writes require the queue and run store to share one SQLite file;
-    each save then verifies claim ownership and persists under one IMMEDIATE
-    transaction. Provider calls are not exactly-once and the queue item is not
-    auto-completed.
+    SQLite uses its same-file fenced adapter; server databases use their own
+    transactional FencedRunStore. Both paths require exact-scope human intake
+    approval, independent claim renewal, and a live-claim check before writes.
+    Provider calls are not exactly-once and this function never completes the
+    queue item automatically.
     """
-    if not isinstance(queue, SQLiteTaskQueue):
-        raise ControllerError("An explicit SQLiteTaskQueue is required.")
-    if not isinstance(store, SQLiteRunStore):
-        raise ControllerError("An explicit SQLiteRunStore is required.")
+    if not isinstance(task_id, str) or not task_id.strip():
+        raise ControllerError("A non-empty task ID is required.")
+    if not isinstance(worker_id, str) or not worker_id.strip():
+        raise ControllerError("A non-empty worker ID is required.")
+    if not isinstance(queue, FencedTaskQueueStore):
+        raise ControllerError("An explicit FencedTaskQueueStore is required.")
+    if not isinstance(store, RunStore):
+        raise ControllerError("An explicit RunStore is required.")
     queued = queue.get(task_id)
     if queued is None:
         raise ControllerError("No queued task exists with this ID.")
@@ -300,10 +317,8 @@ def resume_claimed_task(
         raise ControllerError("No saved workflow exists for this queued task; refusing to create or replay provider work.")
     if saved.spec != queued.spec:
         raise ControllerError("Queued task scope does not match the saved workflow specification.")
-    if Path(queue.db_path).expanduser().resolve() != Path(store.db_path).expanduser().resolve():
-        raise ControllerError("Queued execution requires the queue and run store to share one SQLite database for atomic lease fencing.")
-    if not isinstance(approval_ledger, SQLiteApprovalLedger):
-        raise ControllerError("A durable SQLiteApprovalLedger with explicit intake approval is required before queued provider work.")
+    if not isinstance(approval_ledger, ApprovalStore):
+        raise ControllerError("A durable approval store with explicit intake approval is required before queued provider work.")
     try:
         approval_ledger.require_approved(
             task_id, ApprovalStage.INTAKE, scope_fingerprint(saved.spec)
@@ -316,12 +331,22 @@ def resume_claimed_task(
             or lease_claim.task_id != task_id
             or lease_claim.worker_id != worker_id):
         raise ControllerError("The original generation-bearing LeaseClaim is required; a claim cannot be reconstructed from the current queue row.")
+
     try:
         claim = queue.renew_claim(
             lease_claim, lease_seconds=lease_seconds, now=now,
         )
     except (QueueError, ValueError) as exc:
         raise ControllerError("The exact queue claim could not be renewed; provider work was not started.") from exc
+
+    if isinstance(queue, SQLiteTaskQueue) and isinstance(store, SQLiteRunStore):
+        if Path(queue.db_path).expanduser().resolve() != Path(store.db_path).expanduser().resolve():
+            raise ControllerError("SQLite fenced execution requires the queue and run store to share one database file.")
+        fenced_store: FencedRunStore = SQLiteFencedRunStoreAdapter(store, queue.db_path)
+    elif isinstance(store, FencedRunStore):
+        fenced_store = store
+    else:
+        raise ControllerError("The selected run store does not implement atomic claim-fenced persistence.")
 
     def require_live_claim() -> None:
         try:
@@ -332,13 +357,13 @@ def resume_claimed_task(
                 "The queue claim was lost or expired; refusing to persist provider output."
             ) from exc
 
-    with LeaseHeartbeat(
-        queue.db_path, claim, lease_seconds=lease_seconds
+    with FencedLeaseHeartbeat(
+        queue, claim, lease_seconds=lease_seconds
     ) as heartbeat:
         return execute_current_phase(
             saved, gateway, store, approval_ledger, learning_ledger, learning_scope,
-            lease_guard=require_live_claim,
-            lease_owner=(queue.db_path, worker_id), lease_claim=claim,
+            lease_guard=require_live_claim, lease_claim=claim,
+            fenced_store=fenced_store,
             handoff_anchor=handoff_anchor, anchor_journal_id=anchor_journal_id,
         )
 
