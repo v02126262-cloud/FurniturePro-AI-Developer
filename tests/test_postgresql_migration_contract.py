@@ -40,6 +40,9 @@ class PostgreSQLCoreMigrationContractTests(unittest.TestCase):
         self.assertIn("before update or delete on queue_events", self.normalized)
         self.assertIn("create trigger artifacts_no_update_or_delete", self.normalized)
         self.assertIn("before update or delete on artifacts", self.normalized)
+        self.assertIn("task_runs_identity_immutable", self.normalized)
+        self.assertIn("before update of spec_json, assignments_json on task_runs", self.normalized)
+        self.assertIn("new.spec_json is distinct from old.spec_json", self.normalized)
         self.assertIn("references task_runs(task_id) on delete restrict", self.normalized)
         self.assertIn("unique (task_id, role, kind)", self.normalized)
 
