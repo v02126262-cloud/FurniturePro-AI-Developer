@@ -158,7 +158,7 @@ Private repository credentials, automatic source inspection, application code ch
 - [x] Add a disposable PostgreSQL 16 service to CI; apply both migrations in an isolated schema and exercise all current adapters against a real server, including SKIP LOCKED, stale-generation persistence, request-quota races, and token-reservation races.
 - [x] Add real cross-process PostgreSQL tests proving independent workers claim distinct tasks and concurrent processes cannot oversubscribe a shared request quota.
 - [ ] Expand validation across additional supported server versions, multi-process lease-reclaim/save races, and crash/restart recovery.
-- [ ] Extend PostgreSQL fenced run persistence with real-server tests for concurrent reclaim-versus-save races and SQLite/PostgreSQL artifact conformance.
+- [x] Extend PostgreSQL fenced run persistence with real-server tests for concurrent reclaim-versus-save races and SQLite/PostgreSQL artifact conformance.
 - [x] Implement PostgreSQL approval, request quota, token budget, provider journal/telemetry, and free-tier adapters.
 - [x] Add a PostgreSQL migration runner that hashes exact migration bytes, verifies the complete applied prefix, rejects gaps/unknown versions/checksum drift, serializes application, and commits each migration with its checksum-ledger row; real PostgreSQL tests cover idempotence, drift, gaps, and atomic rollback after failure.
 - [ ] Add SQLite/PostgreSQL shared adapter-conformance suites.
