@@ -139,6 +139,25 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 )
                 conn.commit()
 
+    def test_migration_runner_rejects_a_gap_in_the_applied_ledger(self):
+        with self.connect() as conn:
+            original = conn.execute(
+                "SELECT migration_name,checksum_sha256 FROM schema_migrations WHERE version=1"
+            ).fetchone()
+            conn.execute("DELETE FROM schema_migrations WHERE version=1")
+            conn.commit()
+        try:
+            with self.assertRaises(MigrationError):
+                self.migration_runner.apply_all()
+        finally:
+            with self.connect() as conn:
+                conn.execute(
+                    """INSERT INTO schema_migrations(version,migration_name,checksum_sha256)
+                       VALUES (1,%s,%s)""",
+                    (original[0], original[1].strip()),
+                )
+                conn.commit()
+
     def test_skip_locked_claims_a_different_task_while_oldest_row_is_locked(self):
         queue = PostgreSQLTaskQueue(self.connect)
         task = {
