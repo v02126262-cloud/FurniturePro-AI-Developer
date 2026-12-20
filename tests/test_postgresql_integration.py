@@ -399,6 +399,17 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
 
     def test_worker_crash_after_durable_save_is_recoverable_without_duplicate_artifacts(self):
         queue = PostgreSQLTaskQueue(self.connect)
+        # This test shares the class-level schema with earlier integration tests.
+        # Retire their leftover eligible rows so the claim is deterministic and
+        # cannot accidentally lease a different test's task.
+        with self.connect() as conn:
+            conn.execute(
+                """UPDATE queued_tasks
+                   SET status='completed',worker_id=NULL,lease_until=NULL,
+                       next_attempt_at=NULL
+                   WHERE status IN ('pending','claimed')"""
+            )
+            conn.commit()
         task_id = "crash-recovery-run"
         run = make_run(task_id)
         task = {
@@ -410,6 +421,8 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         first = queue.claim_next_fenced(
             "crashed-worker", lease_seconds=120, now=self.now,
         )
+        self.assertIsNotNone(first)
+        self.assertEqual(first.task_id, task_id)
         claim_values = (
             first.task_id, first.worker_id, first.lease_generation,
             first.lease_until,
