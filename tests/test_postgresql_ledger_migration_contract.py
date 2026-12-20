@@ -113,5 +113,49 @@ class PostgreSQLTokenMeteringMigrationContractTests(unittest.TestCase):
         self.assertNotIn("drop constraint", self.normalized)
 
 
+
+TRUNCATE_PROTECTION_MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "postgresql"
+    / "0006_protect_append_only_ledgers_from_truncate.sql"
+)
+
+
+class PostgreSQLTruncateProtectionMigrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sql = TRUNCATE_PROTECTION_MIGRATION.read_text(encoding="utf-8")
+        cls.normalized = " ".join(cls.sql.lower().split())
+
+    def test_migration_is_transactional_serialized_and_follows_exact_metering(self):
+        self.assertTrue(self.sql.lstrip().startswith("-- PostgreSQL migration"))
+        self.assertIn("begin;", self.normalized)
+        self.assertTrue(self.normalized.endswith("commit;"))
+        self.assertIn("pg_advisory_xact_lock(731904221, 0)", self.normalized)
+        self.assertIn(
+            "version = 5 and migration_name = '0005_require_exact_metered_token_counts'",
+            self.normalized,
+        )
+        self.assertIn("version = 6 and migration_name <>", self.normalized)
+        self.assertIn("to_regclass", self.normalized)
+
+    def test_every_append_only_evidence_table_rejects_truncate(self):
+        tables = (
+            "queue_events", "artifacts", "approval_events",
+            "provider_daily_token_events", "provider_token_budget_limits",
+            "provider_token_reservation_events", "provider_request_events",
+            "provider_request_reconciliations", "provider_usage_events",
+            "free_tier_verifications", "github_issue_intake",
+        )
+        for table in tables:
+            self.assertIn(f"before truncate on {table}", self.normalized)
+        self.assertEqual(self.normalized.count("before truncate on"), len(tables))
+        self.assertEqual(
+            self.normalized.count("execute function reject_append_only_mutation()"),
+            len(tables),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

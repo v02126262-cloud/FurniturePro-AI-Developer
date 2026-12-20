@@ -826,7 +826,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 "SELECT version,migration_name,checksum_sha256 FROM schema_migrations ORDER BY version"
             ).fetchall()
         tables = {row[0] for row in rows}
-        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5])
+        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6])
         self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
         self.assertTrue({
             "schema_migrations", "queued_tasks", "queue_events",
@@ -840,7 +840,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
     def test_migration_runner_upgrades_every_valid_applied_prefix(self):
         migration_files = sorted(self.migration_dir.glob("*.sql"))
         expected_names = [path.stem for path in migration_files]
-        self.assertEqual(len(migration_files), 5)
+        self.assertEqual(len(migration_files), 6)
 
         for prefix_length in range(1, len(migration_files)):
             with self.subTest(applied_prefix=prefix_length):
@@ -1206,7 +1206,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ("backup-restore-task",),
                 ).fetchone()[0]
                 expected_table_rows = {
-                    "schema_migrations": 5,
+                    "schema_migrations": 6,
                     "queued_tasks": 1,
                     "queue_events": 1,
                     "task_runs": 1,
@@ -1233,7 +1233,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ).fetchone()[0]
                     restored_table_rows[table_name] = count
             self.assertEqual(restored_table_rows, expected_table_rows)
-            self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5])
+            self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6])
             self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
             self.assertEqual(run, ('{"task":"backup probe"}', '{"phase":"complete"}', '{"lead":"test"}'))
             self.assertEqual(artifact, ("durable evidence",))
@@ -1261,6 +1261,26 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 with self.assertRaises(psycopg.Error):
                     with self.connect() as conn:
                         conn.execute(statement)
+
+    def test_append_only_ledgers_reject_truncate(self):
+        protected_tables = (
+            "queue_events",
+            "artifacts",
+            "approval_events",
+            "provider_daily_token_events",
+            "provider_token_budget_limits",
+            "provider_token_reservation_events",
+            "provider_request_events",
+            "provider_request_reconciliations",
+            "provider_usage_events",
+            "free_tier_verifications",
+            "github_issue_intake",
+        )
+        for table_name in protected_tables:
+            with self.subTest(table=table_name):
+                with self.assertRaises(psycopg.Error):
+                    with self.connect() as conn:
+                        conn.execute(f"TRUNCATE TABLE {table_name}")
 
     def test_migration_runner_is_idempotent_and_rejects_checksum_drift(self):
         self.assertEqual(self.migration_runner.apply_all(), ())

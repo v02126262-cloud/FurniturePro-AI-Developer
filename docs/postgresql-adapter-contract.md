@@ -1,6 +1,6 @@
 # PostgreSQL Adapter Contract
 
-**Status:** five ordered, checksum-verified, transactional migrations and DB-API adapters for the current persistence domains are implemented. Disposable CI applies the full migration sequence and runs real-server integration tests on PostgreSQL 15, 16, 17, and 18. An automated `pg_dump`/`pg_restore` rehearsal verifies the migration ledger/checksums and representative durable records on those versions. This is ephemeral CI evidence only: it is not production backup automation, a complete operator restore runbook, or a production-readiness claim. Supported historical upgrade paths, broader crash/restart recovery, complete cross-adapter conformance, and production operations remain open.
+**Status:** six ordered, checksum-verified, transactional migrations and DB-API adapters for the current persistence domains are implemented. Disposable CI applies the full migration sequence and runs real-server integration tests on PostgreSQL 15, 16, 17, and 18. An automated `pg_dump`/`pg_restore` rehearsal verifies the migration ledger/checksums and representative durable records on those versions. This is ephemeral CI evidence only: it is not production backup automation, a complete operator restore runbook, or a production-readiness claim. Supported historical upgrade paths, broader crash/restart recovery, complete cross-adapter conformance, and production operations remain open.
 
 This document describes the observable persistence contract implemented by the SQLite and PostgreSQL adapters. It is intended to keep their transaction boundaries, fencing rules, append-only evidence, and failure semantics aligned.
 
@@ -39,7 +39,7 @@ The PostgreSQL implementation must preserve these units of work:
 - Add indexes for queue eligibility/order, queue events by task and event ID, approvals by task/stage/event ID, token usage and reservations by provider/model/UTC date, request events by attempt/event ID, and latest free-tier evidence by provider/model/time/ID.
 - Keep serialized task specification, workflow, and assignment data in a representation that preserves the current canonical serialization and digest semantics. A JSONB conversion must not silently change digest inputs or equality behavior.
 - Enforce non-negative counters/token values and the current enumerated status/event values with database constraints.
-- Make append-only guarantees enforceable by database permissions and/or triggers for queue events, approvals, token evidence, request journal/reconciliation, provider telemetry, and free-tier evidence. The run/artifact invariants must also be protected at the persistence boundary, not only in application code.
+- Enforce append-only guarantees against UPDATE, DELETE, and TRUNCATE for queue events, artifacts, approvals, token evidence, request journal/reconciliation, provider telemetry, free-tier evidence, and GitHub issue intake. Row-level triggers alone are insufficient because TRUNCATE bypasses them. The run/artifact invariants must also be protected at the persistence boundary, not only in application code.
 - Add a schema-version/migration ledger and make each migration transactional where PostgreSQL permits it. Migration application must be serialized to prevent concurrent workers from applying the same version.
 
 ## 4. Fencing contract and remaining distributed-write gap
@@ -110,6 +110,9 @@ If this query returns rows, do not bypass the append-only trigger or invent toke
 
 `orchestrator/postgresql_migrations.py` now applies migrations through a checksum-aware runner. It computes SHA-256 from the exact UTF-8 migration bytes, verifies every previously applied version/name/checksum, rejects unknown versions and checksum drift, serializes application with the global advisory lock, and inserts the migration ledger row in the same transaction as the migration SQL. The runner fails closed on a legacy ledger without the checksum column. Real PostgreSQL integration tests verify fresh application, idempotent reapplication, checksum-drift rejection, ledger-gap rejection, and transactional rollback after a deliberately failed migration. The runner validates the complete applied migration prefix before changing the database; it never tries to repair a missing earlier version automatically.
 
+
+`migrations/postgresql/0006_protect_append_only_ledgers_from_truncate.sql` adds statement-level `BEFORE TRUNCATE` triggers to every append-only evidence table already protected against row-level updates and deletes. The migration preflights the required tables, verifies migration 0005 identity, and uses the same transaction-scoped advisory lock. This closes the ordinary SQL `TRUNCATE` bypass; superusers and owners able to disable triggers remain privileged operators and must be governed by least-privilege database roles.
+
 ## 6. Implementation status and remaining gates
 
 Do not call the PostgreSQL backend production-ready until all of the following gates are met:
@@ -118,7 +121,7 @@ Do not call the PostgreSQL backend production-ready until all of the following g
 - [x] PostgreSQL adapters for queue, fenced run/artifact, approvals, request quota, token budget, provider request/usage journal, free-tier evidence, and issue intake are exercised against real PostgreSQL 15–18 in disposable CI. This does not establish production readiness or coverage of every failure mode.
 - [x] A single transaction boundary for lease fencing plus run/artifact persistence.
 - [x] Integration tests for competing claims, lease expiry/reclaim, stale-generation writes, quota races, token reservation races, duplicate terminal events, migration crash rollback, and immutable ledgers.
-- [x] Apply all five migrations from an empty PostgreSQL schema on versions 15–18; verify idempotence, checksum drift, ledger gaps, and atomic rollback of a deliberately failed migration.
+- [x] Apply all six migrations from an empty PostgreSQL schema on versions 15–18; verify idempotence, checksum drift, ledger gaps, and atomic rollback of a deliberately failed migration.
 - [ ] Define supported upgrade paths from every prior schema version and rehearse each upgrade path. The current disposable CI backup/restore test covers representative data restoration, not every historical upgrade path or production operations.
 - [ ] Complete the full shared behavioral contract suite across SQLite and PostgreSQL. Selected shared contracts and backend-specific tests exist; complete parity remains open.
 - [ ] Explicit operator-provisioned connection configuration and secret handling. No hosted database or credentials are provisioned by this project automatically.
