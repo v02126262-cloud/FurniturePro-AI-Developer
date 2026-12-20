@@ -22,7 +22,7 @@ from orchestrator.postgresql_provider_usage import PostgreSQLProviderUsageLedger
 from orchestrator.postgresql_quota_ledger import PostgreSQLDailyUsageLedger
 from orchestrator.postgresql_task_queue import PostgreSQLTaskQueue
 from orchestrator.postgresql_token_quota import PostgreSQLDailyTokenUsageLedger
-from storage_contracts import (assert_fenced_queue_contract, assert_request_quota_contract, assert_token_budget_contract)
+from storage_contracts import (assert_fenced_queue_contract, assert_request_quota_contract, assert_token_budget_contract, assert_fenced_run_store_contract)
 
 
 class SQLiteStorageProtocolTests(unittest.TestCase):
@@ -64,6 +64,12 @@ class SQLiteStorageProtocolTests(unittest.TestCase):
         with SQLiteRunStore(self.db) as store:
             adapter = SQLiteFencedRunStoreAdapter(store, self.db)
             self.assertIsInstance(adapter, FencedRunStore)
+
+    def test_shared_fenced_run_store_behavior_contract(self):
+        now = datetime.now(timezone.utc)
+        with SQLiteRunStore(self.db) as run_store, SQLiteTaskQueue(self.db) as queue:
+            adapter = SQLiteFencedRunStoreAdapter(run_store, self.db)
+            assert_fenced_run_store_contract(self, queue, adapter, now=now)
 
     def test_sqlite_fenced_run_adapter_rejects_split_database(self):
         other = Path(self.temp.name) / "other.sqlite"
