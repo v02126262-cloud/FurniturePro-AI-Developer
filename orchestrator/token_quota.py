@@ -218,24 +218,67 @@ class DailyTokenUsageLedger:
                         now: datetime | None = None) -> dict:
         if not isinstance(daily_limit, int) or isinstance(daily_limit, bool) or daily_limit <= 0:
             raise ValueError("daily_limit must be a positive integer.")
-        current = self.usage(provider_id, model_id, now)
-        latest = self._connection.execute(
-            """SELECT daily_limit FROM provider_token_budget_limits
-               WHERE provider_id = ? AND model_id = ?
-               ORDER BY configured_at DESC, limit_id DESC LIMIT 1""",
-            (provider_id, model_id),
-        ).fetchone()
-        effective_daily_limit = (
-            min(daily_limit, int(latest["daily_limit"]))
-            if latest is not None else daily_limit
-        )
-        if current["unmetered_attempts"]:
-            raise TokenUsageUnavailable("A previous provider attempt had no exact token counts; token-budget enforcement is paused.")
-        if current["total_tokens"] >= effective_daily_limit:
-            raise DailyTokenBudgetExceeded("Daily provider/model token budget reached.")
-        current["daily_limit"] = effective_daily_limit
-        current["remaining_tokens"] = effective_daily_limit - current["total_tokens"]
-        return current
+        utc_day, _ = self._identity(provider_id, model_id, now)
+        try:
+            # One read snapshot must include usage, active reservations, and the
+            # latest policy. Serialize with reserve()/configure_limit() so a
+            # dashboard never overstates capacity while another request is in flight.
+            self._connection.execute("BEGIN IMMEDIATE")
+            usage = self._connection.execute(
+                """SELECT COUNT(*) AS attempts,
+                          SUM(CASE WHEN metered = 0 THEN 1 ELSE 0 END) AS unmetered,
+                          SUM(input_tokens) AS input_tokens,
+                          SUM(output_tokens) AS output_tokens
+                   FROM provider_daily_token_events
+                   WHERE provider_id = ? AND model_id = ? AND utc_date = ?""",
+                (provider_id, model_id, utc_day),
+            ).fetchone()
+            latest = self._connection.execute(
+                """SELECT daily_limit FROM provider_token_budget_limits
+                   WHERE provider_id = ? AND model_id = ?
+                   ORDER BY configured_at DESC, limit_id DESC LIMIT 1""",
+                (provider_id, model_id),
+            ).fetchone()
+            reserved = self._connection.execute(
+                """SELECT COALESCE(SUM(reserved_tokens), 0) AS total
+                   FROM provider_token_reservations
+                   WHERE provider_id = ? AND model_id = ? AND utc_date = ?""",
+                (provider_id, model_id, utc_day),
+            ).fetchone()
+            effective_daily_limit = (
+                min(daily_limit, int(latest["daily_limit"]))
+                if latest is not None else daily_limit
+            )
+            current = {
+                "utc_date": utc_day,
+                "attempts": int(usage["attempts"] or 0),
+                "unmetered_attempts": int(usage["unmetered"] or 0),
+                "input_tokens": int(usage["input_tokens"] or 0),
+                "output_tokens": int(usage["output_tokens"] or 0),
+            }
+            current["total_tokens"] = current["input_tokens"] + current["output_tokens"]
+            reserved_tokens = int(reserved["total"] or 0)
+            if current["unmetered_attempts"]:
+                raise TokenUsageUnavailable(
+                    "A previous provider attempt had no exact token counts; token-budget enforcement is paused."
+                )
+            if current["total_tokens"] + reserved_tokens >= effective_daily_limit:
+                raise DailyTokenBudgetExceeded(
+                    "Daily provider/model token budget is fully consumed or reserved."
+                )
+            current["reserved_tokens"] = reserved_tokens
+            current["daily_limit"] = effective_daily_limit
+            current["remaining_tokens"] = (
+                effective_daily_limit - current["total_tokens"] - reserved_tokens
+            )
+            self._connection.commit()
+            return current
+        except (DailyTokenBudgetExceeded, TokenUsageUnavailable):
+            self._connection.rollback()
+            raise
+        except sqlite3.Error as exc:
+            self._connection.rollback()
+            raise RuntimeError(f"Could not check daily token availability: {type(exc).__name__}") from exc
 
     def record(self, provider_id: str, model_id: str, input_tokens: int | None,
                output_tokens: int | None, now: datetime | None = None) -> dict:

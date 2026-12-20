@@ -166,6 +166,32 @@ class PostgreSQLTokenBudgetTests(unittest.TestCase):
             for statement, _ in connection.statements
         ))
 
+    def test_check_available_subtracts_active_reservations_in_one_transaction(self):
+        connection = FakeConnection(
+            usage_summary=(1, 0, 20, 0), reserved=(30,), latest_limit=(100,),
+        )
+        ledger = PostgreSQLDailyTokenUsageLedger(lambda: connection)
+
+        available = ledger.check_available(
+            "provider-a", "model-a", 100, now=STAMP,
+        )
+
+        self.assertEqual(available["total_tokens"], 20)
+        self.assertEqual(available["reserved_tokens"], 30)
+        self.assertEqual(available["remaining_tokens"], 50)
+        statements = [statement for statement, _ in connection.statements]
+        self.assertTrue(any(
+            statement.startswith("select provider_id from provider_token_budget_guard")
+            for statement in statements
+        ))
+        self.assertTrue(any(
+            statement.startswith("select coalesce(sum(reserved_tokens)")
+            for statement in statements
+        ))
+        self.assertEqual(connection.commits, 1)
+        self.assertEqual(connection.rollbacks, 0)
+        self.assertTrue(connection.closed)
+
     def test_stale_caller_cannot_bypass_latest_persisted_policy(self):
         connection = FakeConnection(
             usage=(60, 0), reserved=(0,), latest_limit=(80,),

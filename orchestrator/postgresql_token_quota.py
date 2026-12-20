@@ -307,12 +307,17 @@ class PostgreSQLDailyTokenUsageLedger:
 
     def check_available(self, provider_id: str, model_id: str, daily_limit: int,
                         now: datetime | None = None) -> dict:
+        _identity(provider_id, model_id, now)
         _positive_int("daily_limit", daily_limit)
-        current = self.usage(provider_id, model_id, now)
         connection = self._connect()
         cursor = None
         try:
             cursor = connection.cursor()
+            # Serialize this snapshot with reservations, settlements, usage
+            # events, and policy changes for the same provider/model bucket.
+            self._lock_budget(cursor, provider_id, model_id)
+            utc_day, _ = _database_identity(cursor, provider_id, model_id, now)
+            current = self._usage_from_cursor(cursor, provider_id, model_id, utc_day)
             cursor.execute(
                 """SELECT daily_limit FROM provider_token_budget_limits
                    WHERE provider_id=%s AND model_id=%s
@@ -320,22 +325,44 @@ class PostgreSQLDailyTokenUsageLedger:
                 (provider_id, model_id),
             )
             latest = cursor.fetchone()
+            effective_daily_limit = (
+                min(daily_limit, int(latest[0])) if latest is not None else daily_limit
+            )
+            cursor.execute(
+                """SELECT COALESCE(SUM(reserved_tokens),0)
+                   FROM provider_token_reservations
+                   WHERE provider_id=%s AND model_id=%s AND utc_date=%s""",
+                (provider_id, model_id, utc_day),
+            )
+            reserved = cursor.fetchone()
+            if reserved is None or len(reserved) != 1:
+                raise RuntimeError("PostgreSQL returned a malformed token-reservation summary.")
+            reserved_tokens = int(reserved[0] or 0)
+            if current["unmetered_attempts"]:
+                raise TokenUsageUnavailable(
+                    "A previous provider attempt had no exact token counts; token-budget enforcement is paused."
+                )
+            if current["total_tokens"] + reserved_tokens >= effective_daily_limit:
+                raise DailyTokenBudgetExceeded(
+                    "Daily provider/model token budget is fully consumed or reserved."
+                )
+            current["reserved_tokens"] = reserved_tokens
+            current["daily_limit"] = effective_daily_limit
+            current["remaining_tokens"] = (
+                effective_daily_limit - current["total_tokens"] - reserved_tokens
+            )
+            connection.commit()
+            return current
+        except (DailyTokenBudgetExceeded, TokenUsageUnavailable, ValueError):
+            connection.rollback()
+            raise
+        except Exception as exc:
+            connection.rollback()
+            raise RuntimeError(f"Could not check daily token availability: {type(exc).__name__}") from exc
         finally:
             if cursor is not None:
                 cursor.close()
             connection.close()
-        effective_daily_limit = (
-            min(daily_limit, int(latest[0])) if latest is not None else daily_limit
-        )
-        if current["unmetered_attempts"]:
-            raise TokenUsageUnavailable(
-                "A previous provider attempt had no exact token counts; token-budget enforcement is paused."
-            )
-        if current["total_tokens"] >= effective_daily_limit:
-            raise DailyTokenBudgetExceeded("Daily provider/model token budget reached.")
-        current["daily_limit"] = effective_daily_limit
-        current["remaining_tokens"] = effective_daily_limit - current["total_tokens"]
-        return current
 
     def record(self, provider_id: str, model_id: str, input_tokens: int | None,
                output_tokens: int | None, now: datetime | None = None) -> dict:

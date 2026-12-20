@@ -83,6 +83,11 @@ def assert_token_budget_contract(testcase, ledger, *, now):
     model_id = "contract-token-model"
 
     reservation = ledger.reserve(provider_id, model_id, 100, 80, now=now)
+    reserved_snapshot = ledger.check_available(
+        provider_id, model_id, 100, now=now,
+    )
+    testcase.assertEqual(reserved_snapshot["reserved_tokens"], 80)
+    testcase.assertEqual(reserved_snapshot["remaining_tokens"], 20)
     with testcase.assertRaises(DailyTokenBudgetExceeded):
         ledger.reserve(provider_id, model_id, 100, 21, now=now)
 

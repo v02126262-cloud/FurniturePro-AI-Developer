@@ -27,6 +27,15 @@ class DailyTokenUsageLedgerTests(unittest.TestCase):
             with self.assertRaises(DailyTokenBudgetExceeded):
                 ledger.check_available("p", "m", 200, self.now)
 
+    def test_check_available_subtracts_active_reservations(self):
+        with DailyTokenUsageLedger(self.path) as ledger:
+            ledger.record("p", "m", 20, 0, self.now)
+            ledger.reserve("p", "m", 100, 30, self.now)
+            available = ledger.check_available("p", "m", 100, self.now)
+        self.assertEqual(available["total_tokens"], 20)
+        self.assertEqual(available["reserved_tokens"], 30)
+        self.assertEqual(available["remaining_tokens"], 50)
+
     def test_unmetered_attempt_fails_closed(self):
         with DailyTokenUsageLedger(self.path) as ledger:
             ledger.record("p", "m", None, None, self.now)
