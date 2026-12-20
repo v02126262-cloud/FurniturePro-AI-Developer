@@ -1876,10 +1876,11 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                             source_dir / migration_name, target / migration_name,
                         )
                     (target / "0003_crash_retry_probe.sql").write_text(
-                        "BEGIN;\\n"
-                        "CREATE TABLE migration_crash_probe(id INTEGER PRIMARY KEY);\\n"
-                        "INSERT INTO migration_crash_probe(id) VALUES (1);\\n"
-                        "COMMIT;\\n",
+                        """BEGIN;
+CREATE TABLE migration_crash_probe(id INTEGER PRIMARY KEY);
+INSERT INTO migration_crash_probe(id) VALUES (1);
+COMMIT;
+""",
                         encoding="utf-8",
                     )
                     applied = PostgreSQLMigrationRunner(connect_crash, target).apply_all()
