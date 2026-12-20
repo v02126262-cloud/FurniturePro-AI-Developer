@@ -223,6 +223,18 @@ def verify_handoff_journal(
         if "agent_handoff_events" not in tables:
             return {"ok": False, "read_only": True, "event_count": 0,
                     "issues": [{"code": "missing_table", "detail": "agent_handoff_events"}]}
+        triggers = {row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+        )}
+        for required_trigger in (
+            "agent_handoff_events_no_update",
+            "agent_handoff_events_no_delete",
+        ):
+            if required_trigger not in triggers:
+                issues.append({
+                    "code": "missing_append_only_trigger",
+                    "detail": required_trigger,
+                })
         count = connection.execute("SELECT COUNT(*) FROM agent_handoff_events").fetchone()[0]
         if count > max_rows:
             return {"ok": False, "read_only": True, "event_count": count,
