@@ -17,8 +17,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Reconcile an ambiguous provider request using provider-side evidence."
     )
-    parser.add_argument("--provider-database", required=True)
-    parser.add_argument("--queue-database", required=True)
+    parser.add_argument("--provider-database", "--provider-db", "--db", dest="provider_database", required=True)
+    parser.add_argument("--queue-database", dest="queue_database", help="Explicit queue database; defaults to the provider database for legacy single-file setups.")
     parser.add_argument("--attempt-id", required=True)
     parser.add_argument("--actor-id", required=True)
     parser.add_argument(
@@ -86,14 +86,14 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         result = reconcile_provider_attempt(
-            args.provider_database, args.queue_database,
+            args.provider_database, args.queue_database or args.provider_database,
             args.attempt_id, args.actor_id, args.resolution, args.evidence_ref,
         )
     except (ValueError, OSError, RuntimeError) as exc:
-        print(json.dumps({
-            "ok": False, "error_type": type(exc).__name__,
-            "provider_call_issued": False,
-        }, sort_keys=True))
+        print(
+            "Provider reconciliation failed: " + type(exc).__name__ + ": " + str(exc),
+            file=sys.stderr,
+        )
         return 2
     print(json.dumps({"ok": True, **result}, ensure_ascii=False, sort_keys=True))
     return 0
