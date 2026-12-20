@@ -48,13 +48,18 @@ class IngestIssuesCliTests(unittest.TestCase):
         output = io.StringIO()
         with patch("orchestrator.ingest_issues.GitHubIssueSource", FakeSource), \
              patch("orchestrator.ingest_issues.SQLiteTaskQueue", FakeQueue), \
-             patch("orchestrator.ingest_issues.ingest_issue_batch", return_value=report), \
+             patch("orchestrator.ingest_issues.ingest_issue_batch", return_value=report) as intake, \
              contextlib.redirect_stdout(output):
-            result = main(["--database", "/tmp/queue.sqlite"])
+            result = main(["--repository", "example/custom-repo", "--database", "/tmp/queue.sqlite"])
         self.assertEqual(result, 0)
         self.assertIn('"added_to_queue": 2', output.getvalue())
         self.assertIn('"storage_backend": "sqlite"', output.getvalue())
         self.assertIn('"execution_started": false', output.getvalue())
+        self.assertEqual(
+            intake.call_args.args[2],
+            "example/custom-repo",
+            "SQLite intake must preserve the configured source repository identity.",
+        )
 
     def test_reports_safe_error_without_traceback(self):
         output = io.StringIO()

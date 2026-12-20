@@ -20,10 +20,9 @@ import sys
 from pathlib import Path
 
 from .github_issue_source import GitHubIssueSource, GitHubIssueSourceError
-from .issue_ingestion import ingest_issue_batch
+from .issue_ingestion import DEFAULT_REPOSITORY, ingest_issue_batch
 from .task_queue import QueueError, SQLiteTaskQueue
 
-DEFAULT_REPOSITORY = "v02126262-cloud/FurniturePro-AI-Developer"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -88,7 +87,7 @@ def main(argv: list[str] | None = None) -> int:
             source = GitHubIssueSource(args.repository, token_env=args.token_env)
             batch = source.fetch_open_tasks()
             with SQLiteTaskQueue(args.database) as queue:
-                report = ingest_issue_batch(batch, queue)
+                report = ingest_issue_batch(batch, queue, args.repository)
             storage_backend = "sqlite"
             queue_database = args.database
     except (

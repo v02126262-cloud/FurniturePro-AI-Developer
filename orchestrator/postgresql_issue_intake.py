@@ -12,7 +12,7 @@ import re
 from typing import Any, Callable
 
 from .github_issue_source import IssueBatch
-from .issue_ingestion import IngestionConflict, IngestionReport
+from .issue_ingestion import IngestionConflict, IngestionReport, repository_task_id
 from .postgresql_task_queue import PostgreSQLTaskQueue, _utc
 from .task_queue import QueueError, _encode_spec
 from .task_contract import parse_task
@@ -36,8 +36,7 @@ class PostgreSQLIssueIntake:
 
     @staticmethod
     def _identity(repository: str, issue_number: int) -> str:
-        digest = hashlib.sha256(repository.lower().encode("utf-8")).hexdigest()[:12]
-        return f"gh-{digest}-{issue_number}"
+        return repository_task_id(repository, issue_number)
 
     @staticmethod
     def _digest(spec) -> tuple[str, str]:
