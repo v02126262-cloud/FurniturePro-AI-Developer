@@ -10,7 +10,7 @@ import re
 from typing import Mapping
 
 from .agents import Phase, ROLE_CATALOG, Role, WorkflowError, WorkflowState, advance, roles_for_task, validate_outputs
-from .task_contract import TaskSpec
+from .task_contract import TaskContractError, TaskSpec, parse_task
 
 MAX_ARTIFACTS_PER_RUN = 40
 MAX_ARTIFACT_CHARS = 20_000
@@ -54,6 +54,19 @@ def validate_run_snapshot(run: TaskRun) -> None:
         raise DispatchError("TaskRun contains an invalid task ID.")
     if not isinstance(run.spec, TaskSpec):
         raise DispatchError("TaskRun contains an invalid task specification.")
+    try:
+        canonical_spec = parse_task({
+            "task": run.spec.task,
+            "project": run.spec.project,
+            "allowed_paths": list(run.spec.allowed_paths),
+            "required_capabilities": list(run.spec.required_capabilities),
+            "required_roles": list(run.spec.required_roles),
+            "priority": run.spec.priority,
+        })
+    except (TaskContractError, TypeError) as exc:
+        raise DispatchError("TaskRun task specification failed contract validation.") from exc
+    if canonical_spec != run.spec:
+        raise DispatchError("TaskRun task specification is not canonical.")
     if not isinstance(run.workflow, WorkflowState) or not isinstance(run.workflow.phase, Phase):
         raise DispatchError("TaskRun contains an invalid workflow state.")
     if not isinstance(run.workflow.history, tuple) or not run.workflow.history:
