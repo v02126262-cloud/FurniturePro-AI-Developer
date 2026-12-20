@@ -160,3 +160,48 @@ def assert_fenced_run_store_contract(testcase, queue, store, *, now):
     restored = store.load(task_id)
     testcase.assertEqual(restored, run)
     testcase.assertEqual(restored.artifacts, run.artifacts)
+
+
+def assert_approval_ledger_contract(testcase, ledger, *, now):
+    """Exercise approval scope, latest-decision and append-only ordering semantics."""
+    from datetime import timedelta
+    from orchestrator.approvals import ApprovalError, ApprovalStage
+
+    task_id = "contract-approval-" + uuid.uuid4().hex[:16]
+    digest = "a" * 64
+    changed_digest = "b" * 64
+    stage = ApprovalStage.PLAN
+
+    first = ledger.record_decision(
+        task_id, stage, "contract-reviewer-a", digest, True, now=now,
+    )
+    testcase.assertTrue(first.approved)
+    testcase.assertTrue(ledger.require_approved(task_id, stage, digest).approved)
+
+    # A decision is bound to the exact digest and stage.
+    testcase.assertFalse(ledger.is_approved(task_id, stage, changed_digest))
+    testcase.assertFalse(
+        ledger.is_approved(task_id, ApprovalStage.IMPLEMENTATION, digest)
+    )
+
+    denied = ledger.record_decision(
+        task_id, stage, "contract-reviewer-b", digest, False,
+        now=now + timedelta(seconds=1),
+    )
+    testcase.assertGreater(denied.approval_id, first.approval_id)
+    testcase.assertFalse(ledger.is_approved(task_id, stage, digest))
+    with testcase.assertRaises(ApprovalError):
+        ledger.require_approved(task_id, stage, digest)
+
+    # A later approval for a changed scope does not authorize the old scope.
+    changed = ledger.record_decision(
+        task_id, stage, "contract-reviewer-c", changed_digest, True,
+        now=now + timedelta(seconds=2),
+    )
+    testcase.assertGreater(changed.approval_id, denied.approval_id)
+    testcase.assertTrue(ledger.is_approved(task_id, stage, changed_digest))
+    testcase.assertFalse(ledger.is_approved(task_id, stage, digest))
+    latest = ledger.latest(task_id, stage)
+    testcase.assertEqual(latest.approval_id, changed.approval_id)
+    testcase.assertEqual(latest.actor_id, "contract-reviewer-c")
+    testcase.assertEqual(latest.scope_digest, changed_digest)
