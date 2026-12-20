@@ -24,7 +24,7 @@ from .task_queue import LeaseClaim, LeaseHeartbeat, QueueError, QueueStatus, SQL
 from .learning import SQLiteLearningLedger
 from .learning_regression import build_approved_lesson_dataset
 from .learning_evaluator import evaluate_declared_lesson_use, report_to_json
-from .handoff_journal import SQLiteHandoffJournal, HandoffJournalError
+from .handoff_journal import SQLiteHandoffJournal, HandoffJournalError, verify_handoff_journal
 
 
 class ControllerError(RuntimeError):
@@ -156,6 +156,15 @@ def execute_current_phase(
     # on resume by reconciling the already-saved role artifact below.
     journal = SQLiteHandoffJournal(store.db_path) if isinstance(store, SQLiteRunStore) else None
     try:
+        # Verify the complete persisted chain before any provider call or state write.
+        if journal is not None:
+            try:
+                verification = verify_handoff_journal(store.db_path)
+            except Exception as exc:
+                raise ControllerError("The durable handoff journal could not be verified; refusing provider work.") from exc
+            if not verification.get("ok", False):
+                raise ControllerError("The durable handoff journal failed integrity verification; refusing provider work.")
+
         # Save the initial run before making any model call.
         if lease_guard is not None:
             lease_guard()
