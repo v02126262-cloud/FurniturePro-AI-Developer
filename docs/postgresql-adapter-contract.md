@@ -60,7 +60,20 @@ This is still not a PostgreSQL implementation. A PostgreSQL adapter must lock th
 - Run snapshots with canonical JSON retained as text to avoid silently changing existing serialization/digest semantics.
 - Immutable artifacts with task foreign key, uniqueness, lookup index, and database-enforced append-only trigger.
 
-The migration is transactional and intended for a fresh PostgreSQL database. It is not a full SQLite schema conversion: approvals, request quota, token budgets, provider request journal, provider telemetry, and free-tier evidence remain later migration slices. The SQL has not been applied to PostgreSQL in this repository; static tests are not a substitute for server-side migration and concurrency tests.
+The migration is transactional and intended for a fresh PostgreSQL database. The SQL has not been applied to PostgreSQL in this repository; static tests are not a substitute for server-side migration and concurrency tests.
+
+
+
+`migrations/postgresql/0002_approval_quota_provider_ledgers.sql` adds:
+
+- Append-only, exact-scope human approvals.
+- Atomic provider/day request counters.
+- Exact-token usage events, immutable budget policy history, active reservations, and append-only reservation events.
+- A stable per-provider/model guard row. A future adapter must create it if absent and lock it with `SELECT ... FOR UPDATE` before reading usage/reservations or changing the policy, serializing concurrent reservations safely.
+- Provider request start/terminal events, a unique start and unique terminal event per attempt, and immutable operator reconciliation.
+- Content-free provider telemetry and append-only free-tier verification evidence.
+
+The migration uses the same global advisory lock as migration 0001. The request quota adapter can use a conditional atomic upsert that increments only while below the supplied limit. Reservation settlement must lock the same provider/model guard row before inserting exact or unknown usage and releasing the active reservation. These are required adapter transaction patterns, not implemented adapter code.
 
 The migration ledger records version and name, but does not yet verify a cryptographic checksum. Before production migration tooling is approved, add immutable migration-file checksum verification and explicit upgrade/rollback policy.
 
