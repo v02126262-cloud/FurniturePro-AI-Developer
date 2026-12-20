@@ -124,7 +124,6 @@ def assert_issue_intake_contract(testcase, intake, queue, *, now):
         queue.get(repository_task_id(first_repository, invalid_number))
     )
 
-def assert_fenced_queue_contract(
 def assert_fenced_queue_contract(testcase, queue, *, now):
     """Exercise lifecycle invariants against any FencedTaskQueueStore adapter."""
     task_id = "contract-" + uuid.uuid4().hex[:24]
