@@ -4,11 +4,13 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Callable
 
-from .dispatcher import TaskRun, validate_run_snapshot
+from .agents import Phase, Role, WorkflowState
+from .dispatcher import Artifact, Assignment, TaskRun, validate_run_snapshot
 from .storage import (
     RunStoreError, _artifact_data, _assignments_data, _json,
     _spec_data, _workflow_data,
 )
+from .task_contract import TaskSpec
 from .storage_interfaces import FencedRunStore
 
 
@@ -49,6 +51,78 @@ class PostgreSQLFencedRunStore:
         if not callable(connection_factory):
             raise RunStoreError("An explicit PostgreSQL connection factory is required.")
         self._connection_factory = connection_factory
+
+    def load(self, task_id: str) -> TaskRun | None:
+        """Load and validate a durable run snapshot and its immutable artifacts."""
+        if not isinstance(task_id, str) or not task_id.strip():
+            raise RunStoreError("A non-empty task ID is required.")
+        connection = None
+        cursor = None
+        try:
+            connection = self._connection_factory()
+            if not callable(getattr(connection, "cursor", None)):
+                raise RunStoreError("Connection factory must return a DB-API connection.")
+            cursor = connection.cursor()
+            cursor.execute(
+                "SELECT task_id,spec_json,workflow_json,assignments_json "
+                "FROM task_runs WHERE task_id=%s",
+                (task_id,),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                return None
+            spec_data = __import__("json").loads(row[1])
+            workflow_data = __import__("json").loads(row[2])
+            assignments_data = __import__("json").loads(row[3])
+            cursor.execute(
+                "SELECT artifact_id,task_id,role,kind,content,phase "
+                "FROM artifacts WHERE task_id=%s ORDER BY artifact_id",
+                (task_id,),
+            )
+            artifact_rows = cursor.fetchall()
+            run = TaskRun(
+                task_id=row[0],
+                spec=TaskSpec(
+                    task=spec_data["task"], project=spec_data["project"],
+                    allowed_paths=tuple(spec_data["allowed_paths"]),
+                ),
+                workflow=WorkflowState(
+                    phase=Phase(workflow_data["phase"]),
+                    human_plan_approved=workflow_data["human_plan_approved"],
+                    human_implementation_approved=workflow_data["human_implementation_approved"],
+                    qa_passed=workflow_data["qa_passed"],
+                    independent_review_passed=workflow_data["independent_review_passed"],
+                    human_final_accepted=workflow_data["human_final_accepted"],
+                    history=tuple(workflow_data["history"]),
+                ),
+                assignments=tuple(
+                    Assignment(Role(item["role"]), Phase(item["phase"]))
+                    for item in assignments_data
+                ),
+                artifacts=tuple(
+                    Artifact(
+                        artifact_id=item[0], task_id=item[1], role=Role(item[2]),
+                        kind=item[3], content=item[4], phase=Phase(item[5]),
+                    )
+                    for item in artifact_rows
+                ),
+            )
+            validate_run_snapshot(run)
+            return run
+        except RunStoreError:
+            raise
+        except Exception as exc:
+            raise RunStoreError(
+                f"Could not load PostgreSQL task run: {type(exc).__name__}"
+            ) from exc
+        finally:
+            if cursor is not None:
+                try:
+                    cursor.close()
+                except Exception:
+                    pass
+            if connection is not None:
+                connection.close()
 
     def save_if_claim_owned(self, run: TaskRun, claim, *, now: datetime | None = None) -> None:
         if not isinstance(run, TaskRun):
