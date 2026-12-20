@@ -124,17 +124,26 @@ class SignedHandoffAnchor:
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
             raise AnchorError("Stored external anchor failed authentication or validation.") from exc
 
+    def read_trusted(self, journal_id: str) -> AnchorSnapshot | None:
+        """Read and authenticate the current external checkpoint without changing it."""
+        self._validate_snapshot(AnchorSnapshot(0, "0" * 64, journal_id))
+        stored = self._store.read(journal_id)
+        if stored is None:
+            return None
+        if (not isinstance(stored, VersionedAnchor)
+                or not isinstance(stored.revision, str) or not stored.revision
+                or len(stored.revision) > 256):
+            raise AnchorError("AnchorStore returned an invalid versioned record.")
+        return self._decode(stored.payload, journal_id)
+
     def verify(
         self, current: AnchorSnapshot, *, checkpoint_at_sequence: AnchorSnapshot | None = None,
     ) -> AnchorSnapshot | None:
         """Reject rollback and require proof of the anchored prefix when journal advances."""
         self._validate_snapshot(current)
-        stored = self._store.read(current.journal_id)
-        if stored is None:
+        trusted = self.read_trusted(current.journal_id)
+        if trusted is None:
             return None
-        if not isinstance(stored, VersionedAnchor) or not stored.revision:
-            raise AnchorError("AnchorStore returned an invalid versioned record.")
-        trusted = self._decode(stored.payload, current.journal_id)
         if current.sequence < trusted.sequence:
             raise AnchorError("Journal rollback detected: local sequence is behind the external anchor.")
         if current.sequence == trusted.sequence and current.last_hash != trusted.last_hash:
@@ -161,7 +170,9 @@ class SignedHandoffAnchor:
         trusted = None
         expected_revision = None
         if existing is not None:
-            if not isinstance(existing, VersionedAnchor) or not existing.revision:
+            if (not isinstance(existing, VersionedAnchor)
+                    or not isinstance(existing.revision, str) or not existing.revision
+                    or len(existing.revision) > 256):
                 raise AnchorError("AnchorStore returned an invalid versioned record.")
             expected_revision = existing.revision
             trusted = self._decode(existing.payload, current.journal_id)
