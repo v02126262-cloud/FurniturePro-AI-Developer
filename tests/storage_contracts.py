@@ -54,3 +54,18 @@ def assert_fenced_queue_contract(testcase, queue, *, now):
         [event.lease_generation for event in events],
         [0, 1, 1, 2, 2],
     )
+
+
+def assert_request_quota_contract(testcase, ledger, *, now):
+    """Exercise daily request quota semantics against any RequestQuotaStore."""
+    provider_id = "contract-provider-" + uuid.uuid4().hex
+    testcase.assertEqual(ledger.reserve(provider_id, 2, now=now), 1)
+    testcase.assertEqual(ledger.reserve(provider_id, 2, now=now), 2)
+    from orchestrator.quota_ledger import DailyQuotaExceeded
+    with testcase.assertRaises(DailyQuotaExceeded):
+        ledger.reserve(provider_id, 2, now=now)
+
+    # UTC rollover must reset only the date bucket, not provider identity.
+    next_day = now + timedelta(days=1)
+    testcase.assertEqual(ledger.reserve(provider_id, 2, now=next_day), 1)
+    testcase.assertEqual(ledger.reserve(provider_id + "-other", 1, now=now), 1)
