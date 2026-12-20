@@ -56,7 +56,9 @@ Initial PostgreSQL adapters for the approval ledger and daily request quota now 
 
 The initial `PostgreSQLDailyTokenUsageLedger` now exists in `orchestrator/postgresql_token_quota.py`. It serializes reserve/configure/settle/direct-record operations through a stable per-provider/model guard row locked with `SELECT ... FOR UPDATE`. Reservations count both exact historical usage and outstanding reservations; unknown token usage fails closed. Settlement appends exact or unknown usage and a matching reservation event, then releases the active reservation in one transaction. Fake-connection tests cover protocol conformance, reservation accounting, unknown-usage blocking, budget exhaustion, and settlement.
 
-These are initial adapter slices, not a production-ready PostgreSQL backend. Provider request journal/telemetry and free-tier adapters; migration execution; real-server integration; and controller/worker migration to the portable boundary remain open. A worker ID or timestamp alone is not a robust fencing token.
+Initial PostgreSQL adapters for provider request lifecycle, operator reconciliation, content-free telemetry, and free-tier verification now exist in `orchestrator/postgresql_provider_usage.py` and `orchestrator/postgresql_free_tier_registry.py`. Request start and terminal events are separate append-only rows; the start row is locked before terminal/reconciliation decisions, while partial unique indexes enforce one start and one terminal event per attempt. Usage telemetry stores only bounded metadata and exact provider-reported token counts. Free-tier evidence is append-only, source-attributed, and fails closed when absent, non-free, future-dated, or expired. Fake-connection tests cover protocol conformance and core event/evidence flows.
+
+These are initial adapter slices, not a production-ready PostgreSQL backend. Migration execution; real-server integration; and controller/worker migration to the portable boundary remain open. A worker ID or timestamp alone is not a robust fencing token.
 
 ## 5. Initial migration scope
 
@@ -90,11 +92,11 @@ The migration ledger records version and name, but does not yet verify a cryptog
 Do not call the PostgreSQL backend complete until all of the following exist:
 
 - Versioned PostgreSQL migrations matching the current data model and documented invariants.
-- PostgreSQL implementations for provider request journal/telemetry and free-tier stores. Approval, daily request quota, and token budget adapters now exist. The fenced queue and fenced run/artifact adapters exist but all adapters still require live PostgreSQL integration tests.
+- PostgreSQL adapters now exist for queue, fenced run/artifact, approvals, request quota, token budget, provider request/usage journal, and free-tier evidence. All remain unverified against a live PostgreSQL server.
 - A single transaction boundary for lease fencing plus run/artifact persistence.
 - Concurrent integration tests for competing claims, lease expiry/reclaim, stale-generation writes, quota races, token reservation races, duplicate terminal events, and immutable ledgers.
 - Migration tests from an empty database and from each supported prior schema version, including rollback/failure behavior.
 - Adapter contract tests that run the same behavioral suite against SQLite and PostgreSQL.
 - Explicit operator-provisioned connection configuration and secret handling. No hosted database or credentials are provisioned by this project automatically.
 
-Until those gates pass, SQLite remains the only persistence adapter verified against a real database in CI. PostgreSQL queue, fenced run, approval, request-quota, and token-budget adapters are unverified implementation slices; the SQL migration drafts and fake-connection tests do not establish server compatibility or production readiness.
+Until those gates pass, SQLite remains the only persistence adapter verified against a real database in CI. All PostgreSQL adapters are unverified implementation slices; the SQL migration drafts and fake-connection tests do not establish server compatibility or production readiness.
