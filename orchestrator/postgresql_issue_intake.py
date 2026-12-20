@@ -5,8 +5,9 @@ committed together. This module never claims tasks or invokes a provider.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 import hashlib
+import json
 import re
 from typing import Any, Callable
 
@@ -60,6 +61,8 @@ class PostgreSQLIssueIntake:
             if (not isinstance(issue.issue_number, int)
                     or isinstance(issue.issue_number, bool)
                     or issue.issue_number < 1
+                    or not isinstance(issue.title, str)
+                    or not isinstance(issue.html_url, str)
                     or issue.html_url != (
                         f"https://github.com/{repository}/issues/{issue.issue_number}"
                     )):
@@ -110,7 +113,7 @@ class PostgreSQLIssueIntake:
                         (existing[1],),
                     )
                     queued = cursor.fetchone()
-                    if queued is None or parse_task(__import__("json").loads(queued[0])) != issue.task:
+                    if queued is None or parse_task(json.loads(queued[0])) != issue.task:
                         raise PostgreSQLIssueIntakeError(
                             "Issue intake ledger and queue task are inconsistent; refusing silent repair."
                         )
