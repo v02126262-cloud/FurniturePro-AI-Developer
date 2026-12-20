@@ -63,14 +63,39 @@ class RemediationCycle:
 
 
 def _validate_handoff(handoff: AuditHandoff) -> None:
+    """Validate the complete handoff envelope before trusting its findings."""
     if not isinstance(handoff, AuditHandoff):
         raise RemediationError("A valid AuditHandoff is required.")
-    if handoff.report.task_id != handoff.task_id:
-        raise RemediationError("Audit handoff task identity mismatch.")
-    if handoff.requires_remediation != bool(handoff.report.blockers):
-        raise RemediationError("Audit handoff remediation flag does not match its blockers.")
-    if handoff.requires_remediation and not handoff.remediation_items:
-        raise RemediationError("A blocked audit must include remediation findings.")
+    if (not isinstance(handoff.task_id, str) or not _SAFE_ID.fullmatch(handoff.task_id)
+            or not isinstance(handoff.report, AuditReport)):
+        raise RemediationError("Audit handoff identity or report is invalid.")
+    report = handoff.report
+    if report.task_id != handoff.task_id or not isinstance(report.findings, tuple):
+        raise RemediationError("Audit handoff task identity or finding collection is invalid.")
+    if len(report.findings) > 200:
+        raise RemediationError("Audit handoff contains too many findings.")
+    for finding in report.findings:
+        if (not isinstance(finding, AuditFinding)
+                or not isinstance(finding.code, str) or not finding.code
+                or len(finding.code) > 80
+                or not isinstance(finding.severity, Severity)
+                or not isinstance(finding.title, str) or not finding.title.strip()
+                or len(finding.title) > 2_000
+                or not isinstance(finding.evidence, str) or len(finding.evidence) > 2_000
+                or not isinstance(finding.recommendation, str)
+                or not finding.recommendation.strip() or len(finding.recommendation) > 2_000):
+            raise RemediationError("Audit handoff contains a malformed finding.")
+    blockers = tuple(item for item in report.findings if item.severity >= Severity.HIGH)
+    expected_action = ("BLOCK_AND_REQUEST_REMEDIATION" if blockers
+                       else "READY_FOR_HUMAN_ACCEPTANCE_REVIEW")
+    if (not isinstance(report.passed, bool)
+            or report.passed != (not blockers)
+            or not isinstance(handoff.requires_remediation, bool)
+            or handoff.requires_remediation != bool(blockers)
+            or not isinstance(handoff.remediation_items, tuple)
+            or handoff.remediation_items != blockers
+            or handoff.recommended_action != expected_action):
+        raise RemediationError("Audit handoff decision does not match its report evidence.")
 
 
 def _build_prompt(parent_task: str, findings: tuple[AuditFinding, ...]) -> str:
