@@ -66,6 +66,7 @@ jobs:
           --health-retries 5
     env:
       TEST_POSTGRES_DSN: postgresql://postgres:postgres@localhost:5432/postgres
+      TEST_POSTGRES_VERSION: ${{ matrix.postgres-version }}
     steps:
       - name: Check out source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
