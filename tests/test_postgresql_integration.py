@@ -1239,6 +1239,41 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         ledger = PostgreSQLProviderUsageLedger(self.connect)
         assert_provider_request_journal_contract(self, ledger, now=self.now)
 
+    def test_concurrent_provider_terminals_allow_exactly_one_winner(self):
+        ledger = PostgreSQLProviderUsageLedger(self.connect)
+        attempt = ledger.begin_request(
+            provider_id="journal-race-provider", model_id="journal-race-model",
+            role="specialist", task_id="journal-race-task",
+            phase="implementation", now=self.now,
+        )
+        barrier = Barrier(2)
+
+        def finish(event_type):
+            barrier.wait(timeout=10)
+            try:
+                ledger.finish_request(attempt, event_type, now=self.now)
+                return ("committed", event_type)
+            except ValueError:
+                return ("rejected", event_type)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(
+                finish, ("response_received", "transport_error_unknown"),
+            ))
+
+        self.assertEqual(sum(state == "committed" for state, _ in outcomes), 1)
+        self.assertEqual(sum(state == "rejected" for state, _ in outcomes), 1)
+        history = ledger.request_attempt(attempt)
+        self.assertEqual(len(history), 2)
+        self.assertEqual(history[0]["event_type"], "started")
+        self.assertIn(
+            history[1]["event_type"],
+            ("response_received", "transport_error_unknown"),
+        )
+        self.assertEqual(
+            len([row for row in history if row["event_type"] != "started"]), 1,
+        )
+
     def test_provider_request_terminal_and_reconciliation_are_serialized(self):
         ledger = PostgreSQLProviderUsageLedger(self.connect)
         attempt = ledger.begin_request(
