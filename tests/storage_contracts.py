@@ -1,0 +1,54 @@
+"""Reusable behavioral contract shared by SQLite and PostgreSQL queue adapters."""
+from datetime import timedelta
+import uuid
+
+
+TASK = {
+    "task": "Verify portable fenced queue behavior",
+    "project": "Storage Contract",
+    "allowed_paths": ["orchestrator/storage_contract.py"],
+}
+
+
+def assert_fenced_queue_contract(testcase, queue, *, now):
+    """Exercise lifecycle invariants against any FencedTaskQueueStore adapter."""
+    task_id = "contract-" + uuid.uuid4().hex[:24]
+    queue.enqueue(task_id, TASK, now=now)
+
+    first = queue.claim_next_fenced(
+        "contract-worker-a", lease_seconds=30, now=now,
+    )
+    testcase.assertIsNotNone(first)
+    testcase.assertEqual(first.task_id, task_id)
+    testcase.assertEqual(first.lease_generation, 1)
+
+    renewed = queue.renew_claim(
+        first, lease_seconds=30, now=now + timedelta(seconds=5),
+    )
+    testcase.assertEqual(renewed.lease_generation, first.lease_generation)
+
+    reclaimed_at = now + timedelta(seconds=36)
+    second = queue.claim_next_fenced(
+        "contract-worker-b", lease_seconds=30, now=reclaimed_at,
+    )
+    testcase.assertIsNotNone(second)
+    testcase.assertEqual(second.task_id, task_id)
+    testcase.assertEqual(second.lease_generation, first.lease_generation + 1)
+
+    with testcase.assertRaises(Exception):
+        queue.complete_claim(renewed, now=reclaimed_at + timedelta(seconds=1))
+
+    completed = queue.complete_claim(
+        second, now=reclaimed_at + timedelta(seconds=2),
+    )
+    testcase.assertEqual(completed.status.value, "completed")
+
+    events = queue.events_for(task_id)
+    testcase.assertEqual(
+        [event.event_type for event in events],
+        ["enqueued", "claimed", "reclaimed", "completed"],
+    )
+    testcase.assertEqual(
+        [event.lease_generation for event in events],
+        [0, 1, 2, 2],
+    )
