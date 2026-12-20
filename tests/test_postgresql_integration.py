@@ -49,7 +49,7 @@ from orchestrator.storage import RunStoreError, SQLiteRunStore
 from orchestrator.task_contract import TaskSpec
 from orchestrator.task_queue import QueueError
 from orchestrator.token_quota import DailyTokenBudgetExceeded, TokenUsageUnavailable
-from storage_contracts import (assert_fenced_queue_contract, assert_request_quota_contract, assert_token_budget_contract, assert_fenced_run_store_contract, assert_provider_request_journal_contract, assert_free_tier_registry_contract)
+from storage_contracts import (assert_fenced_queue_contract, assert_request_quota_contract, assert_token_budget_contract, assert_fenced_run_store_contract, assert_provider_request_journal_contract, assert_free_tier_registry_contract, assert_issue_intake_contract)
 
 
 DSN = os.environ.get("TEST_POSTGRES_DSN")
@@ -449,7 +449,21 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 (repository, issue_number),
             ).fetchone()[0], 0)
 
-    def test_concurrent_postgresql_issue_ingestion_creates_one_queue_task(self):
+    def test_postgresql_issue_intake_matches_shared_backend_contract(self):
+        intake = PostgreSQLIssueIntake(self.connect)
+        queue = PostgreSQLTaskQueue(self.connect)
+
+        def ingest(batch, repository, now):
+            return intake.ingest(batch, repository, now=now)
+
+        assert_issue_intake_contract(
+            self,
+            ingest,
+            queue,
+            now=self.now,
+        )
+
+    def test_concurrent_postgresql_issue_ingestion_creates_one_queue_task(self):    def test_concurrent_postgresql_issue_ingestion_creates_one_queue_task(self):
         intake = PostgreSQLIssueIntake(self.connect)
         issue = IssueTask(
             4202, "AI task: concurrent intake",

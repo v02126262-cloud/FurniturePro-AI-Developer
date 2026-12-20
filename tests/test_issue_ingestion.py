@@ -1,4 +1,5 @@
 import tempfile
+from datetime import datetime, timezone
 import threading
 from concurrent.futures import ThreadPoolExecutor
 import unittest
@@ -12,6 +13,7 @@ from orchestrator.issue_ingestion import (
 )
 from orchestrator.task_queue import SQLiteTaskQueue
 from orchestrator.task_contract import parse_task
+from storage_contracts import assert_issue_intake_contract
 
 
 class IssueIngestionTests(unittest.TestCase):
@@ -162,7 +164,18 @@ class IssueIngestionTests(unittest.TestCase):
         self.assertEqual(len(report.rejected), 1)
         self.assertIsNone(self.queue.get("gh-42"))
 
-    def test_requires_expected_batch_and_queue_types(self):
+    def test_sqlite_issue_intake_matches_shared_backend_contract(self):
+        def intake(batch, repository, now):
+            return ingest_issue_batch(batch, self.queue, repository)
+
+        assert_issue_intake_contract(
+            self,
+            intake,
+            self.queue,
+            now=datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc),
+        )
+
+    def test_requires_expected_batch_and_queue_types(self):    def test_requires_expected_batch_and_queue_types(self):
         with self.assertRaises(TypeError):
             ingest_issue_batch({}, self.queue)
         with self.assertRaises(TypeError):

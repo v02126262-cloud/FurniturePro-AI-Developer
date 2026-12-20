@@ -16,6 +16,115 @@ TASK = {
 }
 
 
+
+def assert_issue_intake_contract(testcase, intake, queue, *, now):
+    """Verify repository identity, idempotency, conflicts and metadata across intake adapters."""
+    from orchestrator.github_issue_source import IssueBatch, IssueTask
+    from orchestrator.issue_ingestion import repository_task_id
+    from orchestrator.task_contract import parse_task
+
+    suffix = uuid.uuid4().hex[:10]
+    first_repository = f"contract-{suffix}/primary"
+    second_repository = f"contract-{suffix}/secondary"
+    issue_number = 42_424
+
+    spec = parse_task({
+        "project": "Shared Issue Intake Contract",
+        "task": "Preserve repository-scoped issue identity and scheduling metadata",
+        "allowed_paths": ["orchestrator/issue_intake_contract.py"],
+        "required_capabilities": ["python"],
+        "required_roles": ["specialist-engineer"],
+        "priority": 37,
+    })
+
+    def make_batch(repository, task_spec, number=issue_number, url_repository=None):
+        url_owner = url_repository or repository
+        issue = IssueTask(
+            issue_number=number,
+            title="AI task: shared intake contract",
+            html_url=f"https://github.com/{url_owner}/issues/{number}",
+            task=task_spec,
+        )
+        return IssueBatch((issue,), ())
+
+    first_batch = make_batch(first_repository, spec)
+    first_id = repository_task_id(first_repository, issue_number)
+    inserted = intake(first_batch, first_repository, now)
+    testcase.assertEqual(inserted.added, (issue_number,))
+    testcase.assertEqual(inserted.already_present, ())
+    testcase.assertEqual(inserted.conflicts, ())
+
+    stored = queue.get(first_id)
+    testcase.assertIsNotNone(stored)
+    testcase.assertEqual(stored.spec, spec)
+    testcase.assertEqual(stored.spec.required_capabilities, ("python",))
+    testcase.assertEqual(stored.spec.required_roles, ("specialist-engineer",))
+    testcase.assertEqual(stored.spec.priority, 37)
+    testcase.assertEqual(
+        [event.event_type for event in queue.events_for(first_id)],
+        ["enqueued"],
+    )
+
+    repeated = intake(first_batch, first_repository, now)
+    testcase.assertEqual(repeated.added, ())
+    testcase.assertEqual(repeated.already_present, (issue_number,))
+    testcase.assertEqual(repeated.conflicts, ())
+    testcase.assertEqual(
+        [event.event_type for event in queue.events_for(first_id)],
+        ["enqueued"],
+        "Repeated intake must not append a second enqueue event.",
+    )
+
+    changed_spec = parse_task({
+        "project": "Shared Issue Intake Contract",
+        "task": "A changed task body must never overwrite the existing task",
+        "allowed_paths": ["orchestrator/changed_issue.py"],
+    })
+    changed = intake(
+        make_batch(first_repository, changed_spec),
+        first_repository,
+        now,
+    )
+    testcase.assertEqual(changed.added, ())
+    testcase.assertEqual(changed.already_present, ())
+    testcase.assertEqual(len(changed.conflicts), 1)
+    testcase.assertEqual(queue.get(first_id).spec, spec)
+
+    # The same issue number in another repository is a different source task.
+    second_id = repository_task_id(second_repository, issue_number)
+    second = intake(
+        make_batch(second_repository, spec),
+        second_repository,
+        now,
+    )
+    testcase.assertEqual(second.added, (issue_number,))
+    testcase.assertNotEqual(first_id, second_id)
+    testcase.assertEqual(queue.get(second_id).spec, spec)
+    testcase.assertEqual(
+        [event.event_type for event in queue.events_for(second_id)],
+        ["enqueued"],
+    )
+
+    # A source URL that does not match the configured repository is rejected.
+    invalid_number = issue_number + 1
+    invalid_url = intake(
+        make_batch(
+            first_repository,
+            spec,
+            number=invalid_number,
+            url_repository=second_repository,
+        ),
+        first_repository,
+        now,
+    )
+    testcase.assertEqual(invalid_url.added, ())
+    testcase.assertEqual(invalid_url.already_present, ())
+    testcase.assertEqual(len(invalid_url.conflicts), 1)
+    testcase.assertIsNone(
+        queue.get(repository_task_id(first_repository, invalid_number))
+    )
+
+def assert_fenced_queue_contract(
 def assert_fenced_queue_contract(testcase, queue, *, now):
     """Exercise lifecycle invariants against any FencedTaskQueueStore adapter."""
     task_id = "contract-" + uuid.uuid4().hex[:24]
