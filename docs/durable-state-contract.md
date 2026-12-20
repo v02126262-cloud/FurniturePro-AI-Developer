@@ -42,12 +42,12 @@ SQLite implementations remain the local adapter. The remote adapter must impleme
 
 ## Migration sequence
 
-1. [x] Freeze core behavioral contracts with adapter tests using independent connections and concurrent workers; complete any remaining cross-adapter contract gaps.
+1. [x] Freeze core behavioral contracts with adapter tests using independent connections and concurrent workers. Selected shared behavioral contracts now run against SQLite and PostgreSQL; complete full cross-adapter parity remains open.
 2. [x] Introduce narrow Python protocols and type queued controller resume against them while retaining SQLite implementations.
 3. [x] Add PostgreSQL schema migrations and a checksum-verified, serialized migration runner.
 4. [x] Implement transactional claim, lease-generation fencing, request/token budget reservations, and fenced run/artifact persistence.
 5. [x] Port approvals, provider journal/reconciliation, free-tier evidence, atomic PostgreSQL issue-intake idempotency, and the explicit opt-in PostgreSQL ingestion CLI.
-6. [x] Add PostgreSQL 15–18 integration coverage for concurrent claims, quota/token races, stale-worker fencing, crash recovery, migration behavior, backup/restore rehearsal, and concurrent duplicate issue ingestion. Complete any remaining SQLite/PostgreSQL shared adapter-conformance gaps.
+6. [x] Add PostgreSQL 15–18 integration coverage for concurrent claims, quota/token races, stale-worker fencing, crash recovery, ordered-prefix upgrades from migrations 1–4, migration rollback, backup/restore rehearsal, and concurrent duplicate issue ingestion. Complete any remaining SQLite/PostgreSQL shared adapter-conformance gaps.
 7. [ ] Configure a hosted database only after the user explicitly selects a provider and supplies credentials through the platform's secret manager; no service or credentials are provisioned by this repository.
 8. [ ] Enable manual worker dispatch only after operational restore drills, budget enforcement, least-privilege credentials, end-to-end worker integration, and operator stop controls are integrated and reviewed. Keep scheduled provider calls disabled.
 

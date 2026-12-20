@@ -35,8 +35,8 @@
 - [x] Add a read-only GitHub Issues adapter with strict issue-body validation and bounded responses.
 - [x] Add idempotent issue-to-SQLite-queue ingestion; changed task bodies are reported as conflicts, never silently overwritten.
 - [x] Add an explicit manual CLI for issue ingestion with a required database path and no task execution.
-- [x] Add an initial transactional PostgreSQL core migration draft for run snapshots, immutable artifacts, fenced queue rows, and append-only queue events; add static migration-invariant tests. This is not a PostgreSQL adapter or server-side integration test.
-- [x] Add a second PostgreSQL migration draft for approvals, request quotas, exact-token reservations, provider request/usage journals, and free-tier evidence; add stable token-budget serialization guard and per-attempt terminal-event uniqueness. Server-side validation remains open.
+- [x] Add PostgreSQL migration 0001 for run snapshots, immutable artifacts, fenced queue rows, and append-only queue events. It is the first entry in the five-migration checksum-verified chain and is applied against real PostgreSQL 15–18 in CI.
+- [x] Add PostgreSQL migration 0002 for approvals, request quotas, exact-token reservations, provider request/usage journals, and free-tier evidence, including the token-budget serialization guard and per-attempt terminal-event uniqueness. The complete migration chain is server-validated on PostgreSQL 15–18.
 - [x] Implement PostgreSQL DB-API adapters for queue, fenced run/artifact, approvals, request quota, token budget, provider journal/telemetry, and free-tier evidence. Real PostgreSQL 15–18 integration CI covers the adapters, migration and backup/restore behavior, multi-process races, and controller recovery. Keep the same-file SQLite fence explicitly SQLite-only.
 - [x] Implement PostgreSQL issue-source identity and normalized task digest with atomic queue/event insertion; duplicate submissions are no-ops and changed task bodies conflict. Add concurrent-ingestion integration coverage on PostgreSQL 15–18.
 - [x] Wire the explicit issue-ingestion CLI to the opt-in PostgreSQL adapter; PostgreSQL DSNs remain environment-injected and schema migration requires an explicit flag.
@@ -147,8 +147,8 @@ Private repository credentials, automatic source inspection, application code ch
 
 ## PostgreSQL persistence implementation
 
-- [x] Add transactional PostgreSQL core schema migration for queue, run snapshots, and immutable artifacts; apply it on PostgreSQL 16 in CI.
-- [x] Add transactional PostgreSQL migrations for approvals, request quotas, token reservations, provider request/usage journals, and free-tier evidence; apply them on PostgreSQL 16 in CI.
+- [x] Add transactional PostgreSQL migration 0001 for queue, run snapshots, and immutable artifacts; apply the full migration chain on PostgreSQL 15–18 in CI.
+- [x] Add transactional PostgreSQL migration 0002 for approvals, request quotas, token reservations, provider request/usage journals, and free-tier evidence; apply the full migration chain on PostgreSQL 15–18 in CI.
 - [x] Implement the initial DB-API PostgreSQL fenced task-queue adapter with one-row `FOR UPDATE SKIP LOCKED` claiming, capability/role filtering, monotonically increasing generations, atomic event writes, renewal, assertion, completion, and blocking.
 - [x] Add fake-connection unit tests for PostgreSQL queue protocol conformance, SQL shape, generation behavior, expiry rejection, and transaction rollback.
 - [x] Implement PostgreSQL fenced run/artifact persistence: lock and verify exact live queue generation, then atomically persist workflow state and immutable artifacts in the same PostgreSQL transaction; recheck lease using the database clock before commit; add stale-generation and expiry tests.
@@ -157,14 +157,14 @@ Private repository credentials, automatic source inspection, application code ch
 - [x] Implement PostgreSQL exact-token budget policy, usage, active reservation, and settlement operations serialized by a provider/model guard row; fail closed on unknown token usage.
 - [x] Implement PostgreSQL provider request start/terminal journal, operator reconciliation, and content-free telemetry adapters.
 - [x] Implement PostgreSQL source-attributed free-tier verification registry with latest-evidence and expiry checks.
-- [x] Add a disposable PostgreSQL 16 service to CI; apply both migrations in an isolated schema and exercise all current adapters against a real server, including SKIP LOCKED, stale-generation persistence, request-quota races, and token-reservation races.
+- [x] Add disposable PostgreSQL services to CI; apply all five migrations in isolated schemas and exercise current adapters on PostgreSQL 15–18, including SKIP LOCKED, stale-generation persistence, issue-intake concurrency, request-quota races, token-reservation races, and backup/restore.
 - [x] Add real cross-process PostgreSQL tests proving independent workers claim distinct tasks and concurrent processes cannot oversubscribe a shared request quota.
-- [ ] Expand validation across PostgreSQL 15–18, multi-process lease-reclaim/save races, stale-worker fencing, crash/restart recovery, and a disposable backup/restore rehearsal.
+- [x] Expand validation across PostgreSQL 15–18, multi-process lease-reclaim/save races, stale-worker fencing, worker/process crash recovery, migration rollback, ordered-prefix upgrades from versions 1–4, and disposable backup/restore rehearsal. Production backup automation and a complete operator restore runbook remain open.
 - [x] Extend PostgreSQL fenced run persistence with real-server tests for concurrent reclaim-versus-save races and SQLite/PostgreSQL artifact conformance.
 - [x] Implement PostgreSQL approval, request quota, token budget, provider journal/telemetry, and free-tier adapters.
 - [x] Add a PostgreSQL migration runner that hashes exact migration bytes, verifies the complete applied prefix, rejects gaps/unknown versions/checksum drift, serializes application, and commits each migration with its checksum-ledger row; real PostgreSQL tests cover idempotence, drift, gaps, and atomic rollback after failure.
-- [ ] Add SQLite/PostgreSQL shared adapter-conformance suites.
+- [ ] Complete the full SQLite/PostgreSQL shared adapter-conformance suite. Selected common behavior contracts already run against both backends for queue, run-store, approvals, quotas, token budget, provider journal, and free-tier evidence; complete parity remains open.
 - [x] Define a forward-only migration policy: verified pre-upgrade backup, transactional failure rollback, no destructive down-migrations, and recovery by restoring backup or applying a reviewed forward correction.
 - [x] Add an automated disposable backup/restore rehearsal to PostgreSQL CI for server versions 15–18; it verifies migration ledger/checksums and representative queue/run-artifact/approval data after `pg_dump`/`pg_restore`. This is test evidence only, not production backup automation or a complete operator restore runbook.
 - [ ] Define and rehearse supported schema-upgrade paths from every prior version before production use.
-- [ ] Use portable persistence protocols in queued-task controller resume for SQLite and PostgreSQL without enabling remote execution by default; automatic worker deployment and issue-ingestion integration remain open.
+- [x] Use portable persistence protocols in queued-task controller resume for SQLite and PostgreSQL; real-server recovery tests cover resume and reclaimed-claim rejection. Automatic worker deployment, quota/approval wiring into a durable worker service, and remote execution remain open.

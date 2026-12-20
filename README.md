@@ -57,8 +57,8 @@ The project now specifies an evidence-based learning loop: collect scoped run ev
 
 ## Next milestones
 
-1. Complete PostgreSQL controller-recovery coverage and verify the full branch review.
-2. Connect validated GitHub Issue Form ingestion to the PostgreSQL queue, approval, and quota services; configure an external durable database and operational backups before enabling cross-run workers.
+1. Complete the PR #8 branch review and approve the persistence changes; PostgreSQL controller-recovery coverage now runs against real PostgreSQL.
+2. Integrate queued workers with shared quota reservation/settlement and human approval checks; configure an external durable database and operational backups before enabling cross-run workers. The PostgreSQL issue-ingestion CLI is already implemented, but it does not dispatch work.
 3. Implement an actual isolated, opt-in sandbox backend that enforces the validated plan and explicit approval gates.
 4. Expand role-specific evaluation fixtures and adversarial regression tests; deterministic output-contract fixtures now cover all six roles. A bounded post-run workspace audit now verifies that only explicitly writable files changed. A deterministic independent auditor now checks required planning/implementation/QA evidence, explicit QA status, observed changed paths against task scope and the engineer's declared file list, and supplied security findings; it emits severity-ranked blockers. A coordinator-facing audit handoff converts that report into either a remediation request or a recommendation for human acceptance review. This handoff does not advance workflow state, retry work, or grant approval. A bounded remediation-cycle planner can now turn blocking findings into a parent-linked, scope-preserving correction request, cap attempts (default three, hard maximum five), record fresh re-audit outcomes, and stop on pass or exhaustion. The planner exposes the exact pending request for a separate approval step; it does not dispatch an agent, enqueue work, modify files, or grant approval.
 
