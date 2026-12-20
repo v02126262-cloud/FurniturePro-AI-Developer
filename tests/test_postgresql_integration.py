@@ -39,7 +39,7 @@ from orchestrator.postgresql_quota_ledger import PostgreSQLDailyUsageLedger
 from orchestrator.postgresql_task_queue import PostgreSQLTaskQueue
 from orchestrator.postgresql_token_quota import PostgreSQLDailyTokenUsageLedger
 from orchestrator.quota_ledger import DailyQuotaExceeded
-from orchestrator.storage import RunStoreError
+from orchestrator.storage import RunStoreError, SQLiteRunStore
 from orchestrator.task_contract import TaskSpec
 from orchestrator.task_queue import QueueError
 from orchestrator.token_quota import DailyTokenBudgetExceeded, TokenUsageUnavailable
@@ -978,6 +978,42 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             [event.lease_generation for event in events],
             [0, first.lease_generation, recovered.lease_generation,
              recovered.lease_generation],
+        )
+
+    def test_sqlite_and_postgresql_run_artifact_round_trip_conform(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        postgres_store = PostgreSQLFencedRunStore(self.connect)
+        task_id = "cross-adapter-artifact-parity"
+        run = make_run(task_id)
+        task = {
+            "task": run.spec.task,
+            "project": run.spec.project,
+            "allowed_paths": list(run.spec.allowed_paths),
+        }
+        queue.enqueue(task_id, task, now=self.now)
+        claim = queue.claim_next_fenced(
+            "artifact-parity-worker", lease_seconds=300, now=self.now,
+        )
+        self.assertIsNotNone(claim)
+
+        with tempfile.TemporaryDirectory() as directory:
+            sqlite_path = Path(directory) / "runs.sqlite3"
+            with SQLiteRunStore(sqlite_path) as sqlite_store:
+                sqlite_store.save(run)
+                sqlite_restored = sqlite_store.load(task_id)
+
+            postgres_store.save_if_claim_owned(
+                run, claim, now=self.now + timedelta(seconds=1),
+            )
+            postgres_restored = postgres_store.load(task_id)
+
+        self.assertEqual(sqlite_restored, run)
+        self.assertEqual(postgres_restored, run)
+        self.assertEqual(
+            tuple((item.artifact_id, item.task_id, item.role, item.kind,
+                   item.content, item.phase) for item in sqlite_restored.artifacts),
+            tuple((item.artifact_id, item.task_id, item.role, item.kind,
+                   item.content, item.phase) for item in postgres_restored.artifacts),
         )
 
     def test_reclaimed_generation_rejects_old_worker_persistence_in_real_postgres(self):
