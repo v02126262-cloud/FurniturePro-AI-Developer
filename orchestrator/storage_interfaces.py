@@ -1,7 +1,6 @@
 """Structural persistence contracts shared by local and future remote adapters.
 
-These protocols describe behavior, not a promise that a remote backend exists.
-SQLite classes remain the only implemented adapters in this repository.
+These protocols describe behavior shared by local SQLite and server-backed adapters.
 """
 from __future__ import annotations
 
@@ -62,6 +61,7 @@ class FencedTaskQueueStore(Protocol):
     Every mutating operation must reject stale generations atomically.
     """
 
+    def get(self, task_id: str) -> QueuedTaskRecord | None: ...
     def claim_next_fenced(
         self, worker_id: str, *, lease_seconds: int = 900,
         now: datetime | None = None, capabilities: Any = (),
