@@ -197,30 +197,28 @@ class PostgreSQLTaskQueue:
                 """SELECT task_id,spec_json,status,created_at,updated_at,worker_id,
                           lease_until,attempts,lease_generation,next_attempt_at
                    FROM queued_tasks
-                   WHERE (status='pending' AND
-                          (next_attempt_at IS NULL OR next_attempt_at <= %s))
-                      OR (status='claimed' AND
-                          (lease_until IS NULL OR lease_until <= %s))
+                   WHERE ((status='pending' AND
+                           (next_attempt_at IS NULL OR next_attempt_at <= %s))
+                       OR (status='claimed' AND
+                           (lease_until IS NULL OR lease_until <= %s)))
+                     AND COALESCE(spec_json::jsonb -> 'required_capabilities', '[]'::jsonb)
+                           <@ %s::jsonb
+                     AND COALESCE(spec_json::jsonb -> 'required_roles', '[]'::jsonb)
+                           <@ %s::jsonb
                    ORDER BY COALESCE((spec_json::jsonb ->> 'priority')::integer,0) DESC,
                             created_at,task_id
+                   LIMIT 1
                    FOR UPDATE SKIP LOCKED""",
-                (moment, moment),
+                (moment, moment, json.dumps(sorted(worker_caps)), json.dumps(sorted(worker_roles))),
             )
-            candidates = cursor.fetchall()
-            selected = None
-            selected_spec = None
-            for candidate in candidates:
-                try:
-                    spec = parse_task(json.loads(candidate[1]))
-                except (ValueError, TypeError, json.JSONDecodeError) as exc:
-                    raise QueueError("A queued task failed task-contract validation.") from exc
-                if (set(spec.required_capabilities).issubset(worker_caps)
-                        and set(spec.required_roles).issubset(worker_roles)):
-                    selected, selected_spec = candidate, spec
-                    break
+            selected = cursor.fetchone()
             if selected is None:
                 connection.commit()
                 return None
+            try:
+                parse_task(json.loads(selected[1]))
+            except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                raise QueueError("A queued task failed task-contract validation.") from exc
             task_id = selected[0]
             previous = selected[2]
             attempt = selected[7] + 1
