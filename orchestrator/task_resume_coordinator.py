@@ -211,7 +211,7 @@ def inspect_task_resume_state(
         for attempt_id, item in attempts.items():
             types = item["event_types"]
             if not types or types[0] != "started" or len(types) > 2 or any(
-                value not in ("started", "response_received", "transport_error_unknown")
+                value not in ("started", "response_received", "transport_error_unknown", "provider_rejected")
                 for value in types
             ) or (len(types) == 2 and types[1] == "started"):
                 issues.append({"code": "invalid_provider_event_sequence", "detail": attempt_id[:80]})
