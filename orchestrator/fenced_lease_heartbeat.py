@@ -82,6 +82,12 @@ class FencedLeaseHeartbeat:
             if owned_queue is not None:
                 owned_queue.close()
 
+    @property
+    def current_claim(self) -> LeaseClaim:
+        """Return the most recently renewed claim under the heartbeat lock."""
+        with self._claim_lock:
+            return self.claim
+
     def require_live(self) -> None:
         if self._lost.is_set():
             raise QueueError(
@@ -101,4 +107,16 @@ class FencedLeaseHeartbeat:
         return self.start()
 
     def __exit__(self, exc_type, exc, traceback) -> None:
-        self.stop()
+        if exc is None:
+            self.stop()
+            return
+        try:
+            self.stop()
+        except Exception as stop_error:
+            # Preserve the provider/work exception as the primary failure while
+            # retaining heartbeat failure context for diagnosis.
+            if hasattr(exc, "add_note"):
+                exc.add_note(
+                    "Lease heartbeat also failed while unwinding: "
+                    f"{type(stop_error).__name__}: {stop_error}"
+                )
