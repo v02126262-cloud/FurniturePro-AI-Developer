@@ -78,6 +78,7 @@ class AnchorServiceTests(unittest.TestCase):
         )
         self.assertEqual(status, "204 No Content")
         self.assertEqual(headers["ETag"], '"rev-1"')
+        self.assertNotIn("Content-Length", headers)
 
         status, get_headers, body = self.request("GET")
         self.assertEqual(status, "200 OK")
