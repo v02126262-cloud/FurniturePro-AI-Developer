@@ -1524,11 +1524,11 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         with self.connect() as conn:
             conn.execute(
                 sql.SQL(
-                    "CREATE FUNCTION {}() RETURNS trigger LANGUAGE plpgsql AS $ "
-                    "BEGIN IF NEW.task_id = %s THEN PERFORM pg_sleep(30); END IF; "
-                    "RETURN NEW; END $"
-                ).format(sql.Identifier(function_name)),
-                (task_id,),
+                    "CREATE FUNCTION {}() RETURNS trigger LANGUAGE plpgsql AS {}"
+                ).format(
+                    sql.Identifier(function_name),
+                    sql.Literal("BEGIN PERFORM pg_sleep(30); RETURN NEW; END"),
+                )
             )
             conn.execute(
                 sql.SQL(
