@@ -33,6 +33,8 @@ from orchestrator.dispatcher import advance_run, create_run, record_role_outputs
 from orchestrator.controller import ControllerError, resume_claimed_task
 from orchestrator.approvals import scope_fingerprint
 from orchestrator.free_tier_registry import FreeTierVerificationError
+from orchestrator.github_issue_source import IssueBatch, IssueTask
+from orchestrator.postgresql_issue_intake import PostgreSQLIssueIntake
 from orchestrator.postgresql_approvals import PostgreSQLApprovalLedger
 from orchestrator.postgresql_migrations import MigrationError, PostgreSQLMigrationRunner
 from orchestrator.postgresql_fenced_run_store import PostgreSQLFencedRunStore
@@ -305,8 +307,8 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
         cls.migration_runner = PostgreSQLMigrationRunner(cls.connect, migration_dir)
         applied = cls.migration_runner.apply_all()
-        if tuple(item.version for item in applied) != (1, 2):
-            raise AssertionError("Fresh PostgreSQL schema did not apply both migrations.")
+        if tuple(item.version for item in applied) != (1, 2, 3):
+            raise AssertionError("Fresh PostgreSQL schema did not apply all migrations.")
 
     @classmethod
     def tearDownClass(cls):
@@ -318,6 +320,91 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
 
     def setUp(self):
         self.now = datetime.now(timezone.utc)
+
+    def test_postgresql_issue_intake_is_atomic_idempotent_and_conflict_safe(self):
+        intake = PostgreSQLIssueIntake(self.connect)
+        spec = TaskSpec(
+            "Prepare a bounded implementation plan", "AI Developer",
+            ("orchestrator/plan.py", "tests/test_plan.py"),
+        )
+        issue = IssueTask(
+            4201, "AI task: plan feature",
+            "https://github.com/example/ai-developer/issues/4201", spec,
+        )
+        batch = IssueBatch((issue,), ())
+        first = intake.ingest(batch, "example/ai-developer", now=self.now)
+        second = intake.ingest(batch, "example/ai-developer", now=self.now)
+
+        self.assertEqual(first.added, (4201,))
+        self.assertEqual(second.already_present, (4201,))
+        task_id = intake._identity("example/ai-developer", 4201)
+        with self.connect() as conn:
+            queued = conn.execute(
+                "SELECT spec_json,status FROM queued_tasks WHERE task_id=%s",
+                (task_id,),
+            ).fetchone()
+            event_count = conn.execute(
+                "SELECT COUNT(*) FROM queue_events WHERE task_id=%s AND event_type='enqueued'",
+                (task_id,),
+            ).fetchone()[0]
+            ledger_count = conn.execute(
+                "SELECT COUNT(*) FROM github_issue_intake WHERE repository=%s AND issue_number=%s",
+                ("example/ai-developer", 4201),
+            ).fetchone()[0]
+        self.assertEqual(queued[1], "pending")
+        self.assertEqual(event_count, 1)
+        self.assertEqual(ledger_count, 1)
+
+        changed = TaskSpec(
+            "A different task body must not overwrite the accepted task",
+            "AI Developer", ("orchestrator/plan.py",),
+        )
+        conflict = intake.ingest(
+            IssueBatch((IssueTask(
+                4201, issue.title, issue.html_url, changed,
+            ),), ()),
+            "example/ai-developer", now=self.now + timedelta(seconds=1),
+        )
+        self.assertEqual(conflict.conflicts[0].issue_number, 4201)
+        self.assertEqual(intake.ingest(
+            IssueBatch((issue,), ()), "another-owner/another-repo",
+            now=self.now + timedelta(seconds=2),
+        ).added, (4201,))
+        self.assertNotEqual(
+            task_id, intake._identity("another-owner/another-repo", 4201),
+        )
+
+    def test_concurrent_postgresql_issue_ingestion_creates_one_queue_task(self):
+        intake = PostgreSQLIssueIntake(self.connect)
+        issue = IssueTask(
+            4202, "AI task: concurrent intake",
+            "https://github.com/example/ai-developer/issues/4202",
+            TaskSpec(
+                "Ingest the same issue concurrently", "AI Developer",
+                ("orchestrator/intake.py",),
+            ),
+        )
+        batch = IssueBatch((issue,), ())
+        barrier = Barrier(2)
+
+        def ingest(_):
+            barrier.wait(timeout=10)
+            return intake.ingest(batch, "example/ai-developer", now=self.now)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            reports = list(pool.map(ingest, range(2)))
+        self.assertEqual(sum(len(report.added) for report in reports), 1)
+        self.assertEqual(sum(len(report.already_present) for report in reports), 1)
+        task_id = intake._identity("example/ai-developer", 4202)
+        with self.connect() as conn:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM queued_tasks WHERE task_id=%s",
+                (task_id,),
+            ).fetchone()[0], 1)
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM queue_events WHERE task_id=%s AND event_type='enqueued'",
+                (task_id,),
+            ).fetchone()[0], 1)
 
     def test_controller_resumes_a_claimed_task_with_postgresql_adapters(self):
         """Exercise the real controller through PostgreSQL queue, approval and fenced run stores."""
@@ -653,7 +740,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         self.assertEqual(latest.lease_generation, current_claim.lease_generation)
         self.assertEqual(latest.worker_id, "same-worker")
 
-    def test_both_migrations_create_all_persistence_domains(self):
+    def test_all_migrations_create_all_persistence_domains(self):
         with self.connect() as conn:
             rows = conn.execute(
                 """SELECT table_name FROM information_schema.tables
@@ -664,7 +751,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 "SELECT version,migration_name,checksum_sha256 FROM schema_migrations ORDER BY version"
             ).fetchall()
         tables = {row[0] for row in rows}
-        self.assertEqual([row[0] for row in ledger], [1, 2])
+        self.assertEqual([row[0] for row in ledger], [1, 2, 3])
         self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
         self.assertTrue({
             "schema_migrations", "queued_tasks", "queue_events",
@@ -672,7 +759,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             "provider_daily_usage", "provider_token_budget_guard",
             "provider_daily_token_events", "provider_token_reservations",
             "provider_request_events", "provider_request_reconciliations",
-            "provider_usage_events", "free_tier_verifications",
+            "provider_usage_events", "free_tier_verifications", "github_issue_intake",
         }.issubset(tables))
 
     def test_concurrent_migration_runners_apply_each_version_once(self):
@@ -704,12 +791,12 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             applied_versions = sorted(
                 record.version for batch in results for record in batch
             )
-            self.assertEqual(applied_versions, [1, 2])
+            self.assertEqual(applied_versions, [1, 2, 3])
             with connect_isolated() as connection:
                 rows = connection.execute(
                     "SELECT version FROM schema_migrations ORDER BY version"
                 ).fetchall()
-            self.assertEqual([row[0] for row in rows], [1, 2])
+            self.assertEqual([row[0] for row in rows], [1, 2, 3])
         finally:
             with psycopg.connect(DSN) as admin:
                 admin.execute(
@@ -756,7 +843,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect_source, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3))
 
             with connect_source() as connection:
                 connection.execute(
@@ -880,7 +967,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ("backup-restore-task",),
                 ).fetchone()[0]
                 expected_table_rows = {
-                    "schema_migrations": 2,
+                    "schema_migrations": 3,
                     "queued_tasks": 1,
                     "queue_events": 1,
                     "task_runs": 1,
@@ -896,6 +983,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     "provider_request_reconciliations": 1,
                     "provider_usage_events": 1,
                     "free_tier_verifications": 1,
+                    "github_issue_intake": 0,
                 }
                 restored_table_rows = {}
                 for table_name in expected_table_rows:
