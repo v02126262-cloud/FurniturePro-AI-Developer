@@ -103,6 +103,59 @@ class SignedHandoffAnchorTests(unittest.TestCase):
         with self.assertRaises(AnchorError):
             self.anchor.advance(AnchorSnapshot(1, "A" * 64, "production-run-journal"))
 
+    def test_signing_key_rotation_verifies_old_and_writes_new_key_id(self):
+        old = SignedHandoffAnchor(self.store, b"o" * 32, key_id="key-old")
+        old.advance(self.initial)
+        rotated = SignedHandoffAnchor(
+            self.store, b"n" * 32, key_id="key-new",
+            verification_keys={"key-old": b"o" * 32},
+        )
+        self.assertEqual(rotated.verify(self.initial), self.initial)
+        later = AnchorSnapshot(5, "b" * 64, self.initial.journal_id)
+        rotated.advance(later, checkpoint_at_sequence=self.initial)
+        self.assertEqual(rotated.verify(later), later)
+        payload = self.store.read(self.initial.journal_id).payload
+        self.assertIn(b'"key_id":"key-new"', payload)
+        with self.assertRaisesRegex(AnchorError, "authentication"):
+            old.verify(later)
+
+    def test_rotation_rejects_unknown_or_invalid_verification_keys(self):
+        with self.assertRaises(AnchorError):
+            SignedHandoffAnchor(
+                self.store, b"n" * 32, key_id="new",
+                verification_keys={"bad/id": b"o" * 32},
+            )
+        old = SignedHandoffAnchor(self.store, b"o" * 32, key_id="old")
+        old.advance(self.initial)
+        without_old_key = SignedHandoffAnchor(
+            self.store, b"n" * 32, key_id="new",
+        )
+        with self.assertRaisesRegex(AnchorError, "authentication"):
+            without_old_key.verify(self.initial)
+
+    def test_legacy_envelope_without_key_id_remains_verifiable(self):
+        import hashlib
+        import hmac
+        import json
+
+        body = {
+            "format": "furniturepro-handoff-anchor-v1",
+            "journal_id": self.initial.journal_id,
+            "sequence": self.initial.sequence,
+            "last_hash": self.initial.last_hash,
+        }
+        canonical = json.dumps(
+            body, ensure_ascii=True, sort_keys=True,
+            separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+        signature = hmac.new(b"k" * 32, canonical, hashlib.sha256).hexdigest()
+        payload = json.dumps(
+            {"body": body, "hmac_sha256": signature},
+            sort_keys=True, separators=(",", ":"),
+        ).encode("utf-8")
+        self.store.records[self.initial.journal_id] = VersionedAnchor("legacy", payload)
+        self.assertEqual(self.anchor.verify(self.initial), self.initial)
+
     def test_missing_anchor_is_explicitly_unanchored(self):
         self.assertIsNone(self.anchor.verify(self.initial))
 
