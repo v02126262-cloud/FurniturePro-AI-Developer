@@ -13,6 +13,9 @@ from orchestrator.worker import run_one_iteration
 
 
 class NeverCalledGateway:
+    provider_id = "offline"
+    model_id = "fixture"
+
     def generate(self, request):
         raise AssertionError("Provider must not be called for a missing saved run.")
 
