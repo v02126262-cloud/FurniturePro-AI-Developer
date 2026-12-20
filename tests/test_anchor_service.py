@@ -2,12 +2,39 @@ import hashlib
 import hmac
 import io
 import json
+import multiprocessing
 import os
+import shutil
 import sqlite3
 import tempfile
 import unittest
 
 from orchestrator.anchor_service import AnchorServiceApp, AnchorServiceConfig
+
+
+
+def _process_conditional_put(db_path, token, key, payload, start_event, result_queue):
+    app = AnchorServiceApp(AnchorServiceConfig(
+        database_path=db_path,
+        bearer_tokens={token: frozenset({"journal-1"})},
+        verification_keys={"journal-1": {"key-1": key}},
+    ))
+    start_event.wait(5)
+    environ = {
+        "REQUEST_METHOD": "PUT",
+        "PATH_INFO": "/v1/anchors/journal-1",
+        "HTTP_AUTHORIZATION": f"Bearer {token}",
+        "CONTENT_LENGTH": str(len(payload)),
+        "HTTP_IF_MATCH": '"rev-1"',
+        "wsgi.input": io.BytesIO(payload),
+    }
+    captured = {}
+
+    def start_response(status, headers):
+        captured["status"] = status
+
+    b"".join(app(environ, start_response))
+    result_queue.put(captured.get("status", "missing status"))
 
 
 class AnchorServiceTests(unittest.TestCase):
@@ -153,6 +180,79 @@ class AnchorServiceTests(unittest.TestCase):
         )
         self.assertEqual(status_a, "204 No Content")
         self.assertEqual(status_b, "412 Precondition Failed")
+
+
+    def test_multiprocess_compare_and_swap_allows_only_one_writer(self):
+        initial = self.checkpoint(0, "0" * 64)
+        self.request("PUT", payload=initial, headers={"If-None-Match": "*"})
+        payload_a = self.checkpoint(1, "1" * 64)
+        payload_b = self.checkpoint(1, "2" * 64)
+
+        context = multiprocessing.get_context("spawn")
+        start_event = context.Event()
+        result_queue = context.Queue()
+        processes = [
+            context.Process(
+                target=_process_conditional_put,
+                args=(self.db_path, self.token, self.key, payload, start_event, result_queue),
+            )
+            for payload in (payload_a, payload_b)
+        ]
+        for process in processes:
+            process.start()
+        start_event.set()
+        statuses = [result_queue.get(timeout=10) for _ in processes]
+        for process in processes:
+            process.join(timeout=10)
+            if process.is_alive():
+                process.terminate()
+                process.join()
+            self.assertEqual(process.exitcode, 0)
+        self.assertCountEqual(statuses, ["204 No Content", "412 Precondition Failed"])
+
+        status, headers, body = self.request("GET")
+        self.assertEqual(status, "200 OK")
+        self.assertEqual(headers["ETag"], '"rev-2"')
+        self.assertIn(body, (payload_a, payload_b))
+
+    def test_sqlite_online_backup_restore_preserves_anchor_and_history(self):
+        first = self.checkpoint(0, "0" * 64)
+        self.request("PUT", payload=first, headers={"If-None-Match": "*"})
+        second = self.checkpoint(1, "1" * 64)
+        self.request("PUT", payload=second, headers={"If-Match": '"rev-1"'})
+
+        backup_path = os.path.join(self.temp.name, "anchor-backup.sqlite3")
+        restored_path = os.path.join(self.temp.name, "anchor-restored.sqlite3")
+        with sqlite3.connect(self.db_path) as source, sqlite3.connect(backup_path) as backup:
+            source.backup(backup)
+        shutil.copy2(backup_path, restored_path)
+
+        restored_app = AnchorServiceApp(AnchorServiceConfig(
+            database_path=restored_path,
+            bearer_tokens={self.token: frozenset({"journal-1"})},
+            verification_keys={"journal-1": {"key-1": self.key}},
+        ))
+        environ = {
+            "REQUEST_METHOD": "GET",
+            "PATH_INFO": "/v1/anchors/journal-1",
+            "HTTP_AUTHORIZATION": f"Bearer {self.token}",
+            "wsgi.input": io.BytesIO(),
+        }
+        captured = {}
+
+        def start_response(status, headers):
+            captured["status"] = status
+            captured["headers"] = dict(headers)
+
+        body = b"".join(restored_app(environ, start_response))
+        self.assertEqual(captured["status"], "200 OK")
+        self.assertEqual(captured["headers"]["ETag"], '"rev-2"')
+        self.assertEqual(body, second)
+        with sqlite3.connect(restored_path) as db:
+            rows = db.execute(
+                "SELECT revision, sequence FROM anchor_history ORDER BY revision"
+            ).fetchall()
+        self.assertEqual(rows, [(1, 0), (2, 1)])
 
     def test_authorization_is_scoped_to_journal(self):
         environ = {
