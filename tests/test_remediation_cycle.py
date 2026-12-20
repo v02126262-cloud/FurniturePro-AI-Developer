@@ -120,6 +120,28 @@ class RemediationCycleTests(unittest.TestCase):
         self.assertEqual(self.spec.allowed_paths, request.allowed_paths)
         self.assertNotIn("docs", request.allowed_paths)
 
+    def test_scope_expansion_is_rejected_on_next_attempt(self):
+        first = create_remediation_cycle(
+            spec=self.spec, handoff=self.failed_handoff(), max_attempts=2
+        )
+        expanded = replace(self.spec, allowed_paths=("src", "tests", "docs"))
+        with self.assertRaises(RemediationError):
+            record_remediation_result(
+                first, spec=expanded, handoff=self.failed_handoff(security=True)
+            )
+
+    def test_project_or_task_change_is_rejected_on_next_attempt(self):
+        first = create_remediation_cycle(
+            spec=self.spec, handoff=self.failed_handoff(), max_attempts=2
+        )
+        changed_project = replace(self.spec, project="other-project")
+        changed_task = replace(self.spec, task="Different task")
+        for changed in (changed_project, changed_task):
+            with self.subTest(spec=changed), self.assertRaises(RemediationError):
+                record_remediation_result(
+                    first, spec=changed, handoff=self.failed_handoff(security=True)
+                )
+
     def test_clean_audit_creates_no_remediation_request(self):
         cycle = create_remediation_cycle(spec=self.spec, handoff=self.passed_handoff())
         self.assertEqual(CycleStatus.PASSED, cycle.status)
