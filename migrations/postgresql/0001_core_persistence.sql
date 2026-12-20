@@ -7,6 +7,7 @@ SELECT pg_advisory_xact_lock(731904221, 0);
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version integer PRIMARY KEY CHECK (version > 0),
     migration_name text NOT NULL UNIQUE,
+    checksum_sha256 char(64) NOT NULL CHECK (checksum_sha256 ~ '^[0-9a-f]{64}$'),
     applied_at timestamptz NOT NULL DEFAULT now()
 );
 
@@ -126,9 +127,5 @@ DROP TRIGGER IF EXISTS artifacts_no_update_or_delete ON artifacts;
 CREATE TRIGGER artifacts_no_update_or_delete
     BEFORE UPDATE OR DELETE ON artifacts
     FOR EACH ROW EXECUTE FUNCTION reject_append_only_mutation();
-
-INSERT INTO schema_migrations (version, migration_name)
-VALUES (1, '0001_core_persistence')
-ON CONFLICT (version) DO NOTHING;
 
 COMMIT;
