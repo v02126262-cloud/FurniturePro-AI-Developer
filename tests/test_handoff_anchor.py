@@ -156,6 +156,28 @@ class SignedHandoffAnchorTests(unittest.TestCase):
         self.store.records[self.initial.journal_id] = VersionedAnchor("legacy", payload)
         self.assertEqual(self.anchor.verify(self.initial), self.initial)
 
+    def test_rejects_duplicate_json_keys_in_signed_envelope(self):
+        duplicate = (
+            b'{"body":{"format":"furniturepro-handoff-anchor-v1",'
+            b'"journal_id":"production-run-journal","sequence":4,'
+            b'"last_hash":"' + b"a" * 64 + b'"},'
+            b'"body":{"format":"furniturepro-handoff-anchor-v1",'
+            b'"journal_id":"production-run-journal","sequence":4,'
+            b'"last_hash":"' + b"a" * 64 + b'"},'
+            b'"hmac_sha256":"' + b"0" * 64 + b'"}'
+        )
+        self.store.records[self.initial.journal_id] = VersionedAnchor("duplicate", duplicate)
+        with self.assertRaisesRegex(AnchorError, "authentication"):
+            self.anchor.verify(self.initial)
+
+    def test_verification_keyring_has_a_hard_size_limit(self):
+        keys = {f"retired-{index}": bytes([index + 1]) * 32 for index in range(16)}
+        with self.assertRaisesRegex(AnchorError, "At most 16"):
+            SignedHandoffAnchor(
+                self.store, b"z" * 32, key_id="active",
+                verification_keys=keys,
+            )
+
     def test_missing_anchor_is_explicitly_unanchored(self):
         self.assertIsNone(self.anchor.verify(self.initial))
 
