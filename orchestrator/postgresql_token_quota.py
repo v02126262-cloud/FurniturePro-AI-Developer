@@ -236,16 +236,25 @@ class PostgreSQLDailyTokenUsageLedger:
             cursor.execute(
                 """INSERT INTO provider_daily_token_events(
                        provider_id,model_id,utc_date,input_tokens,output_tokens,metered,recorded_at
-                   ) VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+                   ) VALUES (%s,%s,%s,%s,%s,%s,%s)
+                   RETURNING event_id""",
                 (provider_id, model_id, utc_day, input_tokens, output_tokens, metered, moment),
             )
+            usage_event = cursor.fetchone()
+            if (usage_event is None or len(usage_event) != 1
+                    or not isinstance(usage_event[0], int)
+                    or isinstance(usage_event[0], bool) or usage_event[0] < 1):
+                raise RuntimeError("PostgreSQL did not return a valid token-usage event ID.")
+            usage_event_id = usage_event[0]
             cursor.execute(
                 """INSERT INTO provider_token_reservation_events(
-                       reservation_id,provider_id,model_id,utc_date,event_type,token_count,recorded_at
-                   ) VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+                       reservation_id,provider_id,model_id,utc_date,event_type,
+                       token_count,recorded_at,usage_event_id
+                   ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
                 (reservation_id, provider_id, model_id, utc_day,
                  "settled" if metered else "unknown",
-                 input_tokens + output_tokens if metered else 0, moment),
+                 input_tokens + output_tokens if metered else 0,
+                 moment, usage_event_id),
             )
             cursor.execute(
                 "DELETE FROM provider_token_reservations WHERE reservation_id=%s",

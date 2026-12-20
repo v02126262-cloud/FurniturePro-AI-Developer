@@ -31,6 +31,8 @@ class FakeCursor:
             return self.connection.usage_row
         if sql.startswith("select coalesce(sum(reserved_tokens)"):
             return self.connection.reserved_row
+        if sql.startswith("insert into provider_daily_token_events") and "returning event_id" in sql:
+            return (self.connection.usage_event_id,)
         if sql.startswith("select provider_id,model_id,utc_date,reserved_tokens"):
             return self.connection.reservation_row
         if sql.startswith("select count(*)"):
@@ -46,6 +48,7 @@ class FakeCursor:
 class FakeConnection:
     def __init__(self, *, usage=(0, 0), reserved=(0,), reservation=None,
                  usage_summary=(0, 0, 0, 0), latest_limit=None,
+                 usage_event_id=41,
                  server_time=datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)):
         self.server_time = server_time
         self.usage_row = usage
@@ -53,6 +56,7 @@ class FakeConnection:
         self.reservation_row = reservation
         self.usage_summary = usage_summary
         self.latest_limit = latest_limit
+        self.usage_event_id = usage_event_id
         self.statements = []
         self.commits = 0
         self.rollbacks = 0
@@ -247,10 +251,36 @@ class PostgreSQLTokenBudgetTests(unittest.TestCase):
             if statement.startswith("insert into provider_token_reservation_events")
         )
         self.assertIn("unknown", event_write)
+        self.assertEqual(event_write[-1], connection.usage_event_id)
+        self.assertIn("usage_event_id", sql)
         self.assertIn("delete from provider_token_reservations", sql)
         self.assertIn("select count(*)", sql)
         self.assertEqual(connection.commits, 1)
         self.assertEqual(connection.rollbacks, 0)
+
+    def test_settlement_fails_closed_when_database_returns_no_usage_event_id(self):
+        connection = FakeConnection(
+            reservation=("provider-a", "model-a", date(2026, 12, 20), 250),
+            usage_event_id=None,
+        )
+        ledger = PostgreSQLDailyTokenUsageLedger(lambda: connection)
+
+        with self.assertRaisesRegex(RuntimeError, "valid token-usage event ID"):
+            ledger.settle("reservation-1", 10, 5, now=STAMP)
+
+        statements = [statement for statement, _ in connection.statements]
+        self.assertTrue(any(
+            statement.startswith("insert into provider_daily_token_events")
+            and "returning event_id" in statement
+            for statement in statements
+        ))
+        self.assertFalse(any(
+            statement.startswith("insert into provider_token_reservation_events")
+            for statement, _ in connection.statements
+        ))
+        self.assertEqual(connection.commits, 0)
+        self.assertEqual(connection.rollbacks, 1)
+        self.assertTrue(connection.closed)
 
     def test_record_returns_usage_from_same_transaction_connection(self):
         connection = FakeConnection(usage_summary=(1, 0, 10, 5))

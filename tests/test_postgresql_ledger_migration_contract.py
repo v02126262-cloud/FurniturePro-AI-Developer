@@ -222,5 +222,56 @@ class PostgreSQLQuotaStateMigrationTests(unittest.TestCase):
         self.assertNotIn("drop table", self.normalized)
 
 
+
+
+RESERVATION_USAGE_MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "postgresql"
+    / "0008_link_reservation_terminals_to_usage.sql"
+)
+
+
+class PostgreSQLReservationUsageMigrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sql = RESERVATION_USAGE_MIGRATION.read_text(encoding="utf-8")
+        cls.normalized = " ".join(cls.sql.lower().split())
+
+    def test_migration_is_ordered_transactional_and_preserves_legacy_history(self):
+        self.assertTrue(self.sql.lstrip().startswith("-- PostgreSQL migration"))
+        self.assertIn("begin;", self.normalized)
+        self.assertTrue(self.normalized.endswith("commit;"))
+        self.assertIn("pg_advisory_xact_lock(731904221, 0)", self.normalized)
+        self.assertIn(
+            "version = 7 and migration_name = '0007_protect_quota_state_and_reservation_lifecycle'",
+            self.normalized,
+        )
+        self.assertIn("add column usage_event_id bigint", self.normalized)
+        self.assertIn("usage_event_id bigint references provider_daily_token_events(event_id)", self.normalized)
+        self.assertIn("check (usage_event_id is null or event_type in ('settled', 'unknown'))", self.normalized)
+        self.assertNotIn("update provider_token_reservation_events", self.normalized)
+        self.assertNotIn("delete from provider_token_reservation_events", self.normalized)
+
+    def test_new_terminal_events_require_matching_immutable_exact_usage(self):
+        self.assertIn("provider_token_reservation_usage_event_once_idx", self.normalized)
+        self.assertIn("new.usage_event_id is null", self.normalized)
+        self.assertIn("usage_event.provider_id is distinct from new.provider_id", self.normalized)
+        self.assertIn("usage_event.model_id is distinct from new.model_id", self.normalized)
+        self.assertIn("usage_event.utc_date is distinct from new.utc_date", self.normalized)
+        self.assertIn("usage_event.input_tokens + usage_event.output_tokens <> new.token_count", self.normalized)
+        self.assertIn("unknown reservation outcome must reference an unmetered usage event", self.normalized)
+
+    def test_active_reservations_require_a_matching_start_event_at_commit(self):
+        self.assertIn(
+            "create constraint trigger provider_token_reservations_require_start_event",
+            self.normalized,
+        )
+        self.assertIn("deferrable initially deferred", self.normalized)
+        self.assertIn("after insert on provider_token_reservations", self.normalized)
+        self.assertIn("cannot commit without a reserved event", self.normalized)
+
+
+
 if __name__ == "__main__":
     unittest.main()
