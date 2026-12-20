@@ -299,6 +299,42 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         locker.rollback()
         locker.close()
 
+    def test_two_workers_racing_for_one_task_produce_exactly_one_claim(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        task_id = "concurrent-single-claim"
+        task = {
+            "task": "Race two workers for one task",
+            "project": "PostgreSQL Integration",
+            "allowed_paths": ["src/race.py"],
+        }
+        queue.enqueue(task_id, task, now=self.now)
+
+        def claim(worker_id):
+            return queue.claim_next_fenced(
+                worker_id, lease_seconds=300, now=self.now,
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [
+                pool.submit(claim, "race-worker-a"),
+                pool.submit(claim, "race-worker-b"),
+            ]
+            claims = [future.result(timeout=15) for future in futures]
+
+        winners = [item for item in claims if item is not None]
+        self.assertEqual(len(winners), 1)
+        winner = winners[0]
+        self.assertEqual(winner.task_id, task_id)
+        row = queue.get(task_id)
+        self.assertEqual(row.status.value, "claimed")
+        self.assertEqual(row.worker_id, winner.worker_id)
+        self.assertEqual(row.lease_generation, winner.lease_generation)
+        events = queue.events_for(task_id)
+        self.assertEqual(
+            [event.event_type for event in events],
+            ["enqueued", "claimed"],
+        )
+
     def test_fenced_run_save_rejects_reclaimed_generation_then_accepts_current(self):
         queue = PostgreSQLTaskQueue(self.connect)
         store = PostgreSQLFencedRunStore(self.connect)
