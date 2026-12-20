@@ -81,6 +81,19 @@ class SQLiteHandoffJournalTests(unittest.TestCase):
         report = verify_handoff_journal(self.path)
         self.assertFalse(report["ok"])
         self.assertIn("event_hash_mismatch", {item["code"] for item in report["issues"]})
+
+    def test_broken_previous_hash_link_is_detected(self):
+        with SQLiteHandoffJournal(self.path) as journal:
+            self.append(journal)
+            self.append(journal, key="handoff-2", digest=self.digest_b, at=101)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER agent_handoff_events_no_update")
+            connection.execute(
+                "UPDATE agent_handoff_events SET previous_hash=? WHERE sequence=2",
+                ("f" * 64,),
+            )
+        report = verify_handoff_journal(self.path)
+        self.assertFalse(report["ok"])
         self.assertIn("previous_hash_mismatch", {item["code"] for item in report["issues"]})
 
     def test_invalid_identity_or_artifact_reference_is_rejected(self):
