@@ -43,7 +43,7 @@ from orchestrator.storage import RunStoreError, SQLiteRunStore
 from orchestrator.task_contract import TaskSpec
 from orchestrator.task_queue import QueueError
 from orchestrator.token_quota import DailyTokenBudgetExceeded, TokenUsageUnavailable
-from storage_contracts import (assert_fenced_queue_contract, assert_request_quota_contract, assert_token_budget_contract, assert_fenced_run_store_contract)
+from storage_contracts import (assert_fenced_queue_contract, assert_request_quota_contract, assert_token_budget_contract, assert_fenced_run_store_contract, assert_provider_request_journal_contract)
 
 
 DSN = os.environ.get("TEST_POSTGRES_DSN")
@@ -1234,6 +1234,10 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         self.assertEqual(usage["unmetered_attempts"], 1)
         with self.assertRaises(TokenUsageUnavailable):
             ledger.reserve("token-provider", "token-model", 100, 10, now=self.now)
+
+    def test_shared_provider_request_journal_behavior_contract(self):
+        ledger = PostgreSQLProviderUsageLedger(self.connect)
+        assert_provider_request_journal_contract(self, ledger, now=self.now)
 
     def test_provider_request_terminal_and_reconciliation_are_serialized(self):
         ledger = PostgreSQLProviderUsageLedger(self.connect)
