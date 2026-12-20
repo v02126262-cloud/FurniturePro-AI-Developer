@@ -1,0 +1,59 @@
+# HTTPS handoff-anchor service contract
+
+## Status
+
+The repository includes a client adapter, not a hosted service. No endpoint, account,
+credential, or remote database is provisioned by this change. Production use remains
+disabled until an operator deploys and independently secures a service implementing
+this contract.
+
+## Resource model
+
+The resource URL is:
+
+`{base_url}/v1/anchors/{journal_id}`
+
+The base URL must be HTTPS, without user information, query, or fragment. The client
+uses certificate-verified TLS, a bounded timeout, a 4 KiB response limit, no redirects,
+and no automatic retries. A bearer token may be supplied at runtime; it must not be
+placed in the URL or logged.
+
+## GET
+
+- `200 OK`: response body is the exact signed-anchor envelope bytes; a strong ETag
+  is mandatory and becomes the opaque revision.
+- `404 Not Found`: no anchor exists.
+- Other statuses, missing/weak ETags, and oversized payloads fail closed.
+
+## Conditional PUT
+
+- Initial creation sends `If-None-Match: *`.
+- Update sends `If-Match: {previous strong ETag}`.
+- `200`, `201`, or `204` succeeds only with a new strong ETag.
+- `409 Conflict` or `412 Precondition Failed` is a compare-and-swap miss.
+- Other statuses fail closed; the client never retries an ambiguous write.
+
+The service MUST evaluate the precondition and commit the new representation atomically
+against the same resource version. A read-then-unconditional-write implementation is
+not compliant. Strong ETag comparison is required for If-Match. These semantics follow
+HTTP conditional request rules in [RFC 9110, section 13](https://www.rfc-editor.org/rfc/rfc9110.html).
+
+## Service-side requirements
+
+- Enforce authentication and per-journal authorization independently of client claims.
+- Store each journal resource durably with a unique journal ID and monotonic revision.
+- Implement conditional PUT atomically; concurrent writers must not both win for one revision.
+- Never accept a lower sequence or same-sequence/different-hash payload. The client-side
+  HMAC coordinator also enforces monotonicity, but server-side policy is defense in depth.
+- Limit payloads to 4096 bytes and reject malformed content.
+- Return a strong ETag that changes on every accepted update.
+- Keep service credentials and HMAC signing keys separate. The signing key remains in
+  a secret manager and is not stored by this adapter.
+
+## Activation gate
+
+Before production activation, deploy a service and run integration tests against it:
+concurrent conditional writes, unauthorized access, lost response after commit, service
+restart, backup/restore, key rotation, and rollback/fork rejection. The in-memory test
+double is not evidence of remote durability. The adapter alone does not make the journal
+externally anchored or tamper-proof.
