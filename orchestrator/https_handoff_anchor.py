@@ -16,7 +16,7 @@ from .handoff_anchor import VersionedAnchor
 
 _MAX_PAYLOAD_BYTES = 4096
 _MAX_ETAG_CHARS = 256
-_ETAG = re.compile(r'^"[\x21\x23-\x7E]{1,240}")
+_ETAG = re.compile(r'^"[\x21\x23-\x7E]{1,240}"$')
 
 
 class AnchorStoreError(RuntimeError):
