@@ -175,7 +175,7 @@ class IssueIngestionTests(unittest.TestCase):
             now=datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc),
         )
 
-    def test_requires_expected_batch_and_queue_types(self):    def test_requires_expected_batch_and_queue_types(self):
+    def test_requires_expected_batch_and_queue_types(self):
         with self.assertRaises(TypeError):
             ingest_issue_batch({}, self.queue)
         with self.assertRaises(TypeError):
