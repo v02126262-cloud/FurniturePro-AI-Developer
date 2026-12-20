@@ -107,6 +107,12 @@ def _save_run_in_process(dsn, schema, task_id, claim_values, now_iso):
         return "rejected"
 
 
+def _save_run_then_crash_in_process(dsn, schema, task_id, claim_values, now_iso):
+    """Commit durable run state, then terminate abruptly before queue completion."""
+    _save_run_in_process(dsn, schema, task_id, claim_values, now_iso)
+    os._exit(73)
+
+
 def _reserve_quota_in_process(dsn, schema, provider_id, now_iso):
     import psycopg
     from psycopg import sql as psycopg_sql
@@ -382,6 +388,88 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             self.assertEqual(conn.execute(
                 "SELECT COUNT(*) FROM artifacts WHERE task_id=%s", (task_id,),
             ).fetchone()[0], len(run.artifacts))
+
+    def test_worker_crash_after_durable_save_is_recoverable_without_duplicate_artifacts(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        task_id = "crash-recovery-run"
+        run = make_run(task_id)
+        task = {
+            "task": run.spec.task,
+            "project": run.spec.project,
+            "allowed_paths": list(run.spec.allowed_paths),
+        }
+        queue.enqueue(task_id, task, now=self.now)
+        first = queue.claim_next_fenced(
+            "crashed-worker", lease_seconds=120, now=self.now,
+        )
+        claim_values = (
+            first.task_id, first.worker_id, first.lease_generation,
+            first.lease_until,
+        )
+        process = multiprocessing.get_context("spawn").Process(
+            target=_save_run_then_crash_in_process,
+            args=(DSN, self.schema, task_id, claim_values,
+                  (self.now + timedelta(seconds=1)).isoformat()),
+        )
+        process.start()
+        process.join(timeout=30)
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=10)
+            self.fail("Crash simulation process did not terminate within 30 seconds.")
+        self.assertEqual(process.exitcode, 73)
+
+        # The worker died after commit but before completing the queue item.
+        # Expire the lease and let a fresh process generation recover it.
+        with self.connect() as conn:
+            persisted = conn.execute(
+                "SELECT COUNT(*) FROM task_runs WHERE task_id=%s", (task_id,),
+            ).fetchone()[0]
+            artifact_count = conn.execute(
+                "SELECT COUNT(*) FROM artifacts WHERE task_id=%s", (task_id,),
+            ).fetchone()[0]
+            conn.execute(
+                "UPDATE queued_tasks SET lease_until=%s WHERE task_id=%s",
+                (self.now - timedelta(seconds=1), task_id),
+            )
+            conn.commit()
+        self.assertEqual(persisted, 1)
+        self.assertEqual(artifact_count, len(run.artifacts))
+
+        recovered = queue.claim_next_fenced(
+            "recovery-worker", lease_seconds=300,
+            now=self.now + timedelta(seconds=2),
+        )
+        self.assertGreater(recovered.lease_generation, first.lease_generation)
+        result = _save_run_in_process(
+            DSN, self.schema, task_id,
+            (recovered.task_id, recovered.worker_id,
+             recovered.lease_generation, recovered.lease_until),
+            (self.now + timedelta(seconds=3)).isoformat(),
+        )
+        self.assertEqual(result, "saved")
+        completed = queue.complete_claim(
+            recovered, now=self.now + timedelta(seconds=4),
+        )
+        self.assertEqual(completed.status.value, "completed")
+
+        with self.connect() as conn:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM task_runs WHERE task_id=%s", (task_id,),
+            ).fetchone()[0], 1)
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM artifacts WHERE task_id=%s", (task_id,),
+            ).fetchone()[0], len(run.artifacts))
+        events = queue.events_for(task_id)
+        self.assertEqual(
+            [event.event_type for event in events],
+            ["enqueued", "claimed", "reclaimed", "completed"],
+        )
+        self.assertEqual(
+            [event.lease_generation for event in events],
+            [0, first.lease_generation, recovered.lease_generation,
+             recovered.lease_generation],
+        )
 
     def test_approval_latest_deny_overrides_prior_approval(self):
         ledger = PostgreSQLApprovalLedger(self.connect)
