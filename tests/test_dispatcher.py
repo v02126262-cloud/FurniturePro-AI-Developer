@@ -135,6 +135,25 @@ class DispatcherTests(unittest.TestCase):
         with self.assertRaises(DispatchError):
             advance_run(tampered, Phase.SPECIALIST_WORK, human_approval=True)
 
+
+    def test_rejects_tampered_task_scope_before_handoff(self):
+        from dataclasses import replace
+        run = start_planning("run-forged-scope")
+        forged_spec = replace(run.spec, allowed_paths=("src/../secrets",))
+        tampered = replace(run, spec=forged_spec)
+        with self.assertRaises(DispatchError):
+            record_role_outputs(tampered, Role.TECHNICAL_LEAD, {
+                "technical_plan": "Plan", "acceptance_criteria": "Criteria",
+            })
+
+    def test_rejects_noncanonical_mutable_task_paths(self):
+        from dataclasses import replace
+        run = start_planning("run-mutable-paths")
+        forged_spec = replace(run.spec, allowed_paths=["src/module.py"])
+        tampered = replace(run, spec=forged_spec)
+        with self.assertRaises(DispatchError):
+            advance_run(tampered, Phase.SPECIALIST_WORK, human_approval=True)
+
     def test_workflow_approval_gates_remain_enforced(self):
         run = start_planning("run-007")
         run = record_role_outputs(run, Role.TECHNICAL_LEAD, {
