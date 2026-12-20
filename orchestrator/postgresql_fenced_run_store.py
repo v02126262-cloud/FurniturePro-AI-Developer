@@ -143,6 +143,19 @@ class PostgreSQLFencedRunStore:
                         (data["artifact_id"], data["task_id"], data["role"],
                          data["kind"], data["content"], data["phase"]),
                     )
+            # Recheck with the database clock immediately before commit. The
+            # queue row remains locked, so a reclaim cannot pass this writer.
+            cursor.execute(
+                """SELECT lease_until > clock_timestamp()
+                   FROM queued_tasks WHERE task_id=%s AND status='claimed'
+                     AND worker_id=%s AND lease_generation=%s""",
+                (task_id, worker_id, generation),
+            )
+            lease_live = cursor.fetchone()
+            if lease_live is None or lease_live[0] is not True:
+                raise RunStoreError(
+                    "The queue lease expired during persistence; run state was rolled back."
+                )
             connection.commit()
         except Exception as exc:
             if connection is not None:
