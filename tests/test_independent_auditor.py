@@ -96,6 +96,26 @@ class IndependentAuditorTests(unittest.TestCase):
                 workspace_audit_passed=True,
             )
 
+    def test_security_finding_rejects_non_string_title(self):
+        with self.assertRaises(AuditInputError):
+            audit_task_run(
+                self.run,
+                observed_changed_paths=("src/parser.py",),
+                qa_passed=True,
+                workspace_audit_passed=True,
+                security_findings=(SecurityFinding(Severity.HIGH, None, "evidence"),),
+            )
+
+    def test_security_finding_rejects_non_string_evidence(self):
+        with self.assertRaises(AuditInputError):
+            audit_task_run(
+                self.run,
+                observed_changed_paths=("src/parser.py",),
+                qa_passed=True,
+                workspace_audit_passed=True,
+                security_findings=(SecurityFinding(Severity.HIGH, "Finding", 123),),
+            )
+
     def test_workspace_audit_failure_is_critical(self):
         report = audit_task_run(
             self.run,
