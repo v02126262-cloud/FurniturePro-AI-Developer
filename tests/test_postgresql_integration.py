@@ -463,7 +463,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             now=self.now,
         )
 
-    def test_concurrent_postgresql_issue_ingestion_creates_one_queue_task(self):    def test_concurrent_postgresql_issue_ingestion_creates_one_queue_task(self):
+    def test_concurrent_postgresql_issue_ingestion_creates_one_queue_task(self):
         intake = PostgreSQLIssueIntake(self.connect)
         issue = IssueTask(
             4202, "AI task: concurrent intake",
