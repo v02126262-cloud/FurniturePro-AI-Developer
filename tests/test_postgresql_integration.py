@@ -174,6 +174,32 @@ def _save_run_then_crash_in_process(dsn, schema, task_id, claim_values, now_iso)
 
 
 
+
+def _claim_then_crash_in_process(dsn, schema, worker_id, now_iso, send_conn):
+    """Claim a task, report the committed lease, then die before doing any work."""
+    import psycopg
+    from psycopg import sql as psycopg_sql
+    from orchestrator.postgresql_task_queue import PostgreSQLTaskQueue
+
+    def connect():
+        conn = psycopg.connect(dsn)
+        conn.execute(
+            psycopg_sql.SQL("SET search_path TO {}").format(psycopg_sql.Identifier(schema))
+        )
+        conn.commit()
+        return conn
+
+    claim = PostgreSQLTaskQueue(connect).claim_next_fenced(
+        worker_id, lease_seconds=120, now=datetime.fromisoformat(now_iso),
+    )
+    send_conn.send(None if claim is None else (
+        claim.task_id, claim.worker_id, claim.lease_generation, claim.lease_until,
+    ))
+    send_conn.close()
+    os._exit(77 if claim is not None else 78)
+
+
+
 def _insert_then_crash_before_commit(dsn, schema, marker, ready_event):
     """Exit abruptly with an open transaction so PostgreSQL must roll it back."""
     import psycopg
@@ -1543,6 +1569,106 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             [0, first.lease_generation, recovered.lease_generation,
              recovered.lease_generation],
         )
+
+    def test_worker_crash_after_claim_releases_task_for_fenced_recovery(self):
+        """A process dying after claim commit leaves no run and can be safely reclaimed."""
+        queue = PostgreSQLTaskQueue(self.connect)
+        with self.connect() as conn:
+            conn.execute(
+                """UPDATE queued_tasks
+                   SET status='completed',worker_id=NULL,lease_until=NULL,
+                       next_attempt_at=NULL
+                   WHERE status IN ('pending','claimed')"""
+            )
+            conn.commit()
+
+        task_id = "crash-before-work-recovery"
+        run = make_run(task_id)
+        queue.enqueue(task_id, {
+            "task": run.spec.task,
+            "project": run.spec.project,
+            "allowed_paths": list(run.spec.allowed_paths),
+        }, now=self.now)
+
+        context = multiprocessing.get_context("spawn")
+        receive_conn, send_conn = context.Pipe(duplex=False)
+        process = context.Process(
+            target=_claim_then_crash_in_process,
+            args=(DSN, self.schema, "crashed-before-work",
+                  self.now.isoformat(), send_conn),
+        )
+        try:
+            process.start()
+            send_conn.close()
+            self.assertTrue(
+                receive_conn.poll(20),
+                "Crashed worker did not report its committed lease.",
+            )
+            first_values = receive_conn.recv()
+            process.join(timeout=20)
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=10)
+                self.fail("Claiming worker did not terminate after simulated crash.")
+            self.assertEqual(process.exitcode, 77)
+            self.assertIsNotNone(first_values)
+            first = LeaseClaim(*first_values)
+
+            with self.connect() as conn:
+                self.assertEqual(conn.execute(
+                    "SELECT COUNT(*) FROM task_runs WHERE task_id=%s", (task_id,),
+                ).fetchone()[0], 0)
+                conn.execute(
+                    "UPDATE queued_tasks SET lease_until=%s WHERE task_id=%s",
+                    (self.now - timedelta(seconds=1), task_id),
+                )
+                conn.commit()
+
+            recovered = queue.claim_next_fenced(
+                "recovery-after-claim-crash", lease_seconds=300,
+                now=self.now + timedelta(seconds=2),
+            )
+            self.assertIsNotNone(recovered)
+            self.assertEqual(recovered.task_id, task_id)
+            self.assertGreater(recovered.lease_generation, first.lease_generation)
+
+            with self.assertRaises(RunStoreError):
+                PostgreSQLFencedRunStore(self.connect).save_if_claim_owned(
+                    run, first, now=self.now + timedelta(seconds=3),
+                )
+            store = PostgreSQLFencedRunStore(self.connect)
+            store.save_if_claim_owned(run, recovered, now=self.now + timedelta(seconds=3))
+            completed = queue.complete_claim(
+                recovered, now=self.now + timedelta(seconds=4),
+            )
+            self.assertEqual(completed.status.value, "completed")
+
+            with self.connect() as conn:
+                self.assertEqual(conn.execute(
+                    "SELECT COUNT(*) FROM task_runs WHERE task_id=%s", (task_id,),
+                ).fetchone()[0], 1)
+                self.assertEqual(conn.execute(
+                    "SELECT COUNT(*) FROM artifacts WHERE task_id=%s", (task_id,),
+                ).fetchone()[0], len(run.artifacts))
+            events = queue.events_for(task_id)
+            self.assertEqual(
+                [event.event_type for event in events],
+                ["enqueued", "claimed", "reclaimed", "completed"],
+            )
+            self.assertEqual(
+                [event.lease_generation for event in events],
+                [0, first.lease_generation, recovered.lease_generation,
+                 recovered.lease_generation],
+            )
+        finally:
+            receive_conn.close()
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=10)
+            try:
+                send_conn.close()
+            except Exception:
+                pass
 
     def test_sqlite_and_postgresql_run_artifact_round_trip_conform(self):
         queue = PostgreSQLTaskQueue(self.connect)
