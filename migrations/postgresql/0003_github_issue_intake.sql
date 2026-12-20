@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS github_issue_intake (
     repository text NOT NULL CHECK (repository ~ '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'),
     issue_number bigint NOT NULL CHECK (issue_number > 0),
     content_sha256 char(64) NOT NULL CHECK (content_sha256 ~ '^[0-9a-f]{64}$'),
-    task_id varchar(64) NOT NULL UNIQUE REFERENCES queued_tasks(task_id) ON DELETE RESTRICT,
+    task_id varchar(64) NOT NULL UNIQUE REFERENCES queued_tasks(task_id) ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED,
     issue_title varchar(200) NOT NULL,
     issue_url text NOT NULL,
     accepted_at timestamptz NOT NULL,
