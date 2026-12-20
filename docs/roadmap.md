@@ -44,6 +44,7 @@
 - [x] Validate structured agent outputs and restored task/artifact snapshots before accepting an agent handoff.
 - [x] Add an optional HTTPS handoff-anchor client with verified TLS, bounded payloads/timeouts, strong ETags, conditional compare-and-swap, and fail-closed error handling; no endpoint is configured.
 - [x] Wire optional signed external-anchor verification into controller resume and reconcile the anchor after each durable role handoff; bootstrap is an explicit operator action and missing anchors fail closed.
+- [x] Add versioned signing-key IDs, bounded verification keyrings, backward verification for legacy envelopes, and a documented staged rotation procedure; secret-manager provisioning remains deployment work.
 - [ ] Deploy and independently secure the remote anchor service; verify atomic server-side CAS, authorization, durability, backup/restore, key rotation, and rollback/fork rejection before production activation.
 
 ## Stage 4 — isolated execution sandbox
