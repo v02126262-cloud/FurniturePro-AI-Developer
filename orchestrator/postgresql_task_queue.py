@@ -141,6 +141,7 @@ class PostgreSQLTaskQueue:
             raise QueueError(f"Invalid task contract: {exc}") from exc
         stamp = _utc(now)
         connection = self._connect()
+        cursor = None
         try:
             cursor = connection.cursor()
             cursor.execute(
@@ -152,7 +153,12 @@ class PostgreSQLTaskQueue:
             )
             self._append_event(cursor, task_id, "enqueued", "system", stamp,
                                None, "pending", 0, 0)
+            # Read the row before committing on this same connection. A
+            # second post-commit read could fail after the enqueue succeeded,
+            # incorrectly reporting the durable write as a failed operation.
+            queued = self._task(self._select_task(cursor, task_id))
             connection.commit()
+            return queued
         except Exception as exc:
             connection.rollback()
             if isinstance(exc, QueueError):
@@ -161,8 +167,12 @@ class PostgreSQLTaskQueue:
                 raise QueueError("A task with this ID already exists.") from exc
             raise QueueError(f"Could not enqueue task: {type(exc).__name__}") from exc
         finally:
+            if cursor is not None:
+                try:
+                    cursor.close()
+                except Exception:
+                    pass
             connection.close()
-        return self.get(task_id)
 
     def get(self, task_id: str) -> QueuedTask | None:
         connection = self._connect()

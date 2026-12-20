@@ -78,6 +78,32 @@ class PostgreSQLTaskQueueContractTests(unittest.TestCase):
         queue = PostgreSQLTaskQueue(lambda: connection)
         self.assertIsInstance(queue, FencedTaskQueueStore)
 
+    def test_enqueue_returns_inserted_task_using_same_transaction_connection(self):
+        row = (
+            "task-1", SPEC, "pending", STAMP, STAMP, None, None,
+            0, 0, None,
+        )
+        connection = FakeConnection(claim_row=row)
+        connections = []
+
+        def connect():
+            connections.append(True)
+            return connection
+
+        queue = PostgreSQLTaskQueue(connect)
+        queued = queue.enqueue("task-1", json.loads(SPEC), now=STAMP)
+
+        self.assertEqual(len(connections), 1)
+        self.assertEqual(queued.task_id, "task-1")
+        self.assertEqual(queued.status.value, "pending")
+        self.assertEqual(queued.spec.task, json.loads(SPEC)["task"])
+        statements = [statement.lower() for statement, _ in connection.statements]
+        self.assertTrue(any("insert into queue_events" in item for item in statements))
+        self.assertTrue(any(item.startswith("select task_id,spec_json,status") for item in statements))
+        self.assertEqual(connection.commits, 1)
+        self.assertEqual(connection.rollbacks, 0)
+        self.assertTrue(connection.closed)
+
     def test_claim_uses_skip_locked_and_increments_generation_atomically(self):
         connection = FakeConnection()
         queue = PostgreSQLTaskQueue(lambda: connection)
