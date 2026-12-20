@@ -93,6 +93,13 @@ class PostgreSQLMigrationRunner:
             cursor = None
             try:
                 connection = self._connection_factory()
+                # The migration body and its checksum-ledger insert must share
+                # one transaction. With autocommit enabled, the server can
+                # commit the DDL batch before the ledger row is written.
+                if getattr(connection, "autocommit", False):
+                    raise MigrationError(
+                        "PostgreSQL migration connections must have autocommit disabled."
+                    )
                 cursor = connection.cursor()
                 cursor.execute("SELECT pg_advisory_xact_lock(%s,%s)", (731904221, 0))
                 cursor.execute(
