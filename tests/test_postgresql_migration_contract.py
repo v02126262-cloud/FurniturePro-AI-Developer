@@ -25,7 +25,9 @@ class PostgreSQLCoreMigrationContractTests(unittest.TestCase):
     def test_migration_ledger_rejects_version_identity_conflict(self):
         self.assertIn("create table if not exists schema_migrations", self.normalized)
         self.assertIn("migration_name <> '0001_core_persistence'", self.normalized)
-        self.assertIn("insert into schema_migrations (version, migration_name)", self.normalized)
+        self.assertIn("checksum_sha256 char(64) not null", self.normalized)
+        self.assertIn("checksum_sha256 ~", self.normalized)
+        self.assertNotIn("insert into schema_migrations", self.normalized)
 
     def test_queue_schema_has_generation_and_lease_invariants(self):
         self.assertIn("lease_generation bigint not null default 0 check (lease_generation >= 0)", self.normalized)
