@@ -288,12 +288,8 @@ def _reserve_quota_in_process(dsn, schema, provider_id, now_iso):
 class PostgreSQLRealIntegrationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.schema = "fp_it_" + uuid.uuid4().hex
         cls.admin = psycopg.connect(DSN)
-        cls.admin.execute(
-            sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(cls.schema))
-        )
-        cls.admin.commit()
+        cls.migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
 
         def connect():
             conn = psycopg.connect(DSN)
@@ -304,22 +300,35 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             return conn
 
         cls.connect = staticmethod(connect)
-        migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
-        cls.migration_runner = PostgreSQLMigrationRunner(cls.connect, migration_dir)
-        applied = cls.migration_runner.apply_all()
-        if tuple(item.version for item in applied) != (1, 2, 3):
-            raise AssertionError("Fresh PostgreSQL schema did not apply all migrations.")
 
     @classmethod
     def tearDownClass(cls):
+        cls.admin.close()
+
+    def setUp(self):
+        # Every test gets a fresh schema. Sharing one schema made tests order-
+        # dependent: pending queue rows, migration-ledger edits and fixed test
+        # identifiers leaked into later tests and caused false CI failures.
+        cls = type(self)
+        cls.schema = "fp_it_" + uuid.uuid4().hex
+        cls.admin.execute(
+            sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(cls.schema))
+        )
+        cls.admin.commit()
+        self.migration_runner = PostgreSQLMigrationRunner(
+            cls.connect, cls.migration_dir,
+        )
+        applied = self.migration_runner.apply_all()
+        if tuple(item.version for item in applied) != (1, 2, 3):
+            raise AssertionError("Fresh PostgreSQL schema did not apply all migrations.")
+        self.now = datetime.now(timezone.utc)
+
+    def tearDown(self):
+        cls = type(self)
         cls.admin.execute(
             sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(cls.schema))
         )
         cls.admin.commit()
-        cls.admin.close()
-
-    def setUp(self):
-        self.now = datetime.now(timezone.utc)
 
     def test_postgresql_issue_intake_is_atomic_idempotent_and_conflict_safe(self):
         intake = PostgreSQLIssueIntake(self.connect)
@@ -1072,20 +1081,46 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 "THIS IS NOT VALID SQL;\nCOMMIT;\n",
                 encoding="utf-8",
             )
-            runner = PostgreSQLMigrationRunner(self.connect, target)
-            with self.assertRaises(MigrationError):
-                runner.apply_all()
-        with self.connect() as conn:
-            table = conn.execute(
-                """SELECT 1 FROM information_schema.tables
-                   WHERE table_schema=%s AND table_name='migration_failure_probe'""",
-                (self.schema,),
-            ).fetchone()
-            ledger = conn.execute(
-                "SELECT 1 FROM schema_migrations WHERE version=3"
-            ).fetchone()
-        self.assertIsNone(table)
-        self.assertIsNone(ledger)
+            # Run this probe in its own empty schema so versions 1 and 2
+            # can commit before version 3 deliberately fails.
+            failure_schema = "fp_failure_" + uuid.uuid4().hex
+            self.admin.execute(
+                sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(failure_schema))
+            )
+            self.admin.commit()
+
+            def connect_failure():
+                conn = psycopg.connect(DSN)
+                conn.execute(
+                    sql.SQL("SET search_path TO {}").format(
+                        sql.Identifier(failure_schema)
+                    )
+                )
+                conn.commit()
+                return conn
+
+            try:
+                runner = PostgreSQLMigrationRunner(connect_failure, target)
+                with self.assertRaises(MigrationError):
+                    runner.apply_all()
+                with connect_failure() as conn:
+                    table = conn.execute(
+                        """SELECT 1 FROM information_schema.tables
+                           WHERE table_schema=%s AND table_name='migration_failure_probe'""",
+                        (failure_schema,),
+                    ).fetchone()
+                    ledger = conn.execute(
+                        "SELECT 1 FROM schema_migrations WHERE version=3"
+                    ).fetchone()
+                self.assertIsNone(table)
+                self.assertIsNone(ledger)
+            finally:
+                self.admin.execute(
+                    sql.SQL("DROP SCHEMA {} CASCADE").format(
+                        sql.Identifier(failure_schema)
+                    )
+                )
+                self.admin.commit()
 
     def test_skip_locked_claims_a_different_task_while_oldest_row_is_locked(self):
         queue = PostgreSQLTaskQueue(self.connect)
