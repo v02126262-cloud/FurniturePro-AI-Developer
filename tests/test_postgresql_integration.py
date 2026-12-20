@@ -1572,6 +1572,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
 
     def test_worker_crash_after_claim_releases_task_for_fenced_recovery(self):
         """A process dying after claim commit leaves no run and can be safely reclaimed."""
+        from orchestrator.task_queue import LeaseClaim
         queue = PostgreSQLTaskQueue(self.connect)
         with self.connect() as conn:
             conn.execute(
