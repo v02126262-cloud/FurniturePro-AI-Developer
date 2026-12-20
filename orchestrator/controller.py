@@ -305,8 +305,8 @@ def resume_claimed_task(
         raise ControllerError("A non-empty worker ID is required.")
     if not isinstance(queue, FencedTaskQueueStore):
         raise ControllerError("An explicit FencedTaskQueueStore is required.")
-    if not isinstance(store, RunStore):
-        raise ControllerError("An explicit RunStore is required.")
+    if not (isinstance(store, RunStore) or isinstance(store, FencedRunStore)):
+        raise ControllerError("An explicit RunStore or FencedRunStore is required.")
     queued = queue.get(task_id)
     if queued is None:
         raise ControllerError("No queued task exists with this ID.")
