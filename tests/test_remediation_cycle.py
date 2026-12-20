@@ -64,6 +64,18 @@ class RemediationCycleTests(unittest.TestCase):
         self.assertIn("QA_NOT_PASSED", request.finding_codes)
         self.assertEqual(1, request.attempt)
 
+    def test_authorization_lookup_rejects_tampered_cycle_snapshot(self):
+        first = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
+        tampered = replace(first, max_attempts=99)
+        with self.assertRaises(RemediationError):
+            authorize_remediation_request(tampered, first.attempts[-1].remediation_id)
+
+    def test_authorization_lookup_rejects_malformed_attempt_history(self):
+        first = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
+        malformed = replace(first, attempts=(first.attempts[0], first.attempts[0]))
+        with self.assertRaises(RemediationError):
+            authorize_remediation_request(malformed, first.attempts[-1].remediation_id)
+
     def test_exact_request_lookup_requires_matching_id(self):
         cycle = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
         request = cycle.attempts[-1]
