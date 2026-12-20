@@ -327,6 +327,8 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         store.save_if_claim_owned(
             run, current, now=self.now + timedelta(seconds=3),
         )
+        self.assertEqual(store.load(run.task_id), run)
+        self.assertIsNone(store.load("missing-postgresql-run"))
         with self.connect() as conn:
             row = conn.execute(
                 "SELECT COUNT(*) FROM artifacts WHERE task_id=%s",
