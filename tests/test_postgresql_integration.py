@@ -323,10 +323,11 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
     def test_separate_process_stale_worker_cannot_persist_after_lease_reclaim(self):
         queue = PostgreSQLTaskQueue(self.connect)
         task_id = "process-fenced-save"
+        run = make_run(task_id)
         task = {
-            "task": "Cross-process fenced persistence",
-            "project": "PostgreSQL Integration",
-            "allowed_paths": ["src/process_fenced_save.py"],
+            "task": run.spec.task,
+            "project": run.spec.project,
+            "allowed_paths": list(run.spec.allowed_paths),
         }
         queue.enqueue(task_id, task, now=self.now)
         stale = queue.claim_next_fenced(
@@ -380,7 +381,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             ).fetchone()[0], 1)
             self.assertEqual(conn.execute(
                 "SELECT COUNT(*) FROM artifacts WHERE task_id=%s", (task_id,),
-            ).fetchone()[0], len(make_run(task_id).artifacts))
+            ).fetchone()[0], len(run.artifacts))
 
     def test_approval_latest_deny_overrides_prior_approval(self):
         ledger = PostgreSQLApprovalLedger(self.connect)
