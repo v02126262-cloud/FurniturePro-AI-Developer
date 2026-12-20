@@ -91,7 +91,7 @@ class PostgreSQLIssueIntake:
                            repository,issue_number,content_sha256,task_id,
                            issue_title,issue_url,accepted_at
                        ) VALUES (%s,%s,%s,%s,%s,%s,%s)
-                       ON CONFLICT (repository,issue_number) DO NOTHING
+                       ON CONFLICT DO NOTHING
                        RETURNING task_id,content_sha256""",
                     (repository, issue.issue_number, digest, task_id,
                      issue.title[:200], issue.html_url, stamp),
@@ -106,9 +106,15 @@ class PostgreSQLIssueIntake:
                     )
                     existing = cursor.fetchone()
                     if existing is None:
-                        raise PostgreSQLIssueIntakeError(
-                            "Issue identity disappeared during idempotency check."
-                        )
+                        # DO NOTHING may have been triggered by the independent
+                        # UNIQUE(task_id) constraint rather than the source key.
+                        # That is a real identity collision, not a lost issue row.
+                        connection.rollback()
+                        conflicts.append(IngestionConflict(
+                            issue.issue_number,
+                            "The deterministic task ID is already bound to another intake source; manual review is required.",
+                        ))
+                        continue
                     if existing[0].strip() != digest:
                         connection.rollback()
                         conflicts.append(IngestionConflict(

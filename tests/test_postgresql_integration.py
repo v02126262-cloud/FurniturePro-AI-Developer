@@ -396,6 +396,59 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             task_id, intake._identity("another-owner/another-repo", 4201),
         )
 
+    def test_issue_intake_reports_task_id_collision_from_another_source(self):
+        intake = PostgreSQLIssueIntake(self.connect)
+        repository = "example/ai-developer"
+        issue_number = 4203
+        task_id = intake._identity(repository, issue_number)
+        existing_spec = TaskSpec(
+            "Existing unrelated queue task", "AI Developer",
+            ("orchestrator/existing.py",),
+        )
+        queue = PostgreSQLTaskQueue(self.connect)
+        queue.enqueue(task_id, {
+            "task": existing_spec.task,
+            "project": existing_spec.project,
+            "allowed_paths": list(existing_spec.allowed_paths),
+        }, now=self.now)
+
+        other_repository = "another-owner/another-repo"
+        with self.connect() as conn:
+            conn.execute(
+                """INSERT INTO github_issue_intake(
+                       repository,issue_number,content_sha256,task_id,
+                       issue_title,issue_url,accepted_at
+                   ) VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+                (
+                    other_repository, 9901, "a" * 64, task_id,
+                    "Existing source identity",
+                    f"https://github.com/{other_repository}/issues/9901",
+                    self.now,
+                ),
+            )
+
+        attempted = IssueTask(
+            issue_number, "AI task: colliding task ID",
+            f"https://github.com/{repository}/issues/{issue_number}",
+            TaskSpec(
+                "A distinct incoming task", "AI Developer",
+                ("orchestrator/incoming.py",),
+            ),
+        )
+        report = intake.ingest(
+            IssueBatch((attempted,), ()), repository,
+            now=self.now + timedelta(seconds=1),
+        )
+        self.assertEqual(report.added, ())
+        self.assertEqual(report.already_present, ())
+        self.assertEqual(len(report.conflicts), 1)
+        self.assertEqual(report.conflicts[0].issue_number, issue_number)
+        with self.connect() as conn:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM github_issue_intake WHERE repository=%s AND issue_number=%s",
+                (repository, issue_number),
+            ).fetchone()[0], 0)
+
     def test_concurrent_postgresql_issue_ingestion_creates_one_queue_task(self):
         intake = PostgreSQLIssueIntake(self.connect)
         issue = IssueTask(
@@ -1823,8 +1876,10 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                             source_dir / migration_name, target / migration_name,
                         )
                     (target / "0003_crash_retry_probe.sql").write_text(
-                        "BEGIN;\\nCREATE TABLE migration_crash_probe(id INTEGER PRIMARY KEY);\\n"
-                        "INSERT INTO migration_crash_probe(id) VALUES (1);\\nCOMMIT;\\n",
+                        "BEGIN;\\n"
+                        "CREATE TABLE migration_crash_probe(id INTEGER PRIMARY KEY);\\n"
+                        "INSERT INTO migration_crash_probe(id) VALUES (1);\\n"
+                        "COMMIT;\\n",
                         encoding="utf-8",
                     )
                     applied = PostgreSQLMigrationRunner(connect_crash, target).apply_all()
