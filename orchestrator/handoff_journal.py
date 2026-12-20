@@ -200,12 +200,22 @@ class SQLiteHandoffJournal:
 
 def verify_handoff_journal(
     db_path: str | Path, *, max_rows: int = _MAX_ROWS,
+    checkpoint_sequence: int | None = None,
 ) -> dict[str, object]:
-    """Verify the complete global sequence and hash chain using a read-only DB."""
+    """Verify the complete global sequence and optionally return one prefix hash.
+
+    checkpoint_sequence=0 refers to the empty-chain zero hash. A positive
+    checkpoint is returned only when that exact event exists in the verified chain.
+    """
     if not isinstance(db_path, (str, Path)) or not str(db_path).strip():
         raise HandoffJournalError("An explicit journal database path is required.")
     if isinstance(max_rows, bool) or not isinstance(max_rows, int) or not 1 <= max_rows <= _MAX_ROWS:
         raise HandoffJournalError("max_rows must be between 1 and 100000.")
+    if (checkpoint_sequence is not None
+            and (isinstance(checkpoint_sequence, bool)
+                 or not isinstance(checkpoint_sequence, int)
+                 or checkpoint_sequence < 0)):
+        raise HandoffJournalError("checkpoint_sequence must be a non-negative integer.")
     path = Path(db_path).expanduser().resolve()
     if not path.is_file():
         raise FileNotFoundError("Handoff journal does not exist.")
@@ -244,6 +254,7 @@ def verify_handoff_journal(
             "SELECT * FROM agent_handoff_events ORDER BY sequence"
         ).fetchall()
         previous_hash = _ZERO_HASH
+        checkpoint_hash = _ZERO_HASH if checkpoint_sequence == 0 else None
         seen_keys: set[str] = set()
         for expected_sequence, row in enumerate(rows, start=1):
             try:
@@ -273,7 +284,12 @@ def verify_handoff_journal(
                 issues.append({"code": "event_hash_mismatch",
                                "detail": f"sequence={row['sequence']}"})
             previous_hash = row["event_hash"]
-        return {"ok": not issues, "read_only": True, "event_count": count,
-                "last_hash": previous_hash, "issues": issues, "truncated": False}
+            if checkpoint_sequence == row["sequence"]:
+                checkpoint_hash = row["event_hash"]
+        result = {"ok": not issues, "read_only": True, "event_count": count,
+                  "last_hash": previous_hash, "issues": issues, "truncated": False}
+        if checkpoint_sequence is not None:
+            result["checkpoint_hash"] = checkpoint_hash
+        return result
     finally:
         connection.close()
