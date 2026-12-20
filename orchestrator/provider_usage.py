@@ -39,7 +39,7 @@ class SQLiteProviderUsageLedger:
                     task_id TEXT,
                     phase TEXT,
                     event_type TEXT NOT NULL CHECK (event_type IN
-                        ('started', 'response_received', 'transport_error_unknown'))
+                        ('started', 'response_received', 'transport_error_unknown', 'provider_rejected'))
                 );
                 CREATE INDEX IF NOT EXISTS provider_request_attempt_idx
                     ON provider_request_events(attempt_id, event_id);
@@ -83,6 +83,58 @@ class SQLiteProviderUsageLedger:
                 self._connection.execute(
                     "ALTER TABLE provider_request_events ADD COLUMN phase TEXT"
                 )
+            request_schema = self._connection.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='provider_request_events'"
+            ).fetchone()
+            if request_schema is None:
+                raise ProviderUsageLedgerError("Provider request event table is missing after initialization.")
+            if "'provider_rejected'" not in request_schema["sql"]:
+                # SQLite cannot alter a CHECK constraint. Rebuild the append-only
+                # table transactionally, preserving event IDs and all legacy rows.
+                self._connection.execute("BEGIN IMMEDIATE")
+                try:
+                    self._connection.execute("DROP TRIGGER IF EXISTS provider_request_no_update")
+                    self._connection.execute("DROP TRIGGER IF EXISTS provider_request_no_delete")
+                    self._connection.execute("DROP INDEX IF EXISTS provider_request_attempt_idx")
+                    self._connection.execute("DROP INDEX IF EXISTS provider_request_task_idx")
+                    self._connection.execute(
+                        "ALTER TABLE provider_request_events RENAME TO provider_request_events_legacy"
+                    )
+                    self._connection.execute(
+                        """
+                        CREATE TABLE provider_request_events (
+                            event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            attempt_id TEXT NOT NULL,
+                            occurred_at TEXT NOT NULL,
+                            provider_id TEXT NOT NULL,
+                            model_id TEXT NOT NULL,
+                            role TEXT NOT NULL,
+                            task_id TEXT,
+                            phase TEXT,
+                            event_type TEXT NOT NULL CHECK (event_type IN
+                                ('started', 'response_received', 'transport_error_unknown', 'provider_rejected'))
+                        )
+                        """
+                    )
+                    self._connection.execute(
+                        """
+                        INSERT INTO provider_request_events
+                        (event_id, attempt_id, occurred_at, provider_id, model_id,
+                         role, task_id, phase, event_type)
+                        SELECT event_id, attempt_id, occurred_at, provider_id, model_id,
+                               role, task_id, phase, event_type
+                        FROM provider_request_events_legacy ORDER BY event_id
+                        """
+                    )
+                    self._connection.execute("DROP TABLE provider_request_events_legacy")
+                    self._connection.commit()
+                except Exception:
+                    self._connection.rollback()
+                    raise
+            self._connection.execute(
+                "CREATE INDEX IF NOT EXISTS provider_request_attempt_idx "
+                "ON provider_request_events(attempt_id, event_id)"
+            )
             self._connection.execute(
                 "CREATE INDEX IF NOT EXISTS provider_request_task_idx "
                 "ON provider_request_events(task_id, phase, event_id)"
@@ -164,7 +216,7 @@ class SQLiteProviderUsageLedger:
         """Append provider response, confirmed rejection, or ambiguous-failure evidence once."""
         if not isinstance(attempt_id, str) or not attempt_id.strip():
             raise ValueError("attempt_id must be non-empty text.")
-        if event_type not in ("response_received", "transport_error_unknown"):
+        if event_type not in ("response_received", "transport_error_unknown", "provider_rejected"):
             raise ValueError("Unsupported provider request terminal event.")
         moment = now or datetime.now(timezone.utc)
         if not isinstance(moment, datetime) or moment.tzinfo is None:
@@ -240,7 +292,7 @@ class SQLiteProviderUsageLedger:
                   AND (r.resolution IS NULL OR r.resolution='indeterminate')
                   AND NOT EXISTS (
                     SELECT 1 FROM provider_request_events t
-                    WHERE t.attempt_id=s.attempt_id AND t.event_type='response_received'
+                    WHERE t.attempt_id=s.attempt_id AND t.event_type IN ('response_received','provider_rejected')
                   )
                 ORDER BY s.event_id"""
             ).fetchall()
