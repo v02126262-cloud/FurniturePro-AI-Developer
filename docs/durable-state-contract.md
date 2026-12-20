@@ -27,14 +27,14 @@ Do not use GitHub Issues, labels, Actions cache, or Actions artifacts as a subst
 
 ## Interface boundary to extract
 
-The backend-neutral protocols and PostgreSQL adapters are now implemented for the following use cases; issue-source identity/digest tracking remains the missing intake-specific boundary:
+The backend-neutral protocols and PostgreSQL adapters are now implemented for the following use cases; issue-source identity/digest tracking is now implemented by the PostgreSQL intake adapter:
 
 - `TaskQueueStore`: enqueue, claim, renew, assert ownership, complete/block/requeue, and event history.
 - `RunStore`: save/load run state and immutable artifacts, including fenced save.
 - `ApprovalStore`: append and query scope-bound decisions.
 - `UsageStore`: atomic request/token reservation and settlement.
 - `ProviderRequestJournal`: append request lifecycle and operator reconciliation records.
-- `IntakeStore`: idempotent external-source identity and content-digest tracking.
+- `IntakeStore`: idempotent external-source identity and content-digest tracking, committed atomically with the queue task and enqueue event.
 
 SQLite implementations remain the local adapter. The remote adapter must implement the same observable semantics, not just the same method names. In particular, lease fencing and run persistence must share the same transaction/session; a pair of independent remote calls is not equivalent.
 
@@ -44,8 +44,8 @@ SQLite implementations remain the local adapter. The remote adapter must impleme
 2. [x] Introduce narrow Python protocols and type queued controller resume against them while retaining SQLite implementations.
 3. [x] Add PostgreSQL schema migrations and a checksum-verified, serialized migration runner.
 4. [x] Implement transactional claim, lease-generation fencing, request/token budget reservations, and fenced run/artifact persistence.
-5. [x] Port approvals, provider journal/reconciliation, and free-tier evidence; issue-intake idempotency remains SQLite-only and is not connected to PostgreSQL yet.
-6. [x] Add PostgreSQL 15–18 integration coverage for concurrent claims, quota/token races, stale-worker fencing, crash recovery, migration behavior, and backup/restore rehearsal. Complete any remaining SQLite/PostgreSQL shared adapter-conformance gaps.
+5. [x] Port approvals, provider journal/reconciliation, free-tier evidence, and atomic PostgreSQL issue-intake idempotency. The explicit ingestion CLI still targets SQLite and must be wired to the opt-in PostgreSQL adapter before cross-run issue dispatch.
+6. [x] Add PostgreSQL 15–18 integration coverage for concurrent claims, quota/token races, stale-worker fencing, crash recovery, migration behavior, backup/restore rehearsal, and concurrent duplicate issue ingestion. Complete any remaining SQLite/PostgreSQL shared adapter-conformance gaps.
 7. [ ] Configure a hosted database only after the user explicitly selects a provider and supplies credentials through the platform's secret manager; no service or credentials are provisioned by this repository.
 8. [ ] Enable manual worker dispatch only after issue ingestion, operational restore drills, budget enforcement, least-privilege credentials, and operator stop controls are integrated and reviewed. Keep scheduled provider calls disabled.
 
