@@ -90,5 +90,28 @@ class PostgreSQLCoreMigrationContractTests(unittest.TestCase):
         self.assertIn("workflow_json text not null", self.normalized)
 
 
+
+
+LEDGER_MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "postgresql"
+    / "0004_immutable_schema_migration_ledger.sql"
+)
+
+
+class PostgreSQLMigrationLedgerProtectionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sql = LEDGER_MIGRATION.read_text(encoding="utf-8")
+        cls.normalized = " ".join(cls.sql.lower().split())
+
+    def test_schema_migration_ledger_rejects_update_delete_and_truncate(self):
+        self.assertIn("before update or delete on schema_migrations", self.normalized)
+        self.assertIn("before truncate on schema_migrations", self.normalized)
+        self.assertIn("execute function reject_append_only_mutation()", self.normalized)
+        self.assertIn("version = 3 and migration_name = '0003_github_issue_intake'", self.normalized)
+
+
 if __name__ == "__main__":
     unittest.main()

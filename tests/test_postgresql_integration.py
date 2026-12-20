@@ -327,7 +327,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             cls.connect, cls.migration_dir,
         )
         applied = self.migration_runner.apply_all()
-        if tuple(item.version for item in applied) != (1, 2, 3):
+        if tuple(item.version for item in applied) != (1, 2, 3, 4):
             raise AssertionError("Fresh PostgreSQL schema did not apply all migrations.")
         self.now = datetime.now(timezone.utc)
 
@@ -773,7 +773,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 "SELECT version,migration_name,checksum_sha256 FROM schema_migrations ORDER BY version"
             ).fetchall()
         tables = {row[0] for row in rows}
-        self.assertEqual([row[0] for row in ledger], [1, 2, 3])
+        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4])
         self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
         self.assertTrue({
             "schema_migrations", "queued_tasks", "queue_events",
@@ -813,12 +813,12 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             applied_versions = sorted(
                 record.version for batch in results for record in batch
             )
-            self.assertEqual(applied_versions, [1, 2, 3])
+            self.assertEqual(applied_versions, [1, 2, 3, 4])
             with connect_isolated() as connection:
                 rows = connection.execute(
                     "SELECT version FROM schema_migrations ORDER BY version"
                 ).fetchall()
-            self.assertEqual([row[0] for row in rows], [1, 2, 3])
+            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4])
         finally:
             with psycopg.connect(DSN) as admin:
                 admin.execute(
@@ -865,7 +865,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect_source, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4))
 
             with connect_source() as connection:
                 connection.execute(
@@ -989,7 +989,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ("backup-restore-task",),
                 ).fetchone()[0]
                 expected_table_rows = {
-                    "schema_migrations": 3,
+                    "schema_migrations": 4,
                     "queued_tasks": 1,
                     "queue_events": 1,
                     "task_runs": 1,
@@ -1016,7 +1016,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ).fetchone()[0]
                     restored_table_rows[table_name] = count
             self.assertEqual(restored_table_rows, expected_table_rows)
-            self.assertEqual([row[0] for row in ledger], [1, 2, 3])
+            self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4])
             self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
             self.assertEqual(run, ('{"task":"backup probe"}', '{"phase":"complete"}', '{"lead":"test"}'))
             self.assertEqual(artifact, ("durable evidence",))
@@ -1034,12 +1034,26 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 check=False, capture_output=True, text=True, timeout=15,
             )
 
+    def test_schema_migration_ledger_rejects_update_delete_and_truncate(self):
+        for statement in (
+            "UPDATE schema_migrations SET checksum_sha256=checksum_sha256 WHERE version=1",
+            "DELETE FROM schema_migrations WHERE version=1",
+            "TRUNCATE schema_migrations",
+        ):
+            with self.subTest(statement=statement):
+                with self.assertRaises(psycopg.Error):
+                    with self.connect() as conn:
+                        conn.execute(statement)
+
     def test_migration_runner_is_idempotent_and_rejects_checksum_drift(self):
         self.assertEqual(self.migration_runner.apply_all(), ())
         with self.connect() as conn:
             original = conn.execute(
                 "SELECT checksum_sha256 FROM schema_migrations WHERE version=1"
             ).fetchone()[0].strip()
+            conn.execute(
+                "ALTER TABLE schema_migrations DISABLE TRIGGER schema_migrations_no_update_or_delete"
+            )
             conn.execute(
                 "UPDATE schema_migrations SET checksum_sha256=%s WHERE version=1",
                 ("f" * 64,),
@@ -1054,6 +1068,9 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     "UPDATE schema_migrations SET checksum_sha256=%s WHERE version=1",
                     (original,),
                 )
+                conn.execute(
+                    "ALTER TABLE schema_migrations ENABLE TRIGGER schema_migrations_no_update_or_delete"
+                )
                 conn.commit()
 
     def test_migration_runner_rejects_a_gap_in_the_applied_ledger(self):
@@ -1061,6 +1078,9 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             original = conn.execute(
                 "SELECT migration_name,checksum_sha256 FROM schema_migrations WHERE version=1"
             ).fetchone()
+            conn.execute(
+                "ALTER TABLE schema_migrations DISABLE TRIGGER schema_migrations_no_update_or_delete"
+            )
             conn.execute("DELETE FROM schema_migrations WHERE version=1")
             conn.commit()
         try:
@@ -1072,6 +1092,9 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     """INSERT INTO schema_migrations(version,migration_name,checksum_sha256)
                        VALUES (1,%s,%s)""",
                     (original[0], original[1].strip()),
+                )
+                conn.execute(
+                    "ALTER TABLE schema_migrations ENABLE TRIGGER schema_migrations_no_update_or_delete"
                 )
                 conn.commit()
 
@@ -1792,8 +1815,13 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
 
                 with tempfile.TemporaryDirectory() as retry_dir:
                     target = Path(retry_dir)
-                    for migration in source_dir.glob("*.sql"):
-                        shutil.copyfile(migration, target / migration.name)
+                    for migration_name in (
+                        "0001_core_persistence.sql",
+                        "0002_approval_quota_provider_ledgers.sql",
+                    ):
+                        shutil.copyfile(
+                            source_dir / migration_name, target / migration_name,
+                        )
                     (target / "0003_crash_retry_probe.sql").write_text(
                         "BEGIN;\\nCREATE TABLE migration_crash_probe(id INTEGER PRIMARY KEY);\\n"
                         "INSERT INTO migration_crash_probe(id) VALUES (1);\\nCOMMIT;\\n",
@@ -2306,7 +2334,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         try:
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4))
 
             task_id = "postgres-process-race-" + uuid.uuid4().hex[:12]
             run = make_run(task_id)
