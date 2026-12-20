@@ -9,6 +9,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
+import shutil
+import tempfile
 import uuid
 import unittest
 
@@ -157,6 +159,35 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     (original[0], original[1].strip()),
                 )
                 conn.commit()
+
+    def test_failed_migration_rolls_back_schema_and_ledger_atomically(self):
+        source_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary)
+            shutil.copyfile(source_dir / "0001_core_persistence.sql", target / "0001_core_persistence.sql")
+            shutil.copyfile(
+                source_dir / "0002_approval_quota_provider_ledgers.sql",
+                target / "0002_approval_quota_provider_ledgers.sql",
+            )
+            (target / "0003_failure_probe.sql").write_text(
+                "BEGIN;\\nCREATE TABLE migration_failure_probe(id integer);\\n"
+                "THIS IS NOT VALID SQL;\\nCOMMIT;\\n",
+                encoding="utf-8",
+            )
+            runner = PostgreSQLMigrationRunner(self.connect, target)
+            with self.assertRaises(MigrationError):
+                runner.apply_all()
+        with self.connect() as conn:
+            table = conn.execute(
+                """SELECT 1 FROM information_schema.tables
+                   WHERE table_schema=%s AND table_name='migration_failure_probe'""",
+                (self.schema,),
+            ).fetchone()
+            ledger = conn.execute(
+                "SELECT 1 FROM schema_migrations WHERE version=3"
+            ).fetchone()
+        self.assertIsNone(table)
+        self.assertIsNone(ledger)
 
     def test_skip_locked_claims_a_different_task_while_oldest_row_is_locked(self):
         queue = PostgreSQLTaskQueue(self.connect)
