@@ -28,6 +28,8 @@ class UsageCursor:
             if "event_type='started'" in sql:
                 return (1,)
             return None
+        if sql.startswith("select 1 from provider_request_reconciliations"):
+            return (1,) if self.connection.reconciliation_exists else None
         if "returning event_id" in sql:
             return (42,)
         return None
@@ -45,6 +47,7 @@ class UsageConnection:
         self.commits = 0
         self.rollbacks = 0
         self.closed = False
+        self.reconciliation_exists = False
 
     def cursor(self):
         return UsageCursor(self)
@@ -126,6 +129,29 @@ class PostgreSQLProviderUsageTests(unittest.TestCase):
         ledger = PostgreSQLProviderUsageLedger(lambda: UsageConnection())
         self.assertIsInstance(ledger, ProviderRequestJournal)
         self.assertIsInstance(ledger, ProviderUsageStore)
+
+    def test_terminal_event_is_rejected_after_operator_reconciliation(self):
+        connection = UsageConnection()
+        connection.reconciliation_exists = True
+        ledger = PostgreSQLProviderUsageLedger(lambda: connection)
+
+        with self.assertRaisesRegex(ValueError, "already been reconciled"):
+            ledger.finish_request("attempt-1", "response_received", now=STAMP)
+
+        statements = [statement for statement, _ in connection.statements]
+        self.assertTrue(any("for update" in statement for statement in statements))
+        self.assertIn(
+            "select 1 from provider_request_reconciliations where attempt_id=%s",
+            statements,
+        )
+        self.assertFalse(any(
+            statement.startswith("insert into provider_request_events")
+            and "returning event_id" in statement
+            for statement in statements
+        ))
+        self.assertEqual(connection.commits, 0)
+        self.assertEqual(connection.rollbacks, 1)
+        self.assertTrue(connection.closed)
 
     def test_request_start_and_terminal_are_durable_separate_events(self):
         connection = UsageConnection()

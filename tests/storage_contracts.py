@@ -284,6 +284,36 @@ def assert_provider_request_journal_contract(testcase, ledger, *, now):
             now=now + timedelta(seconds=4),
         )
 
+    # A reconciliation closes an attempt even when its outcome remains
+    # indeterminate. A late worker response must not rewrite the attestation.
+    reconciled_only_id = ledger.begin_request(
+        provider_id="contract-provider",
+        model_id="contract-model",
+        role="SPECIALIST_ENGINEER",
+        task_id=task_id,
+        phase="IMPLEMENTATION",
+        now=now + timedelta(seconds=5),
+    )
+    ledger.reconcile_request(
+        reconciled_only_id,
+        actor_id="contract-operator",
+        resolution="indeterminate",
+        evidence_ref="provider-ticket-indeterminate",
+        now=now + timedelta(seconds=6),
+    )
+    reconciled_history = ledger.request_attempt(reconciled_only_id)
+    testcase.assertEqual(
+        [event["event_type"] for event in reconciled_history], ["started"],
+    )
+    with testcase.assertRaises(ValueError):
+        ledger.finish_request(
+            reconciled_only_id, "response_received",
+            now=now + timedelta(seconds=7),
+        )
+    testcase.assertEqual(
+        ledger.request_attempt(reconciled_only_id), reconciled_history,
+    )
+
     # A process crash after durable begin remains discoverable after reopening.
     crashed_id = ledger.begin_request(
         provider_id="contract-provider",
