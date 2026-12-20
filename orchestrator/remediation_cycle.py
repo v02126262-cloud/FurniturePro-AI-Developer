@@ -13,7 +13,7 @@ import hashlib
 
 from .audit_handoff import AuditHandoff
 from .independent_auditor import AuditFinding, Severity
-from .task_contract import TaskSpec
+from .task_contract import TaskContractError, TaskSpec, parse_task
 
 DEFAULT_MAX_ATTEMPTS = 3
 MAX_ATTEMPTS_LIMIT = 5
@@ -186,9 +186,25 @@ def _validate_cycle(cycle: RemediationCycle) -> None:
                 or not isinstance(request.allowed_paths, tuple)
                 or any(not isinstance(path, str) for path in request.allowed_paths)
                 or not isinstance(request.finding_codes, tuple)
-                or any(not isinstance(code, str) for code in request.finding_codes)
-                or not isinstance(request.prompt, str)):
+                or not request.finding_codes
+                or len(request.finding_codes) > 20
+                or any(not isinstance(code, str) or not code or len(code) > 80
+                       for code in request.finding_codes)
+                or not isinstance(request.prompt, str)
+                or not request.prompt or len(request.prompt) > MAX_REMEDIATION_CHARS):
             raise RemediationError("Remediation attempt payload is invalid.")
+        try:
+            validated_spec = parse_task({
+                "project": request.project,
+                "task": request.task,
+                "allowed_paths": list(request.allowed_paths),
+            })
+        except TaskContractError as exc:
+            raise RemediationError("Remediation attempt contains an invalid task scope.") from exc
+        if (validated_spec.project, validated_spec.task, validated_spec.allowed_paths) != (
+            request.project, request.task, request.allowed_paths
+        ):
+            raise RemediationError("Remediation attempt task scope is not canonical.")
         scope = (request.project, request.task, request.allowed_paths)
         if original_scope is None:
             original_scope = scope
