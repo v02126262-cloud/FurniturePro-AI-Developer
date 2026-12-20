@@ -1,0 +1,327 @@
+"""PostgreSQL content-free provider request journal and usage telemetry."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Callable
+import re
+import uuid
+
+from .provider_usage import ProviderUsageLedgerError
+
+
+class PostgreSQLProviderUsageLedger:
+    """Append-only request lifecycle, operator reconciliation, and telemetry."""
+
+    def __init__(self, connection_factory: Callable[[], Any]):
+        if not callable(connection_factory):
+            raise ValueError("An explicit PostgreSQL connection factory is required.")
+        self._connection_factory = connection_factory
+
+    def _connect(self):
+        try:
+            connection = self._connection_factory()
+        except Exception as exc:
+            raise ProviderUsageLedgerError(
+                f"Could not connect to PostgreSQL: {type(exc).__name__}"
+            ) from exc
+        if not callable(getattr(connection, "cursor", None)):
+            try:
+                connection.close()
+            except Exception:
+                pass
+            raise ProviderUsageLedgerError("Connection factory must return a DB-API connection.")
+        return connection
+
+    @staticmethod
+    def _moment(now):
+        moment = now or datetime.now(timezone.utc)
+        if not isinstance(moment, datetime) or moment.tzinfo is None:
+            raise ValueError("now must be a timezone-aware datetime.")
+        return moment.astimezone(timezone.utc)
+
+    def begin_request(self, *, provider_id: str, model_id: str, role: str,
+                      task_id: str | None = None, phase: str | None = None,
+                      now: datetime | None = None) -> str:
+        for name, value in (("provider_id", provider_id), ("model_id", model_id), ("role", role)):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be non-empty text.")
+        for name, value in (("task_id", task_id), ("phase", phase)):
+            if value is not None and (
+                not isinstance(value, str) or not value.strip() or len(value) > 64
+                or not all(ch.isalnum() or ch in "._-" for ch in value)
+            ):
+                raise ValueError(f"{name} must be a short opaque identifier when supplied.")
+        if (task_id is None) != (phase is None):
+            raise ValueError("task_id and phase must be supplied together.")
+        moment = self._moment(now)
+        attempt_id = uuid.uuid4().hex
+        connection = self._connect()
+        cursor = None
+        try:
+            cursor = connection.cursor()
+            cursor.execute(
+                """INSERT INTO provider_request_events(
+                       attempt_id,occurred_at,provider_id,model_id,role,task_id,phase,event_type
+                   ) VALUES (%s,%s,%s,%s,%s,%s,%s,'started')""",
+                (attempt_id, moment, provider_id, model_id, role, task_id, phase),
+            )
+            connection.commit()
+            return attempt_id
+        except Exception as exc:
+            connection.rollback()
+            raise ProviderUsageLedgerError(
+                f"Could not persist provider request start: {type(exc).__name__}"
+            ) from exc
+        finally:
+            if cursor is not None:
+                cursor.close()
+            connection.close()
+
+    def finish_request(self, attempt_id: str, event_type: str, *,
+                       now: datetime | None = None) -> int:
+        if not isinstance(attempt_id, str) or not attempt_id.strip():
+            raise ValueError("attempt_id must be non-empty text.")
+        if event_type not in ("response_received", "transport_error_unknown", "provider_rejected"):
+            raise ValueError("Unsupported provider request terminal event.")
+        moment = self._moment(now)
+        connection = self._connect()
+        cursor = None
+        try:
+            cursor = connection.cursor()
+            cursor.execute(
+                """SELECT provider_id,model_id,role,task_id,phase
+                   FROM provider_request_events
+                   WHERE attempt_id=%s AND event_type='started'
+                   ORDER BY event_id LIMIT 1 FOR UPDATE""",
+                (attempt_id,),
+            )
+            started = cursor.fetchone()
+            if started is None:
+                raise ValueError("Unknown provider request attempt.")
+            cursor.execute(
+                """SELECT 1 FROM provider_request_events
+                   WHERE attempt_id=%s AND event_type<>'started' LIMIT 1""",
+                (attempt_id,),
+            )
+            if cursor.fetchone() is not None:
+                raise ValueError("Provider request attempt already has a terminal event.")
+            cursor.execute(
+                """INSERT INTO provider_request_events(
+                       attempt_id,occurred_at,provider_id,model_id,role,task_id,phase,event_type
+                   ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                   RETURNING event_id""",
+                (attempt_id, moment, started[0], started[1], started[2],
+                 started[3], started[4], event_type),
+            )
+            row = cursor.fetchone()
+            connection.commit()
+            return int(row[0])
+        except Exception as exc:
+            connection.rollback()
+            if isinstance(exc, ValueError):
+                raise
+            raise ProviderUsageLedgerError(
+                f"Could not persist provider request result: {type(exc).__name__}"
+            ) from exc
+        finally:
+            if cursor is not None:
+                cursor.close()
+            connection.close()
+
+    def request_attempt(self, attempt_id: str) -> tuple[dict, ...]:
+        if not isinstance(attempt_id, str) or not attempt_id.strip():
+            raise ValueError("attempt_id must be non-empty text.")
+        connection = self._connect()
+        cursor = None
+        try:
+            cursor = connection.cursor()
+            cursor.execute(
+                """SELECT event_id,attempt_id,occurred_at,provider_id,model_id,
+                          role,task_id,phase,event_type
+                   FROM provider_request_events WHERE attempt_id=%s ORDER BY event_id""",
+                (attempt_id,),
+            )
+            columns = ("event_id","attempt_id","occurred_at","provider_id","model_id",
+                       "role","task_id","phase","event_type")
+            return tuple(dict(zip(columns, row)) for row in cursor.fetchall())
+        except Exception as exc:
+            raise ProviderUsageLedgerError(
+                f"Could not read provider request attempt: {type(exc).__name__}"
+            ) from exc
+        finally:
+            if cursor is not None:
+                cursor.close()
+            connection.close()
+
+    def unresolved_requests(self) -> tuple[dict, ...]:
+        connection = self._connect()
+        cursor = None
+        try:
+            cursor = connection.cursor()
+            cursor.execute(
+                """SELECT s.event_id,s.attempt_id,s.occurred_at,s.provider_id,
+                          s.model_id,s.role,s.task_id,s.phase,
+                          (SELECT t.event_type FROM provider_request_events t
+                           WHERE t.attempt_id=s.attempt_id AND t.event_type<>'started'
+                           ORDER BY t.event_id DESC LIMIT 1) AS terminal_event_type,
+                          r.resolution,r.actor_id AS reconciled_by,
+                          r.reconciled_at,r.evidence_ref
+                   FROM provider_request_events s
+                   LEFT JOIN provider_request_reconciliations r
+                     ON r.attempt_id=s.attempt_id
+                   WHERE s.event_type='started'
+                     AND (r.resolution IS NULL OR r.resolution='indeterminate')
+                     AND NOT EXISTS (
+                         SELECT 1 FROM provider_request_events t
+                         WHERE t.attempt_id=s.attempt_id
+                           AND t.event_type IN ('response_received','provider_rejected')
+                     )
+                   ORDER BY s.event_id"""
+            )
+            columns = ("event_id","attempt_id","occurred_at","provider_id","model_id",
+                       "role","task_id","phase","terminal_event_type","resolution",
+                       "reconciled_by","reconciled_at","evidence_ref")
+            return tuple(dict(zip(columns, row)) for row in cursor.fetchall())
+        except Exception as exc:
+            raise ProviderUsageLedgerError(
+                f"Could not read unresolved provider requests: {type(exc).__name__}"
+            ) from exc
+        finally:
+            if cursor is not None:
+                cursor.close()
+            connection.close()
+
+    def reconcile_request(self, attempt_id: str, *, actor_id: str, resolution: str,
+                          evidence_ref: str, now: datetime | None = None) -> dict:
+        if not isinstance(attempt_id, str) or not attempt_id.strip():
+            raise ValueError("attempt_id must be non-empty text.")
+        if not isinstance(actor_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._@-]{0,99}", actor_id):
+            raise ValueError("actor_id must be a short trusted identifier.")
+        if resolution not in ("confirmed_received","confirmed_not_received","indeterminate"):
+            raise ValueError("Unsupported reconciliation resolution.")
+        if not isinstance(evidence_ref, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}", evidence_ref):
+            raise ValueError("evidence_ref must be a short opaque provider-side reference.")
+        moment = self._moment(now)
+        connection = self._connect()
+        cursor = None
+        try:
+            cursor = connection.cursor()
+            cursor.execute(
+                """SELECT 1 FROM provider_request_events
+                   WHERE attempt_id=%s AND event_type='started' FOR UPDATE""",
+                (attempt_id,),
+            )
+            if cursor.fetchone() is None:
+                raise ValueError("Unknown provider request attempt.")
+            cursor.execute(
+                """SELECT 1 FROM provider_request_events
+                   WHERE attempt_id=%s AND event_type IN ('response_received','provider_rejected')""",
+                (attempt_id,),
+            )
+            if cursor.fetchone() is not None:
+                raise ValueError("A request with a recorded provider response or rejection does not need reconciliation.")
+            cursor.execute(
+                """INSERT INTO provider_request_reconciliations(
+                       attempt_id,reconciled_at,actor_id,resolution,evidence_ref
+                   ) VALUES (%s,%s,%s,%s,%s)""",
+                (attempt_id, moment, actor_id, resolution, evidence_ref),
+            )
+            connection.commit()
+            return {
+                "attempt_id": attempt_id, "reconciled_at": moment.isoformat(),
+                "actor_id": actor_id, "resolution": resolution,
+                "evidence_ref": evidence_ref,
+            }
+        except Exception as exc:
+            connection.rollback()
+            if isinstance(exc, ValueError):
+                raise
+            if getattr(exc, "sqlstate", None) == "23505":
+                raise ValueError("This provider request already has a reconciliation record.") from exc
+            raise ProviderUsageLedgerError(
+                f"Could not persist provider reconciliation: {type(exc).__name__}"
+            ) from exc
+        finally:
+            if cursor is not None:
+                cursor.close()
+            connection.close()
+
+    def record_attempt(self, *, provider_id: str, model_id: str, role: str,
+                       input_chars: int, output_chars: int, outcome: str,
+                       error_type: str | None = None, input_tokens: int | None = None,
+                       output_tokens: int | None = None, now: datetime | None = None) -> int:
+        for name, value in (("provider_id", provider_id), ("model_id", model_id), ("role", role)):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be non-empty text.")
+        for name, value in (("input_chars", input_chars), ("output_chars", output_chars)):
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise ValueError(f"{name} must be a non-negative integer.")
+        for name, value in (("input_tokens", input_tokens), ("output_tokens", output_tokens)):
+            if value is not None and (
+                not isinstance(value, int) or isinstance(value, bool) or value < 0
+            ):
+                raise ValueError(f"{name} must be a non-negative integer when supplied.")
+        if outcome not in ("success","provider_error","output_rejected"):
+            raise ValueError("Unsupported provider usage outcome.")
+        if error_type is not None and (
+            not isinstance(error_type, str) or not error_type.strip() or len(error_type) > 100
+        ):
+            raise ValueError("error_type must be short non-empty text when supplied.")
+        moment = self._moment(now)
+        connection = self._connect()
+        cursor = None
+        try:
+            cursor = connection.cursor()
+            cursor.execute(
+                """INSERT INTO provider_usage_events(
+                       occurred_at,provider_id,model_id,role,input_chars,output_chars,
+                       outcome,error_type,input_tokens,output_tokens
+                   ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                   RETURNING event_id""",
+                (moment,provider_id,model_id,role,input_chars,output_chars,
+                 outcome,error_type,input_tokens,output_tokens),
+            )
+            row = cursor.fetchone()
+            connection.commit()
+            return int(row[0])
+        except Exception as exc:
+            connection.rollback()
+            if isinstance(exc, ValueError):
+                raise
+            raise ProviderUsageLedgerError(
+                f"Could not persist provider usage event: {type(exc).__name__}"
+            ) from exc
+        finally:
+            if cursor is not None:
+                cursor.close()
+            connection.close()
+
+    def list_events(self, *, provider_id: str | None = None) -> tuple[dict, ...]:
+        connection = self._connect()
+        cursor = None
+        try:
+            cursor = connection.cursor()
+            if provider_id is None:
+                cursor.execute(
+                    """SELECT event_id,occurred_at,provider_id,model_id,role,
+                              input_chars,output_chars,outcome,error_type,input_tokens,output_tokens
+                       FROM provider_usage_events ORDER BY event_id"""
+                )
+            else:
+                cursor.execute(
+                    """SELECT event_id,occurred_at,provider_id,model_id,role,
+                              input_chars,output_chars,outcome,error_type,input_tokens,output_tokens
+                       FROM provider_usage_events WHERE provider_id=%s ORDER BY event_id""",
+                    (provider_id,),
+                )
+            columns = ("event_id","occurred_at","provider_id","model_id","role",
+                       "input_chars","output_chars","outcome","error_type","input_tokens","output_tokens")
+            return tuple(dict(zip(columns, row)) for row in cursor.fetchall())
+        except Exception as exc:
+            raise ProviderUsageLedgerError(
+                f"Could not read provider usage events: {type(exc).__name__}"
+            ) from exc
+        finally:
+            if cursor is not None:
+                cursor.close()
+            connection.close()
