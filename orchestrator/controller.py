@@ -351,7 +351,7 @@ def resume_claimed_task(
     def require_live_claim() -> None:
         try:
             heartbeat.require_live()
-            queue.assert_claim(claim)
+            queue.assert_claim(heartbeat.current_claim)
         except QueueError as exc:
             raise ControllerError(
                 "The queue claim was lost or expired; refusing to persist provider output."
