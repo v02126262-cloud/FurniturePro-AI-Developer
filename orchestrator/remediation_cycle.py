@@ -151,6 +151,19 @@ def _make_request(parent_task_id: str, spec: TaskSpec, handoff: AuditHandoff, *,
     )
 
 
+def _validate_cycle_scope(cycle: RemediationCycle, spec: TaskSpec) -> None:
+    """Prevent a later remediation attempt from changing the original task scope."""
+    if not cycle.attempts:
+        raise RemediationError("No remediation attempt exists to validate.")
+    original = cycle.attempts[0]
+    if (spec.project, spec.task, spec.allowed_paths) != (
+        original.project, original.task, original.allowed_paths
+    ):
+        raise RemediationError(
+            "Remediation project, task, and allowed paths must remain identical to the original request."
+        )
+
+
 def record_remediation_result(
     cycle: RemediationCycle,
     *,
@@ -172,6 +185,7 @@ def record_remediation_result(
         raise RemediationError("This remediation cycle is already terminal.")
     if not cycle.attempts:
         raise RemediationError("No remediation attempt exists to re-audit.")
+    _validate_cycle_scope(cycle, spec)
     if not handoff.requires_remediation:
         return RemediationCycle(
             cycle.parent_task_id, cycle.max_attempts, cycle.attempts,
