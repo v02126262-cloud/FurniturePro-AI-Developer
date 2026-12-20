@@ -35,6 +35,8 @@ class PostgreSQLLedgerMigrationContractTests(unittest.TestCase):
     def test_token_budget_preserves_unknown_usage_and_reservations(self):
         self.assertIn("create table if not exists provider_daily_token_events", self.normalized)
         self.assertIn("metered = false and input_tokens is null and output_tokens is null", self.normalized)
+        self.assertIn("create table if not exists provider_token_budget_guard", self.normalized)
+        self.assertIn("primary key (provider_id, model_id)", self.normalized)
         self.assertIn("create table if not exists provider_token_budget_limits", self.normalized)
         self.assertIn("create table if not exists provider_token_reservations", self.normalized)
         self.assertIn("create table if not exists provider_token_reservation_events", self.normalized)
@@ -49,6 +51,8 @@ class PostgreSQLLedgerMigrationContractTests(unittest.TestCase):
         ):
             self.assertIn(f"create table if not exists {table}", self.normalized)
         self.assertIn("'transport_error_unknown'", self.normalized)
+        self.assertIn("provider_request_started_once_idx", self.normalized)
+        self.assertIn("provider_request_terminal_once_idx", self.normalized)
         self.assertIn("'confirmed_not_received'", self.normalized)
         self.assertIn("'not_free'", self.normalized)
         self.assertGreaterEqual(
