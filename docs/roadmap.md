@@ -27,7 +27,7 @@
 - [x] Add SQLite run-store schema compatibility tests (fresh, legacy-unversioned, and future-version rejection).
 - [x] Add an atomic SQLite daily quota ledger and gateway enforcement for deployments with durable shared storage.
 - [x] Add a lease-based SQLite task queue with atomic claims, lease expiry/reclaim, worker ownership checks, and independent heartbeat renewal during long provider calls.
-- [x] Define typed portable fenced-queue and fenced-run-store protocols with generation-bearing claim identity; add a SQLite adapter for the portable run-store contract and verify generation-preserving renewal, generation-advancing reclaim, stale-claim rejection, and same-file enforcement. PostgreSQL implementation and controller/worker migration remain open.
+- [x] Define typed portable fenced-queue and fenced-run-store protocols with generation-bearing claim identity; implement SQLite and PostgreSQL adapters, verify generation-preserving renewal, generation-advancing reclaim, stale-claim rejection, and same-file enforcement for the SQLite adapter. PostgreSQL controller recovery is now exercised through the portable protocols; automatic worker-service deployment remains open.
 - [x] Add a bounded polling worker loop with stop checks, capped idle backoff, per-iteration reporting, and offline tests; persistent service supervision and cross-host shared storage remain separate deployment work.
 - [x] Add an append-only SQLite lifecycle journal committed atomically with queue state transitions, including bounded stop/requeue reasons.
 - [x] Add explicit audited requeue of blocked tasks with backward-compatible event-journal migration.
@@ -37,7 +37,7 @@
 - [x] Add an explicit manual CLI for issue ingestion with a required database path and no task execution.
 - [x] Add an initial transactional PostgreSQL core migration draft for run snapshots, immutable artifacts, fenced queue rows, and append-only queue events; add static migration-invariant tests. This is not a PostgreSQL adapter or server-side integration test.
 - [x] Add a second PostgreSQL migration draft for approvals, request quotas, exact-token reservations, provider request/usage journals, and free-tier evidence; add stable token-budget serialization guard and per-attempt terminal-event uniqueness. Server-side validation remains open.
-- [x] Implement PostgreSQL DB-API adapters for queue, fenced run/artifact, approvals, request quota, token budget, provider journal/telemetry, and free-tier evidence. Real PostgreSQL 16 CI covers the current adapter slices; controller/worker migration and broader concurrency validation remain open. Keep the existing same-file SQLite fence explicitly SQLite-only.
+- [x] Implement PostgreSQL DB-API adapters for queue, fenced run/artifact, approvals, request quota, token budget, provider journal/telemetry, and free-tier evidence. Real PostgreSQL 15–18 integration CI covers the adapters, migration and backup/restore behavior, multi-process races, and controller recovery. Keep the same-file SQLite fence explicitly SQLite-only.
 - [ ] Integrate read-only issue intake with durable cross-run idempotency, queue leases, and quota storage for ephemeral GitHub Actions workers. See [Durable cross-run state contract](durable-state-contract.md) for required invariants and rollout gates.
 - [x] Add an append-only, scope-bound SQLite approval ledger for intake, plan, implementation, sandbox execution, and final acceptance; enforce it in the controller and final queue-completion gate when configured.
 - [x] Add a local manual approval-recording CLI that requires explicit database paths and never starts execution.
@@ -138,7 +138,7 @@ Private repository credentials, automatic source inspection, application code ch
 - [x] Persist immutable daily token-budget policy history and expose deterministic remaining-usage metadata for future dashboard integration.
 - [x] Add atomic SQLite per-request token reservations, exact settlement, fail-closed handling for unknown usage, and dashboard visibility of active reservations.
 - [ ] Integrate provider-specific hard output-token caps where each API supports them; local reservation is only as reliable as the declared per-request bound.
-- [x] Require queue and run state to share one SQLite file for queued execution; atomically verify live claim ownership and persist each run update under one IMMEDIATE transaction. Split-database queued execution is rejected.
+- [x] For SQLite queued execution, require queue and run state to share one SQLite file; atomically verify live claim ownership and persist each run update under one IMMEDIATE transaction. Split-database SQLite execution is rejected; PostgreSQL uses a single transactional database connection for queue fencing and run/artifact writes.
 - [x] Add an append-only, source-attributed free-tier verification registry with expiry/recheck dates and opt-in gateway enforcement.
 - [ ] Keep provider switching manual until duplicate-call, request-idempotency, and cross-provider cost semantics are explicitly reviewed.
 
@@ -157,7 +157,7 @@ Private repository credentials, automatic source inspection, application code ch
 - [x] Implement PostgreSQL source-attributed free-tier verification registry with latest-evidence and expiry checks.
 - [x] Add a disposable PostgreSQL 16 service to CI; apply both migrations in an isolated schema and exercise all current adapters against a real server, including SKIP LOCKED, stale-generation persistence, request-quota races, and token-reservation races.
 - [x] Add real cross-process PostgreSQL tests proving independent workers claim distinct tasks and concurrent processes cannot oversubscribe a shared request quota.
-- [ ] Expand validation across additional supported server versions, multi-process lease-reclaim/save races, and crash/restart recovery.
+- [ ] Expand validation across PostgreSQL 15–18, multi-process lease-reclaim/save races, stale-worker fencing, crash/restart recovery, and a disposable backup/restore rehearsal.
 - [x] Extend PostgreSQL fenced run persistence with real-server tests for concurrent reclaim-versus-save races and SQLite/PostgreSQL artifact conformance.
 - [x] Implement PostgreSQL approval, request quota, token budget, provider journal/telemetry, and free-tier adapters.
 - [x] Add a PostgreSQL migration runner that hashes exact migration bytes, verifies the complete applied prefix, rejects gaps/unknown versions/checksum drift, serializes application, and commits each migration with its checksum-ledger row; real PostgreSQL tests cover idempotence, drift, gaps, and atomic rollback after failure.
@@ -165,4 +165,4 @@ Private repository credentials, automatic source inspection, application code ch
 - [x] Define a forward-only migration policy: verified pre-upgrade backup, transactional failure rollback, no destructive down-migrations, and recovery by restoring backup or applying a reviewed forward correction.
 - [x] Add an automated disposable backup/restore rehearsal to PostgreSQL CI for server versions 15–18; it verifies migration ledger/checksums and representative queue/run-artifact/approval data after `pg_dump`/`pg_restore`. This is test evidence only, not production backup automation or a complete operator restore runbook.
 - [ ] Define and rehearse supported schema-upgrade paths from every prior version before production use.
-- [ ] Migrate controller and workers to portable persistence protocols without enabling remote execution by default.
+- [ ] Use portable persistence protocols in queued-task controller resume for SQLite and PostgreSQL without enabling remote execution by default; automatic worker deployment and issue-ingestion integration remain open.
