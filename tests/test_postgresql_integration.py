@@ -119,6 +119,37 @@ def _save_run_in_process(dsn, schema, task_id, claim_values, now_iso, *, raise_o
         return "rejected"
 
 
+def _race_expired_save_in_process(dsn, schema, task_id, claim_values, now_iso, barrier, result_queue):
+    """Compete with a new lease claim; an expired generation must never persist."""
+    barrier.wait(timeout=20)
+    result_queue.put(_save_run_in_process(
+        dsn, schema, task_id, claim_values, now_iso,
+    ))
+
+
+def _race_reclaim_in_process(dsn, schema, worker_id, now_iso, barrier, result_queue):
+    """Race a PostgreSQL reclaim against an expired worker's fenced save."""
+    import psycopg
+    from psycopg import sql as psycopg_sql
+    from orchestrator.postgresql_task_queue import PostgreSQLTaskQueue
+
+    def connect():
+        conn = psycopg.connect(dsn)
+        conn.execute(
+            psycopg_sql.SQL("SET search_path TO {}").format(psycopg_sql.Identifier(schema))
+        )
+        conn.commit()
+        return conn
+
+    barrier.wait(timeout=20)
+    claim = PostgreSQLTaskQueue(connect).claim_next_fenced(
+        worker_id, lease_seconds=300, now=datetime.fromisoformat(now_iso),
+    )
+    result_queue.put(None if claim is None else (
+        claim.task_id, claim.worker_id, claim.lease_generation, claim.lease_until,
+    ))
+
+
 def _save_run_then_crash_in_process(dsn, schema, task_id, claim_values, now_iso):
     """Commit durable run state, then terminate abruptly before queue completion."""
     try:
@@ -1547,6 +1578,69 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             tuple((item.artifact_id, item.task_id, item.role, item.kind,
                    item.content, item.phase) for item in postgres_restored.artifacts),
         )
+
+    def test_multiprocess_expired_save_races_reclaim_without_stale_commit(self):
+        """A simultaneous expired save/reclaim has one safe outcome: stale save rejects."""
+        task_id = "postgres-process-race-" + uuid.uuid4().hex[:12]
+        run = make_run(task_id)
+        queue = PostgreSQLTaskQueue(self.connect)
+        store = PostgreSQLFencedRunStore(self.connect)
+        queue.enqueue(task_id, {
+            "task": run.spec.task,
+            "project": run.spec.project,
+            "allowed_paths": list(run.spec.allowed_paths),
+        }, now=self.now)
+        stale = queue.claim_next_fenced(
+            "race-old-worker", lease_seconds=30, now=self.now,
+        )
+        self.assertIsNotNone(stale)
+
+        context = multiprocessing.get_context("spawn")
+        barrier = context.Barrier(2)
+        save_result = context.Queue()
+        claim_result = context.Queue()
+        race_at = self.now + timedelta(seconds=31)
+        claim_values = (
+            stale.task_id, stale.worker_id, stale.lease_generation, stale.lease_until,
+        )
+        save_process = context.Process(
+            target=_race_expired_save_in_process,
+            args=(DSN, self.schema, task_id, claim_values,
+                  (race_at + timedelta(seconds=1)).isoformat(), barrier, save_result),
+        )
+        reclaim_process = context.Process(
+            target=_race_reclaim_in_process,
+            args=(DSN, self.schema, "race-new-worker", race_at.isoformat(),
+                  barrier, claim_result),
+        )
+        save_process.start()
+        reclaim_process.start()
+        save_process.join(timeout=45)
+        reclaim_process.join(timeout=45)
+        for process in (save_process, reclaim_process):
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=10)
+                self.fail("Concurrent lease race process did not terminate within 45 seconds.")
+            self.assertEqual(process.exitcode, 0)
+
+        self.assertEqual(save_result.get(timeout=5), "rejected")
+        reclaimed_values = claim_result.get(timeout=5)
+        self.assertIsNotNone(reclaimed_values)
+        self.assertEqual(reclaimed_values[0], task_id)
+        self.assertEqual(reclaimed_values[1], "race-new-worker")
+        self.assertEqual(reclaimed_values[2], stale.lease_generation + 1)
+        self.assertIsNone(store.load(task_id))
+
+        current = queue.get(task_id)
+        self.assertEqual(current.worker_id, "race-new-worker")
+        self.assertEqual(current.lease_generation, stale.lease_generation + 1)
+        accepted = _save_run_in_process(
+            DSN, self.schema, task_id, reclaimed_values,
+            (race_at + timedelta(seconds=2)).isoformat(),
+        )
+        self.assertEqual(accepted, "saved")
+        self.assertEqual(store.load(task_id), run)
 
     def test_reclaimed_generation_rejects_old_worker_persistence_in_real_postgres(self):
         task_id = "postgres-stale-writer-fence"
