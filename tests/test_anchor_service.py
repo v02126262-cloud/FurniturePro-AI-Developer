@@ -100,11 +100,28 @@ class AnchorServiceTests(unittest.TestCase):
         self.assertEqual(status, "204 No Content")
         self.assertEqual(headers["ETag"], '"rev-2"')
 
-    def test_rejects_bad_signature_and_unknown_key(self):
+    def test_rejects_bad_signature(self):
         payload = self.checkpoint(0, "0" * 64)
         altered = payload.replace(b'"sequence":0', b'"sequence":1')
         status, _, _ = self.request(
             "PUT", payload=altered, headers={"If-None-Match": "*"},
+        )
+        self.assertEqual(status, "400 Bad Request")
+
+    def test_rejects_unknown_key_id_and_duplicate_json_keys(self):
+        payload = self.checkpoint(0, "0" * 64)
+        unknown = payload.replace(b'"key-1"', b'"missing-key"')
+        status, _, _ = self.request(
+            "PUT", payload=unknown, headers={"If-None-Match": "*"},
+        )
+        self.assertEqual(status, "400 Bad Request")
+
+        duplicate = payload.replace(
+            b'"key_id":"key-1"',
+            b'"key_id":"key-1","key_id":"key-1"',
+        )
+        status, _, _ = self.request(
+            "PUT", payload=duplicate, headers={"If-None-Match": "*"},
         )
         self.assertEqual(status, "400 Bad Request")
 
