@@ -19,6 +19,7 @@ from .providers import ProviderFailure, ProviderGateway
 from .storage import SQLiteRunStore
 from .task_queue import QueueError, QueueStatus, SQLiteTaskQueue
 from .worker_capabilities import WorkerCapabilityProfile
+from .handoff_journal import HandoffJournalError, verify_handoff_journal
 
 
 def _handoff_recovery_check(store) -> None:
@@ -47,7 +48,6 @@ def _handoff_recovery_check(store) -> None:
                 return
         finally:
             connection.close()
-        from .handoff_journal import verify_handoff_journal, HandoffJournalError
         report = verify_handoff_journal(path)
         if not report.get("ok"):
             raise WorkerError(
