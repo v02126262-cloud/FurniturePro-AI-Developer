@@ -118,7 +118,11 @@ class PostgreSQLTokenBudgetTests(unittest.TestCase):
         self.assertEqual(usage["unmetered_attempts"], 1)
         sql = " ".join(statement for statement, _ in first.statements)
         self.assertIn("for update", sql)
-        self.assertIn("'unknown'", sql)
+        event_write = next(
+            params for statement, params in first.statements
+            if statement.startswith("insert into provider_token_reservation_events")
+        )
+        self.assertIn("unknown", event_write)
         self.assertIn("delete from provider_token_reservations", sql)
         self.assertEqual(first.commits, 1)
         self.assertEqual(first.rollbacks, 0)
