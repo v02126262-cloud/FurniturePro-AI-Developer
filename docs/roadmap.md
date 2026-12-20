@@ -41,7 +41,7 @@
 - [x] Require exact-scope durable human intake approval before a queued task can enter its first provider call; blocked-task requeue remains explicit and audited.
 - [x] Connect assigned agent roles to the provider gateway with strict JSON output validation.
 - Make every handoff explicit and auditable.
-- Validate structured agent outputs before accepting them.
+- [x] Validate structured agent outputs and restored task/artifact snapshots before accepting an agent handoff.
 
 ## Stage 4 — isolated execution sandbox
 
