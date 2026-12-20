@@ -2,6 +2,8 @@
 from datetime import timedelta
 import uuid
 
+from orchestrator.task_queue import QueueError
+
 
 TASK = {
     "task": "Verify portable fenced queue behavior",
@@ -35,7 +37,7 @@ def assert_fenced_queue_contract(testcase, queue, *, now):
     testcase.assertEqual(second.task_id, task_id)
     testcase.assertEqual(second.lease_generation, first.lease_generation + 1)
 
-    with testcase.assertRaises(Exception):
+    with testcase.assertRaises(QueueError):
         queue.complete_claim(renewed, now=reclaimed_at + timedelta(seconds=1))
 
     completed = queue.complete_claim(
