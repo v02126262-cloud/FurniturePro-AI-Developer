@@ -153,6 +153,20 @@ class PostgreSQLTaskQueueContractTests(unittest.TestCase):
         self.assertEqual(connection.rollbacks, 0)
         self.assertTrue(connection.closed)
 
+    def test_missing_postgresql_clock_fails_closed_without_local_time_fallback(self):
+        connection = FakeConnection(database_time=None)
+        queue = PostgreSQLTaskQueue(lambda: connection)
+
+        with self.assertRaisesRegex(QueueError, "aware current clock timestamp"):
+            queue.claim_next_fenced("worker-a", lease_seconds=60)
+
+        statements = [statement.lower() for statement, _ in connection.statements]
+        self.assertIn("select clock_timestamp()", statements)
+        self.assertFalse(any(statement.startswith("update queued_tasks") for statement in statements))
+        self.assertEqual(connection.commits, 0)
+        self.assertEqual(connection.rollbacks, 1)
+        self.assertTrue(connection.closed)
+
     def test_claim_uses_postgresql_clock_when_now_is_not_supplied(self):
         connection = FakeConnection(database_time=STAMP)
         queue = PostgreSQLTaskQueue(lambda: connection)

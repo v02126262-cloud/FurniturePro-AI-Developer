@@ -110,9 +110,10 @@ class PostgreSQLTaskQueue:
             return requested
         cursor.execute("SELECT clock_timestamp()")
         row = cursor.fetchone()
-        if row is None or len(row) != 1:
-            raise QueueError("PostgreSQL did not return its current clock timestamp.")
-        return _utc(row[0])
+        if (row is None or len(row) != 1
+                or not isinstance(row[0], datetime) or row[0].tzinfo is None):
+            raise QueueError("PostgreSQL did not return an aware current clock timestamp.")
+        return row[0].astimezone(timezone.utc)
 
     @staticmethod
     def _append_event(cursor, task_id, event_type, actor_id, stamp,
