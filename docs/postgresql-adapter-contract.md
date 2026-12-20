@@ -1,6 +1,6 @@
 # PostgreSQL Adapter Contract (Design Draft)
 
-**Status:** design draft only. No PostgreSQL adapter, migration, live database, or integration test is implemented by this document.
+**Status:** initial PostgreSQL core migration draft added; no PostgreSQL adapter, live database, or PostgreSQL integration test is implemented. The migration has only static contract tests until it is exercised against a real PostgreSQL server.
 
 This document records the persistence behavior that a future PostgreSQL adapter must preserve. It is based on the current SQLite implementations in `orchestrator/storage.py`, `task_queue.py`, `approvals.py`, `quota_ledger.py`, `token_quota.py`, `provider_usage.py`, and `free_tier_registry.py`.
 
@@ -50,7 +50,21 @@ The repository now defines typed portable `FencedTaskQueueStore` and `FencedRunS
 
 This is still not a PostgreSQL implementation. A PostgreSQL adapter must lock the queue row and persist run/artifact state in one PostgreSQL transaction, checking the exact generation before writing outputs. A worker ID or timestamp alone is not a robust fencing token. Controller/worker migration to the portable boundary and stale-generation integration tests remain required before distributed workers are enabled.
 
-## 5. Implementation and verification gates
+## 5. Initial migration scope
+
+`migrations/postgresql/0001_core_persistence.sql` establishes the first PostgreSQL schema slice:
+
+- A version ledger and transaction-scoped advisory lock for serialized migration application.
+- Queue task rows with typed timestamps, monotonic fencing generation, lease-state constraints, and pending/expired-lease indexes.
+- Lifecycle events with identity keys, task ordering index, and database-enforced append-only trigger.
+- Run snapshots with canonical JSON retained as text to avoid silently changing existing serialization/digest semantics.
+- Immutable artifacts with task foreign key, uniqueness, lookup index, and database-enforced append-only trigger.
+
+The migration is transactional and intended for a fresh PostgreSQL database. It is not a full SQLite schema conversion: approvals, request quota, token budgets, provider request journal, provider telemetry, and free-tier evidence remain later migration slices. The SQL has not been applied to PostgreSQL in this repository; static tests are not a substitute for server-side migration and concurrency tests.
+
+The migration ledger records version and name, but does not yet verify a cryptographic checksum. Before production migration tooling is approved, add immutable migration-file checksum verification and explicit upgrade/rollback policy.
+
+## 6. Implementation and verification gates
 
 Do not call the PostgreSQL backend complete until all of the following exist:
 
