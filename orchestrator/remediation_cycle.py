@@ -12,7 +12,7 @@ import re
 import hashlib
 
 from .audit_handoff import AuditHandoff
-from .independent_auditor import AuditFinding, Severity
+from .independent_auditor import AuditFinding, AuditReport, Severity
 from .task_contract import TaskContractError, TaskSpec, parse_task
 
 DEFAULT_MAX_ATTEMPTS = 3
