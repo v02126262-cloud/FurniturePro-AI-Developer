@@ -760,6 +760,58 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         with self.assertRaises(QueueError):
             queue.complete_claim(claim, now=self.now + timedelta(seconds=3))
 
+    def test_retry_schedule_is_fenced_audited_and_not_claimable_early(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        task_id = "postgres-retry-schedule"
+        task = {"task": "Verify retry scheduling", "project": "PostgreSQL Integration", "allowed_paths": ["tests/test_retry.py"]}
+        queue.enqueue(task_id, task, now=self.now)
+        claim = queue.claim_next_fenced("retry-worker", lease_seconds=300, now=self.now)
+        decision = queue.schedule_retry(claim, failure_class="transient_provider", now=self.now + timedelta(seconds=1))
+        self.assertEqual(decision.action, "retry_recommended")
+        pending = queue.get(task_id)
+        self.assertEqual(pending.status.value, "pending")
+        self.assertEqual(pending.worker_id, None)
+        self.assertEqual(pending.lease_generation, claim.lease_generation)
+        self.assertEqual(pending.next_attempt_at, decision.next_attempt_at)
+        self.assertIsNone(queue.claim_next_fenced("early-worker", now=self.now + timedelta(seconds=2)))
+        events = queue.events_for(task_id)
+        self.assertEqual([event.event_type for event in events], ["enqueued", "claimed", "retry_scheduled"])
+        self.assertEqual((events[-1].previous_status, events[-1].new_status), ("claimed", "pending"))
+        self.assertEqual(events[-1].lease_generation, claim.lease_generation)
+        self.assertIn("transient_provider", events[-1].reason)
+        with self.assertRaises(QueueError):
+            queue.complete_claim(claim, now=self.now + timedelta(seconds=3))
+
+    def test_provider_retry_requires_confirmed_rate_limit_rejection(self):
+        from orchestrator.providers import ProviderFailure
+        queue = PostgreSQLTaskQueue(self.connect)
+        task_id = "postgres-provider-retry-safety"
+        task = {"task": "Verify provider retry safety", "project": "PostgreSQL Integration", "allowed_paths": ["tests/test_provider_retry.py"]}
+        queue.enqueue(task_id, task, now=self.now)
+        claim = queue.claim_next_fenced("provider-retry-worker", lease_seconds=300, now=self.now)
+        ambiguous = ProviderFailure("connection lost", failure_class="transient_provider", request_outcome="ambiguous")
+        decision = queue.schedule_provider_failure(claim, ambiguous, now=self.now + timedelta(seconds=1))
+        self.assertEqual(decision.action, "manual_review")
+        self.assertEqual(queue.get(task_id).status.value, "blocked")
+        events = queue.events_for(task_id)
+        self.assertEqual(events[-1].event_type, "blocked")
+        self.assertIn("retry_policy:unknown", events[-1].reason)
+
+    def test_blocked_task_can_be_requeued_with_audited_actor(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        task_id = "postgres-explicit-requeue"
+        task = {"task": "Verify explicit requeue", "project": "PostgreSQL Integration", "allowed_paths": ["tests/test_requeue.py"]}
+        queue.enqueue(task_id, task, now=self.now)
+        claim = queue.claim_next_fenced("requeue-worker", lease_seconds=300, now=self.now)
+        queue.block_claim(claim, reason="Needs human review", now=self.now + timedelta(seconds=1))
+        pending = queue.requeue(task_id, "human-operator", reason="Review completed", now=self.now + timedelta(seconds=2))
+        self.assertEqual(pending.status.value, "pending")
+        self.assertEqual(pending.lease_generation, claim.lease_generation)
+        events = queue.events_for(task_id)
+        self.assertEqual([event.event_type for event in events], ["enqueued", "claimed", "blocked", "requeued"])
+        self.assertEqual(events[-1].actor_id, "human-operator")
+        self.assertEqual(events[-1].reason, "Review completed")
+        self.assertEqual((events[-1].previous_status, events[-1].new_status), ("blocked", "pending"))
     def test_artifact_insert_failure_rolls_back_run_and_all_artifacts(self):
         queue = PostgreSQLTaskQueue(self.connect)
         store = PostgreSQLFencedRunStore(self.connect)
