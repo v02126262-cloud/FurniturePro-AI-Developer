@@ -90,6 +90,25 @@ CREATE TABLE IF NOT EXISTS task_runs (
     assignments_json text NOT NULL
 );
 
+CREATE OR REPLACE FUNCTION reject_run_identity_mutation()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $function$
+BEGIN
+    IF NEW.spec_json IS DISTINCT FROM OLD.spec_json
+       OR NEW.assignments_json IS DISTINCT FROM OLD.assignments_json THEN
+        RAISE EXCEPTION 'task run specification and assignments are immutable'
+            USING ERRCODE = '55000';
+    END IF;
+    RETURN NEW;
+END
+$function$;
+
+DROP TRIGGER IF EXISTS task_runs_identity_immutable ON task_runs;
+CREATE TRIGGER task_runs_identity_immutable
+    BEFORE UPDATE OF spec_json, assignments_json ON task_runs
+    FOR EACH ROW EXECUTE FUNCTION reject_run_identity_mutation();
+
 CREATE TABLE IF NOT EXISTS artifacts (
     artifact_id varchar(128) PRIMARY KEY,
     task_id varchar(64) NOT NULL REFERENCES task_runs(task_id) ON DELETE RESTRICT,
