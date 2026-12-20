@@ -301,6 +301,16 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
 
     def test_two_workers_racing_for_one_task_produce_exactly_one_claim(self):
         queue = PostgreSQLTaskQueue(self.connect)
+        # The integration class shares a schema across tests. Retire any
+        # eligible leftovers so both workers can only compete for this task.
+        with self.connect() as conn:
+            conn.execute(
+                """UPDATE queued_tasks
+                   SET status='completed',worker_id=NULL,lease_until=NULL,
+                       next_attempt_at=NULL
+                   WHERE status IN ('pending','claimed')"""
+            )
+            conn.commit()
         task_id = "concurrent-single-claim"
         task = {
             "task": "Race two workers for one task",
