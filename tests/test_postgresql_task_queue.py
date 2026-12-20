@@ -73,6 +73,29 @@ class FakeConnection:
 
 
 class PostgreSQLTaskQueueContractTests(unittest.TestCase):
+    def test_autocommit_connection_is_rejected_before_queue_sql(self):
+        class AutocommitConnection(FakeConnection):
+            autocommit = True
+
+            def __init__(self):
+                super().__init__()
+                self.cursor_calls = 0
+
+            def cursor(self):
+                self.cursor_calls += 1
+                return super().cursor()
+
+        connection = AutocommitConnection()
+        queue = PostgreSQLTaskQueue(lambda: connection)
+
+        with self.assertRaisesRegex(QueueError, "autocommit disabled"):
+            queue.enqueue("task-1", json.loads(SPEC), now=STAMP)
+
+        self.assertEqual(connection.cursor_calls, 0)
+        self.assertEqual(connection.statements, [])
+        self.assertEqual(connection.rollbacks, 0)
+        self.assertTrue(connection.closed)
+
     def test_adapter_implements_portable_fenced_queue_protocol(self):
         connection = FakeConnection()
         queue = PostgreSQLTaskQueue(lambda: connection)

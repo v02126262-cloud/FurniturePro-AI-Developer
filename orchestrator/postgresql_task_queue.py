@@ -64,6 +64,14 @@ class PostgreSQLTaskQueue:
             except Exception:
                 pass
             raise QueueError("Connection factory must return a DB-API connection.")
+        if getattr(connection, "autocommit", False):
+            try:
+                connection.close()
+            except Exception:
+                pass
+            raise QueueError(
+                "PostgreSQL task queue connections must have autocommit disabled."
+            )
         return connection
 
     @staticmethod
