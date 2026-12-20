@@ -22,6 +22,7 @@ from orchestrator.postgresql_provider_usage import PostgreSQLProviderUsageLedger
 from orchestrator.postgresql_quota_ledger import PostgreSQLDailyUsageLedger
 from orchestrator.postgresql_task_queue import PostgreSQLTaskQueue
 from orchestrator.postgresql_token_quota import PostgreSQLDailyTokenUsageLedger
+from storage_contracts import assert_fenced_queue_contract
 
 
 class SQLiteStorageProtocolTests(unittest.TestCase):
@@ -109,6 +110,12 @@ class SQLiteStorageProtocolTests(unittest.TestCase):
                 queue.complete_claim(second, now=now + timedelta(seconds=43)).status.value,
                 "completed",
             )
+
+
+    def test_shared_fenced_queue_behavior_contract(self):
+        now = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+        with SQLiteTaskQueue(self.db) as queue:
+            assert_fenced_queue_contract(self, queue, now=now)
 
     def test_sqlite_approval_ledger_implements_approval_contract(self):
         with SQLiteApprovalLedger(self.db) as ledger:
