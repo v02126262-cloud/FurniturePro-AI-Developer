@@ -333,6 +333,82 @@ class PostgreSQLTaskQueue:
         finally:
             connection.close()
 
+    def requeue(self, task_id: str, actor_id: str, *, now: datetime | None = None, reason: str | None = None) -> QueuedTask:
+        if not isinstance(actor_id, str) or not actor_id.strip() or len(actor_id) > MAX_WORKER_ID_CHARS:
+            raise QueueError("actor_id must be non-empty text within the length limit.")
+        if reason is not None and (not isinstance(reason, str) or not reason.strip() or len(reason) > 1000):
+            raise QueueError("reason must be non-empty text within 1000 characters when supplied.")
+        stamp = _utc(now)
+        connection = self._connect()
+        try:
+            cursor = connection.cursor()
+            cursor.execute("SELECT status,attempts FROM queued_tasks WHERE task_id=%s FOR UPDATE", (task_id,))
+            row = cursor.fetchone()
+            if row is None:
+                raise QueueError("Unknown task ID.")
+            if row[0] != QueueStatus.BLOCKED.value:
+                raise QueueError("Only a blocked task can be requeued.")
+            cursor.execute("UPDATE queued_tasks SET status='pending',updated_at=%s,worker_id=NULL,lease_until=NULL,next_attempt_at=NULL WHERE task_id=%s AND status='blocked'", (stamp, task_id))
+            if cursor.rowcount != 1:
+                raise QueueError("Task state changed before requeue.")
+            cursor.execute("SELECT lease_generation FROM queued_tasks WHERE task_id=%s", (task_id,))
+            generation = cursor.fetchone()[0]
+            self._append_event(cursor, task_id, "requeued", actor_id, stamp, "blocked", "pending", row[1], generation, reason)
+            updated = self._select_task(cursor, task_id)
+            connection.commit()
+            return self._task(updated)
+        except Exception as exc:
+            connection.rollback()
+            if isinstance(exc, QueueError):
+                raise
+            raise QueueError(f"Could not requeue PostgreSQL task: {type(exc).__name__}") from exc
+        finally:
+            connection.close()
+
+    def schedule_retry(self, claim: LeaseClaim, *, failure_class: str, policy=None, now: datetime | None = None, minimum_delay_seconds: int = 0):
+        from .retry_policy import RetryPolicy, decide_retry
+        moment = _utc(now)
+        if policy is not None and not isinstance(policy, RetryPolicy):
+            raise QueueError("policy must be a RetryPolicy.")
+        connection = self._connect()
+        try:
+            cursor = connection.cursor()
+            row = self._require_claim(cursor, claim, moment)
+            try:
+                decision = decide_retry(claim.task_id, attempts=row[7], failure_class=failure_class, now=moment, policy=policy, minimum_delay_seconds=minimum_delay_seconds)
+            except (TypeError, ValueError) as exc:
+                raise QueueError(f"Invalid retry decision input: {exc}") from exc
+            if decision.action == "retry_recommended":
+                cursor.execute("UPDATE queued_tasks SET status='pending',worker_id=NULL,lease_until=NULL,next_attempt_at=%s,updated_at=%s WHERE task_id=%s AND status='claimed' AND worker_id=%s AND lease_generation=%s", (datetime.fromisoformat(decision.next_attempt_at), moment, claim.task_id, claim.worker_id, claim.lease_generation))
+                event_type, new_status = "retry_scheduled", "pending"
+                event_reason = f"{failure_class}; retry_at={decision.next_attempt_at}"
+            else:
+                cursor.execute("UPDATE queued_tasks SET status='blocked',worker_id=NULL,lease_until=NULL,next_attempt_at=NULL,updated_at=%s WHERE task_id=%s AND status='claimed' AND worker_id=%s AND lease_generation=%s", (moment, claim.task_id, claim.worker_id, claim.lease_generation))
+                event_type, new_status = "blocked", "blocked"
+                event_reason = f"retry_policy:{decision.reason}"
+            if cursor.rowcount != 1:
+                raise QueueError("The fenced claim changed before retry decision persistence.")
+            self._append_event(cursor, claim.task_id, event_type, claim.worker_id, moment, "claimed", new_status, row[7], claim.lease_generation, event_reason)
+            connection.commit()
+            return decision
+        except Exception as exc:
+            connection.rollback()
+            if isinstance(exc, QueueError):
+                raise
+            raise QueueError(f"Could not persist PostgreSQL retry decision: {type(exc).__name__}") from exc
+        finally:
+            connection.close()
+
+    def schedule_provider_failure(self, claim: LeaseClaim, failure, *, policy=None, now: datetime | None = None):
+        from .providers import ProviderFailure
+        if not isinstance(failure, ProviderFailure):
+            raise QueueError("A typed ProviderFailure is required.")
+        if failure.safe_to_retry:
+            if failure.failure_class != "rate_limited" or failure.request_outcome != "rejected":
+                raise QueueError("Provider failure metadata does not prove a safe retry.")
+            return self.schedule_retry(claim, failure_class="rate_limited", policy=policy, now=now, minimum_delay_seconds=failure.retry_after_seconds or 0)
+        return self.schedule_retry(claim, failure_class="unknown", policy=policy, now=now)
+
     def complete_claim(self, claim: LeaseClaim, *, now: datetime | None = None) -> QueuedTask:
         return self.finish_claim(claim, now=now)
 
