@@ -554,6 +554,61 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 "SELECT COUNT(*) FROM artifacts WHERE task_id=%s", (task_id,),
             ).fetchone()[0], len(run.artifacts))
 
+    def test_concurrent_duplicate_persistence_is_serialized_and_idempotent(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        store = PostgreSQLFencedRunStore(self.connect)
+        # Keep the shared integration schema deterministic: this test must
+        # claim only its own task, not a pending fixture left by another test.
+        with self.connect() as conn:
+            conn.execute(
+                """UPDATE queued_tasks
+                   SET status='completed',worker_id=NULL,lease_until=NULL,
+                       next_attempt_at=NULL
+                   WHERE status IN ('pending','claimed')"""
+            )
+            conn.commit()
+
+        task_id = "concurrent-idempotent-save"
+        run = make_run(task_id)
+        queue.enqueue(task_id, {
+            "task": run.spec.task,
+            "project": run.spec.project,
+            "allowed_paths": list(run.spec.allowed_paths),
+        }, now=self.now)
+        claim = queue.claim_next_fenced(
+            "duplicate-writer", lease_seconds=300, now=self.now,
+        )
+        self.assertIsNotNone(claim)
+        barrier = threading.Barrier(2)
+
+        def persist_same_snapshot(_):
+            barrier.wait(timeout=10)
+            store.save_if_claim_owned(
+                run, claim, now=self.now + timedelta(seconds=1),
+            )
+            return "saved"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(persist_same_snapshot, range(2)))
+
+        self.assertEqual(outcomes, ["saved", "saved"])
+        self.assertEqual(store.load(task_id), run)
+        with self.connect() as conn:
+            run_count = conn.execute(
+                "SELECT COUNT(*) FROM task_runs WHERE task_id=%s", (task_id,),
+            ).fetchone()[0]
+            artifact_count = conn.execute(
+                "SELECT COUNT(*) FROM artifacts WHERE task_id=%s", (task_id,),
+            ).fetchone()[0]
+            duplicate_groups = conn.execute(
+                """SELECT role,kind,COUNT(*) FROM artifacts
+                   WHERE task_id=%s GROUP BY role,kind HAVING COUNT(*) > 1""",
+                (task_id,),
+            ).fetchall()
+        self.assertEqual(run_count, 1)
+        self.assertEqual(artifact_count, len(run.artifacts))
+        self.assertEqual(duplicate_groups, [])
+
     def test_artifact_insert_failure_rolls_back_run_and_all_artifacts(self):
         queue = PostgreSQLTaskQueue(self.connect)
         store = PostgreSQLFencedRunStore(self.connect)
