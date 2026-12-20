@@ -1,0 +1,171 @@
+"""Signed checkpoints for an independently hosted handoff-journal anchor.
+
+This module defines the trust boundary, not a remote storage implementation.
+Production deployments must inject an AnchorStore whose compare-and-swap state
+lives outside the SQLite host and is protected by independent access controls.
+The HMAC key must be supplied at runtime from a secret manager, never stored in
+the repository, the journal database, or the anchor payload.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import hmac
+import json
+import re
+from typing import Protocol
+
+_DIGEST = re.compile(r"^[0-9a-f]{64}$")
+_MAX_ENVELOPE_BYTES = 4096
+_FORMAT = "furniturepro-handoff-anchor-v1"
+
+
+class AnchorError(ValueError):
+    """Raised when an external journal checkpoint is invalid or stale."""
+
+
+@dataclass(frozen=True)
+class AnchorSnapshot:
+    sequence: int
+    last_hash: str
+    journal_id: str
+
+
+@dataclass(frozen=True)
+class VersionedAnchor:
+    revision: str
+    payload: bytes
+
+
+class AnchorStore(Protocol):
+    """Trusted independent store with atomic compare-and-swap semantics."""
+
+    def read(self, journal_id: str) -> VersionedAnchor | None: ...
+    def compare_and_swap(
+        self, journal_id: str, expected_revision: str | None, payload: bytes
+    ) -> str | None:
+        """Return new opaque revision, or None when expected revision is stale."""
+        ...
+
+
+def _canonical(value: object) -> bytes:
+    return json.dumps(
+        value, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+
+
+class SignedHandoffAnchor:
+    """HMAC-authenticated monotonic checkpoint coordinator.
+
+    HMAC authenticates checkpoints but does not make a compromised signing
+    service safe. The AnchorStore must enforce independent, durable CAS and
+    access control. The caller must verify the journal before anchoring it.
+    """
+
+    def __init__(self, store: AnchorStore, signing_key: bytes):
+        if not callable(getattr(store, "read", None)) or not callable(
+            getattr(store, "compare_and_swap", None)
+        ):
+            raise AnchorError("A trusted AnchorStore with atomic compare-and-swap is required.")
+        if not isinstance(signing_key, bytes) or len(signing_key) < 32:
+            raise AnchorError("The runtime signing key must contain at least 32 bytes.")
+        self._store = store
+        self._key = signing_key
+
+    @staticmethod
+    def _validate_snapshot(snapshot: AnchorSnapshot) -> None:
+        if not isinstance(snapshot, AnchorSnapshot):
+            raise AnchorError("An explicit AnchorSnapshot is required.")
+        if (isinstance(snapshot.sequence, bool) or not isinstance(snapshot.sequence, int)
+                or snapshot.sequence < 0):
+            raise AnchorError("Anchor sequence must be a non-negative integer.")
+        if not isinstance(snapshot.last_hash, str) or not _DIGEST.fullmatch(snapshot.last_hash):
+            raise AnchorError("Anchor last_hash must be a lowercase SHA-256 digest.")
+        if (not isinstance(snapshot.journal_id, str) or not snapshot.journal_id
+                or len(snapshot.journal_id) > 128
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]*", snapshot.journal_id)):
+            raise AnchorError("Invalid journal_id.")
+
+    def _encode(self, snapshot: AnchorSnapshot) -> bytes:
+        body = {
+            "format": _FORMAT,
+            "journal_id": snapshot.journal_id,
+            "sequence": snapshot.sequence,
+            "last_hash": snapshot.last_hash,
+        }
+        signature = hmac.new(self._key, _canonical(body), hashlib.sha256).hexdigest()
+        envelope = _canonical({"body": body, "hmac_sha256": signature})
+        if len(envelope) > _MAX_ENVELOPE_BYTES:
+            raise AnchorError("Signed anchor envelope exceeds its size limit.")
+        return envelope
+
+    def _decode(self, payload: bytes, expected_journal_id: str) -> AnchorSnapshot:
+        if not isinstance(payload, bytes) or not 1 <= len(payload) <= _MAX_ENVELOPE_BYTES:
+            raise AnchorError("Stored anchor payload is missing or oversized.")
+        try:
+            envelope = json.loads(payload)
+            body = envelope["body"]
+            signature = envelope["hmac_sha256"]
+            if set(envelope) != {"body", "hmac_sha256"} or set(body) != {
+                "format", "journal_id", "sequence", "last_hash"
+            }:
+                raise ValueError("unexpected envelope fields")
+            if body["format"] != _FORMAT or body["journal_id"] != expected_journal_id:
+                raise ValueError("anchor identity or format mismatch")
+            expected = hmac.new(self._key, _canonical(body), hashlib.sha256).hexdigest()
+            if not isinstance(signature, str) or not hmac.compare_digest(signature, expected):
+                raise ValueError("anchor signature mismatch")
+            snapshot = AnchorSnapshot(
+                sequence=body["sequence"], last_hash=body["last_hash"],
+                journal_id=body["journal_id"],
+            )
+            self._validate_snapshot(snapshot)
+            return snapshot
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise AnchorError("Stored external anchor failed authentication or validation.") from exc
+
+    def verify(self, current: AnchorSnapshot) -> AnchorSnapshot | None:
+        """Reject rollback, truncation, or same-sequence hash divergence."""
+        self._validate_snapshot(current)
+        stored = self._store.read(current.journal_id)
+        if stored is None:
+            return None
+        if not isinstance(stored, VersionedAnchor) or not stored.revision:
+            raise AnchorError("AnchorStore returned an invalid versioned record.")
+        trusted = self._decode(stored.payload, current.journal_id)
+        if current.sequence < trusted.sequence:
+            raise AnchorError("Journal rollback detected: local sequence is behind the external anchor.")
+        if current.sequence == trusted.sequence and current.last_hash != trusted.last_hash:
+            raise AnchorError("Journal fork detected at the externally anchored sequence.")
+        if current.sequence > trusted.sequence and trusted.sequence > 0:
+            # A later local head may extend the chain; the full journal verifier
+            # is responsible for proving continuity from the trusted checkpoint.
+            pass
+        return trusted
+
+    def advance(self, current: AnchorSnapshot) -> str:
+        """CAS-advance the independent anchor; never overwrite a newer checkpoint."""
+        self._validate_snapshot(current)
+        existing = self._store.read(current.journal_id)
+        trusted = None
+        expected_revision = None
+        if existing is not None:
+            if not isinstance(existing, VersionedAnchor) or not existing.revision:
+                raise AnchorError("AnchorStore returned an invalid versioned record.")
+            expected_revision = existing.revision
+            trusted = self._decode(existing.payload, current.journal_id)
+            if current.sequence < trusted.sequence:
+                raise AnchorError("Refusing to move the external anchor backwards.")
+            if current.sequence == trusted.sequence:
+                if current.last_hash != trusted.last_hash:
+                    raise AnchorError("Refusing to replace an anchor at the same sequence with a different hash.")
+                return existing.revision
+        payload = self._encode(current)
+        revision = self._store.compare_and_swap(
+            current.journal_id, expected_revision, payload
+        )
+        if revision is None:
+            raise AnchorError("External anchor changed concurrently; reload and verify before retrying.")
+        if not isinstance(revision, str) or not revision:
+            raise AnchorError("AnchorStore did not return a valid revision.")
+        return revision
