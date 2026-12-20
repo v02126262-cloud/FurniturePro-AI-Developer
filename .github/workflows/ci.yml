@@ -9,11 +9,13 @@ on:
       - feature/docker-daemon-preflight
       - feature/remediation-scope-invariant
       - feature/remote-anchor-reference-service
+      - feature/postgres-persistence-contract
   pull_request:
     branches:
       - main
       - feature/docker-daemon-preflight
       - feature/remediation-scope-invariant
+      - feature/remote-anchor-reference-service
   workflow_dispatch:
 
 permissions:
