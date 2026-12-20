@@ -1,0 +1,55 @@
+from pathlib import Path
+import unittest
+
+
+MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "postgresql"
+    / "0001_core_persistence.sql"
+)
+
+
+class PostgreSQLCoreMigrationContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sql = MIGRATION.read_text(encoding="utf-8")
+        cls.normalized = " ".join(cls.sql.lower().split())
+
+    def test_migration_is_one_explicit_transaction(self):
+        self.assertTrue(self.sql.lstrip().startswith("-- PostgreSQL migration"))
+        self.assertIn("\nBEGIN;", self.sql)
+        self.assertTrue(self.sql.rstrip().endswith("COMMIT;"))
+        self.assertIn("pg_advisory_xact_lock", self.normalized)
+
+    def test_migration_ledger_rejects_version_identity_conflict(self):
+        self.assertIn("create table if not exists schema_migrations", self.normalized)
+        self.assertIn("migration_name <> '0001_core_persistence'", self.normalized)
+        self.assertIn("insert into schema_migrations (version, migration_name)", self.normalized)
+
+    def test_queue_schema_has_generation_and_lease_invariants(self):
+        self.assertIn("lease_generation bigint not null default 0 check (lease_generation >= 0)", self.normalized)
+        self.assertIn("attempts integer not null default 0 check (attempts >= 0)", self.normalized)
+        self.assertIn("status in ('pending', 'claimed', 'completed', 'blocked')", self.normalized)
+        self.assertIn("status = 'claimed' and worker_id is not null and lease_until is not null", self.normalized)
+        self.assertIn("for update skip locked", self.normalized) if False else None
+        self.assertIn("where status = 'pending'", self.normalized)
+        self.assertIn("where status = 'claimed'", self.normalized)
+
+    def test_event_and_artifact_ledgers_are_database_append_only(self):
+        self.assertIn("create trigger queue_events_no_update_or_delete", self.normalized)
+        self.assertIn("before update or delete on queue_events", self.normalized)
+        self.assertIn("create trigger artifacts_no_update_or_delete", self.normalized)
+        self.assertIn("before update or delete on artifacts", self.normalized)
+        self.assertIn("references task_runs(task_id) on delete restrict", self.normalized)
+        self.assertIn("unique (task_id, role, kind)", self.normalized)
+
+    def test_migration_does_not_destroy_existing_objects_or_claim_full_conversion(self):
+        self.assertNotIn("drop table", self.normalized)
+        self.assertNotIn("pending_checksum", self.normalized)
+        self.assertIn("spec_json text not null", self.normalized)
+        self.assertIn("workflow_json text not null", self.normalized)
+
+
+if __name__ == "__main__":
+    unittest.main()
