@@ -167,6 +167,20 @@ class RemediationCycleTests(unittest.TestCase):
                 malformed, spec=self.spec, handoff=self.failed_handoff()
             )
 
+    def test_authorization_lookup_rejects_traversal_in_stored_scope(self):
+        first = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
+        request = replace(first.attempts[0], allowed_paths=("src/../.git",))
+        malformed = replace(first, attempts=(request,))
+        with self.assertRaises(RemediationError):
+            authorize_remediation_request(malformed, request.remediation_id)
+
+    def test_authorization_lookup_rejects_oversized_prompt(self):
+        first = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
+        request = replace(first.attempts[0], prompt="x" * 12_001)
+        malformed = replace(first, attempts=(request,))
+        with self.assertRaises(RemediationError):
+            authorize_remediation_request(malformed, request.remediation_id)
+
     def test_mutable_or_non_string_path_payload_is_rejected(self):
         first = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
         request = replace(first.attempts[0], allowed_paths=["src", 7])
