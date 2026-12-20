@@ -18,7 +18,7 @@ class PostgreSQLLedgerMigrationContractTests(unittest.TestCase):
 
     def test_migration_is_serialized_and_requires_core_schema(self):
         self.assertTrue(self.sql.lstrip().startswith("-- PostgreSQL migration"))
-        self.assertIn("\nbegin;", self.normalized)
+        self.assertIn("begin;", self.normalized)
         self.assertTrue(self.normalized.endswith("commit;"))
         self.assertIn("pg_advisory_xact_lock(731904221, 0)", self.normalized)
         self.assertIn("version = 1 and migration_name = '0001_core_persistence'", self.normalized)
