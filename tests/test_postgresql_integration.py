@@ -1148,7 +1148,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             self.admin.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
             self.admin.commit()
 
-    def test_concurrent_migration_runners_apply_each_version_once(self):    def test_concurrent_migration_runners_apply_each_version_once(self):
+    def test_concurrent_migration_runners_apply_each_version_once(self):
         schema = "fp_mig_race_" + uuid.uuid4().hex
         with psycopg.connect(DSN) as admin:
             admin.execute(
@@ -3276,7 +3276,7 @@ COMMIT;
         self.assertEqual(terminal_events[0][0:2], ("settled", 25))
         self.assertIsInstance(terminal_events[0][2], int)
 
-    def test_token_reservation_race_serializes_active_capacity(self):    def test_token_reservation_race_serializes_active_capacity(self):    def test_token_reservation_race_serializes_active_capacity(self):    def test_token_reservation_race_serializes_active_capacity(self):
+    def test_token_reservation_race_serializes_active_capacity(self):
         ledger = PostgreSQLDailyTokenUsageLedger(self.connect)
 
         def reserve(_):
