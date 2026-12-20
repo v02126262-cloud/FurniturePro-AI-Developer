@@ -496,6 +496,55 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
              recovered.lease_generation],
         )
 
+    def test_reclaimed_generation_rejects_old_worker_persistence_in_real_postgres(self):
+        task_id = "postgres-stale-writer-fence"
+        run = make_run(task_id)
+        queue = PostgreSQLTaskQueue(self.connect)
+        store = PostgreSQLFencedRunStore(self.connect)
+        task = {
+            "task": run.spec.task,
+            "project": run.spec.project,
+            "allowed_paths": list(run.spec.allowed_paths),
+        }
+        queue.enqueue(task_id, task, now=self.now)
+        stale = queue.claim_next_fenced(
+            "old-worker", lease_seconds=30, now=self.now,
+        )
+        self.assertIsNotNone(stale)
+
+        # Expire the original claim and let another worker acquire a higher
+        # generation before the old worker attempts to persist its response.
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE queued_tasks SET lease_until=%s WHERE task_id=%s",
+                (self.now - timedelta(seconds=1), task_id),
+            )
+            conn.commit()
+        current = queue.claim_next_fenced(
+            "new-worker", lease_seconds=300,
+            now=self.now + timedelta(seconds=2),
+        )
+        self.assertGreater(current.lease_generation, stale.lease_generation)
+
+        rejected = _save_run_in_process(
+            DSN, self.schema, task_id,
+            (stale.task_id, stale.worker_id, stale.lease_generation,
+             stale.lease_until),
+            (self.now + timedelta(seconds=3)).isoformat(),
+        )
+        self.assertEqual(rejected, "rejected")
+        self.assertIsNone(store.load(task_id))
+
+        accepted = _save_run_in_process(
+            DSN, self.schema, task_id,
+            (current.task_id, current.worker_id, current.lease_generation,
+             current.lease_until),
+            (self.now + timedelta(seconds=4)).isoformat(),
+        )
+        self.assertEqual(accepted, "saved")
+        self.assertEqual(store.load(task_id), run)
+        self.assertEqual(queue.get(task_id).worker_id, "new-worker")
+
     def test_claimed_resume_uses_postgresql_queue_run_store_and_approval_contracts(self):
         task_id = "postgres-generic-resume"
         run = create_run(
