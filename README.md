@@ -27,7 +27,7 @@ The read-only cross-store task-resume inspector now correlates queue state, immu
 
 ## Explicit issue intake
 
-Read-only issue ingestion requires an explicit storage backend. Local development can use:
+Read-only issue ingestion requires an explicit storage backend. Use `--repository owner/name` to select the source repository; when omitted, the standalone AI Developer repository is used. Local development can use:
 
 ```bash
 python -m orchestrator.ingest_issues --database ./ai-developer-queue.sqlite
@@ -39,7 +39,7 @@ For shared state, install the optional `psycopg` driver and provide a PostgreSQL
 python -m orchestrator.ingest_issues --postgres-dsn-env AI_DEVELOPER_DATABASE_URL --apply-migrations
 ```
 
-`--apply-migrations` is an explicit schema-write opt-in; omit it after the database has been migrated. The command never prints the DSN or GitHub token, claims tasks, invokes a model, or executes code. PostgreSQL intake commits source identity, normalized task digest, queue row, and enqueue event atomically. Duplicate identical issues are no-ops; changed task bodies are conflicts requiring human review. This is intake only, not an autonomous worker deployment.
+`--apply-migrations` is an explicit schema-write opt-in; omit it after the database has been migrated. The command never prints the DSN or GitHub token, claims tasks, invokes a model, or executes code. PostgreSQL intake commits source identity, normalized task digest, queue row, and enqueue event atomically. Duplicate identical issues are no-ops; changed task bodies are conflicts requiring human review. SQLite preserves historical `gh-<issue-number>` IDs for the default repository and uses the same repository-digest ID scheme as PostgreSQL for custom repositories. Ambiguous old unscoped IDs require manual review; they are never assigned to a repository by guesswork. SQLite intake preserves required capabilities, required roles, and task priority. This is intake only, not an autonomous worker deployment.
 
 ## Safe self-improvement
 

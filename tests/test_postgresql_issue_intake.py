@@ -2,6 +2,7 @@ import unittest
 from datetime import datetime, timezone
 
 from orchestrator.github_issue_source import IssueBatch, IssueTask
+from orchestrator.issue_ingestion import repository_task_id
 from orchestrator.postgresql_issue_intake import (
     PostgreSQLIssueIntake, PostgreSQLIssueIntakeError,
 )
@@ -31,7 +32,15 @@ class AutocommitConnection:
 
 
 class PostgreSQLIssueIntakeConnectionTests(unittest.TestCase):
-    def test_autocommit_connection_is_rejected_before_issue_intake_sql(self):
+    def test_postgresql_task_ids_match_shared_repository_identity_contract(self):
+        for repository in ("example/repo", "Example/Repo", "owner.project/repo-name"):
+            with self.subTest(repository=repository):
+                self.assertEqual(
+                    PostgreSQLIssueIntake._identity(repository, 42),
+                    repository_task_id(repository, 42),
+                )
+
+    def test_autocommit_connection_is_rejected_before_issue_intake_sql(self):    def test_autocommit_connection_is_rejected_before_issue_intake_sql(self):
         connection = AutocommitConnection()
         batch = IssueBatch(
             accepted=(IssueTask(

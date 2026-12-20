@@ -60,8 +60,16 @@ class IssueIngestionTests(unittest.TestCase):
     def test_custom_repositories_get_distinct_stable_task_ids(self):
         first_repo = "example/repo"
         second_repo = "other/repo"
+        rich_spec = parse_task({
+            "project": "AI Developer",
+            "task": "Preserve every accepted scheduling field",
+            "allowed_paths": ["orchestrator/plan.py"],
+            "required_capabilities": ["python"],
+            "required_roles": ["specialist-engineer"],
+            "priority": 50,
+        })
         first = ingest_issue_batch(
-            self.batch(repository=first_repo), self.queue, first_repo,
+            self.batch(rich_spec, repository=first_repo), self.queue, first_repo,
         )
         second = ingest_issue_batch(
             self.batch(repository=second_repo), self.queue, second_repo,
@@ -72,8 +80,17 @@ class IssueIngestionTests(unittest.TestCase):
         self.assertEqual(first.added, (42,))
         self.assertEqual(second.added, (42,))
         self.assertNotEqual(first_id, second_id)
-        self.assertEqual(self.queue.get(first_id).spec, self.spec)
+        self.assertEqual(self.queue.get(first_id).spec, rich_spec)
         self.assertEqual(self.queue.get(second_id).spec, self.spec)
+        self.assertEqual(
+            self.queue.get(first_id).spec.required_capabilities,
+            ("python",),
+        )
+        self.assertEqual(
+            self.queue.get(first_id).spec.required_roles,
+            ("specialist-engineer",),
+        )
+        self.assertEqual(self.queue.get(first_id).spec.priority, 50)
         self.assertEqual(
             ingest_issue_batch(
                 self.batch(repository=first_repo), self.queue, first_repo,
