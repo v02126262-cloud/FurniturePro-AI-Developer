@@ -90,7 +90,14 @@ class SQLiteHandoffJournal:
         if isinstance(artifact_digests, (str, bytes)):
             raise HandoffJournalError("Artifact digests must be a bounded sequence.")
         try:
-            digests = tuple(artifact_digests)
+            iterator = iter(artifact_digests)
+            collected = []
+            for _ in range(_MAX_ARTIFACTS + 1):
+                try:
+                    collected.append(next(iterator))
+                except StopIteration:
+                    break
+            digests = tuple(collected)
         except TypeError as exc:
             raise HandoffJournalError("Artifact digests must be iterable.") from exc
         if not 1 <= len(digests) <= _MAX_ARTIFACTS:
