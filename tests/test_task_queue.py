@@ -478,5 +478,11 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             self.assertIn("reason", columns)
 
 
+    def test_shared_fenced_queue_behavior_contract(self):
+        from storage_contracts import assert_fenced_queue_contract
+        with SQLiteTaskQueue(self.path) as queue:
+            assert_fenced_queue_contract(self, queue, now=self.now)
+
+
 if __name__ == "__main__":
     unittest.main()
