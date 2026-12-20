@@ -142,9 +142,20 @@ def _race_reclaim_in_process(dsn, schema, worker_id, now_iso, barrier, result_qu
         return conn
 
     barrier.wait(timeout=20)
-    claim = PostgreSQLTaskQueue(connect).claim_next_fenced(
-        worker_id, lease_seconds=300, now=datetime.fromisoformat(now_iso),
-    )
+    # SKIP LOCKED is allowed to return no row while the competing stale
+    # writer briefly owns the queue row. Retry the same deterministic claim
+    # after that transaction releases its lock; do not treat contention as
+    # proof that the task is unavailable.
+    import time
+    queue = PostgreSQLTaskQueue(connect)
+    claim = None
+    for _ in range(40):
+        claim = queue.claim_next_fenced(
+            worker_id, lease_seconds=300, now=datetime.fromisoformat(now_iso),
+        )
+        if claim is not None:
+            break
+        time.sleep(0.05)
     result_queue.put(None if claim is None else (
         claim.task_id, claim.worker_id, claim.lease_generation, claim.lease_until,
     ))
