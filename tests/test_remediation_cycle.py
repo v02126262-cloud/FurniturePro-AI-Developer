@@ -130,6 +130,14 @@ class RemediationCycleTests(unittest.TestCase):
                 tampered, spec=self.spec, handoff=self.failed_handoff()
             )
 
+    def test_non_boolean_audit_result_is_rejected(self):
+        first = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
+        malformed = replace(first, latest_audit_passed=0)
+        with self.assertRaises(RemediationError):
+            record_remediation_result(
+                malformed, spec=self.spec, handoff=self.failed_handoff()
+            )
+
     def test_malformed_attempt_history_is_rejected(self):
         first = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
         malformed = replace(first, attempts=(first.attempts[0], first.attempts[0]))
