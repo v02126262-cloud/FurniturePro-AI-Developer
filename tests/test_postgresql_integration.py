@@ -82,7 +82,7 @@ def _claim_task_in_process(dsn, schema, worker_id, now_iso):
 
 
 
-def _save_run_in_process(dsn, schema, task_id, claim_values, now_iso):
+def _save_run_in_process(dsn, schema, task_id, claim_values, now_iso, *, raise_on_rejection=False):
     import psycopg
     from psycopg import sql as psycopg_sql
     from orchestrator.postgresql_fenced_run_store import PostgreSQLFencedRunStore
@@ -104,12 +104,20 @@ def _save_run_in_process(dsn, schema, task_id, claim_values, now_iso):
         )
         return "saved"
     except RunStoreError:
+        if raise_on_rejection:
+            raise
         return "rejected"
 
 
 def _save_run_then_crash_in_process(dsn, schema, task_id, claim_values, now_iso):
     """Commit durable run state, then terminate abruptly before queue completion."""
-    outcome = _save_run_in_process(dsn, schema, task_id, claim_values, now_iso)
+    try:
+        outcome = _save_run_in_process(
+            dsn, schema, task_id, claim_values, now_iso, raise_on_rejection=True,
+        )
+    except RunStoreError as exc:
+        print(f"Crash simulation persistence rejected: {exc}", flush=True)
+        os._exit(74)
     os._exit(73 if outcome == "saved" else 74)
 
 
