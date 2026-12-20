@@ -25,6 +25,22 @@ The persistence boundary is described by structural contracts in `orchestrator/s
 
 The read-only cross-store task-resume inspector now correlates queue state, immutable saved artifacts, and content-free provider request events. A separate operator-only reconciliation CLI can record provider-side evidence and requeue a blocked task only after an explicit confirmed_not_received attestation. It prevents automatic reissue of ambiguous or already-answered provider calls and recommends manual reconciliation where billing or response delivery is uncertain. It does not claim leases, resume tasks, or bypass existing approval and budget gates. See [Cross-store task resume inspection](docs/task-resume-recovery.md).
 
+## Explicit issue intake
+
+Read-only issue ingestion requires an explicit storage backend. Local development can use:
+
+```bash
+python -m orchestrator.ingest_issues --database ./ai-developer-queue.sqlite
+```
+
+For shared state, install the optional `psycopg` driver and provide a PostgreSQL DSN through an environment variable:
+
+```bash
+python -m orchestrator.ingest_issues --postgres-dsn-env AI_DEVELOPER_DATABASE_URL --apply-migrations
+```
+
+`--apply-migrations` is an explicit schema-write opt-in; omit it after the database has been migrated. The command never prints the DSN or GitHub token, claims tasks, invokes a model, or executes code. PostgreSQL intake commits source identity, normalized task digest, queue row, and enqueue event atomically. Duplicate identical issues are no-ops; changed task bodies are conflicts requiring human review. This is intake only, not an autonomous worker deployment.
+
 ## Safe self-improvement
 
 The project now specifies an evidence-based learning loop: collect scoped run evidence, evaluate outputs, quarantine candidate lessons, turn validated lessons into regression tests, and propose feature-branch changes for human review. The loop is not yet implemented as an active worker; it cannot grant approvals, change safety policy, merge, or deploy itself. See [Safe autonomous learning](docs/self-improvement.md) and [Roadmap](docs/roadmap.md).
