@@ -74,6 +74,8 @@ class SQLiteFencedExecutionStoreTests(unittest.TestCase):
         run = make_run()
         now = datetime.now(timezone.utc)
         with SQLiteFencedExecutionStore(self.path) as store:
+            self.assertTrue(callable(store.heartbeat))
+            self.assertTrue(callable(store.persist_run))
             self.assertTrue(callable(store.complete_claim))
             self.assertTrue(callable(store.block_claim))
             self.assertTrue(callable(store.schedule_retry))

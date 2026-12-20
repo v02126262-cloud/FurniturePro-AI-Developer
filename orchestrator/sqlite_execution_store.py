@@ -78,6 +78,18 @@ class SQLiteFencedExecutionStore:
         queue, _ = self._require_open()
         return queue.assert_claim(claim, now=now)
 
+    def heartbeat(
+        self, claim: LeaseClaim, *, lease_seconds: int = 900,
+        interval_seconds: float | None = None,
+    ):
+        queue, _ = self._require_open()
+        if not isinstance(claim, LeaseClaim):
+            raise SQLiteExecutionStoreError("A generation-bearing lease claim is required.")
+        return queue.heartbeat(
+            claim.task_id, claim.worker_id, lease_seconds=lease_seconds,
+            interval_seconds=interval_seconds,
+        )
+
     def persist_run(self, run: TaskRun, claim: LeaseClaim, *, now: datetime | None = None) -> None:
         _, runs = self._require_open()
         try:
