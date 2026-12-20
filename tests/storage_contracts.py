@@ -119,6 +119,14 @@ def assert_token_budget_contract(testcase, ledger, *, now):
 
 
 
+def _save_run_if_claim_owned(store, queue, run, claim, *, now):
+    """Call the adapter's fenced save API without leaking SQLite details."""
+    queue_database = getattr(queue, "db_path", None)
+    if queue_database is not None:
+        return store.save_if_claim_owned(run, queue_database, claim, now=now)
+    return store.save_if_claim_owned(run, claim, now=now)
+
+
 def assert_fenced_run_store_contract(testcase, queue, store, *, now):
     """Verify stale-claim rejection and atomic run/artifact round-trip."""
     task_id = "contract-run-" + uuid.uuid4().hex[:16]
@@ -149,13 +157,13 @@ def assert_fenced_run_store_contract(testcase, queue, store, *, now):
     testcase.assertGreater(current.lease_generation, stale.lease_generation)
 
     with testcase.assertRaises(RunStoreError):
-        store.save_if_claim_owned(
-            run, stale, now=now + timedelta(seconds=32),
+        _save_run_if_claim_owned(
+            store, queue, run, stale, now=now + timedelta(seconds=32),
         )
     testcase.assertIsNone(store.load(task_id))
 
-    store.save_if_claim_owned(
-        run, current, now=now + timedelta(seconds=33),
+    _save_run_if_claim_owned(
+        store, queue, run, current, now=now + timedelta(seconds=33),
     )
     restored = store.load(task_id)
     testcase.assertEqual(restored, run)
