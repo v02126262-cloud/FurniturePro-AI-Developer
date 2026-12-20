@@ -117,6 +117,32 @@ class PostgreSQLFencedRunStoreTests(unittest.TestCase):
         adapter = PostgreSQLFencedRunStore(lambda: connection)
         self.assertIsInstance(adapter, FencedRunStore)
 
+    def test_default_lease_check_uses_database_clock_before_run_writes(self):
+        connection = self._connection()
+        adapter = PostgreSQLFencedRunStore(lambda: connection)
+        run = make_run()
+        claim = LeaseClaim(run.task_id, "worker-a", 4, "2026-12-20T12:05:00+00:00")
+
+        adapter.save_if_claim_owned(run, claim)
+
+        statements = [statement for statement, _ in connection.statements]
+        first_clock_check = next(
+            i for i, statement in enumerate(statements)
+            if "lease_until > clock_timestamp()" in statement
+        )
+        first_run_write = next(
+            i for i, statement in enumerate(statements)
+            if statement.startswith("insert into task_runs")
+        )
+        last_clock_check = max(
+            i for i, statement in enumerate(statements)
+            if "lease_until > clock_timestamp()" in statement
+        )
+        self.assertLess(first_clock_check, first_run_write)
+        self.assertGreater(last_clock_check, first_run_write)
+        self.assertEqual(connection.commits, 1)
+        self.assertEqual(connection.rollbacks, 0)
+
     def test_exact_generation_check_and_run_artifacts_share_one_transaction(self):
         connection = self._connection()
         adapter = PostgreSQLFencedRunStore(lambda: connection)

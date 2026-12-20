@@ -165,7 +165,7 @@ class PostgreSQLFencedRunStore:
         task_id, worker_id, generation = _claim_fields(claim)
         if task_id != run.task_id:
             raise RunStoreError("Lease claim task ID does not match the run.")
-        stamp = _utc(now)
+        requested = _utc(now) if now is not None else None
 
         spec_json = _json(_spec_data(run.spec))
         workflow_json = _json(_workflow_data(run.workflow))
@@ -191,12 +191,27 @@ class PostgreSQLFencedRunStore:
                 raise RunStoreError(
                     "The exact lease generation is no longer current; run state was not saved."
                 )
-            lease_until = queue_row[2]
-            if isinstance(lease_until, str):
-                lease_until = datetime.fromisoformat(lease_until)
-            if (not isinstance(lease_until, datetime) or lease_until.tzinfo is None
-                    or lease_until.astimezone(timezone.utc) <= stamp):
-                raise RunStoreError("The queue lease expired; run state was not saved.")
+            if requested is None:
+                # The queue row is locked; use the authoritative database clock
+                # rather than the worker's potentially skewed local clock.
+                cursor.execute(
+                    """SELECT lease_until > clock_timestamp()
+                       FROM queued_tasks WHERE task_id=%s AND status='claimed'
+                         AND worker_id=%s AND lease_generation=%s""",
+                    (task_id, worker_id, generation),
+                )
+                lease_live = cursor.fetchone()
+                if lease_live is None or lease_live[0] is not True:
+                    raise RunStoreError(
+                        "The queue lease expired; run state was not saved."
+                    )
+            else:
+                lease_until = queue_row[2]
+                if isinstance(lease_until, str):
+                    lease_until = datetime.fromisoformat(lease_until)
+                if (not isinstance(lease_until, datetime) or lease_until.tzinfo is None
+                        or lease_until.astimezone(timezone.utc) <= requested):
+                    raise RunStoreError("The queue lease expired; run state was not saved.")
 
             cursor.execute(
                 "SELECT spec_json,assignments_json FROM task_runs WHERE task_id=%s FOR UPDATE",
