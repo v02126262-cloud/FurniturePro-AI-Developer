@@ -163,5 +163,6 @@ Private repository credentials, automatic source inspection, application code ch
 - [x] Add a PostgreSQL migration runner that hashes exact migration bytes, verifies the complete applied prefix, rejects gaps/unknown versions/checksum drift, serializes application, and commits each migration with its checksum-ledger row; real PostgreSQL tests cover idempotence, drift, gaps, and atomic rollback after failure.
 - [ ] Add SQLite/PostgreSQL shared adapter-conformance suites.
 - [x] Define a forward-only migration policy: verified pre-upgrade backup, transactional failure rollback, no destructive down-migrations, and recovery by restoring backup or applying a reviewed forward correction.
-- [ ] Rehearse backup restoration and supported-version upgrade paths before production use.
+- [x] Add an automated disposable backup/restore rehearsal to PostgreSQL CI for server versions 15–18; it verifies migration ledger/checksums and representative queue/run-artifact/approval data after `pg_dump`/`pg_restore`. This is test evidence only, not production backup automation or a complete operator restore runbook.
+- [ ] Define and rehearse supported schema-upgrade paths from every prior version before production use.
 - [ ] Migrate controller and workers to portable persistence protocols without enabling remote execution by default.
