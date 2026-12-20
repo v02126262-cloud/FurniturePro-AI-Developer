@@ -6,6 +6,9 @@ workflow phases, grants approvals, executes generated code, or performs Git I/O.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
+import json
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -21,10 +24,56 @@ from .task_queue import LeaseClaim, LeaseHeartbeat, QueueError, QueueStatus, SQL
 from .learning import SQLiteLearningLedger
 from .learning_regression import build_approved_lesson_dataset
 from .learning_evaluator import evaluate_declared_lesson_use, report_to_json
+from .handoff_journal import SQLiteHandoffJournal, HandoffJournalError
 
 
 class ControllerError(RuntimeError):
     """Raised when a persisted run cannot safely be resumed."""
+
+
+def _ensure_role_handoff(journal: SQLiteHandoffJournal, run: TaskRun, role) -> None:
+    """Reconcile a durable role artifact with its idempotent journal event."""
+    artifacts = artifacts_for_role(run, role)
+    if not artifacts:
+        raise ControllerError("A role handoff cannot be journaled without saved artifacts.")
+    if len(artifacts) > 40:
+        raise ControllerError("A role handoff exceeds the journal artifact limit.")
+    digests = tuple(
+        hashlib.sha256(json.dumps({
+            "artifact_id": item.artifact_id,
+            "task_id": item.task_id,
+            "role": item.role.value,
+            "kind": item.kind,
+            "phase": item.phase.value,
+            "content": item.content,
+        }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+        for item in artifacts
+    )
+    key = f"role:{run.task_id}:{run.workflow.phase.value}:{role.value}"
+    existing = next(
+        (item for item in journal.events(run.task_id)
+         if item["idempotency_key"] == key),
+        None,
+    )
+    if existing is not None:
+        if (existing["from_agent"] != "orchestrator"
+                or existing["to_agent"] != role.value
+                or existing["phase"] != run.workflow.phase.value
+                or tuple(existing["artifact_digests"]) != digests):
+            raise ControllerError("Saved role handoff conflicts with its durable journal entry.")
+        return
+    try:
+        journal.record_handoff(
+            task_id=run.task_id,
+            from_agent="orchestrator",
+            to_agent=role.value,
+            phase=run.workflow.phase.value,
+            artifact_digests=digests,
+            idempotency_key=key,
+            occurred_at=int(time.time()),
+        )
+    except HandoffJournalError as exc:
+        raise ControllerError("Could not durably record the completed agent handoff.") from exc
 
 
 @dataclass(frozen=True)
@@ -102,28 +151,42 @@ def execute_current_phase(
                     "The legacy queue lease could not be atomically verified with run persistence."
                 ) from exc
 
-    # Save the initial run before making any model call.
-    if lease_guard is not None:
-        lease_guard()
-    persist_current()
-    for role in current_assignments(current):
-        if artifacts_for_role(current, role):
-            skipped.append(role.value)
-            continue
-        if lease_guard is not None:
-            lease_guard()
-        execution: AgentExecution = execute_current_role(
-            current, role, gateway, approved_lessons
-        )
-        current = execution.run
-        # A provider may return after this worker's lease has expired or been
-        # reclaimed. Never persist that response without rechecking ownership.
+    # SQLite-backed runs always get a journal in the same durable database.
+    # A crash after artifact persistence but before journal append is repaired
+    # on resume by reconciling the already-saved role artifact below.
+    journal = SQLiteHandoffJournal(store.db_path) if isinstance(store, SQLiteRunStore) else None
+    try:
+        # Save the initial run before making any model call.
         if lease_guard is not None:
             lease_guard()
         persist_current()
-        completed.append(role.value)
+        for role in current_assignments(current):
+            if artifacts_for_role(current, role):
+                if journal is not None:
+                    _ensure_role_handoff(journal, current, role)
+                skipped.append(role.value)
+                continue
+            if lease_guard is not None:
+                lease_guard()
+            execution: AgentExecution = execute_current_role(
+                current, role, gateway, approved_lessons
+            )
+            current = execution.run
+            # A provider may return after this worker's lease has expired or been
+            # reclaimed. Never persist that response without rechecking ownership.
+            if lease_guard is not None:
+                lease_guard()
+            persist_current()
+            # Persist first, journal second: a crash in between is repaired by
+            # the skipped-artifact reconciliation path on the next resume.
+            if journal is not None:
+                _ensure_role_handoff(journal, current, role)
+            completed.append(role.value)
 
-    return PhaseExecution(current, tuple(completed), tuple(skipped))
+        return PhaseExecution(current, tuple(completed), tuple(skipped))
+    finally:
+        if journal is not None:
+            journal.close()
 
 
 def resume_task(
