@@ -1,6 +1,6 @@
 # PostgreSQL Adapter Contract (Design Draft)
 
-**Status:** initial PostgreSQL core migration draft added; no PostgreSQL adapter, live database, or PostgreSQL integration test is implemented. The migration has only static contract tests until it is exercised against a real PostgreSQL server.
+**Status:** an initial DB-API PostgreSQL fenced queue adapter and two transactional migration drafts are implemented. The adapter has fake-connection unit tests only; neither migration nor adapter has been exercised against a live PostgreSQL server.
 
 This document records the persistence behavior that a future PostgreSQL adapter must preserve. It is based on the current SQLite implementations in `orchestrator/storage.py`, `task_queue.py`, `approvals.py`, `quota_ledger.py`, `token_quota.py`, `provider_usage.py`, and `free_tier_registry.py`.
 
@@ -48,7 +48,9 @@ The repository now defines typed portable `FencedTaskQueueStore` and `FencedRunS
 
 `SQLiteFencedRunStoreAdapter` now binds the SQLite-specific same-file database argument behind the portable run-store protocol. It rejects split database paths at construction and delegates the actual claim check plus run/artifact writes to `SQLiteRunStore.save_if_claim_owned`, which performs them in one SQLite transaction. Contract tests verify protocol conformance and rejection of split databases.
 
-This is still not a PostgreSQL implementation. A PostgreSQL adapter must lock the queue row and persist run/artifact state in one PostgreSQL transaction, checking the exact generation before writing outputs. A worker ID or timestamp alone is not a robust fencing token. Controller/worker migration to the portable boundary and stale-generation integration tests remain required before distributed workers are enabled.
+The initial `PostgreSQLTaskQueue` implementation now exists in `orchestrator/postgresql_task_queue.py`. It accepts an injected DB-API connection factory (so the repository does not force-install a PostgreSQL driver), claims one eligible row using `LIMIT 1 FOR UPDATE SKIP LOCKED`, checks capability/role labels in the query, increments the generation in the same transaction, and writes the lifecycle event atomically. Renewal, assertion, completion, blocking, enqueue, read, and event-history operations use row locks and exact worker/generation checks. The adapter is structurally compatible with `FencedTaskQueueStore` and has fake-connection tests for SQL shape, generation increments, renewal, expiry rejection, and transaction handling.
+
+This is only the first PostgreSQL adapter slice. PostgreSQL fenced run/artifact persistence, migration execution, real-server integration, and controller/worker migration to the portable boundary remain open. A worker ID or timestamp alone is not a robust fencing token.
 
 ## 5. Initial migration scope
 
@@ -82,11 +84,11 @@ The migration ledger records version and name, but does not yet verify a cryptog
 Do not call the PostgreSQL backend complete until all of the following exist:
 
 - Versioned PostgreSQL migrations matching the current data model and documented invariants.
-- PostgreSQL implementations for run, queue, approval, request quota, token budget, request journal, provider usage, and free-tier stores.
+- PostgreSQL implementations for run, approval, request quota, token budget, request journal, provider usage, and free-tier stores. The fenced queue adapter exists but still requires live PostgreSQL integration tests.
 - A single transaction boundary for lease fencing plus run/artifact persistence.
 - Concurrent integration tests for competing claims, lease expiry/reclaim, stale-generation writes, quota races, token reservation races, duplicate terminal events, and immutable ledgers.
 - Migration tests from an empty database and from each supported prior schema version, including rollback/failure behavior.
 - Adapter contract tests that run the same behavioral suite against SQLite and PostgreSQL.
 - Explicit operator-provisioned connection configuration and secret handling. No hosted database or credentials are provisioned by this project automatically.
 
-Until those gates pass, SQLite remains the only implemented persistence adapter and this document remains an unverified design specification.
+Until those gates pass, SQLite remains the only persistence adapter verified against a real database in CI. The PostgreSQL queue adapter is an unverified implementation slice; the SQL migration drafts and fake-connection tests do not establish server compatibility or production readiness.
