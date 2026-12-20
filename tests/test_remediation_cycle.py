@@ -55,6 +55,34 @@ class RemediationCycleTests(unittest.TestCase):
             workspace_audit_passed=True,
         )
 
+    def test_remediation_rejects_handoff_with_forged_decision_flag(self):
+        handoff = self.failed_handoff()
+        forged = replace(handoff, requires_remediation=False)
+        with self.assertRaises(RemediationError):
+            create_remediation_cycle(spec=self.spec, handoff=forged)
+
+    def test_remediation_rejects_handoff_with_missing_blockers(self):
+        handoff = self.failed_handoff()
+        forged = replace(handoff, remediation_items=())
+        with self.assertRaises(RemediationError):
+            create_remediation_cycle(spec=self.spec, handoff=forged)
+
+    def test_remediation_rejects_handoff_with_forged_report_pass(self):
+        handoff = self.failed_handoff()
+        forged = replace(handoff, report=replace(handoff.report, passed=True))
+        with self.assertRaises(RemediationError):
+            create_remediation_cycle(spec=self.spec, handoff=forged)
+
+    def test_remediation_rejects_malformed_audit_finding(self):
+        handoff = self.failed_handoff()
+        malformed_finding = replace(handoff.report.findings[0], severity=99)
+        forged_report = replace(
+            handoff.report, findings=(malformed_finding,) + handoff.report.findings[1:]
+        )
+        forged = replace(handoff, report=forged_report)
+        with self.assertRaises(RemediationError):
+            create_remediation_cycle(spec=self.spec, handoff=forged)
+
     def test_creates_scoped_request_with_parent_link(self):
         cycle = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
         self.assertEqual(CycleStatus.NEEDS_AUTHORIZATION, cycle.status)
