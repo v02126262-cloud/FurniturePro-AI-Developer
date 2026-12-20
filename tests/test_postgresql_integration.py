@@ -366,8 +366,13 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             "example/ai-developer", now=self.now + timedelta(seconds=1),
         )
         self.assertEqual(conflict.conflicts[0].issue_number, 4201)
+        other_repository_issue = IssueTask(
+            4201, issue.title,
+            "https://github.com/another-owner/another-repo/issues/4201",
+            spec,
+        )
         self.assertEqual(intake.ingest(
-            IssueBatch((issue,), ()), "another-owner/another-repo",
+            IssueBatch((other_repository_issue,), ()), "another-owner/another-repo",
             now=self.now + timedelta(seconds=2),
         ).added, (4201,))
         self.assertNotEqual(
