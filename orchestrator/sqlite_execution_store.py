@@ -94,6 +94,17 @@ class SQLiteFencedExecutionStore:
         queue, _ = self._require_open()
         return queue.finish_claim(claim, blocked=blocked, reason=reason, now=now)
 
+    def complete_claim(self, claim: LeaseClaim, *, now: datetime | None = None) -> QueuedTask:
+        queue, _ = self._require_open()
+        return queue.complete_claim(claim, now=now)
+
+    def block_claim(
+        self, claim: LeaseClaim, *, reason: str | None = None,
+        now: datetime | None = None,
+    ) -> QueuedTask:
+        queue, _ = self._require_open()
+        return queue.block_claim(claim, reason=reason, now=now)
+
     def schedule_retry(
         self, claim: LeaseClaim, *, failure_class: str,
         policy=None, now: datetime | None = None, minimum_delay_seconds: int = 0,
@@ -103,6 +114,13 @@ class SQLiteFencedExecutionStore:
             claim, failure_class=failure_class, policy=policy, now=now,
             minimum_delay_seconds=minimum_delay_seconds,
         )
+
+    def schedule_provider_failure(
+        self, claim: LeaseClaim, failure, *, policy=None,
+        now: datetime | None = None,
+    ):
+        queue, _ = self._require_open()
+        return queue.schedule_provider_failure(claim, failure, policy=policy, now=now)
 
     def load_run(self, task_id: str) -> TaskRun | None:
         _, runs = self._require_open()

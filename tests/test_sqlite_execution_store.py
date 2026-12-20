@@ -70,6 +70,23 @@ class SQLiteFencedExecutionStoreTests(unittest.TestCase):
                 store.persist_run(run, stale, now=now + timedelta(seconds=63))
             self.assertEqual(store.load_run(run.task_id), run)
 
+    def test_backend_exposes_all_fenced_terminal_and_retry_operations(self):
+        run = make_run()
+        now = datetime.now(timezone.utc)
+        with SQLiteFencedExecutionStore(self.path) as store:
+            self.assertTrue(callable(store.complete_claim))
+            self.assertTrue(callable(store.block_claim))
+            self.assertTrue(callable(store.schedule_retry))
+            self.assertTrue(callable(store.schedule_provider_failure))
+            store.enqueue(run.task_id, {
+                "task": run.spec.task,
+                "project": run.spec.project,
+                "allowed_paths": list(run.spec.allowed_paths),
+            }, now=now)
+            claim = store.claim_next_fenced("worker-terminal", lease_seconds=60, now=now)
+            blocked = store.block_claim(claim, reason="contract test", now=now + timedelta(seconds=1))
+            self.assertEqual(blocked.status.value, "blocked")
+
     def test_memory_database_is_rejected_because_connections_must_share_state(self):
         with self.assertRaisesRegex(SQLiteExecutionStoreError, "durable file"):
             SQLiteFencedExecutionStore(":memory:")
