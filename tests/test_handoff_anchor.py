@@ -40,9 +40,17 @@ class SignedHandoffAnchorTests(unittest.TestCase):
     def test_monotonic_checkpoint_advance(self):
         self.anchor.advance(self.initial)
         later = AnchorSnapshot(5, "b" * 64, self.initial.journal_id)
-        self.assertEqual(self.anchor.verify(later), self.initial)
-        self.assertEqual(self.anchor.advance(later), "revision-2")
+        self.assertEqual(self.anchor.verify(later, checkpoint_at_sequence=self.initial), self.initial)
+        self.assertEqual(self.anchor.advance(later, checkpoint_at_sequence=self.initial), "revision-2")
         self.assertEqual(self.anchor.verify(later), later)
+
+    def test_refuses_advance_without_proof_of_old_anchored_prefix(self):
+        self.anchor.advance(self.initial)
+        later = AnchorSnapshot(5, "b" * 64, self.initial.journal_id)
+        with self.assertRaisesRegex(AnchorError, "does not prove"):
+            self.anchor.verify(later)
+        with self.assertRaisesRegex(AnchorError, "does not prove"):
+            self.anchor.advance(later)
 
     def test_rejects_local_rollback(self):
         self.anchor.advance(self.initial)
