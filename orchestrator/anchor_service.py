@@ -6,6 +6,7 @@ Credentials and per-journal HMAC verification keys are injected at runtime.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import closing
 import hashlib
 import hmac
 import json
@@ -19,7 +20,6 @@ _PREFIX = "/v1/anchors/"
 _MAX_BODY = 4096
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _JOURNAL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
-_ETAG = re.compile(r'^"rev-[1-9][0-9]{0,18}"$')
 
 
 class AnchorServiceError(ValueError):
@@ -147,7 +147,7 @@ class AnchorServiceApp:
         return connection
 
     def _initialize_database(self) -> None:
-        with self._connect() as db:
+        with closing(self._connect()) as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("""
                 CREATE TABLE IF NOT EXISTS anchor_records (
@@ -228,7 +228,7 @@ class AnchorServiceApp:
         return self._response(start_response, "405 Method Not Allowed", headers=[("Allow", "GET, PUT")])
 
     def _get(self, journal_id: str, start_response):
-        with self._connect() as db:
+        with closing(self._connect()) as db:
             row = db.execute(
                 "SELECT payload, revision FROM anchor_records WHERE journal_id = ?",
                 (journal_id,),
@@ -262,13 +262,18 @@ class AnchorServiceApp:
 
         if_none_match = environ.get("HTTP_IF_NONE_MATCH")
         if_match = environ.get("HTTP_IF_MATCH")
-        if if_none_match not in (None, "*") or if_match is not None:
+        if if_none_match not in (None, "*"):
             return self._response(start_response, "400 Bad Request")
-        if if_none_match == "*" and if_match is not None:
+        if if_match is not None and (
+            not isinstance(if_match, str)
+            or not re.fullmatch(r'"rev-[1-9][0-9]{0,18}"', if_match)
+        ):
+            return self._response(start_response, "400 Bad Request")
+        if if_none_match is not None and if_match is not None:
             return self._response(start_response, "400 Bad Request")
 
         try:
-            with self._connect() as db:
+            with closing(self._connect()) as db:
                 db.execute("BEGIN IMMEDIATE")
                 row = db.execute(
                     "SELECT sequence, last_hash, payload, revision FROM anchor_records WHERE journal_id = ?",
