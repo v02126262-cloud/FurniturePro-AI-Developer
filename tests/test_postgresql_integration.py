@@ -1041,6 +1041,16 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             "status_report": "Ready for planning",
         })
         queue = PostgreSQLTaskQueue(self.connect)
+        # Keep this claim deterministic: other integration tests may leave
+        # eligible queue rows in the shared per-class schema.
+        with self.connect() as conn:
+            conn.execute(
+                """UPDATE queued_tasks
+                   SET status='completed',worker_id=NULL,lease_until=NULL,
+                       next_attempt_at=NULL
+                   WHERE status IN ('pending','claimed')"""
+            )
+            conn.commit()
         store = PostgreSQLFencedRunStore(self.connect)
         approvals = PostgreSQLApprovalLedger(self.connect)
         task = {
