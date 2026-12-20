@@ -161,7 +161,7 @@ class SQLiteProviderUsageLedger:
     def finish_request(
         self, attempt_id: str, event_type: str, *, now: datetime | None = None,
     ) -> int:
-        """Append response/ambiguous-failure evidence once; never retries a request."""
+        """Append provider response, confirmed rejection, or ambiguous-failure evidence once."""
         if not isinstance(attempt_id, str) or not attempt_id.strip():
             raise ValueError("attempt_id must be non-empty text.")
         if event_type not in ("response_received", "transport_error_unknown"):

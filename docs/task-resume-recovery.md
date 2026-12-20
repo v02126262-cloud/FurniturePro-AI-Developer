@@ -84,3 +84,9 @@ task and phase correlation. Legacy unscoped unresolved requests cannot be
 attributed safely and therefore fail the inspection closed. If no telemetry
 ledger is configured, this provider-outcome duplicate-call guard is unavailable;
 production workers should always configure it.
+
+A confirmed rejection is terminal evidence that the provider did not return a
+successful generation. It is not treated as an unresolved billable response.
+The worker still obeys the queue's retry policy: only the typed confirmed 429
+case can be automatically scheduled; other rejection classes remain blocked
+until an operator takes an explicit action.

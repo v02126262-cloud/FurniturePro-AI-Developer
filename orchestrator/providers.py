@@ -264,7 +264,7 @@ class ProviderGateway:
             if request_attempt_id is not None:
                 try:
                     terminal_event = (
-                        "response_received"
+                        "provider_rejected"
                         if failure.request_outcome == "rejected"
                         else "transport_error_unknown"
                     )
