@@ -401,6 +401,62 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 "SELECT COUNT(*) FROM artifacts WHERE task_id=%s", (task_id,),
             ).fetchone()[0], len(run.artifacts))
 
+    def test_artifact_insert_failure_rolls_back_run_and_all_artifacts(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        store = PostgreSQLFencedRunStore(self.connect)
+        task_id = "atomic-run-rollback"
+        run = make_run(task_id)
+        task = {
+            "task": run.spec.task,
+            "project": run.spec.project,
+            "allowed_paths": list(run.spec.allowed_paths),
+        }
+        queue.enqueue(task_id, task, now=self.now)
+        claim = queue.claim_next_fenced(
+            "atomic-worker", lease_seconds=300, now=self.now,
+        )
+        with self.connect() as conn:
+            conn.execute(
+                """CREATE FUNCTION reject_test_artifact_insert()
+                   RETURNS trigger LANGUAGE plpgsql AS $
+                   BEGIN
+                       RAISE EXCEPTION 'injected artifact persistence failure';
+                   END
+                   $"""
+            )
+            conn.execute(
+                """CREATE TRIGGER reject_test_artifact_insert
+                   BEFORE INSERT ON artifacts FOR EACH ROW
+                   EXECUTE FUNCTION reject_test_artifact_insert()"""
+            )
+            conn.commit()
+        try:
+            with self.assertRaises(RunStoreError):
+                store.save_if_claim_owned(
+                    run, claim, now=self.now + timedelta(seconds=1),
+                )
+        finally:
+            with self.connect() as conn:
+                conn.execute("DROP TRIGGER IF EXISTS reject_test_artifact_insert ON artifacts")
+                conn.execute("DROP FUNCTION IF EXISTS reject_test_artifact_insert()")
+                conn.commit()
+        with self.connect() as conn:
+            run_count = conn.execute(
+                "SELECT COUNT(*) FROM task_runs WHERE task_id=%s", (task_id,),
+            ).fetchone()[0]
+            artifact_count = conn.execute(
+                "SELECT COUNT(*) FROM artifacts WHERE task_id=%s", (task_id,),
+            ).fetchone()[0]
+            queue_row = conn.execute(
+                "SELECT status,worker_id,lease_generation FROM queued_tasks WHERE task_id=%s",
+                (task_id,),
+            ).fetchone()
+        self.assertEqual(run_count, 0)
+        self.assertEqual(artifact_count, 0)
+        self.assertEqual(
+            queue_row, ("claimed", claim.worker_id, claim.lease_generation),
+        )
+
     def test_worker_crash_after_durable_save_is_recoverable_without_duplicate_artifacts(self):
         queue = PostgreSQLTaskQueue(self.connect)
         # This test shares the class-level schema with earlier integration tests.
