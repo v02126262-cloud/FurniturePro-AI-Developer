@@ -69,3 +69,46 @@ def assert_request_quota_contract(testcase, ledger, *, now):
     next_day = now + timedelta(days=1)
     testcase.assertEqual(ledger.reserve(provider_id, 2, now=next_day), 1)
     testcase.assertEqual(ledger.reserve(provider_id + "-other", 1, now=now), 1)
+
+
+def assert_token_budget_contract(testcase, ledger, *, now):
+    """Exercise exact-token reservations, settlement, isolation and fail-closed behavior."""
+    from orchestrator.token_quota import DailyTokenBudgetExceeded, TokenUsageUnavailable
+
+    provider_id = "contract-token-provider-" + uuid.uuid4().hex
+    model_id = "contract-token-model"
+
+    reservation = ledger.reserve(provider_id, model_id, 100, 80, now=now)
+    with testcase.assertRaises(DailyTokenBudgetExceeded):
+        ledger.reserve(provider_id, model_id, 100, 21, now=now)
+
+    usage = ledger.settle(reservation, 12, 8, now=now)
+    testcase.assertEqual(usage["attempts"], 1)
+    testcase.assertEqual(usage["total_tokens"], 20)
+    testcase.assertEqual(usage["unmetered_attempts"], 0)
+
+    # The released reservation is replaced by exact observed usage.
+    second = ledger.reserve(provider_id, model_id, 100, 80, now=now)
+    settled = ledger.settle(second, 40, 40, now=now)
+    testcase.assertEqual(settled["total_tokens"], 100)
+    with testcase.assertRaises(DailyTokenBudgetExceeded):
+        ledger.reserve(provider_id, model_id, 100, 1, now=now)
+
+    # UTC day rollover and model identity are independent budget buckets.
+    next_day = now + timedelta(days=1)
+    rollover = ledger.reserve(provider_id, model_id, 100, 100, now=next_day)
+    ledger.settle(rollover, 0, 0, now=next_day)
+    other_model = ledger.reserve(provider_id, model_id + "-other", 100, 100, now=now)
+    ledger.settle(other_model, 0, 0, now=now)
+
+    # Missing provider usage is never guessed: enforcement pauses for that bucket.
+    unknown_model = model_id + "-unknown"
+    unknown = ledger.reserve(provider_id, unknown_model, 100, 50, now=now)
+    unknown_usage = ledger.settle(unknown, None, None, now=now)
+    testcase.assertEqual(unknown_usage["unmetered_attempts"], 1)
+    with testcase.assertRaises(TokenUsageUnavailable):
+        ledger.reserve(provider_id, unknown_model, 100, 1, now=now)
+    next_unknown_day = ledger.reserve(
+        provider_id, unknown_model, 100, 100, now=next_day,
+    )
+    ledger.settle(next_unknown_day, 0, 0, now=next_day)
