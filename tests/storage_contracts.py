@@ -283,3 +283,56 @@ def assert_provider_request_journal_contract(testcase, ledger, *, now):
                if row["attempt_id"] == crashed_id]
     testcase.assertEqual(len(crashed), 1)
     testcase.assertIsNone(crashed[0]["terminal_event_type"])
+
+
+def assert_free_tier_registry_contract(testcase, registry, *, now):
+    """Ensure latest evidence, expiry and provider/model identity fail closed."""
+    from orchestrator.free_tier_registry import FreeTierVerificationError
+
+    suffix = uuid.uuid4().hex[:12]
+    provider = "contract-provider-" + suffix
+    model = "contract-model-" + suffix
+    other_model = model + "-other"
+    source = "https://provider.example/pricing"
+
+    registry.record_verification(
+        provider_id=provider, model_id=model, status="free",
+        verified_at=now, recheck_after=now + timedelta(days=2),
+        source_name="official pricing", source_url=source,
+    )
+    testcase.assertEqual(
+        registry.require_current_free(provider, model, now=now)["status"], "free",
+    )
+    # A newer unknown observation supersedes a previously free record.
+    registry.record_verification(
+        provider_id=provider, model_id=model, status="unknown",
+        verified_at=now + timedelta(seconds=1),
+        recheck_after=now + timedelta(days=3),
+        source_name="recheck", source_url=source,
+    )
+    with testcase.assertRaises(FreeTierVerificationError):
+        registry.require_current_free(provider, model, now=now + timedelta(seconds=2))
+
+    # Provider/model pairs are isolated; a different model needs its own evidence.
+    registry.record_verification(
+        provider_id=provider, model_id=other_model, status="free",
+        verified_at=now, recheck_after=now + timedelta(days=2),
+        source_name="other model pricing", source_url=source,
+    )
+    testcase.assertEqual(
+        registry.require_current_free(provider, other_model, now=now)["status"],
+        "free",
+    )
+    with testcase.assertRaises(FreeTierVerificationError):
+        registry.require_current_free(provider + "-missing", other_model, now=now)
+
+    # Expired evidence must fail closed even if its status says free.
+    expired_provider = provider + "-expired"
+    registry.record_verification(
+        provider_id=expired_provider, model_id=model, status="free",
+        verified_at=now - timedelta(days=3),
+        recheck_after=now - timedelta(days=1),
+        source_name="expired pricing", source_url=source,
+    )
+    with testcase.assertRaises(FreeTierVerificationError):
+        registry.require_current_free(expired_provider, model, now=now)
