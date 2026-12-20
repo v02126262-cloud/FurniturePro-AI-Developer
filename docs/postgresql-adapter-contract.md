@@ -85,18 +85,19 @@ The migration is transactional and intended for a fresh PostgreSQL database. The
 
 The migration uses the same global advisory lock as migration 0001. The request quota adapter can use a conditional atomic upsert that increments only while below the supplied limit. Reservation settlement must lock the same provider/model guard row before inserting exact or unknown usage and releasing the active reservation. These are required adapter transaction patterns, not implemented adapter code.
 
-`orchestrator/postgresql_migrations.py` now applies migrations through a checksum-aware runner. It computes SHA-256 from the exact UTF-8 migration bytes, verifies every previously applied version/name/checksum, rejects unknown versions and checksum drift, serializes application with the global advisory lock, and inserts the migration ledger row in the same transaction as the migration SQL. The runner fails closed on a legacy ledger without the checksum column. Real PostgreSQL integration tests verify fresh application, idempotent reapplication, and checksum-drift rejection. Explicit upgrade/rollback policy and recovery drills remain open.
+`orchestrator/postgresql_migrations.py` now applies migrations through a checksum-aware runner. It computes SHA-256 from the exact UTF-8 migration bytes, verifies every previously applied version/name/checksum, rejects unknown versions and checksum drift, serializes application with the global advisory lock, and inserts the migration ledger row in the same transaction as the migration SQL. The runner fails closed on a legacy ledger without the checksum column. Real PostgreSQL integration tests verify fresh application, idempotent reapplication, checksum-drift rejection, ledger-gap rejection, and transactional rollback after a deliberately failed migration. The runner validates the complete applied migration prefix before changing the database; it never tries to repair a missing earlier version automatically.
 
 ## 6. Implementation and verification gates
 
 Do not call the PostgreSQL backend complete until all of the following exist:
 
 - Versioned PostgreSQL migrations matching the current data model and documented invariants.
-- PostgreSQL adapters now exist for queue, fenced run/artifact, approvals, request quota, token budget, provider request/usage journal, and free-tier evidence. All remain unverified against a live PostgreSQL server.
+- PostgreSQL adapters now exist for queue, fenced run/artifact, approvals, request quota, token budget, provider request/usage journal, and free-tier evidence. Current adapter behavior is exercised on PostgreSQL 16 in CI; this does not establish production readiness or coverage of every failure mode.
 - A single transaction boundary for lease fencing plus run/artifact persistence.
 - Concurrent integration tests for competing claims, lease expiry/reclaim, stale-generation writes, quota races, token reservation races, duplicate terminal events, and immutable ledgers.
-- Migration tests from an empty database and from each supported prior schema version, including rollback/failure behavior.
+- [x] Apply migrations from an empty PostgreSQL 16 schema and verify idempotence, checksum drift, ledger gaps, and atomic rollback of a deliberately failed migration.
+- [ ] Define supported upgrade paths from every prior schema version and rehearse backup/restore recovery.
 - Adapter contract tests that run the same behavioral suite against SQLite and PostgreSQL.
 - Explicit operator-provisioned connection configuration and secret handling. No hosted database or credentials are provisioned by this project automatically.
 
-PostgreSQL 16 migration application and the current adapter slices are now verified in a disposable CI service, including selected concurrent-connection cases. This is not yet production readiness: additional server versions, cross-process races, crash/restart recovery, migration checksum verification, and upgrade/rollback drills remain required.
+PostgreSQL 16 migration application and the current adapter slices are verified in a disposable CI service, including selected concurrent-connection cases. The migration policy is forward-only: no automatic destructive down-migrations. Before an upgrade, an operator must take and verify a restorable backup; if an upgrade fails, the transaction is rolled back and the operator investigates. If a committed migration must be reversed, restore the verified pre-upgrade backup into a controlled recovery environment or ship a reviewed forward corrective migration. Never edit an applied migration or delete its ledger row to force a downgrade. Additional server versions, cross-process races, crash/restart recovery, and rehearsed backup restoration remain required before production use.
