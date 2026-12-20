@@ -38,15 +38,28 @@ class HttpsAnchorStore:
         timeout_seconds: float = 5.0,
         connection_factory: Callable | None = None,
     ) -> None:
-        parsed = urlsplit(base_url) if isinstance(base_url, str) else None
+        if (not isinstance(base_url, str) or not 1 <= len(base_url) <= 2048
+                or any(ord(char) < 32 or ord(char) == 127 for char in base_url)):
+            raise ValueError("base_url must be bounded printable HTTPS URL text.")
+        try:
+            parsed = urlsplit(base_url)
+            hostname = parsed.hostname
+            port = parsed.port
+        except ValueError as exc:
+            raise ValueError("base_url contains invalid URL authority syntax.") from exc
         if (
-            parsed is None or parsed.scheme != "https" or not parsed.hostname
+            parsed.scheme.lower() != "https" or not hostname
             or parsed.username is not None or parsed.password is not None
             or parsed.query or parsed.fragment
-            or any(ord(char) < 32 for char in parsed.path)
+            or "\\" in parsed.path or "%" in parsed.path
+            or "%" in hostname or any(char.isspace() for char in hostname)
             or any(part in (".", "..") for part in parsed.path.split("/"))
         ):
             raise ValueError("base_url must be a safe credential-free HTTPS origin/path.")
+        try:
+            hostname = hostname.encode("idna").decode("ascii")
+        except UnicodeError as exc:
+            raise ValueError("base_url hostname is not valid IDNA text.") from exc
         if (
             not isinstance(timeout_seconds, (int, float))
             or isinstance(timeout_seconds, bool)
@@ -55,14 +68,11 @@ class HttpsAnchorStore:
             raise ValueError("timeout_seconds must be between 0.1 and 60.")
         if bearer_token is not None and (
             not isinstance(bearer_token, str) or not bearer_token.strip()
-            or len(bearer_token) > 4096 or "\r" in bearer_token or "\n" in bearer_token
+            or len(bearer_token) > 4096
+            or any(ord(char) <= 32 or ord(char) == 127 for char in bearer_token)
         ):
             raise ValueError("bearer_token must be bounded non-empty text without line breaks.")
-        try:
-            port = parsed.port
-        except ValueError as exc:
-            raise ValueError("base_url contains an invalid port.") from exc
-        self._host = parsed.hostname
+        self._host = hostname
         self._port = port or 443
         self._prefix = parsed.path.rstrip("/")
         self._timeout = float(timeout_seconds)
