@@ -149,7 +149,9 @@ Private repository credentials, automatic source inspection, application code ch
 - [x] Add transactional PostgreSQL migrations for approvals, request quotas, token reservations, provider request/usage journals, and free-tier evidence; static contract tests only.
 - [x] Implement the initial DB-API PostgreSQL fenced task-queue adapter with one-row `FOR UPDATE SKIP LOCKED` claiming, capability/role filtering, monotonically increasing generations, atomic event writes, renewal, assertion, completion, and blocking.
 - [x] Add fake-connection unit tests for PostgreSQL queue protocol conformance, SQL shape, generation behavior, expiry rejection, and transaction rollback.
-- [x] Implement PostgreSQL fenced run/artifact persistence: lock and verify exact live queue generation, then atomically persist workflow state and immutable artifacts in the same PostgreSQL transaction; add stale-generation and expiry tests.
+- [x] Implement PostgreSQL fenced run/artifact persistence: lock and verify exact live queue generation, then atomically persist workflow state and immutable artifacts in the same PostgreSQL transaction; recheck lease using the database clock before commit; add stale-generation and expiry tests.
+- [x] Implement PostgreSQL append-only approval ledger with exact scope-digest checks and latest-decision semantics.
+- [x] Implement PostgreSQL atomic daily request quota reservation using a conditional upsert that cannot exceed the configured provider/day limit.
 - [ ] Execute migrations and queue adapter against supported real PostgreSQL server versions; add multi-process/multi-connection race tests.
 - [ ] Extend PostgreSQL fenced run persistence with real-server tests for concurrent reclaim-versus-save races and SQLite/PostgreSQL artifact conformance.
 - [ ] Implement PostgreSQL approval, request quota, token budget, provider journal/telemetry, and free-tier adapters.
