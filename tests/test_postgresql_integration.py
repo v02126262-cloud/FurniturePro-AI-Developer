@@ -418,11 +418,11 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         with self.connect() as conn:
             conn.execute(
                 """CREATE FUNCTION reject_test_artifact_insert()
-                   RETURNS trigger LANGUAGE plpgsql AS $
+                   RETURNS trigger LANGUAGE plpgsql AS $$
                    BEGIN
                        RAISE EXCEPTION 'injected artifact persistence failure';
                    END
-                   $"""
+                   $$"""
             )
             conn.execute(
                 """CREATE TRIGGER reject_test_artifact_insert
