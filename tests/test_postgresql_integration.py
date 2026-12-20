@@ -41,6 +41,7 @@ from orchestrator.postgresql_provider_usage import PostgreSQLProviderUsageLedger
 from orchestrator.postgresql_quota_ledger import PostgreSQLDailyUsageLedger
 from orchestrator.postgresql_task_queue import PostgreSQLTaskQueue
 from orchestrator.postgresql_token_quota import PostgreSQLDailyTokenUsageLedger
+from orchestrator.providers import ProviderConfig, ProviderGateway
 from orchestrator.quota_ledger import DailyQuotaExceeded
 from orchestrator.storage import RunStoreError, SQLiteRunStore
 from orchestrator.task_contract import TaskSpec
@@ -220,6 +221,70 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
 
     def setUp(self):
         self.now = datetime.now(timezone.utc)
+
+    def test_controller_resumes_a_claimed_task_with_postgresql_adapters(self):
+        """Exercise the real controller through PostgreSQL queue, approval and fenced run stores."""
+        task_id = "controller-pg-" + uuid.uuid4().hex[:12]
+        spec = TaskSpec(
+            "Create a bounded storage feature", "Controller Integration",
+            ("src/storage.py",),
+        )
+        run = create_run(spec, task_id)
+        queue = PostgreSQLTaskQueue(self.connect)
+        approvals = PostgreSQLApprovalLedger(self.connect)
+        store = PostgreSQLFencedRunStore(self.connect)
+
+        class CoordinatorAdapter:
+            provider_id = "offline"
+            model_id = "controller-fixture"
+
+            def generate(self, request):
+                self.last_request = request
+                return json.dumps({
+                    "task_record": "Scope accepted",
+                    "status_report": "Ready for planning",
+                })
+
+        queue.enqueue(task_id, {
+            "task": spec.task,
+            "project": spec.project,
+            "allowed_paths": list(spec.allowed_paths),
+        }, now=self.now)
+        claim = queue.claim_next_fenced(
+            "controller-integration-worker", lease_seconds=120, now=self.now,
+        )
+        self.assertIsNotNone(claim)
+        store.save_if_claim_owned(run, claim, now=self.now)
+        approvals.record_decision(
+            task_id, ApprovalStage.INTAKE, "integration-reviewer",
+            scope_fingerprint(spec), True, now=self.now,
+        )
+        adapter = CoordinatorAdapter()
+        gateway = ProviderGateway(
+            ProviderConfig(
+                "offline", "controller-fixture", free_tier_only=False,
+                max_requests_per_run=5, max_input_chars=20_000,
+                max_output_chars=8_000, max_total_chars_per_run=60_000,
+            ),
+            adapter,
+        )
+
+        result = resume_claimed_task(
+            task_id, "controller-integration-worker", gateway,
+            queue, store, approval_ledger=approvals, lease_claim=claim,
+            lease_seconds=120, now=self.now,
+        )
+
+        self.assertEqual(result.completed_roles, (Role.COORDINATOR.value,))
+        self.assertEqual(len(result.run.artifacts), 2)
+        persisted = store.load(task_id)
+        self.assertIsNotNone(persisted)
+        self.assertEqual(len(persisted.artifacts), 2)
+        queued = queue.get(task_id)
+        self.assertEqual(queued.status.value, "claimed")
+        self.assertEqual(queued.worker_id, "controller-integration-worker")
+        self.assertEqual(queued.lease_generation, claim.lease_generation)
+        self.assertEqual(adapter.last_request.task_id, task_id)
 
     def test_both_migrations_create_all_persistence_domains(self):
         with self.connect() as conn:
