@@ -243,8 +243,10 @@ class AnchorServiceApp:
 
     def _put(self, journal_id: str, environ, start_response, keys):
         raw_length = environ.get("CONTENT_LENGTH", "")
-        if not isinstance(raw_length, str) or not raw_length.isdigit():
+        if not isinstance(raw_length, str) or not raw_length.isascii() or not raw_length.isdigit():
             return self._response(start_response, "411 Length Required")
+        if len(raw_length) > 10:
+            return self._response(start_response, "413 Content Too Large")
         length = int(raw_length)
         if not 1 <= length <= _MAX_BODY:
             return self._response(start_response, "413 Content Too Large")
