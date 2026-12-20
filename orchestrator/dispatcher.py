@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 import re
 from typing import Mapping
 
-from .agents import Phase, Role, WorkflowError, WorkflowState, advance, roles_for_task, validate_outputs
+from .agents import Phase, ROLE_CATALOG, Role, WorkflowError, WorkflowState, advance, roles_for_task, validate_outputs
 from .task_contract import TaskSpec
 
 MAX_ARTIFACTS_PER_RUN = 40
