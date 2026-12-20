@@ -87,7 +87,7 @@ class SignedHandoffAnchor:
         if verification_keys is not None and not isinstance(verification_keys, Mapping):
             raise AnchorError("verification_keys must be a mapping of key IDs to key bytes.")
         keys = dict(verification_keys or {})
-        if len(keys) > 16:
+        if len(keys) + (0 if key_id in keys else 1) > 16:
             raise AnchorError("At most 16 active/retired verification keys may be loaded.")
         for candidate_id, candidate_key in keys.items():
             if (not isinstance(candidate_id, str)
