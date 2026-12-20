@@ -124,8 +124,10 @@ class SignedHandoffAnchor:
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
             raise AnchorError("Stored external anchor failed authentication or validation.") from exc
 
-    def verify(self, current: AnchorSnapshot) -> AnchorSnapshot | None:
-        """Reject rollback, truncation, or same-sequence hash divergence."""
+    def verify(
+        self, current: AnchorSnapshot, *, checkpoint_at_sequence: AnchorSnapshot | None = None,
+    ) -> AnchorSnapshot | None:
+        """Reject rollback and require proof of the anchored prefix when journal advances."""
         self._validate_snapshot(current)
         stored = self._store.read(current.journal_id)
         if stored is None:
@@ -137,14 +139,23 @@ class SignedHandoffAnchor:
             raise AnchorError("Journal rollback detected: local sequence is behind the external anchor.")
         if current.sequence == trusted.sequence and current.last_hash != trusted.last_hash:
             raise AnchorError("Journal fork detected at the externally anchored sequence.")
-        if current.sequence > trusted.sequence and trusted.sequence > 0:
-            # A later local head may extend the chain; the full journal verifier
-            # is responsible for proving continuity from the trusted checkpoint.
-            pass
+        if current.sequence > trusted.sequence:
+            self._require_prefix_proof(trusted, checkpoint_at_sequence)
         return trusted
 
-    def advance(self, current: AnchorSnapshot) -> str:
-        """CAS-advance the independent anchor; never overwrite a newer checkpoint."""
+    @staticmethod
+    def _require_prefix_proof(
+        trusted: AnchorSnapshot, checkpoint_at_sequence: AnchorSnapshot | None,
+    ) -> None:
+        if checkpoint_at_sequence != trusted:
+            raise AnchorError(
+                "The local journal does not prove the previously anchored sequence and hash."
+            )
+
+    def advance(
+        self, current: AnchorSnapshot, *, checkpoint_at_sequence: AnchorSnapshot | None = None,
+    ) -> str:
+        """CAS-advance only when the previous external checkpoint is proven in the journal."""
         self._validate_snapshot(current)
         existing = self._store.read(current.journal_id)
         trusted = None
@@ -160,6 +171,7 @@ class SignedHandoffAnchor:
                 if current.last_hash != trusted.last_hash:
                     raise AnchorError("Refusing to replace an anchor at the same sequence with a different hash.")
                 return existing.revision
+            self._require_prefix_proof(trusted, checkpoint_at_sequence)
         payload = self._encode(current)
         revision = self._store.compare_and_swap(
             current.journal_id, expected_revision, payload
