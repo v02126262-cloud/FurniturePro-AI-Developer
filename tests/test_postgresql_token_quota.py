@@ -258,6 +258,36 @@ class PostgreSQLTokenBudgetTests(unittest.TestCase):
         self.assertEqual(connection.commits, 1)
         self.assertEqual(connection.rollbacks, 0)
 
+    def test_settlement_preserves_actual_usage_above_reserved_capacity_and_blocks_new_reservations(self):
+        settlement = FakeConnection(
+            reservation=("provider-overrun", "model-a", date(2026, 12, 20), 60),
+            usage_summary=(1, 0, 90, 30),
+        )
+        ledger = PostgreSQLDailyTokenUsageLedger(lambda: settlement)
+
+        usage = ledger.settle("reservation-overrun", 90, 30, now=STAMP)
+
+        self.assertEqual(usage["total_tokens"], 120)
+        terminal = next(
+            params for statement, params in settlement.statements
+            if statement.startswith("insert into provider_token_reservation_events")
+        )
+        self.assertEqual(terminal[5], 120)
+        self.assertEqual(terminal[-1], settlement.usage_event_id)
+        self.assertEqual(settlement.commits, 1)
+        self.assertEqual(settlement.rollbacks, 0)
+
+        after_overrun = FakeConnection(usage=(120, 0), reserved=(0,))
+        blocked = PostgreSQLDailyTokenUsageLedger(lambda: after_overrun)
+        with self.assertRaises(DailyTokenBudgetExceeded):
+            blocked.reserve("provider-overrun", "model-a", 100, 1, now=STAMP)
+        self.assertFalse(any(
+            statement.startswith("insert into provider_token_reservations")
+            for statement, _ in after_overrun.statements
+        ))
+        self.assertEqual(after_overrun.commits, 0)
+        self.assertEqual(after_overrun.rollbacks, 1)
+
     def test_settlement_fails_closed_when_database_returns_no_usage_event_id(self):
         connection = FakeConnection(
             reservation=("provider-a", "model-a", date(2026, 12, 20), 250),

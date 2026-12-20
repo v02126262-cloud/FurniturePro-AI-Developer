@@ -83,6 +83,18 @@ class DailyTokenUsageLedgerTests(unittest.TestCase):
             with self.assertRaises(DailyTokenBudgetExceeded):
                 ledger.reserve("p", "m", 100, 50, self.now)
 
+    def test_settlement_records_usage_above_reserved_capacity_and_blocks_new_reservations(self):
+        with DailyTokenUsageLedger(self.path) as ledger:
+            reservation = ledger.reserve("p-overrun", "m", 100, 60, self.now)
+            usage = ledger.settle(reservation, 90, 30, self.now)
+
+            self.assertEqual(usage["total_tokens"], 120)
+            self.assertEqual(usage["unmetered_attempts"], 0)
+            with self.assertRaises(DailyTokenBudgetExceeded):
+                ledger.reserve("p-overrun", "m", 100, 1, self.now)
+            with self.assertRaises(DailyTokenBudgetExceeded):
+                ledger.check_available("p-overrun", "m", 100, self.now)
+
     def test_stale_caller_cannot_bypass_lowered_persisted_policy(self):
         with DailyTokenUsageLedger(self.path) as ledger:
             ledger.configure_limit("p", "m", 80, self.now)

@@ -103,6 +103,21 @@ def assert_token_budget_contract(testcase, ledger, *, now):
     with testcase.assertRaises(DailyTokenBudgetExceeded):
         ledger.reserve(provider_id, model_id, 100, 1, now=now)
 
+    # Actual provider usage is authoritative even when it exceeds the
+    # conservative pre-call reservation. Never discard the overrun: record
+    # exact usage and fail closed for subsequent requests in this bucket.
+    overrun_provider = provider_id + "-overrun"
+    overrun = ledger.reserve(
+        overrun_provider, model_id, 100, 60, now=now,
+    )
+    overrun_usage = ledger.settle(overrun, 90, 30, now=now)
+    testcase.assertEqual(overrun_usage["total_tokens"], 120)
+    testcase.assertEqual(overrun_usage["unmetered_attempts"], 0)
+    with testcase.assertRaises(DailyTokenBudgetExceeded):
+        ledger.reserve(overrun_provider, model_id, 100, 1, now=now)
+    with testcase.assertRaises(DailyTokenBudgetExceeded):
+        ledger.check_available(overrun_provider, model_id, 100, now=now)
+
     # UTC day rollover and model identity are independent budget buckets.
     next_day = now + timedelta(days=1)
     rollover = ledger.reserve(provider_id, model_id, 100, 100, now=next_day)
