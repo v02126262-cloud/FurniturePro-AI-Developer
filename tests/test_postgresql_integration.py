@@ -543,8 +543,8 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 target / "0002_approval_quota_provider_ledgers.sql",
             )
             (target / "0003_failure_probe.sql").write_text(
-                "BEGIN;\\nCREATE TABLE migration_failure_probe(id integer);\\n"
-                "THIS IS NOT VALID SQL;\\nCOMMIT;\\n",
+                "BEGIN;\nCREATE TABLE migration_failure_probe(id integer);\n"
+                "THIS IS NOT VALID SQL;\nCOMMIT;\n",
                 encoding="utf-8",
             )
             runner = PostgreSQLMigrationRunner(self.connect, target)
@@ -1193,8 +1193,8 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     target / "0002_approval_quota_provider_ledgers.sql",
                 )
                 (target / "0003_crash_retry_probe.sql").write_text(
-                    "BEGIN;\\nCREATE TABLE migration_crash_probe(id INTEGER PRIMARY KEY);\\n"
-                    "INSERT INTO migration_crash_probe(id) VALUES (1);\\nCOMMIT;\\n",
+                    "BEGIN;\nCREATE TABLE migration_crash_probe(id INTEGER PRIMARY KEY);\n"
+                    "INSERT INTO migration_crash_probe(id) VALUES (1);\nCOMMIT;\n",
                     encoding="utf-8",
                 )
                 applied = PostgreSQLMigrationRunner(self.connect, target).apply_all()
