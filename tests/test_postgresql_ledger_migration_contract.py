@@ -157,5 +157,70 @@ class PostgreSQLTruncateProtectionMigrationTests(unittest.TestCase):
         )
 
 
+
+QUOTA_STATE_MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "postgresql"
+    / "0007_protect_quota_state_and_reservation_lifecycle.sql"
+)
+
+
+class PostgreSQLQuotaStateMigrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sql = QUOTA_STATE_MIGRATION.read_text(encoding="utf-8")
+        cls.normalized = " ".join(cls.sql.lower().split())
+
+    def test_migration_is_transactional_serialized_and_follows_truncate_protection(self):
+        self.assertTrue(self.sql.lstrip().startswith("-- PostgreSQL migration"))
+        self.assertIn("begin;", self.normalized)
+        self.assertTrue(self.normalized.endswith("commit;"))
+        self.assertIn("pg_advisory_xact_lock(731904221, 0)", self.normalized)
+        self.assertIn(
+            "version = 6 and migration_name = '0006_protect_append_only_ledgers_from_truncate'",
+            self.normalized,
+        )
+        self.assertIn("version = 7 and migration_name <>", self.normalized)
+        self.assertIn("to_regclass", self.normalized)
+        self.assertIn("using errcode = 'p0001'", self.normalized)
+
+    def test_quota_counters_and_budget_guard_rows_cannot_be_reset(self):
+        self.assertIn("create trigger provider_daily_usage_no_rollback", self.normalized)
+        self.assertIn("before update on provider_daily_usage", self.normalized)
+        self.assertIn("new.requests < old.requests", self.normalized)
+        self.assertIn("before delete on provider_daily_usage", self.normalized)
+        self.assertIn("before truncate on provider_daily_usage", self.normalized)
+        self.assertIn(
+            "before update or delete on provider_token_budget_guard",
+            self.normalized,
+        )
+        self.assertIn("before truncate on provider_token_budget_guard", self.normalized)
+
+    def test_reservation_release_requires_matching_single_terminal_event(self):
+        self.assertIn("provider_token_reservation_reserved_once_idx", self.normalized)
+        self.assertIn("provider_token_reservation_terminal_once_idx", self.normalized)
+        self.assertIn(
+            "before insert on provider_token_reservation_events",
+            self.normalized,
+        )
+        self.assertIn(
+            "before update on provider_token_reservations",
+            self.normalized,
+        )
+        self.assertIn(
+            "before delete on provider_token_reservations",
+            self.normalized,
+        )
+        self.assertIn(
+            "provider_token_reservations_delete_requires_terminal_event",
+            self.normalized,
+        )
+        self.assertIn("before truncate on provider_token_reservations", self.normalized)
+        self.assertIn("event_type in ('settled', 'unknown')", self.normalized)
+        self.assertIn("active reservation has inconsistent lifecycle evidence", self.normalized)
+        self.assertNotIn("drop table", self.normalized)
+
+
 if __name__ == "__main__":
     unittest.main()

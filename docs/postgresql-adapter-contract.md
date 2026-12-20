@@ -1,6 +1,6 @@
 # PostgreSQL Adapter Contract
 
-**Status:** six ordered, checksum-verified, transactional migrations and DB-API adapters for the current persistence domains are implemented. Disposable CI applies the full migration sequence and runs real-server integration tests on PostgreSQL 15, 16, 17, and 18. An automated `pg_dump`/`pg_restore` rehearsal verifies the migration ledger/checksums and representative durable records on those versions. This is ephemeral CI evidence only: it is not production backup automation, a complete operator restore runbook, or a production-readiness claim. Supported historical upgrade paths, broader crash/restart recovery, complete cross-adapter conformance, and production operations remain open.
+**Status:** seven ordered, checksum-verified, transactional migrations and DB-API adapters for the current persistence domains are implemented. Disposable CI applies the full migration sequence and runs real-server integration tests on PostgreSQL 15, 16, 17, and 18. An automated `pg_dump`/`pg_restore` rehearsal verifies the migration ledger/checksums and representative durable records on those versions. This is ephemeral CI evidence only: it is not production backup automation, a complete operator restore runbook, or a production-readiness claim. Supported historical upgrade paths, broader crash/restart recovery, complete cross-adapter conformance, and production operations remain open.
 
 This document describes the observable persistence contract implemented by the SQLite and PostgreSQL adapters. It is intended to keep their transaction boundaries, fencing rules, append-only evidence, and failure semantics aligned.
 
@@ -12,7 +12,7 @@ This document describes the observable persistence contract implemented by the S
 | Work queue | `queued_tasks`, `queue_events` | Unique task ID; states are pending, claimed, completed, blocked. Claim increments attempts and records a lifecycle event. Only the current, unexpired lease owner may renew or finish. Requeue is an explicit audited action from blocked to pending. |
 | Human approvals | `approval_events` | Append-only decisions bound to task ID, stage, actor, exact scope digest, decision, and timestamp. Stages currently include intake, plan, implementation, final_acceptance, sandbox_execution. |
 | Request quota | `provider_daily_usage` | Atomic UTC-day counter keyed by provider and date. Reservation consumes a slot before provider I/O and remains counted even if the provider later fails. |
-| Token budget | `provider_daily_token_events`, `provider_token_budget_limits`, `provider_token_reservations`, `provider_token_reservation_events` | Append-only policy and usage evidence. Reservation is atomic against the daily limit. Exact usage is settled once; unknown usage is recorded as unmetered and must fail closed for later token-budgeted calls. |
+| Token budget | `provider_daily_token_events`, `provider_token_budget_limits`, `provider_token_reservations`, `provider_token_reservation_events` | Append-only policy and usage evidence. Reservation is atomic against the daily limit. Active reservation rows cannot be changed and are released only after one matching `settled` or `unknown` event. Exact usage is settled once; unknown usage is recorded as unmetered and must fail closed for later token-budgeted calls. |
 | Provider request journal | `provider_request_events`, `provider_request_reconciliations` | Persist a started event before network I/O; append exactly one terminal event; ambiguous transport outcomes are not retried automatically. Reconciliation is a separate immutable operator attestation. |
 | Provider telemetry | `provider_usage_events` | Append-only content-free usage facts; no prompts, outputs, credentials, or secrets. |
 | Free-tier evidence | `free_tier_verifications` | Append-only operator verification history. Latest unknown, not-free, absent, or expired evidence blocks verified-free use. |
@@ -113,6 +113,9 @@ If this query returns rows, do not bypass the append-only trigger or invent toke
 
 `migrations/postgresql/0006_protect_append_only_ledgers_from_truncate.sql` adds statement-level `BEFORE TRUNCATE` triggers to every append-only evidence table already protected against row-level updates and deletes. The migration preflights the required tables, verifies migration 0005 identity, and uses the same transaction-scoped advisory lock. This closes the ordinary SQL `TRUNCATE` bypass; superusers and owners able to disable triggers remain privileged operators and must be governed by least-privilege database roles.
 
+
+`migrations/postgresql/0007_protect_quota_state_and_reservation_lifecycle.sql` protects mutable quota state from rollback. Request counters may only increase under their existing provider/day key and cannot be deleted or truncated. The per-provider/model budget-guard rows are permanent serialization locks and cannot be updated, deleted, or truncated. Active token reservations cannot be updated or truncated, and deletion requires a matching immutable terminal event. The migration preflights historical reservation/event consistency before creating unique start/terminal indexes and insert/delete guards; it fails with an explicit migration error rather than silently accepting or rewriting inconsistent rows.
+
 ## 6. Implementation status and remaining gates
 
 Do not call the PostgreSQL backend production-ready until all of the following gates are met:
@@ -121,7 +124,7 @@ Do not call the PostgreSQL backend production-ready until all of the following g
 - [x] PostgreSQL adapters for queue, fenced run/artifact, approvals, request quota, token budget, provider request/usage journal, free-tier evidence, and issue intake are exercised against real PostgreSQL 15–18 in disposable CI. This does not establish production readiness or coverage of every failure mode.
 - [x] A single transaction boundary for lease fencing plus run/artifact persistence.
 - [x] Integration tests for competing claims, lease expiry/reclaim, stale-generation writes, quota races, token reservation races, duplicate terminal events, migration crash rollback, and immutable ledgers.
-- [x] Apply all six migrations from an empty PostgreSQL schema on versions 15–18; verify idempotence, checksum drift, ledger gaps, and atomic rollback of a deliberately failed migration.
+- [x] Apply all seven migrations from an empty PostgreSQL schema on versions 15–18; verify idempotence, checksum drift, ledger gaps, and atomic rollback of a deliberately failed migration.
 - [ ] Define supported upgrade paths from every prior schema version and rehearse each upgrade path. The current disposable CI backup/restore test covers representative data restoration, not every historical upgrade path or production operations.
 - [ ] Complete the full shared behavioral contract suite across SQLite and PostgreSQL. Selected shared contracts and backend-specific tests exist; complete parity remains open.
 - [ ] Explicit operator-provisioned connection configuration and secret handling. No hosted database or credentials are provisioned by this project automatically.

@@ -327,7 +327,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             cls.connect, cls.migration_dir,
         )
         applied = self.migration_runner.apply_all()
-        if tuple(item.version for item in applied) != (1, 2, 3, 4, 5, 6):
+        if tuple(item.version for item in applied) != (1, 2, 3, 4, 5, 6, 7):
             raise AssertionError("Fresh PostgreSQL schema did not apply all migrations.")
         self.now = datetime.now(timezone.utc)
 
@@ -826,7 +826,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 "SELECT version,migration_name,checksum_sha256 FROM schema_migrations ORDER BY version"
             ).fetchall()
         tables = {row[0] for row in rows}
-        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6])
+        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7])
         self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
         self.assertTrue({
             "schema_migrations", "queued_tasks", "queue_events",
@@ -840,7 +840,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
     def test_migration_runner_upgrades_every_valid_applied_prefix(self):
         migration_files = sorted(self.migration_dir.glob("*.sql"))
         expected_names = [path.stem for path in migration_files]
-        self.assertEqual(len(migration_files), 6)
+        self.assertEqual(len(migration_files), 7)
 
         for prefix_length in range(1, len(migration_files)):
             with self.subTest(applied_prefix=prefix_length):
@@ -1001,6 +1001,85 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             )
             self.admin.commit()
 
+    def test_reservation_lifecycle_migration_rejects_orphaned_active_rows(self):
+        schema = "fp_bad_reservation_" + uuid.uuid4().hex
+        self.admin.execute(
+            sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema))
+        )
+        self.admin.commit()
+
+        def connect_isolated():
+            connection = psycopg.connect(DSN)
+            connection.execute(
+                sql.SQL("SET search_path TO {}").format(sql.Identifier(schema))
+            )
+            connection.commit()
+            return connection
+
+        source_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                prefix_dir = Path(directory)
+                for migration_path in sorted(source_dir.glob("*.sql"))[:6]:
+                    shutil.copyfile(
+                        migration_path,
+                        prefix_dir / migration_path.name,
+                    )
+                applied = PostgreSQLMigrationRunner(
+                    connect_isolated, prefix_dir,
+                ).apply_all()
+            self.assertEqual(
+                tuple(record.version for record in applied),
+                (1, 2, 3, 4, 5, 6),
+            )
+
+            with connect_isolated() as connection:
+                connection.execute(
+                    """INSERT INTO provider_token_reservations(
+                           reservation_id,provider_id,model_id,utc_date,
+                           reserved_tokens,created_at
+                       ) VALUES (%s,%s,%s,%s,%s,%s)""",
+                    (
+                        "orphan-reservation", "legacy-provider", "legacy-model",
+                        self.now.date(), 25, self.now,
+                    ),
+                )
+
+            with self.assertRaises(MigrationError) as migration_failure:
+                PostgreSQLMigrationRunner(
+                    connect_isolated, self.migration_dir,
+                ).apply_all()
+            self.assertEqual(
+                getattr(migration_failure.exception.__cause__, "sqlstate", None),
+                "P0001",
+                "Migration 0007 must fail in its explicit lifecycle preflight.",
+            )
+
+            with connect_isolated() as connection:
+                versions = connection.execute(
+                    "SELECT version FROM schema_migrations ORDER BY version"
+                ).fetchall()
+                reservation_count = connection.execute(
+                    "SELECT COUNT(*) FROM provider_token_reservations"
+                ).fetchone()[0]
+                lifecycle_triggers = connection.execute(
+                    """SELECT COUNT(*) FROM pg_trigger
+                       WHERE tgrelid = 'provider_token_reservations'::regclass
+                         AND tgname IN (
+                             'provider_token_reservations_no_update',
+                             'provider_token_reservations_delete_requires_terminal_event',
+                             'provider_token_reservations_no_truncate'
+                         )"""
+                ).fetchone()[0]
+            self.assertEqual([row[0] for row in versions], [1, 2, 3, 4, 5, 6])
+            self.assertEqual(reservation_count, 1)
+            self.assertEqual(lifecycle_triggers, 0)
+        finally:
+            self.admin.execute(
+                sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema))
+            )
+            self.admin.commit()
+
     def test_concurrent_migration_runners_apply_each_version_once(self):
         schema = "fp_mig_race_" + uuid.uuid4().hex
         with psycopg.connect(DSN) as admin:
@@ -1030,12 +1109,12 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             applied_versions = sorted(
                 record.version for batch in results for record in batch
             )
-            self.assertEqual(applied_versions, [1, 2, 3, 4, 5, 6])
+            self.assertEqual(applied_versions, [1, 2, 3, 4, 5, 6, 7])
             with connect_isolated() as connection:
                 rows = connection.execute(
                     "SELECT version FROM schema_migrations ORDER BY version"
                 ).fetchall()
-            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4, 5, 6])
+            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4, 5, 6, 7])
         finally:
             with psycopg.connect(DSN) as admin:
                 admin.execute(
@@ -1082,7 +1161,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect_source, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7))
 
             with connect_source() as connection:
                 connection.execute(
@@ -1206,7 +1285,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ("backup-restore-task",),
                 ).fetchone()[0]
                 expected_table_rows = {
-                    "schema_migrations": 6,
+                    "schema_migrations": 7,
                     "queued_tasks": 1,
                     "queue_events": 1,
                     "task_runs": 1,
@@ -1233,7 +1312,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ).fetchone()[0]
                     restored_table_rows[table_name] = count
             self.assertEqual(restored_table_rows, expected_table_rows)
-            self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6])
+            self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7])
             self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
             self.assertEqual(run, ('{"task":"backup probe"}', '{"phase":"complete"}', '{"lead":"test"}'))
             self.assertEqual(artifact, ("durable evidence",))
@@ -2574,7 +2653,7 @@ COMMIT;
         try:
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7))
 
             task_id = "postgres-process-race-" + uuid.uuid4().hex[:12]
             run = make_run(task_id)
@@ -2910,6 +2989,116 @@ COMMIT;
         queue = PostgreSQLTaskQueue(self.connect)
         store = PostgreSQLFencedRunStore(self.connect)
         assert_fenced_run_store_contract(self, queue, store, now=self.now)
+
+    def test_quota_state_and_token_reservation_lifecycle_are_guarded(self):
+        request_provider = "quota-reset-" + uuid.uuid4().hex[:8]
+        token_provider = "token-lifecycle-" + uuid.uuid4().hex[:8]
+        token_model = "reservation-model"
+        request_ledger = PostgreSQLDailyUsageLedger(self.connect)
+        token_ledger = PostgreSQLDailyTokenUsageLedger(self.connect)
+
+        self.assertEqual(request_ledger.reserve(
+            request_provider, 5, now=self.now,
+        ), 1)
+        self.assertEqual(request_ledger.reserve(
+            request_provider, 5, now=self.now + timedelta(seconds=1),
+        ), 2)
+        reservation_id = token_ledger.reserve(
+            token_provider, token_model, 100, 60, now=self.now,
+        )
+
+        forbidden_statements = (
+            (
+                "UPDATE provider_daily_usage SET requests=0 "
+                "WHERE provider_id=%s AND utc_date=%s",
+                (request_provider, self.now.date()),
+            ),
+            (
+                "DELETE FROM provider_daily_usage WHERE provider_id=%s AND utc_date=%s",
+                (request_provider, self.now.date()),
+            ),
+            ("TRUNCATE TABLE provider_daily_usage", ()),
+            (
+                "UPDATE provider_token_budget_guard SET touched_at=touched_at "
+                "WHERE provider_id=%s AND model_id=%s",
+                (token_provider, token_model),
+            ),
+            (
+                "DELETE FROM provider_token_budget_guard "
+                "WHERE provider_id=%s AND model_id=%s",
+                (token_provider, token_model),
+            ),
+            ("TRUNCATE TABLE provider_token_budget_guard", ()),
+            (
+                "UPDATE provider_token_reservations SET reserved_tokens=1 "
+                "WHERE reservation_id=%s",
+                (reservation_id,),
+            ),
+            (
+                "DELETE FROM provider_token_reservations WHERE reservation_id=%s",
+                (reservation_id,),
+            ),
+            ("TRUNCATE TABLE provider_token_reservations", ()),
+            (
+                """INSERT INTO provider_token_reservation_events(
+                       reservation_id,provider_id,model_id,utc_date,event_type,
+                       token_count,recorded_at
+                   ) VALUES (%s,%s,%s,%s,'unknown',%s,now())""",
+                (
+                    reservation_id, token_provider, token_model,
+                    self.now.date(), 1,
+                ),
+            ),
+        )
+        for statement, parameters in forbidden_statements:
+            with self.subTest(statement=statement.split()[0:3]):
+                with self.assertRaises(psycopg.Error) as failure:
+                    with self.connect() as connection:
+                        connection.execute(statement, parameters)
+                self.assertEqual(failure.exception.sqlstate, "55000")
+
+        with self.connect() as connection:
+            request_count = connection.execute(
+                """SELECT requests FROM provider_daily_usage
+                   WHERE provider_id=%s AND utc_date=%s""",
+                (request_provider, self.now.date()),
+            ).fetchone()[0]
+            active = connection.execute(
+                """SELECT reserved_tokens FROM provider_token_reservations
+                   WHERE reservation_id=%s""",
+                (reservation_id,),
+            ).fetchone()
+            reservation_events = connection.execute(
+                """SELECT event_type,token_count FROM provider_token_reservation_events
+                   WHERE reservation_id=%s ORDER BY event_id""",
+                (reservation_id,),
+            ).fetchall()
+        self.assertEqual(request_count, 2)
+        self.assertEqual(active, (60,))
+        self.assertEqual(reservation_events, [("reserved", 60)])
+
+        usage = token_ledger.settle(
+            reservation_id, 30, 20, now=self.now + timedelta(seconds=2),
+        )
+        self.assertEqual(usage["total_tokens"], 50)
+        available = token_ledger.check_available(
+            token_provider, token_model, 100, now=self.now + timedelta(seconds=2),
+        )
+        self.assertEqual(available["reserved_tokens"], 0)
+        self.assertEqual(available["remaining_tokens"], 50)
+        with self.connect() as connection:
+            released = connection.execute(
+                """SELECT COUNT(*) FROM provider_token_reservations
+                   WHERE reservation_id=%s""",
+                (reservation_id,),
+            ).fetchone()[0]
+            terminal_history = connection.execute(
+                """SELECT event_type,token_count FROM provider_token_reservation_events
+                   WHERE reservation_id=%s ORDER BY event_id""",
+                (reservation_id,),
+            ).fetchall()
+        self.assertEqual(released, 0)
+        self.assertEqual(terminal_history, [("reserved", 60), ("settled", 50)])
 
     def test_token_reservation_race_serializes_active_capacity(self):
         ledger = PostgreSQLDailyTokenUsageLedger(self.connect)
