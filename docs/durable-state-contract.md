@@ -2,9 +2,11 @@
 
 ## Status
 
-This document defines the storage contract and rollout gates for shared autonomous task execution state. SQLite remains the local reference backend. PostgreSQL queue, fenced run/artifact, approval, request-quota, token-budget, provider-journal, and free-tier adapters plus a checksum-verified migration runner are implemented and covered by real-server integration tests on PostgreSQL 15–18. The PostgreSQL backend is opt-in: no hosted database service, account, credential, or provider is provisioned by the repository, and no autonomous worker is enabled.
+This document defines the storage contract and rollout gates for shared autonomous task execution state. SQLite remains the local reference backend. PostgreSQL queue, fenced run/artifact, approval, request-quota, token-budget, provider-journal, free-tier, and issue-intake adapters plus a checksum-verified migration runner are implemented and covered by real-server integration tests on PostgreSQL 15–18.
 
-A runner-local SQLite file, backup archive, GitHub Actions cache, or workflow artifact is not a shared transactional database. A configured external PostgreSQL service can provide shared durable state, but it still requires operator-managed access, backups, restore drills, and worker integration.
+The explicit `orchestrator.ingest_issues` CLI supports both SQLite and opt-in PostgreSQL intake. PostgreSQL mode requires a DSN supplied through a named environment variable; migrations are applied only when the operator passes `--apply-migrations`. Intake only validates and enqueues issues: it does not claim tasks, invoke providers, or execute code. The CLI has dedicated tests for PostgreSQL selection, migration invocation, safe output, and enqueue-only behavior.
+
+The PostgreSQL backend is opt-in: no hosted database service, account, credential, or provider is provisioned by the repository, and no autonomous worker is enabled. A configured external PostgreSQL service can provide shared durable state, but it still requires operator-managed access, backups, restore drills, and worker integration.
 
 ## Decision
 
@@ -27,7 +29,7 @@ Do not use GitHub Issues, labels, Actions cache, or Actions artifacts as a subst
 
 ## Interface boundary to extract
 
-The backend-neutral protocols and PostgreSQL adapters are now implemented for the following use cases; issue-source identity/digest tracking is now implemented by the PostgreSQL intake adapter:
+The backend-neutral protocols and PostgreSQL adapters are implemented for the following use cases; issue-source identity/digest tracking is implemented by the PostgreSQL intake adapter:
 
 - `TaskQueueStore`: enqueue, claim, renew, assert ownership, complete/block/requeue, and event history.
 - `RunStore`: save/load run state and immutable artifacts, including fenced save.
@@ -44,10 +46,10 @@ SQLite implementations remain the local adapter. The remote adapter must impleme
 2. [x] Introduce narrow Python protocols and type queued controller resume against them while retaining SQLite implementations.
 3. [x] Add PostgreSQL schema migrations and a checksum-verified, serialized migration runner.
 4. [x] Implement transactional claim, lease-generation fencing, request/token budget reservations, and fenced run/artifact persistence.
-5. [x] Port approvals, provider journal/reconciliation, free-tier evidence, and atomic PostgreSQL issue-intake idempotency. The explicit ingestion CLI still targets SQLite and must be wired to the opt-in PostgreSQL adapter before cross-run issue dispatch.
+5. [x] Port approvals, provider journal/reconciliation, free-tier evidence, atomic PostgreSQL issue-intake idempotency, and the explicit opt-in PostgreSQL ingestion CLI.
 6. [x] Add PostgreSQL 15–18 integration coverage for concurrent claims, quota/token races, stale-worker fencing, crash recovery, migration behavior, backup/restore rehearsal, and concurrent duplicate issue ingestion. Complete any remaining SQLite/PostgreSQL shared adapter-conformance gaps.
 7. [ ] Configure a hosted database only after the user explicitly selects a provider and supplies credentials through the platform's secret manager; no service or credentials are provisioned by this repository.
-8. [ ] Enable manual worker dispatch only after issue ingestion, operational restore drills, budget enforcement, least-privilege credentials, and operator stop controls are integrated and reviewed. Keep scheduled provider calls disabled.
+8. [ ] Enable manual worker dispatch only after operational restore drills, budget enforcement, least-privilege credentials, end-to-end worker integration, and operator stop controls are integrated and reviewed. Keep scheduled provider calls disabled.
 
 ## Acceptance gate for enabling GitHub Actions workers
 
