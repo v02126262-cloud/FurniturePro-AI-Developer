@@ -10,7 +10,7 @@ from orchestrator.quota_ledger import DailyUsageLedger
 from orchestrator.storage import SQLiteRunStore
 from orchestrator.fenced_run_store import SQLiteFencedRunStoreAdapter
 from orchestrator.task_queue import QueueError, SQLiteTaskQueue
-from orchestrator.token_quota import DailyTokenUsageLedger
+from orchestrator.token_quota import DailyTokenBudgetExceeded, DailyTokenUsageLedger, TokenUsageUnavailable
 from orchestrator.storage_interfaces import (
     ApprovalStore, ProviderRequestJournal, RequestQuotaStore, RunStore,
     TaskQueueStore, FencedTaskQueueStore, TokenBudgetStore, FreeTierRegistry, ProviderUsageStore, SQLiteLeaseFencedRunStore, FencedRunStore,
@@ -22,7 +22,7 @@ from orchestrator.postgresql_provider_usage import PostgreSQLProviderUsageLedger
 from orchestrator.postgresql_quota_ledger import PostgreSQLDailyUsageLedger
 from orchestrator.postgresql_task_queue import PostgreSQLTaskQueue
 from orchestrator.postgresql_token_quota import PostgreSQLDailyTokenUsageLedger
-from storage_contracts import assert_fenced_queue_contract, assert_request_quota_contract
+from storage_contracts import (assert_fenced_queue_contract, assert_request_quota_contract, assert_token_budget_contract)
 
 
 class SQLiteStorageProtocolTests(unittest.TestCase):
@@ -132,6 +132,11 @@ class SQLiteStorageProtocolTests(unittest.TestCase):
     def test_sqlite_token_ledger_implements_token_budget_contract(self):
         with DailyTokenUsageLedger(self.db) as ledger:
             self.assertIsInstance(ledger, TokenBudgetStore)
+
+    def test_shared_token_budget_behavior_contract(self):
+        now = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+        with DailyTokenUsageLedger(self.db) as ledger:
+            assert_token_budget_contract(self, ledger, now=now)
 
     def test_sqlite_provider_journal_implements_request_journal_contract(self):
         with SQLiteProviderUsageLedger(self.db) as ledger:
