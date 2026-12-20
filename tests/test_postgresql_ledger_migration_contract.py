@@ -28,6 +28,8 @@ class PostgreSQLLedgerMigrationContractTests(unittest.TestCase):
         self.assertIn("create table if not exists approval_events", self.normalized)
         self.assertIn("'sandbox_execution'", self.normalized)
         self.assertIn("scope_digest text not null check", self.normalized)
+        self.assertIn("length(scope_digest) = 64", self.normalized)
+        self.assertIn("scope_digest !~ '[^0-9a-f]'", self.normalized)
         self.assertIn("create table if not exists provider_daily_usage", self.normalized)
         self.assertIn("primary key (provider_id, utc_date)", self.normalized)
         self.assertIn("requests bigint not null check (requests >= 0)", self.normalized)
