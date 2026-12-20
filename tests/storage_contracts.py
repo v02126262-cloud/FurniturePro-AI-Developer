@@ -205,3 +205,81 @@ def assert_approval_ledger_contract(testcase, ledger, *, now):
     testcase.assertEqual(latest.approval_id, changed.approval_id)
     testcase.assertEqual(latest.actor_id, "contract-reviewer-c")
     testcase.assertEqual(latest.scope_digest, changed_digest)
+
+
+
+def assert_provider_request_journal_contract(testcase, ledger, *, now):
+    """Exercise request lifecycle, ambiguity, reconciliation and immutable history."""
+    from orchestrator.provider_usage import ProviderUsageLedgerError
+
+    task_id = "contract-provider-task-" + uuid.uuid4().hex[:12]
+    attempt_id = ledger.begin_request(
+        provider_id="contract-provider",
+        model_id="contract-model",
+        role="SPECIALIST_ENGINEER",
+        task_id=task_id,
+        phase="IMPLEMENTATION",
+        now=now,
+    )
+    started = ledger.request_attempt(attempt_id)
+    testcase.assertEqual(len(started), 1)
+    testcase.assertEqual(started[0]["event_type"], "started")
+    testcase.assertEqual(started[0]["task_id"], task_id)
+    testcase.assertEqual(started[0]["phase"], "IMPLEMENTATION")
+
+    ledger.finish_request(
+        attempt_id, "transport_error_unknown",
+        now=now + timedelta(seconds=1),
+    )
+    history = ledger.request_attempt(attempt_id)
+    testcase.assertEqual(
+        [event["event_type"] for event in history],
+        ["started", "transport_error_unknown"],
+    )
+    with testcase.assertRaises(ValueError):
+        ledger.finish_request(
+            attempt_id, "response_received",
+            now=now + timedelta(seconds=2),
+        )
+
+    unresolved = [row for row in ledger.unresolved_requests()
+                  if row["attempt_id"] == attempt_id]
+    testcase.assertEqual(len(unresolved), 1)
+    testcase.assertEqual(unresolved[0]["terminal_event_type"], "transport_error_unknown")
+
+    # Reconciliation is an operator attestation, not a provider retry or rewrite.
+    record = ledger.reconcile_request(
+        attempt_id,
+        actor_id="contract-operator",
+        resolution="confirmed_not_received",
+        evidence_ref="provider-ticket-123",
+        now=now + timedelta(seconds=3),
+    )
+    testcase.assertEqual(record["attempt_id"], attempt_id)
+    testcase.assertEqual(record["actor_id"], "contract-operator")
+    testcase.assertEqual(record["resolution"], "confirmed_not_received")
+    testcase.assertEqual(record["evidence_ref"], "provider-ticket-123")
+    testcase.assertEqual(ledger.request_attempt(attempt_id), history)
+    testcase.assertFalse(any(
+        row["attempt_id"] == attempt_id for row in ledger.unresolved_requests()
+    ))
+    with testcase.assertRaises(ValueError):
+        ledger.reconcile_request(
+            attempt_id,
+            actor_id="contract-operator-2",
+            resolution="confirmed_received",
+            evidence_ref="provider-ticket-124",
+            now=now + timedelta(seconds=4),
+        )
+
+    # A process crash after durable begin remains discoverable after reopening.
+    crashed_id = ledger.begin_request(
+        provider_id="contract-provider",
+        model_id="contract-model",
+        role="TECHNICAL_LEAD",
+        now=now + timedelta(seconds=5),
+    )
+    crashed = [row for row in ledger.unresolved_requests()
+               if row["attempt_id"] == crashed_id]
+    testcase.assertEqual(len(crashed), 1)
+    testcase.assertIsNone(crashed[0]["terminal_event_type"])
