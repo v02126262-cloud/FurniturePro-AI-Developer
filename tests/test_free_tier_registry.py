@@ -67,5 +67,11 @@ class FreeTierRegistryTests(unittest.TestCase):
                 db.close()
 
 
+    def test_shared_free_tier_registry_behavior_contract(self):
+        from storage_contracts import assert_free_tier_registry_contract
+        with SQLiteFreeTierRegistry(self.path) as registry:
+            assert_free_tier_registry_contract(self, registry, now=self.now)
+
+
 if __name__ == "__main__":
     unittest.main()
