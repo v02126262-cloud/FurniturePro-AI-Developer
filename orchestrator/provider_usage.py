@@ -276,6 +276,21 @@ class SQLiteProviderUsageLedger:
                 f"Could not read provider request events: {type(exc).__name__}"
             ) from exc
 
+    def request_attempt(self, attempt_id: str) -> tuple[dict, ...]:
+        """Return the content-free event history for one opaque provider attempt."""
+        if not isinstance(attempt_id, str) or not attempt_id.strip():
+            raise ValueError("attempt_id must be non-empty text.")
+        try:
+            rows = self._connection.execute(
+                "SELECT * FROM provider_request_events WHERE attempt_id=? ORDER BY event_id",
+                (attempt_id,),
+            ).fetchall()
+            return tuple(dict(row) for row in rows)
+        except sqlite3.Error as exc:
+            raise ProviderUsageLedgerError(
+                f"Could not read provider request attempt: {type(exc).__name__}"
+            ) from exc
+
     def unresolved_requests(self) -> tuple[dict, ...]:
         """Return started attempts without a terminal event for manual reconciliation."""
         try:
@@ -331,12 +346,13 @@ class SQLiteProviderUsageLedger:
             ).fetchone()
             if started is None:
                 raise ValueError("Unknown provider request attempt.")
-            response = self._connection.execute(
-                "SELECT 1 FROM provider_request_events WHERE attempt_id=? AND event_type='response_received'",
+            terminal = self._connection.execute(
+                "SELECT 1 FROM provider_request_events "
+                "WHERE attempt_id=? AND event_type IN ('response_received','provider_rejected')",
                 (attempt_id,),
             ).fetchone()
-            if response is not None:
-                raise ValueError("A request with a recorded response does not need reconciliation.")
+            if terminal is not None:
+                raise ValueError("A request with a recorded provider response or rejection does not need reconciliation.")
             self._connection.execute(
                 """INSERT INTO provider_request_reconciliations
                 (attempt_id,reconciled_at,actor_id,resolution,evidence_ref)

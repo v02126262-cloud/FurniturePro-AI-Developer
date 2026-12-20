@@ -90,3 +90,26 @@ successful generation. It is not treated as an unresolved billable response.
 The worker still obeys the queue's retry policy: only the typed confirmed 429
 case can be automatically scheduled; other rejection classes remain blocked
 until an operator takes an explicit action.
+
+## Explicit operator reconciliation
+
+For an ambiguous provider attempt, first inspect the provider-side request
+history and obtain a trustworthy provider support/request reference. Then an
+operator can record an attestation:
+
+```sh
+python -m orchestrator.reconcile_provider_request \
+  --provider-database ./state/provider-usage.sqlite \
+  --queue-database ./state/tasks.sqlite \
+  --attempt-id ATTEMPT_ID \
+  --actor-id local-reviewer \
+  --resolution confirmed_not_received \
+  --evidence-ref provider-case-123
+```
+
+Only `confirmed_not_received` can requeue a blocked, correlated task, and the
+requeue is recorded in the queue event journal. `confirmed_received` and
+`indeterminate` never requeue; they leave the task for manual recovery.
+Unscoped legacy attempts cannot requeue a task. This command records the
+operator's evidence reference; it does not independently verify provider-side
+facts and never calls the provider.
