@@ -48,9 +48,9 @@ def assert_fenced_queue_contract(testcase, queue, *, now):
     events = queue.events_for(task_id)
     testcase.assertEqual(
         [event.event_type for event in events],
-        ["enqueued", "claimed", "reclaimed", "completed"],
+        ["enqueued", "claimed", "lease_renewed", "reclaimed", "completed"],
     )
     testcase.assertEqual(
         [event.lease_generation for event in events],
-        [0, 1, 2, 2],
+        [0, 1, 1, 2, 2],
     )
