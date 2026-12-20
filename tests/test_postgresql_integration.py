@@ -109,8 +109,8 @@ def _save_run_in_process(dsn, schema, task_id, claim_values, now_iso):
 
 def _save_run_then_crash_in_process(dsn, schema, task_id, claim_values, now_iso):
     """Commit durable run state, then terminate abruptly before queue completion."""
-    _save_run_in_process(dsn, schema, task_id, claim_values, now_iso)
-    os._exit(73)
+    outcome = _save_run_in_process(dsn, schema, task_id, claim_values, now_iso)
+    os._exit(73 if outcome == "saved" else 74)
 
 
 def _reserve_quota_in_process(dsn, schema, provider_id, now_iso):
