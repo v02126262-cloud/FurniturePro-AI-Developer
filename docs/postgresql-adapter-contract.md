@@ -85,7 +85,7 @@ The migration is transactional and intended for a fresh PostgreSQL database. The
 
 The migration uses the same global advisory lock as migration 0001. The request quota adapter can use a conditional atomic upsert that increments only while below the supplied limit. Reservation settlement must lock the same provider/model guard row before inserting exact or unknown usage and releasing the active reservation. These are required adapter transaction patterns, not implemented adapter code.
 
-The migration ledger records version and name, but does not yet verify a cryptographic checksum. Before production migration tooling is approved, add immutable migration-file checksum verification and explicit upgrade/rollback policy.
+`orchestrator/postgresql_migrations.py` now applies migrations through a checksum-aware runner. It computes SHA-256 from the exact UTF-8 migration bytes, verifies every previously applied version/name/checksum, rejects unknown versions and checksum drift, serializes application with the global advisory lock, and inserts the migration ledger row in the same transaction as the migration SQL. The runner fails closed on a legacy ledger without the checksum column. Real PostgreSQL integration tests verify fresh application, idempotent reapplication, and checksum-drift rejection. Explicit upgrade/rollback policy and recovery drills remain open.
 
 ## 6. Implementation and verification gates
 
