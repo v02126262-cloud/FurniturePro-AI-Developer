@@ -10,7 +10,7 @@ import multiprocessing
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
-from threading import Event
+from threading import Barrier, Event
 import shutil
 import tempfile
 import uuid
@@ -579,7 +579,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             "duplicate-writer", lease_seconds=300, now=self.now,
         )
         self.assertIsNotNone(claim)
-        barrier = threading.Barrier(2)
+        barrier = Barrier(2)
 
         def persist_same_snapshot(_):
             barrier.wait(timeout=10)
