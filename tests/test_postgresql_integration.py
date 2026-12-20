@@ -21,9 +21,11 @@ import unittest
 try:
     import psycopg
     from psycopg import sql
+    from psycopg.conninfo import make_conninfo
 except ImportError:  # pragma: no cover - optional outside the PostgreSQL CI job
     psycopg = None
     sql = None
+    make_conninfo = None
 
 from orchestrator.agents import Phase, Role
 from orchestrator.approvals import ApprovalError, ApprovalStage
@@ -261,8 +263,8 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         restored_db = f"fp_backup_dst_{suffix}"
         schema = "fp_backup_probe"
         archive = f"/tmp/{source_db}.dump"
-        source_dsn = psycopg.conninfo.make_conninfo(DSN, dbname=source_db)
-        restored_dsn = psycopg.conninfo.make_conninfo(DSN, dbname=restored_db)
+        source_dsn = make_conninfo(DSN, dbname=source_db)
+        restored_dsn = make_conninfo(DSN, dbname=restored_db)
 
         # GitHub Actions exposes the service container to the runner's Docker daemon.
         lookup = subprocess.run(
