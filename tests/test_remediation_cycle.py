@@ -120,6 +120,24 @@ class RemediationCycleTests(unittest.TestCase):
         self.assertEqual(self.spec.allowed_paths, request.allowed_paths)
         self.assertNotIn("docs", request.allowed_paths)
 
+    def test_tampered_attempt_limit_is_rejected(self):
+        first = create_remediation_cycle(
+            spec=self.spec, handoff=self.failed_handoff(), max_attempts=2
+        )
+        tampered = replace(first, max_attempts=99)
+        with self.assertRaises(RemediationError):
+            record_remediation_result(
+                tampered, spec=self.spec, handoff=self.failed_handoff()
+            )
+
+    def test_malformed_attempt_history_is_rejected(self):
+        first = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
+        malformed = replace(first, attempts=(first.attempts[0], first.attempts[0]))
+        with self.assertRaises(RemediationError):
+            record_remediation_result(
+                malformed, spec=self.spec, handoff=self.failed_handoff()
+            )
+
     def test_scope_expansion_is_rejected_on_next_attempt(self):
         first = create_remediation_cycle(
             spec=self.spec, handoff=self.failed_handoff(), max_attempts=2
