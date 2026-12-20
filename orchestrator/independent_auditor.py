@@ -111,10 +111,12 @@ def audit_task_run(
     for item in supplied_security:
         if not isinstance(item, SecurityFinding) or not isinstance(item.severity, Severity):
             raise AuditInputError("Each security finding must use SecurityFinding and Severity.")
-        if not item.title.strip() or len(item.title) > MAX_EVIDENCE_CHARS:
-            raise AuditInputError("Security finding titles must be non-empty and bounded.")
-        if len(item.evidence) > MAX_EVIDENCE_CHARS:
-            raise AuditInputError("Security finding evidence exceeds the size limit.")
+        if (not isinstance(item.title, str) or not item.title.strip()
+                or len(item.title) > MAX_EVIDENCE_CHARS):
+            raise AuditInputError("Security finding titles must be non-empty and bounded strings.")
+        if (not isinstance(item.evidence, str)
+                or len(item.evidence) > MAX_EVIDENCE_CHARS):
+            raise AuditInputError("Security finding evidence must be a bounded string.")
 
     findings: list[AuditFinding] = []
 
