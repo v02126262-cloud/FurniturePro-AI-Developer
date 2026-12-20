@@ -2,7 +2,7 @@
 -- Apply the complete file in one transaction. No extension or paid service is required.
 BEGIN;
 
-SELECT pg_advisory_xact_lock(731904221, 1);
+SELECT pg_advisory_xact_lock(731904221, 0);
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version integer PRIMARY KEY CHECK (version > 0),
