@@ -80,6 +80,33 @@ def _claim_task_in_process(dsn, schema, worker_id, now_iso):
     return claim.task_id if claim is not None else None
 
 
+
+
+def _save_run_in_process(dsn, schema, task_id, claim_values, now_iso):
+    import psycopg
+    from psycopg import sql as psycopg_sql
+    from orchestrator.postgresql_fenced_run_store import PostgreSQLFencedRunStore
+    from orchestrator.storage import RunStoreError
+    from orchestrator.task_queue import LeaseClaim
+
+    def connect():
+        conn = psycopg.connect(dsn)
+        conn.execute(
+            psycopg_sql.SQL("SET search_path TO {}").format(psycopg_sql.Identifier(schema))
+        )
+        conn.commit()
+        return conn
+
+    claim = LeaseClaim(*claim_values)
+    try:
+        PostgreSQLFencedRunStore(connect).save_if_claim_owned(
+            make_run(task_id), claim, now=datetime.fromisoformat(now_iso),
+        )
+        return "saved"
+    except RunStoreError:
+        return "rejected"
+
+
 def _reserve_quota_in_process(dsn, schema, provider_id, now_iso):
     import psycopg
     from psycopg import sql as psycopg_sql
@@ -292,6 +319,68 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 (run.task_id,),
             ).fetchone()
         self.assertEqual(row[0], len(run.artifacts))
+
+    def test_separate_process_stale_worker_cannot_persist_after_lease_reclaim(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        task_id = "process-fenced-save"
+        task = {
+            "task": "Cross-process fenced persistence",
+            "project": "PostgreSQL Integration",
+            "allowed_paths": ["src/process_fenced_save.py"],
+        }
+        queue.enqueue(task_id, task, now=self.now)
+        stale = queue.claim_next_fenced(
+            "old-process-worker", lease_seconds=30, now=self.now,
+        )
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE queued_tasks SET lease_until=%s WHERE task_id=%s",
+                (self.now - timedelta(seconds=1), task_id),
+            )
+            conn.commit()
+        current = queue.claim_next_fenced(
+            "new-process-worker", lease_seconds=300,
+            now=self.now + timedelta(seconds=2),
+        )
+        self.assertGreater(current.lease_generation, stale.lease_generation)
+
+        def save_in_process(claim, at):
+            values = (
+                claim.task_id, claim.worker_id, claim.lease_generation,
+                claim.lease_until,
+            )
+            with ProcessPoolExecutor(
+                max_workers=1, mp_context=multiprocessing.get_context("spawn")
+            ) as pool:
+                return pool.submit(
+                    _save_run_in_process, DSN, self.schema, task_id,
+                    values, at.isoformat(),
+                ).result(timeout=30)
+
+        stale_result = save_in_process(stale, self.now + timedelta(seconds=3))
+        self.assertEqual(stale_result, "rejected")
+        with self.connect() as conn:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM task_runs WHERE task_id=%s", (task_id,),
+            ).fetchone()[0], 0)
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM artifacts WHERE task_id=%s", (task_id,),
+            ).fetchone()[0], 0)
+            owner = conn.execute(
+                "SELECT worker_id,lease_generation FROM queued_tasks WHERE task_id=%s",
+                (task_id,),
+            ).fetchone()
+        self.assertEqual(owner, ("new-process-worker", current.lease_generation))
+
+        current_result = save_in_process(current, self.now + timedelta(seconds=4))
+        self.assertEqual(current_result, "saved")
+        with self.connect() as conn:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM task_runs WHERE task_id=%s", (task_id,),
+            ).fetchone()[0], 1)
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM artifacts WHERE task_id=%s", (task_id,),
+            ).fetchone()[0], len(make_run(task_id).artifacts))
 
     def test_approval_latest_deny_overrides_prior_approval(self):
         ledger = PostgreSQLApprovalLedger(self.connect)
