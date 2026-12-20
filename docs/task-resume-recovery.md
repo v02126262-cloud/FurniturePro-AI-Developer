@@ -67,3 +67,20 @@ python -m orchestrator.inspect_task_resume \
 The command prints one JSON report and exits with status 0 only when the
 inspection succeeds. Invalid invocation or an unsafe/inconsistent store returns
 status 2. It never starts a worker or performs recovery actions.
+
+## Worker enforcement
+
+When a worker is configured with a durable provider telemetry ledger, each
+iteration performs the read-only cross-store inspection before claiming work
+and again after the atomic claim. A task whose current phase has an unresolved
+provider attempt, an ambiguous transport result, or a recorded provider
+response without a matching saved artifact is blocked before the controller
+can issue another provider call. The queue event records a generic reason and
+does not include provider response content. If the journal is corrupt or the
+cross-store inspection fails, the worker stops before claiming a task.
+
+This enforcement depends on configuring a durable telemetry ledger that records
+task and phase correlation. Legacy unscoped unresolved requests cannot be
+attributed safely and therefore fail the inspection closed. If no telemetry
+ledger is configured, this provider-outcome duplicate-call guard is unavailable;
+production workers should always configure it.

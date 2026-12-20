@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Callable
 
 from .approvals import SQLiteApprovalLedger
@@ -16,6 +17,29 @@ from .providers import ProviderFailure, ProviderGateway
 from .storage import SQLiteRunStore
 from .task_queue import QueueError, QueueStatus, SQLiteTaskQueue
 from .worker_capabilities import WorkerCapabilityProfile
+
+
+def _provider_recovery_report(gateway, queue, store):
+    """Inspect persisted provider attempts before any task can call a model."""
+    ledger = getattr(gateway, "telemetry_ledger", None)
+    if ledger is None:
+        return None
+    provider_db = getattr(ledger, "db_path", None)
+    if not isinstance(provider_db, (str, Path)) or not str(provider_db).strip():
+        raise WorkerError("Provider request journal has no inspectable durable database path.")
+    from .task_resume_coordinator import inspect_task_resume_state
+    if Path(queue.db_path).expanduser().resolve() != Path(store.db_path).expanduser().resolve():
+        raise WorkerError("Queue and run store must share one SQLite database for recovery inspection.")
+    report = inspect_task_resume_state(queue.db_path, store.db_path, provider_db)
+    if not report.get("ok"):
+        raise WorkerError("Provider recovery inspection failed closed; no task was claimed.")
+    return report
+
+
+def _recovery_item(report, task_id):
+    if report is None:
+        return None
+    return next((item for item in report.get("items", ()) if item.get("task_id") == task_id), None)
 
 
 class WorkerError(RuntimeError):
@@ -64,6 +88,7 @@ def run_one_iteration(
         raise WorkerError("An explicit SQLiteRunStore is required.")
     if not isinstance(approvals, SQLiteApprovalLedger):
         raise WorkerError("An explicit SQLiteApprovalLedger is required.")
+    recovery_report = _provider_recovery_report(gateway, queue, store)
     try:
         if capability_profile is not None and (not isinstance(capability_profile, WorkerCapabilityProfile) or capability_profile.worker_id != worker_id):
             raise WorkerError("capability_profile must belong to this worker.")
@@ -74,6 +99,32 @@ def run_one_iteration(
         raise WorkerError("Could not claim the next task.") from exc
     if claim is None:
         return WorkerIteration(None, worker_id, "IDLE")
+
+    # Re-read after the atomic claim to close the pre-claim inspection race.
+    if recovery_report is not None:
+        recovery_report = _provider_recovery_report(gateway, queue, store)
+        item = _recovery_item(recovery_report, claim.task_id)
+        if item is None:
+            try:
+                queue.block_claim(claim, reason="Recovery inspection did not find the claimed task.")
+            except QueueError:
+                pass
+            return WorkerIteration(
+                claim.task_id, worker_id, "BLOCKED",
+                reason_code="RecoveryTaskMissing",
+            )
+        if item.get("provider_safety") == "manual_reconciliation_required":
+            try:
+                queue.block_claim(
+                    claim,
+                    reason="Provider request outcome requires manual reconciliation; no duplicate request was sent.",
+                )
+            except QueueError:
+                pass
+            return WorkerIteration(
+                claim.task_id, worker_id, "BLOCKED",
+                reason_code="ProviderReconciliationRequired",
+            )
 
     try:
         execution = resume_claimed_task(

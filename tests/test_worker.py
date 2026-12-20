@@ -8,6 +8,7 @@ from orchestrator.providers import ProviderConfig, ProviderFailure, ProviderGate
 from orchestrator.task_contract import TaskSpec
 from orchestrator.storage import SQLiteRunStore
 from orchestrator.task_queue import QueueStatus, SQLiteTaskQueue
+from orchestrator.provider_usage import SQLiteProviderUsageLedger
 from orchestrator.worker import run_one_iteration
 
 
@@ -107,6 +108,95 @@ class WorkerIterationTests(unittest.TestCase):
         self.assertEqual(result.outcome, "BLOCKED")
         self.assertEqual(self.queue.get(task_id).status, QueueStatus.BLOCKED)
         self.assertEqual(self.queue.events_for(task_id)[-1].event_type, "blocked")
+
+    def test_worker_blocks_unresolved_provider_request_before_duplicate_call(self):
+        task_id = "worker-recovery-unknown"
+        spec = TaskSpec("Implement a bounded worker.", "AI Developer", ("orchestrator/worker.py",))
+        run = create_run(spec, task_id)
+        self.store.save(run)
+        self.queue.enqueue(task_id, {
+            "task": spec.task, "project": spec.project,
+            "allowed_paths": list(spec.allowed_paths),
+        })
+        self.approvals.record_decision(
+            task_id, ApprovalStage.INTAKE, "human-reviewer",
+            scope_fingerprint(spec), True,
+        )
+        ledger = SQLiteProviderUsageLedger(str(Path(self.temp.name) / "provider.sqlite3"))
+        ledger.begin_request(
+            provider_id="offline", model_id="fixture", role="SPECIALIST_ENGINEER",
+            task_id=task_id, phase=run.workflow.phase.value,
+        )
+        gateway = ProviderGateway(
+            ProviderConfig("offline", "fixture", free_tier_only=False),
+            NeverCalledGateway(), telemetry_ledger=ledger,
+        )
+        try:
+            result = run_one_iteration("worker-recovery", gateway, self.queue, self.store, self.approvals)
+            self.assertEqual(result.outcome, "BLOCKED")
+            self.assertEqual(result.reason_code, "ProviderReconciliationRequired")
+            self.assertEqual(self.queue.get(task_id).status, QueueStatus.BLOCKED)
+            self.assertIn("no duplicate request was sent", self.queue.events_for(task_id)[-1].reason)
+        finally:
+            ledger.close()
+
+    def test_worker_blocks_response_without_matching_saved_artifact(self):
+        task_id = "worker-recovery-response"
+        spec = TaskSpec("Implement a bounded worker.", "AI Developer", ("orchestrator/worker.py",))
+        run = create_run(spec, task_id)
+        self.store.save(run)
+        self.queue.enqueue(task_id, {
+            "task": spec.task, "project": spec.project,
+            "allowed_paths": list(spec.allowed_paths),
+        })
+        self.approvals.record_decision(
+            task_id, ApprovalStage.INTAKE, "human-reviewer",
+            scope_fingerprint(spec), True,
+        )
+        ledger = SQLiteProviderUsageLedger(str(Path(self.temp.name) / "provider-response.sqlite3"))
+        attempt = ledger.begin_request(
+            provider_id="offline", model_id="fixture", role="SPECIALIST_ENGINEER",
+            task_id=task_id, phase=run.workflow.phase.value,
+        )
+        ledger.finish_request(attempt, "response_received")
+        gateway = ProviderGateway(
+            ProviderConfig("offline", "fixture", free_tier_only=False),
+            NeverCalledGateway(), telemetry_ledger=ledger,
+        )
+        try:
+            result = run_one_iteration("worker-recovery", gateway, self.queue, self.store, self.approvals)
+            self.assertEqual(result.outcome, "BLOCKED")
+            self.assertEqual(result.reason_code, "ProviderReconciliationRequired")
+            self.assertEqual(self.queue.get(task_id).status, QueueStatus.BLOCKED)
+        finally:
+            ledger.close()
+
+    def test_worker_fails_closed_when_provider_journal_is_corrupt(self):
+        task_id = "worker-recovery-corrupt"
+        spec = TaskSpec("Implement a bounded worker.", "AI Developer", ("orchestrator/worker.py",))
+        run = create_run(spec, task_id)
+        self.store.save(run)
+        self.queue.enqueue(task_id, {
+            "task": spec.task, "project": spec.project,
+            "allowed_paths": list(spec.allowed_paths),
+        })
+        ledger = SQLiteProviderUsageLedger(str(Path(self.temp.name) / "provider-corrupt.sqlite3"))
+        with ledger._connection:
+            ledger._connection.execute(
+                "INSERT INTO provider_request_events(attempt_id,occurred_at,provider_id,model_id,role,task_id,phase,event_type) "
+                "VALUES('bad','2026-12-20T00:00:00+00:00','offline','fixture','SPECIALIST_ENGINEER',?,?, 'response_received')",
+                (task_id, run.workflow.phase.value),
+            )
+        gateway = ProviderGateway(
+            ProviderConfig("offline", "fixture", free_tier_only=False),
+            NeverCalledGateway(), telemetry_ledger=ledger,
+        )
+        try:
+            with self.assertRaisesRegex(Exception, "inspection failed closed"):
+                run_one_iteration("worker-recovery", gateway, self.queue, self.store, self.approvals)
+            self.assertEqual(self.queue.get(task_id).status, QueueStatus.PENDING)
+        finally:
+            ledger.close()
 
     def test_idle_worker_does_not_call_provider(self):
         result = run_one_iteration(

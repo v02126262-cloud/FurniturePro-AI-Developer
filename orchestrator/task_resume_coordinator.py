@@ -216,6 +216,15 @@ def inspect_task_resume_state(
             ) or (len(types) == 2 and types[1] == "started"):
                 issues.append({"code": "invalid_provider_event_sequence", "detail": attempt_id[:80]})
             if item["task_id"] is None and item["phase"] is None:
+                if "response_received" not in types and (
+                    "transport_error_unknown" in types
+                    or attempt_id not in reconciliation_by_attempt
+                    or reconciliation_by_attempt[attempt_id]["resolution"] != "confirmed_not_received"
+                ):
+                    issues.append({
+                        "code": "unscoped_unresolved_provider_attempt",
+                        "detail": attempt_id[:80],
+                    })
                 continue
             if not isinstance(item["task_id"], str) or not isinstance(item["phase"], str):
                 issues.append({"code": "partial_provider_context", "detail": attempt_id[:80]})
@@ -256,6 +265,31 @@ def inspect_task_resume_state(
                     if candidate == task_id for attempt in values
                 ]
 
+            artifact_identities = {(row["role"], row["phase"]) for row in artifacts}
+            unresolved = [
+                attempt for attempt in phase_attempts
+                if attempt["resolution"] != "confirmed_not_received"
+                and "response_received" not in attempt["event_types"]
+            ]
+            response_without_artifact = [
+                attempt for attempt in phase_attempts
+                if "response_received" in attempt["event_types"]
+                and (attempt["role"], attempt["phase"]) not in artifact_identities
+            ]
+            unknown_transport = [
+                attempt for attempt in phase_attempts
+                if "transport_error_unknown" in attempt["event_types"]
+                and attempt["resolution"] != "confirmed_not_received"
+            ]
+            if unresolved or unknown_transport:
+                provider_safety, provider_reason = "manual_reconciliation_required", "provider_outcome_unknown"
+            elif response_without_artifact:
+                provider_safety, provider_reason = "manual_reconciliation_required", "provider_response_without_artifact"
+            elif artifacts:
+                provider_safety, provider_reason = "reuse_saved_artifacts", "saved_artifacts_available"
+            else:
+                provider_safety, provider_reason = "no_prior_provider_request", "no_unresolved_provider_attempt"
+
             if status in ("completed", "blocked"):
                 classification, recommendation = "terminal", "no_resume"
             elif status == "claimed":
@@ -268,33 +302,15 @@ def inspect_task_resume_state(
                 task["next_attempt_at"]
             ).astimezone(timezone.utc) > moment:
                 classification, recommendation = "scheduled_wait", "wait_until_retry_due"
-            else:
-                artifact_identities = {
-                    (row["role"], row["phase"]) for row in artifacts
-                }
-                unresolved = [
-                    a for a in phase_attempts
-                    if a["resolution"] != "confirmed_not_received"
-                    and "response_received" not in a["event_types"]
-                ]
-                response_without_artifact = [
-                    a for a in phase_attempts
-                    if "response_received" in a["event_types"]
-                    and (a["role"], a["phase"]) not in artifact_identities
-                ]
-                unknown_transport = [
-                    a for a in phase_attempts
-                    if "transport_error_unknown" in a["event_types"]
-                    and a["resolution"] != "confirmed_not_received"
-                ]
-                if unresolved or unknown_transport:
-                    classification, recommendation = "provider_outcome_unknown", "manual_provider_reconciliation_no_reissue"
-                elif response_without_artifact:
+            elif provider_safety == "manual_reconciliation_required":
+                if provider_reason == "provider_response_without_artifact":
                     classification, recommendation = "provider_response_without_artifact", "manual_reconcile_do_not_reissue"
-                elif artifacts:
-                    classification, recommendation = "saved_artifacts_available", "reuse_immutable_artifacts_before_generation"
                 else:
-                    classification, recommendation = "ready_for_normal_dispatch", "dispatch_through_existing_approval_and_budget_gates"
+                    classification, recommendation = "provider_outcome_unknown", "manual_provider_reconciliation_no_reissue"
+            elif artifacts:
+                classification, recommendation = "saved_artifacts_available", "reuse_immutable_artifacts_before_generation"
+            else:
+                classification, recommendation = "ready_for_normal_dispatch", "dispatch_through_existing_approval_and_budget_gates"
 
             items.append({
                 "task_id": task_id, "queue_status": status,
@@ -302,6 +318,7 @@ def inspect_task_resume_state(
                 "current_phase": current_phase if stored_run is not None else None,
                 "artifact_count": len(artifacts), "artifact_roles": artifact_roles,
                 "provider_attempt_count": len(phase_attempts),
+                "provider_safety": provider_safety, "provider_reason": provider_reason,
                 "classification": classification, "recommendation": recommendation,
             })
 
