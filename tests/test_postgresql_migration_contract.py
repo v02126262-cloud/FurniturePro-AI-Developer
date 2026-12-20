@@ -32,7 +32,6 @@ class PostgreSQLCoreMigrationContractTests(unittest.TestCase):
         self.assertIn("attempts integer not null default 0 check (attempts >= 0)", self.normalized)
         self.assertIn("status in ('pending', 'claimed', 'completed', 'blocked')", self.normalized)
         self.assertIn("status = 'claimed' and worker_id is not null and lease_until is not null", self.normalized)
-        self.assertIn("for update skip locked", self.normalized) if False else None
         self.assertIn("where status = 'pending'", self.normalized)
         self.assertIn("where status = 'claimed'", self.normalized)
 
