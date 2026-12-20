@@ -175,6 +175,35 @@ def _save_run_then_crash_in_process(dsn, schema, task_id, claim_values, now_iso)
 
 
 
+
+def _save_run_during_artifact_insert_in_process(
+    dsn, schema, task_id, claim_values, now_iso, application_name,
+):
+    """Enter artifact persistence in a named backend so the parent can kill this worker."""
+    import psycopg
+    from psycopg import sql as psycopg_sql
+    from orchestrator.postgresql_fenced_run_store import PostgreSQLFencedRunStore
+    from orchestrator.task_queue import LeaseClaim
+
+    def connect():
+        conn = psycopg.connect(dsn)
+        conn.execute(
+            psycopg_sql.SQL("SET search_path TO {}").format(psycopg_sql.Identifier(schema))
+        )
+        conn.execute(
+            "SELECT set_config('application_name', %s, false)", (application_name,),
+        )
+        conn.commit()
+        return conn
+
+    PostgreSQLFencedRunStore(connect).save_if_claim_owned(
+        make_run(task_id), LeaseClaim(*claim_values),
+        now=datetime.fromisoformat(now_iso),
+    )
+    os._exit(79)
+
+
+
 def _claim_then_crash_in_process(dsn, schema, worker_id, now_iso, send_conn):
     """Claim a task, report the committed lease, then die before doing any work."""
     import psycopg
@@ -1456,6 +1485,152 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 process.join(timeout=10)
             with self.connect() as conn:
                 conn.execute("DROP TABLE IF EXISTS crash_atomicity_probe")
+                conn.commit()
+
+    def test_worker_crash_mid_artifact_persistence_rolls_back_and_recovers(self):
+        """Killing a worker inside artifact INSERT must roll back the entire snapshot."""
+        import time
+
+        queue = PostgreSQLTaskQueue(self.connect)
+        store = PostgreSQLFencedRunStore(self.connect)
+        with self.connect() as conn:
+            conn.execute(
+                """UPDATE queued_tasks
+                   SET status='completed',worker_id=NULL,lease_until=NULL,
+                       next_attempt_at=NULL
+                   WHERE status IN ('pending','claimed')"""
+            )
+            conn.commit()
+
+        task_id = "crash-during-artifact-" + uuid.uuid4().hex
+        run = make_run(task_id)
+        queue.enqueue(task_id, {
+            "task": run.spec.task,
+            "project": run.spec.project,
+            "allowed_paths": list(run.spec.allowed_paths),
+        }, now=self.now)
+        first = queue.claim_next_fenced(
+            "artifact-crash-worker", lease_seconds=120, now=self.now,
+        )
+        self.assertIsNotNone(first)
+        claim_values = (
+            first.task_id, first.worker_id, first.lease_generation, first.lease_until,
+        )
+
+        suffix = uuid.uuid4().hex[:12]
+        function_name = "pause_artifact_insert_" + suffix
+        trigger_name = "pause_artifact_trigger_" + suffix
+        application_name = "fp-artifact-crash-" + suffix
+        with self.connect() as conn:
+            conn.execute(
+                sql.SQL(
+                    "CREATE FUNCTION {}() RETURNS trigger LANGUAGE plpgsql AS $ "
+                    "BEGIN IF NEW.task_id = %s THEN PERFORM pg_sleep(30); END IF; "
+                    "RETURN NEW; END $"
+                ).format(sql.Identifier(function_name)),
+                (task_id,),
+            )
+            conn.execute(
+                sql.SQL(
+                    "CREATE TRIGGER {} BEFORE INSERT ON artifacts FOR EACH ROW "
+                    "EXECUTE FUNCTION {}()"
+                ).format(sql.Identifier(trigger_name), sql.Identifier(function_name))
+            )
+            conn.commit()
+
+        process = multiprocessing.get_context("spawn").Process(
+            target=_save_run_during_artifact_insert_in_process,
+            args=(
+                DSN, self.schema, task_id, claim_values,
+                (self.now + timedelta(seconds=1)).isoformat(), application_name,
+            ),
+        )
+        try:
+            process.start()
+            deadline = time.monotonic() + 25
+            entered_insert = False
+            while time.monotonic() < deadline:
+                with self.connect() as conn:
+                    entered_insert = conn.execute(
+                        """SELECT EXISTS (
+                               SELECT 1 FROM pg_stat_activity
+                               WHERE application_name=%s AND state='active'
+                                 AND query ILIKE '%INSERT INTO artifacts%'
+                           )""",
+                        (application_name,),
+                    ).fetchone()[0]
+                if entered_insert:
+                    break
+                if not process.is_alive():
+                    break
+                time.sleep(0.05)
+            self.assertTrue(
+                entered_insert,
+                "Worker never reached the deliberately paused artifact INSERT.",
+            )
+            process.terminate()
+            process.join(timeout=20)
+            if process.is_alive():
+                process.kill()
+                process.join(timeout=10)
+                self.fail("Worker did not terminate while artifact persistence was paused.")
+            self.assertIsNotNone(process.exitcode)
+
+            # The run row and any earlier artifact inserts shared one transaction.
+            with self.connect() as conn:
+                self.assertEqual(conn.execute(
+                    "SELECT COUNT(*) FROM task_runs WHERE task_id=%s", (task_id,),
+                ).fetchone()[0], 0)
+                self.assertEqual(conn.execute(
+                    "SELECT COUNT(*) FROM artifacts WHERE task_id=%s", (task_id,),
+                ).fetchone()[0], 0)
+                conn.execute(
+                    "UPDATE queued_tasks SET lease_until=%s WHERE task_id=%s",
+                    (self.now - timedelta(seconds=1), task_id),
+                )
+                conn.commit()
+
+            recovered = queue.claim_next_fenced(
+                "artifact-recovery-worker", lease_seconds=300,
+                now=self.now + timedelta(seconds=2),
+            )
+            self.assertIsNotNone(recovered)
+            self.assertEqual(recovered.task_id, task_id)
+            self.assertGreater(recovered.lease_generation, first.lease_generation)
+            store.save_if_claim_owned(
+                run, recovered, now=self.now + timedelta(seconds=3),
+            )
+            completed = queue.complete_claim(
+                recovered, now=self.now + timedelta(seconds=4),
+            )
+            self.assertEqual(completed.status.value, "completed")
+
+            with self.connect() as conn:
+                self.assertEqual(conn.execute(
+                    "SELECT COUNT(*) FROM task_runs WHERE task_id=%s", (task_id,),
+                ).fetchone()[0], 1)
+                self.assertEqual(conn.execute(
+                    "SELECT COUNT(*) FROM artifacts WHERE task_id=%s", (task_id,),
+                ).fetchone()[0], len(run.artifacts))
+            self.assertEqual(
+                [event.event_type for event in queue.events_for(task_id)],
+                ["enqueued", "claimed", "reclaimed", "completed"],
+            )
+        finally:
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=10)
+            with self.connect() as conn:
+                conn.execute(
+                    sql.SQL("DROP TRIGGER IF EXISTS {} ON artifacts").format(
+                        sql.Identifier(trigger_name),
+                    )
+                )
+                conn.execute(
+                    sql.SQL("DROP FUNCTION IF EXISTS {}()").format(
+                        sql.Identifier(function_name),
+                    )
+                )
                 conn.commit()
 
     def test_worker_crash_after_durable_save_is_recoverable_without_duplicate_artifacts(self):
