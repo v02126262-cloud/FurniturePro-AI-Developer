@@ -117,6 +117,18 @@ class SQLiteHandoffJournalTests(unittest.TestCase):
                     idempotency_key="key-1", occurred_at=1,
                 )
 
+    def test_missing_append_only_trigger_fails_closed(self):
+        with SQLiteHandoffJournal(self.path) as journal:
+            self.append(journal)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER agent_handoff_events_no_delete")
+        report = verify_handoff_journal(self.path)
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "missing_append_only_trigger",
+            {item["code"] for item in report["issues"]},
+        )
+
     def test_row_limit_fails_closed(self):
         with SQLiteHandoffJournal(self.path) as journal:
             self.append(journal)
