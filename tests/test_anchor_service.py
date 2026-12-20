@@ -90,7 +90,7 @@ class AnchorServiceTests(unittest.TestCase):
         second = self.checkpoint(1, "1" * 64)
 
         status, _, _ = self.request(
-            "PUT", payload=second, headers={"If-Match": '"rev-0"'},
+            "PUT", payload=second, headers={"If-Match": '"rev-99"'},
         )
         self.assertEqual(status, "412 Precondition Failed")
 
