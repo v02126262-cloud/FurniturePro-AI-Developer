@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from orchestrator.quota_ledger import DailyQuotaExceeded, DailyUsageLedger
+from storage_contracts import assert_request_quota_contract
 
 
 class DailyUsageLedgerTests(unittest.TestCase):
