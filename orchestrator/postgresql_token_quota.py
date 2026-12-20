@@ -212,7 +212,9 @@ class PostgreSQLDailyTokenUsageLedger:
             )
             if cursor.rowcount != 1:
                 raise ValueError("Token reservation changed during settlement.")
+            usage = self._usage_from_cursor(cursor, provider_id, model_id, utc_day)
             connection.commit()
+            return usage
         except Exception as exc:
             connection.rollback()
             if isinstance(exc, ValueError):
@@ -222,8 +224,30 @@ class PostgreSQLDailyTokenUsageLedger:
             if cursor is not None:
                 cursor.close()
             connection.close()
-        query_now = datetime.combine(utc_day, datetime.min.time(), tzinfo=timezone.utc)
-        return self.usage(provider_id, model_id, query_now)
+
+    @staticmethod
+    def _usage_from_cursor(cursor, provider_id: str, model_id: str, utc_day) -> dict:
+        """Build a token-usage snapshot on the caller's current transaction."""
+        cursor.execute(
+            """SELECT COUNT(*),
+                      COALESCE(SUM(CASE WHEN metered=false THEN 1 ELSE 0 END),0),
+                      COALESCE(SUM(input_tokens),0),COALESCE(SUM(output_tokens),0)
+               FROM provider_daily_token_events
+               WHERE provider_id=%s AND model_id=%s AND utc_date=%s""",
+            (provider_id, model_id, utc_day),
+        )
+        row = cursor.fetchone()
+        if row is None or len(row) != 4:
+            raise RuntimeError("PostgreSQL returned a malformed token-usage summary.")
+        input_tokens, output_tokens = int(row[2] or 0), int(row[3] or 0)
+        return {
+            "utc_date": utc_day.isoformat(),
+            "attempts": int(row[0] or 0),
+            "unmetered_attempts": int(row[1] or 0),
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": input_tokens + output_tokens,
+        }
 
     def usage(self, provider_id: str, model_id: str, now: datetime | None = None) -> dict:
         utc_day, _ = _identity(provider_id, model_id, now)
@@ -231,24 +255,7 @@ class PostgreSQLDailyTokenUsageLedger:
         cursor = None
         try:
             cursor = connection.cursor()
-            cursor.execute(
-                """SELECT COUNT(*),
-                          COALESCE(SUM(CASE WHEN metered=false THEN 1 ELSE 0 END),0),
-                          COALESCE(SUM(input_tokens),0),COALESCE(SUM(output_tokens),0)
-                   FROM provider_daily_token_events
-                   WHERE provider_id=%s AND model_id=%s AND utc_date=%s""",
-                (provider_id, model_id, utc_day),
-            )
-            row = cursor.fetchone()
-            input_tokens, output_tokens = int(row[2] or 0), int(row[3] or 0)
-            return {
-                "utc_date": utc_day.isoformat(),
-                "attempts": int(row[0] or 0),
-                "unmetered_attempts": int(row[1] or 0),
-                "input_tokens": input_tokens,
-                "output_tokens": output_tokens,
-                "total_tokens": input_tokens + output_tokens,
-            }
+            return self._usage_from_cursor(cursor, provider_id, model_id, utc_day)
         except Exception as exc:
             raise RuntimeError(f"Could not read daily token usage: {type(exc).__name__}") from exc
         finally:
@@ -289,7 +296,9 @@ class PostgreSQLDailyTokenUsageLedger:
                    ) VALUES (%s,%s,%s,%s,%s,%s,%s)""",
                 (provider_id, model_id, utc_day, input_tokens, output_tokens, metered, moment),
             )
+            usage = self._usage_from_cursor(cursor, provider_id, model_id, utc_day)
             connection.commit()
+            return usage
         except Exception as exc:
             connection.rollback()
             if isinstance(exc, ValueError):
@@ -299,4 +308,3 @@ class PostgreSQLDailyTokenUsageLedger:
             if cursor is not None:
                 cursor.close()
             connection.close()
-        return self.usage(provider_id, model_id, now)

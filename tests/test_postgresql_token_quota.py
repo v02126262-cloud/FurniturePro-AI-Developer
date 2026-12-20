@@ -108,24 +108,57 @@ class PostgreSQLTokenBudgetTests(unittest.TestCase):
         self.assertEqual(connection.rollbacks, 1)
 
     def test_settlement_records_unknown_usage_and_releases_reservation(self):
-        first = FakeConnection(
+        connection = FakeConnection(
             reservation=("provider-a", "model-a", date(2026, 12, 20), 250),
+            usage_summary=(1, 1, 0, 0),
         )
-        second = FakeConnection(usage_summary=(1, 1, 0, 0))
-        connections = iter((first, second))
-        ledger = PostgreSQLDailyTokenUsageLedger(lambda: next(connections))
+        calls = []
+
+        def connect():
+            calls.append(True)
+            return connection
+
+        ledger = PostgreSQLDailyTokenUsageLedger(connect)
         usage = ledger.settle("reservation-1", None, None, now=STAMP)
         self.assertEqual(usage["unmetered_attempts"], 1)
-        sql = " ".join(statement for statement, _ in first.statements)
+        self.assertEqual(len(calls), 1)
+        sql = " ".join(statement for statement, _ in connection.statements)
         self.assertIn("for update", sql)
         event_write = next(
-            params for statement, params in first.statements
+            params for statement, params in connection.statements
             if statement.startswith("insert into provider_token_reservation_events")
         )
         self.assertIn("unknown", event_write)
         self.assertIn("delete from provider_token_reservations", sql)
-        self.assertEqual(first.commits, 1)
-        self.assertEqual(first.rollbacks, 0)
+        self.assertIn("select count(*)", sql)
+        self.assertEqual(connection.commits, 1)
+        self.assertEqual(connection.rollbacks, 0)
+
+    def test_record_returns_usage_from_same_transaction_connection(self):
+        connection = FakeConnection(usage_summary=(1, 0, 10, 5))
+        calls = []
+
+        def connect():
+            calls.append(True)
+            return connection
+
+        ledger = PostgreSQLDailyTokenUsageLedger(connect)
+        usage = ledger.record("provider-a", "model-a", 10, 5, now=STAMP)
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(usage["attempts"], 1)
+        self.assertEqual(usage["input_tokens"], 10)
+        self.assertEqual(usage["output_tokens"], 5)
+        self.assertEqual(usage["total_tokens"], 15)
+        statements = [statement for statement, _ in connection.statements]
+        write_index = next(i for i, item in enumerate(statements)
+                           if item.startswith("insert into provider_daily_token_events"))
+        summary_index = next(i for i, item in enumerate(statements)
+                             if item.startswith("select count(*)"))
+        self.assertGreater(summary_index, write_index)
+        self.assertEqual(connection.commits, 1)
+        self.assertEqual(connection.rollbacks, 0)
+        self.assertTrue(connection.closed)
 
     def test_invalid_partial_token_counts_are_rejected(self):
         calls = []
