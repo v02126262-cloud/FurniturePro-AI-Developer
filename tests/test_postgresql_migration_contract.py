@@ -20,7 +20,7 @@ class PostgreSQLCoreMigrationContractTests(unittest.TestCase):
         self.assertTrue(self.sql.lstrip().startswith("-- PostgreSQL migration"))
         self.assertIn("\nBEGIN;", self.sql)
         self.assertTrue(self.sql.rstrip().endswith("COMMIT;"))
-        self.assertIn("pg_advisory_xact_lock", self.normalized)
+        self.assertIn("pg_advisory_xact_lock(731904221, 0)", self.normalized)
 
     def test_migration_ledger_rejects_version_identity_conflict(self):
         self.assertIn("create table if not exists schema_migrations", self.normalized)
