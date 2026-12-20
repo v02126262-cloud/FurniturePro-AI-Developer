@@ -15,6 +15,13 @@ from orchestrator.storage_interfaces import (
     ApprovalStore, ProviderRequestJournal, RequestQuotaStore, RunStore,
     TaskQueueStore, FencedTaskQueueStore, TokenBudgetStore, FreeTierRegistry, ProviderUsageStore, SQLiteLeaseFencedRunStore, FencedRunStore,
 )
+from orchestrator.postgresql_approvals import PostgreSQLApprovalLedger
+from orchestrator.postgresql_fenced_run_store import PostgreSQLFencedRunStore
+from orchestrator.postgresql_free_tier_registry import PostgreSQLFreeTierRegistry
+from orchestrator.postgresql_provider_usage import PostgreSQLProviderUsageLedger
+from orchestrator.postgresql_quota_ledger import PostgreSQLDailyUsageLedger
+from orchestrator.postgresql_task_queue import PostgreSQLTaskQueue
+from orchestrator.postgresql_token_quota import PostgreSQLDailyTokenUsageLedger
 
 
 class SQLiteStorageProtocolTests(unittest.TestCase):
@@ -24,6 +31,27 @@ class SQLiteStorageProtocolTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_postgresql_adapters_implement_portable_storage_contracts(self):
+        # Structural checks require no live server and complement real-server
+        # behavioral integration tests in the dedicated PostgreSQL CI job.
+        connect = lambda: None
+        queue = PostgreSQLTaskQueue(connect)
+        run_store = PostgreSQLFencedRunStore(connect)
+        approvals = PostgreSQLApprovalLedger(connect)
+        requests = PostgreSQLDailyUsageLedger(connect)
+        tokens = PostgreSQLDailyTokenUsageLedger(connect)
+        provider_usage = PostgreSQLProviderUsageLedger(connect)
+        free_tier = PostgreSQLFreeTierRegistry(connect)
+
+        self.assertIsInstance(queue, FencedTaskQueueStore)
+        self.assertIsInstance(run_store, FencedRunStore)
+        self.assertIsInstance(approvals, ApprovalStore)
+        self.assertIsInstance(requests, RequestQuotaStore)
+        self.assertIsInstance(tokens, TokenBudgetStore)
+        self.assertIsInstance(provider_usage, ProviderRequestJournal)
+        self.assertIsInstance(provider_usage, ProviderUsageStore)
+        self.assertIsInstance(free_tier, FreeTierRegistry)
 
     def test_sqlite_run_store_implements_run_store_contract(self):
         with SQLiteRunStore(self.db) as store:
