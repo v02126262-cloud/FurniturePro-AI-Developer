@@ -983,6 +983,16 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
     def test_sqlite_and_postgresql_run_artifact_round_trip_conform(self):
         queue = PostgreSQLTaskQueue(self.connect)
         postgres_store = PostgreSQLFencedRunStore(self.connect)
+        # The integration class shares a schema; retire leftover eligible
+        # fixtures so this test leases only its own task.
+        with self.connect() as conn:
+            conn.execute(
+                """UPDATE queued_tasks
+                   SET status='completed',worker_id=NULL,lease_until=NULL,
+                       next_attempt_at=NULL
+                   WHERE status IN ('pending','claimed')"""
+            )
+            conn.commit()
         task_id = "cross-adapter-artifact-parity"
         run = make_run(task_id)
         task = {
