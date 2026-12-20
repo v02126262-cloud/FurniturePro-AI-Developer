@@ -44,11 +44,11 @@ The PostgreSQL implementation must preserve these units of work:
 
 ## 4. Fencing contract and remaining distributed-write gap
 
-The repository now defines a typed portable `FencedTaskQueueStore` contract in `orchestrator/storage_interfaces.py`. Its immutable claim identity carries task ID, worker ID, monotonically increasing lease generation, and lease expiry. Claim, renewal, assertion, finish, completion, and block operations have explicit signatures. The SQLite implementation satisfies the structural contract; contract tests verify that renewal preserves a generation, reclaim advances it, and stale completion is rejected.
+The repository now defines typed portable `FencedTaskQueueStore` and `FencedRunStore` contracts in `orchestrator/storage_interfaces.py`. The immutable claim identity carries task ID, worker ID, monotonically increasing lease generation, and lease expiry. Queue operations have explicit signatures. The SQLite queue satisfies the structural contract; tests verify that renewal preserves a generation, reclaim advances it, and stale completion is rejected.
 
-This is a protocol-level improvement only. The existing `SQLiteRunStore.save_if_claim_owned` still requires queue and run rows to share one SQLite file. A PostgreSQL adapter must implement claim and run/artifact persistence within one PostgreSQL transaction, locking the queue row and checking the exact generation before writing outputs. A worker ID or timestamp alone is not a robust fencing token.
+`SQLiteFencedRunStoreAdapter` now binds the SQLite-specific same-file database argument behind the portable run-store protocol. It rejects split database paths at construction and delegates the actual claim check plus run/artifact writes to `SQLiteRunStore.save_if_claim_owned`, which performs them in one SQLite transaction. Contract tests verify protocol conformance and rejection of split databases.
 
-Before distributed workers are enabled, add a portable fenced run-persistence boundary, migrate controller/worker call sites to it, and test that stale generations cannot commit run state even when worker IDs are reused. The portable atomic persistence adapter is not implemented by this draft.
+This is still not a PostgreSQL implementation. A PostgreSQL adapter must lock the queue row and persist run/artifact state in one PostgreSQL transaction, checking the exact generation before writing outputs. A worker ID or timestamp alone is not a robust fencing token. Controller/worker migration to the portable boundary and stale-generation integration tests remain required before distributed workers are enabled.
 
 ## 5. Implementation and verification gates
 
