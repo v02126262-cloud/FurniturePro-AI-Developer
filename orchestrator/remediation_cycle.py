@@ -164,14 +164,17 @@ def _validate_cycle(cycle: RemediationCycle) -> None:
         raise RemediationError("Remediation cycle attempt history is invalid.")
     if not isinstance(cycle.status, CycleStatus):
         raise RemediationError("Remediation cycle status is invalid.")
-    if cycle.latest_audit_passed not in (None, True, False):
+    if cycle.latest_audit_passed is not None and not isinstance(cycle.latest_audit_passed, bool):
         raise RemediationError("Remediation cycle audit result is invalid.")
     original_scope = None
     seen_ids = set()
     for index, request in enumerate(cycle.attempts, start=1):
         if not isinstance(request, RemediationRequest):
             raise RemediationError("Remediation cycle contains an invalid attempt.")
-        if (request.parent_task_id != cycle.parent_task_id or request.attempt != index
+        if (request.parent_task_id != cycle.parent_task_id
+                or not isinstance(request.attempt, int) or isinstance(request.attempt, bool)
+                or request.attempt != index
+                or not isinstance(request.max_attempts, int) or isinstance(request.max_attempts, bool)
                 or request.max_attempts != cycle.max_attempts):
             raise RemediationError("Remediation attempt sequence or parent linkage is invalid.")
         if not isinstance(request.remediation_id, str) or not _SAFE_ID.fullmatch(request.remediation_id):
@@ -179,13 +182,18 @@ def _validate_cycle(cycle: RemediationCycle) -> None:
         if request.remediation_id in seen_ids:
             raise RemediationError("Duplicate remediation attempt ID.")
         seen_ids.add(request.remediation_id)
+        if (not isinstance(request.project, str) or not isinstance(request.task, str)
+                or not isinstance(request.allowed_paths, tuple)
+                or any(not isinstance(path, str) for path in request.allowed_paths)
+                or not isinstance(request.finding_codes, tuple)
+                or any(not isinstance(code, str) for code in request.finding_codes)
+                or not isinstance(request.prompt, str)):
+            raise RemediationError("Remediation attempt payload is invalid.")
         scope = (request.project, request.task, request.allowed_paths)
         if original_scope is None:
             original_scope = scope
         elif scope != original_scope:
             raise RemediationError("Remediation attempt history contains a changed task scope.")
-        if not isinstance(request.allowed_paths, tuple):
-            raise RemediationError("Remediation attempt paths must be an immutable tuple.")
     if cycle.status == CycleStatus.PASSED:
         if cycle.latest_audit_passed is not True:
             raise RemediationError("A passed remediation cycle requires a passing audit.")
