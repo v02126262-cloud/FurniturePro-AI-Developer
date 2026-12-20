@@ -121,6 +121,10 @@ def assert_token_budget_contract(testcase, ledger, *, now):
 
 def _save_run_if_claim_owned(store, queue, run, claim, *, now):
     """Call the adapter's fenced save API without leaking SQLite details."""
+    # The portable adapter hides SQLite's database-path parameter; the
+    # raw SQLite store still needs it to verify same-file atomic fencing.
+    if hasattr(store, "_run_store") and hasattr(store, "_queue_database"):
+        return store.save_if_claim_owned(run, claim, now=now)
     queue_database = getattr(queue, "db_path", None)
     if queue_database is not None:
         return store.save_if_claim_owned(run, queue_database, claim, now=now)
