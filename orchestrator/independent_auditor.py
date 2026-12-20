@@ -68,7 +68,7 @@ def _safe_observed_path(value: str) -> str:
         raise AuditInputError("Observed paths must be non-empty strings up to 240 characters.")
     path = value.replace("\\", "/")
     parts = path.split("/")
-    if (path.startswith("/") or ":" in path or
+    if (path.startswith("/") or ":" in path or "*" in path or "?" in path or
             any(part in {"", ".", ".."} or part.casefold() == ".git"
                 for part in parts) or
             any(ord(ch) < 32 or ord(ch) == 127 for ch in path)):
