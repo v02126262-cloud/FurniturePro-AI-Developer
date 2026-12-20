@@ -242,6 +242,9 @@ def resume_task(
     approval_ledger: ApprovalStore | None = None,
     learning_ledger: SQLiteLearningLedger | None = None,
     learning_scope: str | None = None,
+    *,
+    handoff_anchor: SignedHandoffAnchor | None = None,
+    anchor_journal_id: str | None = None,
 ) -> PhaseExecution:
     """Reload a previously saved task and continue only missing current-phase work."""
     if not isinstance(task_id, str) or not task_id.strip():
@@ -250,7 +253,8 @@ def resume_task(
     if run is None:
         raise ControllerError(f"No saved task exists with ID {task_id}.")
     return execute_current_phase(
-        run, gateway, store, approval_ledger, learning_ledger, learning_scope
+        run, gateway, store, approval_ledger, learning_ledger, learning_scope,
+        handoff_anchor=handoff_anchor, anchor_journal_id=anchor_journal_id,
     )
 
 
@@ -268,6 +272,8 @@ def resume_claimed_task(
     lease_seconds: int = 900,
     now: datetime | None = None,
     lease_claim: LeaseClaim | None = None,
+    handoff_anchor: SignedHandoffAnchor | None = None,
+    anchor_journal_id: str | None = None,
 ) -> PhaseExecution:
     """Resume a saved workflow only with the original generation-bearing claim.
 
@@ -333,6 +339,7 @@ def resume_claimed_task(
             saved, gateway, store, approval_ledger, learning_ledger, learning_scope,
             lease_guard=require_live_claim,
             lease_owner=(queue.db_path, worker_id), lease_claim=claim,
+            handoff_anchor=handoff_anchor, anchor_journal_id=anchor_journal_id,
         )
 
 
