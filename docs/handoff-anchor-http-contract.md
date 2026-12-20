@@ -70,8 +70,10 @@ integration; operators must supply key bytes at runtime.
 
 ## Activation gate
 
+Local tests now exercise competing OS processes against SQLite conditional writes and restore a SQLite online backup into a fresh service instance. These tests validate the reference implementation on one host; they do not prove behavior across hosts, network partitions, filesystem failure, or a production storage stack.
+
 Before production activation, deploy a service and run integration tests against it:
-concurrent conditional writes, unauthorized access, lost response after commit, service
-restart, backup/restore, staged key rotation, and rollback/fork rejection. The in-memory
-test double is not evidence of remote durability. The adapter alone does not make the journal
-externally anchored or tamper-proof.
+concurrent conditional writes from separate hosts, unauthorized access, lost response after commit,
+service restart, backup/restore from the actual backup system, staged key rotation, and rollback/fork
+rejection. The local process tests are not evidence of remote durability. The adapter alone does not
+make the journal externally anchored or tamper-proof.
