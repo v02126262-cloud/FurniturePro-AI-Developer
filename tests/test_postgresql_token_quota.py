@@ -265,7 +265,7 @@ class PostgreSQLTokenBudgetTests(unittest.TestCase):
         )
         ledger = PostgreSQLDailyTokenUsageLedger(lambda: connection)
 
-        with self.assertRaisesRegex(RuntimeError, "valid token-usage event ID"):
+        with self.assertRaisesRegex(RuntimeError, "Could not settle daily token reservation"):
             ledger.settle("reservation-1", 10, 5, now=STAMP)
 
         statements = [statement for statement, _ in connection.statements]
