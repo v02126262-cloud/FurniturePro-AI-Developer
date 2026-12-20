@@ -116,6 +116,15 @@ class IndependentAuditorTests(unittest.TestCase):
                 security_findings=(SecurityFinding(Severity.HIGH, "Finding", 123),),
             )
 
+    def test_wildcard_observed_path_is_rejected(self):
+        with self.assertRaises(AuditInputError):
+            audit_task_run(
+                self.run,
+                observed_changed_paths=("src/*.py",),
+                qa_passed=True,
+                workspace_audit_passed=True,
+            )
+
     def test_workspace_audit_failure_is_critical(self):
         report = audit_task_run(
             self.run,
