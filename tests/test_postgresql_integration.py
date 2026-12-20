@@ -723,6 +723,43 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 conn.commit()
         self.assertEqual(queue.events_for(task_id), events)
 
+    def test_blocked_claim_records_terminal_reason_and_generation(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        task_id = "blocked-queue-history"
+        task = {
+            "task": "Verify blocked queue event",
+            "project": "PostgreSQL Integration",
+            "allowed_paths": ["tests/test_blocked_queue.py"],
+        }
+        queue.enqueue(task_id, task, now=self.now)
+        claim = queue.claim_next_fenced(
+            "blocked-worker", lease_seconds=300, now=self.now + timedelta(seconds=1),
+        )
+        blocked = queue.block_claim(
+            claim, reason="Human approval required",
+            now=self.now + timedelta(seconds=2),
+        )
+
+        self.assertEqual(blocked.status.value, "blocked")
+        self.assertIsNone(blocked.worker_id)
+        self.assertIsNone(blocked.lease_until)
+        events = queue.events_for(task_id)
+        self.assertEqual(
+            [event.event_type for event in events],
+            ["enqueued", "claimed", "blocked"],
+        )
+        terminal = events[-1]
+        self.assertEqual(
+            (terminal.previous_status, terminal.new_status),
+            ("claimed", "blocked"),
+        )
+        self.assertEqual(terminal.reason, "Human approval required")
+        self.assertEqual(terminal.actor_id, claim.worker_id)
+        self.assertEqual(terminal.lease_generation, claim.lease_generation)
+        self.assertEqual(terminal.attempt, 1)
+        with self.assertRaises(QueueError):
+            queue.complete_claim(claim, now=self.now + timedelta(seconds=3))
+
     def test_artifact_insert_failure_rolls_back_run_and_all_artifacts(self):
         queue = PostgreSQLTaskQueue(self.connect)
         store = PostgreSQLFencedRunStore(self.connect)
