@@ -466,6 +466,23 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             now=self.now + timedelta(seconds=2),
         )
         self.assertGreater(recovered.lease_generation, first.lease_generation)
+
+        # A process that wakes up after the crash must not write with its
+        # pre-crash generation, even though its durable run already exists.
+        stale_result = _save_run_in_process(
+            DSN, self.schema, task_id,
+            (first.task_id, first.worker_id, first.lease_generation, first.lease_until),
+            (self.now + timedelta(seconds=3)).isoformat(),
+        )
+        self.assertEqual(stale_result, "rejected")
+        with self.connect() as conn:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM task_runs WHERE task_id=%s", (task_id,),
+            ).fetchone()[0], 1)
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM artifacts WHERE task_id=%s", (task_id,),
+            ).fetchone()[0], len(run.artifacts))
+
         result = _save_run_in_process(
             DSN, self.schema, task_id,
             (recovered.task_id, recovered.worker_id,
