@@ -1274,6 +1274,48 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             len([row for row in history if row["event_type"] != "started"]), 1,
         )
 
+    def test_concurrent_provider_reconciliation_allows_exactly_one_attestation(self):
+        ledger = PostgreSQLProviderUsageLedger(self.connect)
+        attempt = ledger.begin_request(
+            provider_id="journal-reconcile-provider",
+            model_id="journal-reconcile-model", role="specialist",
+            task_id="journal-reconcile-task", phase="implementation",
+            now=self.now,
+        )
+        ledger.finish_request(
+            attempt, "transport_error_unknown", now=self.now,
+        )
+        barrier = Barrier(2)
+
+        def reconcile(index):
+            barrier.wait(timeout=10)
+            try:
+                ledger.reconcile_request(
+                    attempt, actor_id=f"operator-{index}",
+                    resolution="confirmed_not_received",
+                    evidence_ref=f"ticket-{index}", now=self.now,
+                )
+                return "committed"
+            except ValueError:
+                return "rejected"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(reconcile, (1, 2)))
+
+        self.assertEqual(outcomes.count("committed"), 1)
+        self.assertEqual(outcomes.count("rejected"), 1)
+        rows = ledger.unresolved_requests()
+        self.assertFalse(any(row["attempt_id"] == attempt for row in rows))
+        connection = self.connect()
+        try:
+            count = connection.execute(
+                "SELECT COUNT(*) FROM provider_request_reconciliations WHERE attempt_id=%s",
+                (attempt,),
+            ).fetchone()[0]
+        finally:
+            connection.close()
+        self.assertEqual(count, 1)
+
     def test_provider_request_terminal_and_reconciliation_are_serialized(self):
         ledger = PostgreSQLProviderUsageLedger(self.connect)
         attempt = ledger.begin_request(
