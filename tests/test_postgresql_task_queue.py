@@ -86,7 +86,7 @@ class PostgreSQLTaskQueueContractTests(unittest.TestCase):
             "task-1", "worker-a", 1,
             "2026-12-20T12:01:00+00:00",
         ))
-        sql = [statement for statement, _ in connection.statements]
+        sql = [statement.lower() for statement, _ in connection.statements]
         claim_sql = next(statement for statement in sql if "for update skip locked" in statement)
         self.assertIn("order by", claim_sql)
         self.assertIn("limit 1 for update skip locked", claim_sql)
@@ -118,7 +118,7 @@ class PostgreSQLTaskQueueContractTests(unittest.TestCase):
         claim = LeaseClaim("task-1", "worker-a", 7, "2026-12-20T12:05:00+00:00")
         renewed = queue.renew_claim(claim, lease_seconds=90, now=STAMP)
         self.assertEqual(renewed.lease_generation, 7)
-        sql = " ".join(statement for statement, _ in connection.statements)
+        sql = " ".join(statement.lower() for statement, _ in connection.statements)
         self.assertIn("for update", sql)
         self.assertIn("lease_generation=%s", sql)
         self.assertEqual(connection.commits, 1)
