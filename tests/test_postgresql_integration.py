@@ -913,6 +913,89 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     )
                     self.admin.commit()
 
+    def test_exact_token_migration_rejects_legacy_invalid_rows_without_partial_upgrade(self):
+        schema = "fp_bad_metered_legacy_" + uuid.uuid4().hex
+        self.admin.execute(
+            sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema))
+        )
+        self.admin.commit()
+
+        def connect_isolated():
+            connection = psycopg.connect(DSN)
+            connection.execute(
+                sql.SQL("SET search_path TO {}").format(sql.Identifier(schema))
+            )
+            connection.commit()
+            return connection
+
+        source_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
+        try:
+            # Build the exact historical schema before migration 0005.
+            with tempfile.TemporaryDirectory() as directory:
+                prefix_dir = Path(directory)
+                for migration_name in (
+                    "0001_core_persistence.sql",
+                    "0002_approval_quota_provider_ledgers.sql",
+                    "0003_github_issue_intake.sql",
+                    "0004_immutable_schema_migration_ledger.sql",
+                ):
+                    shutil.copyfile(
+                        source_dir / migration_name,
+                        prefix_dir / migration_name,
+                    )
+                applied = PostgreSQLMigrationRunner(
+                    connect_isolated, prefix_dir,
+                ).apply_all()
+            self.assertEqual(
+                tuple(record.version for record in applied), (1, 2, 3, 4),
+            )
+
+            # The original migration-0002 CHECK accepts UNKNOWN when metered
+            # is true and one token column is NULL. Preserve this legacy row
+            # while proving that migration 0005 refuses the unsafe upgrade.
+            with connect_isolated() as connection:
+                connection.execute(
+                    """INSERT INTO provider_daily_token_events(
+                           provider_id,model_id,utc_date,input_tokens,
+                           output_tokens,metered,recorded_at
+                       ) VALUES (%s,%s,CURRENT_DATE,NULL,7,true,now())""",
+                    ("legacy-null-metered-input", "legacy-model"),
+                )
+
+            with self.assertRaises(MigrationError):
+                PostgreSQLMigrationRunner(
+                    connect_isolated, self.migration_dir,
+                ).apply_all()
+
+            with connect_isolated() as connection:
+                ledger_versions = connection.execute(
+                    "SELECT version FROM schema_migrations ORDER BY version"
+                ).fetchall()
+                legacy_row = connection.execute(
+                    """SELECT input_tokens,output_tokens,metered
+                       FROM provider_daily_token_events
+                       WHERE provider_id=%s AND model_id=%s""",
+                    ("legacy-null-metered-input", "legacy-model"),
+                ).fetchone()
+                exact_constraint = connection.execute(
+                    """SELECT EXISTS (
+                           SELECT 1 FROM information_schema.check_constraints
+                           WHERE constraint_schema=%s
+                             AND constraint_name=
+                                 'provider_daily_token_metering_shape_chk'
+                       )""",
+                    (schema,),
+                ).fetchone()[0]
+
+            self.assertEqual(ledger_versions, [(1,), (2,), (3,), (4,)])
+            self.assertEqual(legacy_row, (None, 7, True))
+            self.assertFalse(exact_constraint)
+        finally:
+            self.admin.execute(
+                sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema))
+            )
+            self.admin.commit()
+
     def test_concurrent_migration_runners_apply_each_version_once(self):
         schema = "fp_mig_race_" + uuid.uuid4().hex
         with psycopg.connect(DSN) as admin:
