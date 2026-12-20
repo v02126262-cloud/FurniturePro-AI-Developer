@@ -62,8 +62,9 @@ class PostgreSQLFreeTierRegistry:
                 (provider_id,model_id,status,verified,recheck,source_name,source_url),
             )
             row = cursor.fetchone()
+            verification_id = int(row[0])
             connection.commit()
-            return int(row[0])
+            return verification_id
         except Exception as exc:
             connection.rollback()
             if isinstance(exc, ValueError):

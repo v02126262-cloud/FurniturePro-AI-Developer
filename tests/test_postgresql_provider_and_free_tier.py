@@ -31,7 +31,7 @@ class UsageCursor:
         if sql.startswith("select 1 from provider_request_reconciliations"):
             return (1,) if self.connection.reconciliation_exists else None
         if "returning event_id" in sql:
-            return (42,)
+            return (self.connection.returned_id,)
         return None
 
     def fetchall(self):
@@ -48,6 +48,7 @@ class UsageConnection:
         self.rollbacks = 0
         self.closed = False
         self.reconciliation_exists = False
+        self.returned_id = 42
 
     def cursor(self):
         return UsageCursor(self)
@@ -73,7 +74,7 @@ class FreeTierCursor:
 
     def fetchone(self):
         if "returning verification_id" in self.last_sql:
-            return (17,)
+            return (self.connection.returned_id,)
         return self.connection.verification_row
 
     def close(self):
@@ -87,6 +88,7 @@ class FreeTierConnection:
         self.commits = 0
         self.rollbacks = 0
         self.closed = False
+        self.returned_id = 17
 
     def cursor(self):
         return FreeTierCursor(self)
@@ -129,6 +131,33 @@ class PostgreSQLProviderUsageTests(unittest.TestCase):
         ledger = PostgreSQLProviderUsageLedger(lambda: UsageConnection())
         self.assertIsInstance(ledger, ProviderRequestJournal)
         self.assertIsInstance(ledger, ProviderUsageStore)
+
+    def test_terminal_result_is_validated_before_commit(self):
+        connection = UsageConnection()
+        connection.returned_id = None
+        ledger = PostgreSQLProviderUsageLedger(lambda: connection)
+
+        with self.assertRaises(Exception):
+            ledger.finish_request("attempt-1", "response_received", now=STAMP)
+
+        self.assertEqual(connection.commits, 0)
+        self.assertEqual(connection.rollbacks, 1)
+        self.assertTrue(connection.closed)
+
+    def test_usage_result_is_validated_before_commit(self):
+        connection = UsageConnection()
+        connection.returned_id = None
+        ledger = PostgreSQLProviderUsageLedger(lambda: connection)
+
+        with self.assertRaises(Exception):
+            ledger.record_attempt(
+                provider_id="provider-a", model_id="model-a", role="specialist",
+                input_chars=10, output_chars=5, outcome="success", now=STAMP,
+            )
+
+        self.assertEqual(connection.commits, 0)
+        self.assertEqual(connection.rollbacks, 1)
+        self.assertTrue(connection.closed)
 
     def test_terminal_event_is_rejected_after_operator_reconciliation(self):
         connection = UsageConnection()
@@ -216,6 +245,23 @@ class PostgreSQLFreeTierTests(unittest.TestCase):
         sql = connection.statements[0][0]
         self.assertIn("insert into free_tier_verifications", sql)
         self.assertEqual(connection.commits, 1)
+
+    def test_verification_result_is_validated_before_commit(self):
+        connection = FreeTierConnection()
+        connection.returned_id = None
+        registry = PostgreSQLFreeTierRegistry(lambda: connection)
+
+        with self.assertRaises(RuntimeError):
+            registry.record_verification(
+                provider_id="provider-a", model_id="model-a", status="free",
+                verified_at=STAMP, recheck_after=STAMP + timedelta(days=30),
+                source_name="Official pricing page",
+                source_url="https://provider.example/pricing",
+            )
+
+        self.assertEqual(connection.commits, 0)
+        self.assertEqual(connection.rollbacks, 1)
+        self.assertTrue(connection.closed)
 
     def test_current_free_evidence_must_be_latest_and_unexpired(self):
         row = (

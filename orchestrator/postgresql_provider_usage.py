@@ -133,8 +133,9 @@ class PostgreSQLProviderUsageLedger:
                  started[3], started[4], event_type),
             )
             row = cursor.fetchone()
+            event_id = int(row[0])
             connection.commit()
-            return int(row[0])
+            return event_id
         except Exception as exc:
             connection.rollback()
             if isinstance(exc, ValueError):
@@ -301,8 +302,9 @@ class PostgreSQLProviderUsageLedger:
                  outcome,error_type,input_tokens,output_tokens),
             )
             row = cursor.fetchone()
+            event_id = int(row[0])
             connection.commit()
-            return int(row[0])
+            return event_id
         except Exception as exc:
             connection.rollback()
             if isinstance(exc, ValueError):
