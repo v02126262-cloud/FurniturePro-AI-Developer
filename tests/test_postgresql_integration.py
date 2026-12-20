@@ -43,7 +43,7 @@ from orchestrator.storage import RunStoreError, SQLiteRunStore
 from orchestrator.task_contract import TaskSpec
 from orchestrator.task_queue import QueueError
 from orchestrator.token_quota import DailyTokenBudgetExceeded, TokenUsageUnavailable
-from storage_contracts import (assert_fenced_queue_contract, assert_request_quota_contract, assert_token_budget_contract, assert_fenced_run_store_contract, assert_provider_request_journal_contract)
+from storage_contracts import (assert_fenced_queue_contract, assert_request_quota_contract, assert_token_budget_contract, assert_fenced_run_store_contract, assert_provider_request_journal_contract, assert_free_tier_registry_contract)
 
 
 DSN = os.environ.get("TEST_POSTGRES_DSN")
@@ -1265,6 +1265,10 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             outcome="success", input_tokens=20, output_tokens=10,
             now=self.now,
         )
+
+    def test_shared_free_tier_registry_behavior_contract(self):
+        registry = PostgreSQLFreeTierRegistry(self.connect)
+        assert_free_tier_registry_contract(self, registry, now=self.now)
 
     def test_free_tier_registry_uses_latest_unexpired_operator_evidence(self):
         registry = PostgreSQLFreeTierRegistry(self.connect)
