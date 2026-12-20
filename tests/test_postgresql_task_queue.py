@@ -28,14 +28,18 @@ class FakeCursor:
     def execute(self, sql, params=()):
         self.connection.statements.append((" ".join(sql.split()), params))
         normalized = " ".join(sql.lower().split())
-        if normalized.startswith("select task_id,spec_json,status"):
+        if normalized.startswith("select clock_timestamp()"):
+            self.one = (self.connection.database_time,)
+        elif normalized.startswith("select task_id,spec_json,status"):
             if "for update skip locked" in normalized:
                 self.one = (
                     "task-1", SPEC, "pending", STAMP, STAMP, None, None,
                     0, 0, None,
                 )
-            else:
+            elif "for update" in normalized:
                 self.one = self.connection.claim_row
+            else:
+                self.one = self.connection.updated_row or self.connection.claim_row
         elif normalized.startswith("update queued_tasks"):
             self.rowcount = 1
         else:
@@ -52,8 +56,10 @@ class FakeCursor:
 
 
 class FakeConnection:
-    def __init__(self, claim_row=None):
+    def __init__(self, claim_row=None, database_time=STAMP, updated_row=None):
         self.claim_row = claim_row
+        self.database_time = database_time
+        self.updated_row = updated_row
         self.statements = []
         self.commits = 0
         self.rollbacks = 0
@@ -147,6 +153,44 @@ class PostgreSQLTaskQueueContractTests(unittest.TestCase):
         self.assertEqual(connection.rollbacks, 0)
         self.assertTrue(connection.closed)
 
+    def test_claim_uses_postgresql_clock_when_now_is_not_supplied(self):
+        connection = FakeConnection(database_time=STAMP)
+        queue = PostgreSQLTaskQueue(lambda: connection)
+
+        claim = queue.claim_next_fenced("worker-a", lease_seconds=60)
+
+        self.assertEqual(claim.lease_until, "2026-12-20T12:01:00+00:00")
+        statements = [statement.lower() for statement, _ in connection.statements]
+        clock_index = statements.index("select clock_timestamp()")
+        claim_index = next(i for i, statement in enumerate(statements)
+                           if "for update skip locked" in statement)
+        self.assertLess(clock_index, claim_index)
+        self.assertEqual(connection.commits, 1)
+        self.assertTrue(connection.closed)
+
+    def test_renewal_checks_expiry_using_postgresql_clock_after_row_lock(self):
+        expiry = datetime(2026, 12, 20, 12, 5, tzinfo=timezone.utc)
+        database_now = datetime(2026, 12, 20, 12, 6, tzinfo=timezone.utc)
+        row = (
+            "task-1", SPEC, "claimed", STAMP, STAMP, "worker-a",
+            expiry, 1, 7, None,
+        )
+        connection = FakeConnection(claim_row=row, database_time=database_now)
+        queue = PostgreSQLTaskQueue(lambda: connection)
+        claim = LeaseClaim("task-1", "worker-a", 7, expiry.isoformat())
+
+        with self.assertRaises(QueueError):
+            queue.renew_claim(claim, lease_seconds=60)
+
+        statements = [statement.lower() for statement, _ in connection.statements]
+        lock_index = next(i for i, statement in enumerate(statements)
+                          if statement.endswith("for update"))
+        clock_index = statements.index("select clock_timestamp()")
+        self.assertGreater(clock_index, lock_index)
+        self.assertEqual(connection.commits, 0)
+        self.assertEqual(connection.rollbacks, 1)
+        self.assertTrue(connection.closed)
+
     def test_claim_rejects_bad_worker_and_invalid_lease_before_connecting(self):
         calls = []
         queue = PostgreSQLTaskQueue(lambda: calls.append(True))
@@ -171,6 +215,29 @@ class PostgreSQLTaskQueueContractTests(unittest.TestCase):
         self.assertIn("for update", sql)
         self.assertIn("lease_generation=%s", sql)
         self.assertEqual(connection.commits, 1)
+
+    def test_finish_validates_returned_row_before_committing_transition(self):
+        claimed_row = (
+            "task-1", SPEC, "claimed", STAMP, STAMP, "worker-a",
+            datetime(2026, 12, 20, 12, 5, tzinfo=timezone.utc),
+            1, 7, None,
+        )
+        malformed_updated_row = (
+            "task-1", SPEC, "not-a-valid-status", STAMP, STAMP, None,
+            None, 1, 7, None,
+        )
+        connection = FakeConnection(
+            claim_row=claimed_row, updated_row=malformed_updated_row,
+        )
+        queue = PostgreSQLTaskQueue(lambda: connection)
+        claim = LeaseClaim("task-1", "worker-a", 7, "2026-12-20T12:05:00+00:00")
+
+        with self.assertRaises(QueueError):
+            queue.finish_claim(claim, now=STAMP)
+
+        self.assertEqual(connection.commits, 0)
+        self.assertEqual(connection.rollbacks, 1)
+        self.assertTrue(connection.closed)
 
     def test_expired_claim_is_rejected_and_transaction_rolled_back(self):
         expired = datetime(2026, 12, 20, 11, 59, tzinfo=timezone.utc)

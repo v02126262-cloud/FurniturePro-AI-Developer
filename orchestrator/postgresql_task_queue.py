@@ -104,6 +104,17 @@ class PostgreSQLTaskQueue:
             raise QueueError("lease_seconds must be between 30 and 86400.")
 
     @staticmethod
+    def _operation_time(cursor, requested: datetime | None = None) -> datetime:
+        """Use an injected timestamp for tests or PostgreSQL's clock in production."""
+        if requested is not None:
+            return requested
+        cursor.execute("SELECT clock_timestamp()")
+        row = cursor.fetchone()
+        if row is None or len(row) != 1:
+            raise QueueError("PostgreSQL did not return its current clock timestamp.")
+        return _utc(row[0])
+
+    @staticmethod
     def _append_event(cursor, task_id, event_type, actor_id, stamp,
                       previous_status, new_status, attempt, generation, reason=None):
         cursor.execute(
@@ -126,7 +137,7 @@ class PostgreSQLTaskQueue:
         return cursor.fetchone()
 
     @staticmethod
-    def _require_claim(cursor, claim: LeaseClaim, stamp: datetime):
+    def _require_claim(cursor, claim: LeaseClaim, requested: datetime | None):
         if not isinstance(claim, LeaseClaim):
             raise QueueError("A LeaseClaim is required.")
         row = PostgreSQLTaskQueue._select_task(cursor, claim.task_id, for_update=True)
@@ -135,10 +146,12 @@ class PostgreSQLTaskQueue:
         if (row[2] != QueueStatus.CLAIMED.value or row[5] != claim.worker_id
                 or row[8] != claim.lease_generation):
             raise QueueError("The lease claim was superseded; this worker must stop.")
+        # Read clock_timestamp only after FOR UPDATE has acquired the queue row.
+        stamp = PostgreSQLTaskQueue._operation_time(cursor, requested)
         lease_until = _iso(row[6])
         if lease_until is None or datetime.fromisoformat(lease_until) <= stamp:
             raise QueueError("The task lease expired; this worker must stop.")
-        return row
+        return row, stamp
 
     def enqueue(self, task_id: str, data: dict, *, now: datetime | None = None) -> QueuedTask:
         if not isinstance(task_id, str) or not _TASK_ID.fullmatch(task_id):
@@ -147,11 +160,12 @@ class PostgreSQLTaskQueue:
             spec = parse_task(data)
         except (TypeError, ValueError) as exc:
             raise QueueError(f"Invalid task contract: {exc}") from exc
-        stamp = _utc(now)
+        requested = _utc(now) if now is not None else None
         connection = self._connect()
         cursor = None
         try:
             cursor = connection.cursor()
+            stamp = self._operation_time(cursor, requested)
             cursor.execute(
                 """INSERT INTO queued_tasks(
                        task_id,spec_json,status,created_at,updated_at,worker_id,
@@ -206,11 +220,12 @@ class PostgreSQLTaskQueue:
         worker_caps, worker_roles = set(capabilities), set(roles)
         if any(not isinstance(x, str) for x in worker_caps | worker_roles):
             raise QueueError("Worker capability labels must be text.")
-        moment = _utc(now)
-        lease_until = moment + timedelta(seconds=lease_seconds)
+        requested = _utc(now) if now is not None else None
         connection = self._connect()
         try:
             cursor = connection.cursor()
+            moment = self._operation_time(cursor, requested)
+            lease_until = moment + timedelta(seconds=lease_seconds)
             cursor.execute(
                 """SELECT task_id,spec_json,status,created_at,updated_at,worker_id,
                           lease_until,attempts,lease_generation,next_attempt_at
@@ -270,12 +285,12 @@ class PostgreSQLTaskQueue:
     def renew_claim(self, claim: LeaseClaim, *, lease_seconds: int = 900,
                     now: datetime | None = None) -> LeaseClaim:
         self._validate_lease(lease_seconds)
-        moment = _utc(now)
-        lease_until = moment + timedelta(seconds=lease_seconds)
+        requested = _utc(now) if now is not None else None
         connection = self._connect()
         try:
             cursor = connection.cursor()
-            row = self._require_claim(cursor, claim, moment)
+            row, moment = self._require_claim(cursor, claim, requested)
+            lease_until = moment + timedelta(seconds=lease_seconds)
             cursor.execute(
                 """UPDATE queued_tasks SET lease_until=%s,updated_at=%s
                    WHERE task_id=%s AND status='claimed' AND worker_id=%s
@@ -298,13 +313,14 @@ class PostgreSQLTaskQueue:
             connection.close()
 
     def assert_claim(self, claim: LeaseClaim, *, now: datetime | None = None) -> QueuedTask:
-        moment = _utc(now)
+        requested = _utc(now) if now is not None else None
         connection = self._connect()
         try:
             cursor = connection.cursor()
-            row = self._require_claim(cursor, claim, moment)
+            row, _ = self._require_claim(cursor, claim, requested)
+            task = self._task(row)
             connection.commit()
-            return self._task(row)
+            return task
         except Exception as exc:
             connection.rollback()
             if isinstance(exc, QueueError):
@@ -317,12 +333,12 @@ class PostgreSQLTaskQueue:
                      reason: str | None = None, now: datetime | None = None) -> QueuedTask:
         if reason is not None and (not isinstance(reason, str) or not reason.strip() or len(reason) > 1000):
             raise QueueError("reason must be non-empty text within 1000 characters when supplied.")
-        moment = _utc(now)
+        requested = _utc(now) if now is not None else None
         target = QueueStatus.BLOCKED if blocked else QueueStatus.COMPLETED
         connection = self._connect()
         try:
             cursor = connection.cursor()
-            row = self._require_claim(cursor, claim, moment)
+            row, moment = self._require_claim(cursor, claim, requested)
             cursor.execute(
                 """UPDATE queued_tasks SET status=%s,updated_at=%s,worker_id=NULL,
                           lease_until=NULL,next_attempt_at=NULL
@@ -341,8 +357,9 @@ class PostgreSQLTaskQueue:
                    FROM queued_tasks WHERE task_id=%s""", (claim.task_id,),
             )
             updated = cursor.fetchone()
+            updated_task = self._task(updated)
             connection.commit()
-            return self._task(updated)
+            return updated_task
         except Exception as exc:
             connection.rollback()
             if isinstance(exc, QueueError):
@@ -356,7 +373,7 @@ class PostgreSQLTaskQueue:
             raise QueueError("actor_id must be non-empty text within the length limit.")
         if reason is not None and (not isinstance(reason, str) or not reason.strip() or len(reason) > 1000):
             raise QueueError("reason must be non-empty text within 1000 characters when supplied.")
-        stamp = _utc(now)
+        requested = _utc(now) if now is not None else None
         connection = self._connect()
         try:
             cursor = connection.cursor()
@@ -366,6 +383,7 @@ class PostgreSQLTaskQueue:
                 raise QueueError("Unknown task ID.")
             if row[0] != QueueStatus.BLOCKED.value:
                 raise QueueError("Only a blocked task can be requeued.")
+            stamp = self._operation_time(cursor, requested)
             cursor.execute("UPDATE queued_tasks SET status='pending',updated_at=%s,worker_id=NULL,lease_until=NULL,next_attempt_at=NULL WHERE task_id=%s AND status='blocked'", (stamp, task_id))
             if cursor.rowcount != 1:
                 raise QueueError("Task state changed before requeue.")
@@ -373,8 +391,9 @@ class PostgreSQLTaskQueue:
             generation = cursor.fetchone()[0]
             self._append_event(cursor, task_id, "requeued", actor_id, stamp, "blocked", "pending", row[1], generation, reason)
             updated = self._select_task(cursor, task_id)
+            updated_task = self._task(updated)
             connection.commit()
-            return self._task(updated)
+            return updated_task
         except Exception as exc:
             connection.rollback()
             if isinstance(exc, QueueError):
@@ -385,13 +404,13 @@ class PostgreSQLTaskQueue:
 
     def schedule_retry(self, claim: LeaseClaim, *, failure_class: str, policy=None, now: datetime | None = None, minimum_delay_seconds: int = 0):
         from .retry_policy import RetryPolicy, decide_retry
-        moment = _utc(now)
+        requested = _utc(now) if now is not None else None
         if policy is not None and not isinstance(policy, RetryPolicy):
             raise QueueError("policy must be a RetryPolicy.")
         connection = self._connect()
         try:
             cursor = connection.cursor()
-            row = self._require_claim(cursor, claim, moment)
+            row, moment = self._require_claim(cursor, claim, requested)
             try:
                 decision = decide_retry(claim.task_id, attempts=row[7], failure_class=failure_class, now=moment, policy=policy, minimum_delay_seconds=minimum_delay_seconds)
             except (TypeError, ValueError) as exc:
