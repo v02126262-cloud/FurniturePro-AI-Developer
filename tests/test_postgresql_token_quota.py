@@ -1,0 +1,135 @@
+import unittest
+from datetime import date, datetime, timezone
+
+from orchestrator.postgresql_token_quota import PostgreSQLDailyTokenUsageLedger
+from orchestrator.storage_interfaces import TokenBudgetStore
+from orchestrator.token_quota import DailyTokenBudgetExceeded, TokenUsageUnavailable
+
+
+STAMP = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+
+
+class FakeCursor:
+    def __init__(self, connection):
+        self.connection = connection
+        self.last_sql = ""
+        self.rowcount = 1
+
+    def execute(self, sql, params=()):
+        normalized = " ".join(sql.lower().split())
+        self.last_sql = normalized
+        self.connection.statements.append((normalized, params))
+        self.rowcount = 1
+
+    def fetchone(self):
+        sql = self.last_sql
+        if sql.startswith("select provider_id from provider_token_budget_guard"):
+            return ("provider-a",)
+        if sql.startswith("select coalesce(sum(input_tokens+output_tokens)"):
+            return self.connection.usage_row
+        if sql.startswith("select coalesce(sum(reserved_tokens)"):
+            return self.connection.reserved_row
+        if sql.startswith("select provider_id,model_id,utc_date,reserved_tokens"):
+            return self.connection.reservation_row
+        if sql.startswith("select count(*)"):
+            return self.connection.usage_summary
+        if sql.startswith("select daily_limit from provider_token_budget_limits"):
+            return self.connection.latest_limit
+        return None
+
+    def close(self):
+        pass
+
+
+class FakeConnection:
+    def __init__(self, *, usage=(0, 0), reserved=(0,), reservation=None,
+                 usage_summary=(0, 0, 0, 0), latest_limit=None):
+        self.usage_row = usage
+        self.reserved_row = reserved
+        self.reservation_row = reservation
+        self.usage_summary = usage_summary
+        self.latest_limit = latest_limit
+        self.statements = []
+        self.commits = 0
+        self.rollbacks = 0
+        self.closed = False
+
+    def cursor(self):
+        return FakeCursor(self)
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        self.rollbacks += 1
+
+    def close(self):
+        self.closed = True
+
+
+class PostgreSQLTokenBudgetTests(unittest.TestCase):
+    def test_adapter_implements_token_budget_protocol(self):
+        ledger = PostgreSQLDailyTokenUsageLedger(lambda: FakeConnection())
+        self.assertIsInstance(ledger, TokenBudgetStore)
+
+    def test_reservation_serializes_and_records_capacity_atomically(self):
+        connection = FakeConnection(usage=(100, 0), reserved=(200,))
+        ledger = PostgreSQLDailyTokenUsageLedger(lambda: connection)
+        reservation_id = ledger.reserve(
+            "provider-a", "model-a", 1000, 300, now=STAMP,
+        )
+        self.assertEqual(len(reservation_id), 32)
+        sql = " ".join(statement for statement, _ in connection.statements)
+        self.assertIn("provider_token_budget_guard", sql)
+        self.assertIn("for update", sql)
+        self.assertIn("insert into provider_token_reservations", sql)
+        self.assertIn("'reserved'", sql)
+        self.assertEqual(connection.commits, 1)
+        self.assertEqual(connection.rollbacks, 0)
+
+    def test_unknown_usage_fails_closed_and_releases_no_capacity(self):
+        connection = FakeConnection(usage=(0, 1), reserved=(0,))
+        ledger = PostgreSQLDailyTokenUsageLedger(lambda: connection)
+        with self.assertRaises(TokenUsageUnavailable):
+            ledger.reserve("provider-a", "model-a", 1000, 100, now=STAMP)
+        self.assertEqual(connection.commits, 0)
+        self.assertEqual(connection.rollbacks, 1)
+        self.assertFalse(any(
+            statement.startswith("insert into provider_token_reservations")
+            for statement, _ in connection.statements
+        ))
+
+    def test_reservation_limit_includes_active_reservations(self):
+        connection = FakeConnection(usage=(500, 0), reserved=(450,))
+        ledger = PostgreSQLDailyTokenUsageLedger(lambda: connection)
+        with self.assertRaises(DailyTokenBudgetExceeded):
+            ledger.reserve("provider-a", "model-a", 1000, 100, now=STAMP)
+        self.assertEqual(connection.commits, 0)
+        self.assertEqual(connection.rollbacks, 1)
+
+    def test_settlement_records_unknown_usage_and_releases_reservation(self):
+        first = FakeConnection(
+            reservation=("provider-a", "model-a", date(2026, 12, 20), 250),
+        )
+        second = FakeConnection(usage_summary=(1, 1, 0, 0))
+        connections = iter((first, second))
+        ledger = PostgreSQLDailyTokenUsageLedger(lambda: next(connections))
+        usage = ledger.settle("reservation-1", None, None, now=STAMP)
+        self.assertEqual(usage["unmetered_attempts"], 1)
+        sql = " ".join(statement for statement, _ in first.statements)
+        self.assertIn("for update", sql)
+        self.assertIn("'unknown'", sql)
+        self.assertIn("delete from provider_token_reservations", sql)
+        self.assertEqual(first.commits, 1)
+        self.assertEqual(first.rollbacks, 0)
+
+    def test_invalid_partial_token_counts_are_rejected(self):
+        calls = []
+        ledger = PostgreSQLDailyTokenUsageLedger(lambda: calls.append(True))
+        with self.assertRaises(ValueError):
+            ledger.settle("reservation-1", 10, None, now=STAMP)
+        self.assertEqual(calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
