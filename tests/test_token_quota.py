@@ -78,6 +78,9 @@ class DailyTokenUsageLedgerTests(unittest.TestCase):
         with DailyTokenUsageLedger(self.path) as ledger:
             ledger.configure_limit("p", "m", 80, self.now)
             ledger.record("p", "m", 60, 0, self.now)
+            available = ledger.check_available("p", "m", 100, self.now)
+            self.assertEqual(available["daily_limit"], 80)
+            self.assertEqual(available["remaining_tokens"], 20)
             with self.assertRaises(DailyTokenBudgetExceeded):
                 ledger.reserve("p", "m", 100, 30, self.now)
 

@@ -219,12 +219,22 @@ class DailyTokenUsageLedger:
         if not isinstance(daily_limit, int) or isinstance(daily_limit, bool) or daily_limit <= 0:
             raise ValueError("daily_limit must be a positive integer.")
         current = self.usage(provider_id, model_id, now)
+        latest = self._connection.execute(
+            """SELECT daily_limit FROM provider_token_budget_limits
+               WHERE provider_id = ? AND model_id = ?
+               ORDER BY configured_at DESC, limit_id DESC LIMIT 1""",
+            (provider_id, model_id),
+        ).fetchone()
+        effective_daily_limit = (
+            min(daily_limit, int(latest["daily_limit"]))
+            if latest is not None else daily_limit
+        )
         if current["unmetered_attempts"]:
             raise TokenUsageUnavailable("A previous provider attempt had no exact token counts; token-budget enforcement is paused.")
-        if current["total_tokens"] >= daily_limit:
+        if current["total_tokens"] >= effective_daily_limit:
             raise DailyTokenBudgetExceeded("Daily provider/model token budget reached.")
-        current["daily_limit"] = daily_limit
-        current["remaining_tokens"] = daily_limit - current["total_tokens"]
+        current["daily_limit"] = effective_daily_limit
+        current["remaining_tokens"] = effective_daily_limit - current["total_tokens"]
         return current
 
     def record(self, provider_id: str, model_id: str, input_tokens: int | None,

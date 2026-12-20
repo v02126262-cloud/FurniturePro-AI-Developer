@@ -121,6 +121,21 @@ class PostgreSQLTokenBudgetTests(unittest.TestCase):
             for statement, _ in connection.statements
         ))
 
+    def test_check_available_reports_latest_persisted_policy(self):
+        connection = FakeConnection(
+            usage_summary=(1, 0, 60, 0), latest_limit=(80,),
+        )
+        ledger = PostgreSQLDailyTokenUsageLedger(lambda: connection)
+
+        available = ledger.check_available("provider-a", "model-a", 100, now=STAMP)
+
+        self.assertEqual(available["daily_limit"], 80)
+        self.assertEqual(available["remaining_tokens"], 20)
+        self.assertTrue(any(
+            statement.startswith("select daily_limit from provider_token_budget_limits")
+            for statement, _ in connection.statements
+        ))
+
     def test_stale_caller_cannot_bypass_latest_persisted_policy(self):
         connection = FakeConnection(
             usage=(60, 0), reserved=(0,), latest_limit=(80,),

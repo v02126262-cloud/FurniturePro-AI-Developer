@@ -289,14 +289,32 @@ class PostgreSQLDailyTokenUsageLedger:
                         now: datetime | None = None) -> dict:
         _positive_int("daily_limit", daily_limit)
         current = self.usage(provider_id, model_id, now)
+        connection = self._connect()
+        cursor = None
+        try:
+            cursor = connection.cursor()
+            cursor.execute(
+                """SELECT daily_limit FROM provider_token_budget_limits
+                   WHERE provider_id=%s AND model_id=%s
+                   ORDER BY configured_at DESC,limit_id DESC LIMIT 1""",
+                (provider_id, model_id),
+            )
+            latest = cursor.fetchone()
+        finally:
+            if cursor is not None:
+                cursor.close()
+            connection.close()
+        effective_daily_limit = (
+            min(daily_limit, int(latest[0])) if latest is not None else daily_limit
+        )
         if current["unmetered_attempts"]:
             raise TokenUsageUnavailable(
                 "A previous provider attempt had no exact token counts; token-budget enforcement is paused."
             )
-        if current["total_tokens"] >= daily_limit:
+        if current["total_tokens"] >= effective_daily_limit:
             raise DailyTokenBudgetExceeded("Daily provider/model token budget reached.")
-        current["daily_limit"] = daily_limit
-        current["remaining_tokens"] = daily_limit - current["total_tokens"]
+        current["daily_limit"] = effective_daily_limit
+        current["remaining_tokens"] = effective_daily_limit - current["total_tokens"]
         return current
 
     def record(self, provider_id: str, model_id: str, input_tokens: int | None,

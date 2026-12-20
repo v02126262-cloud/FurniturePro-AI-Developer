@@ -109,6 +109,9 @@ def assert_token_budget_contract(testcase, ledger, *, now):
     policy_provider = provider_id + "-lowered-policy"
     ledger.configure_limit(policy_provider, model_id, 80, now=now)
     ledger.record(policy_provider, model_id, 60, 0, now=now)
+    available = ledger.check_available(policy_provider, model_id, 100, now=now)
+    testcase.assertEqual(available["daily_limit"], 80)
+    testcase.assertEqual(available["remaining_tokens"], 20)
     with testcase.assertRaises(DailyTokenBudgetExceeded):
         ledger.reserve(policy_provider, model_id, 100, 30, now=now)
 
