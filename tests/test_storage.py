@@ -213,5 +213,15 @@ class SQLiteRunStoreTests(unittest.TestCase):
                 self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
 
 
+    def test_shared_fenced_run_store_behavior_contract(self):
+        from storage_contracts import assert_fenced_run_store_contract
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "shared.sqlite3"
+            now = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+            with SQLiteTaskQueue(path) as queue, SQLiteRunStore(path) as store:
+                assert_fenced_run_store_contract(self, queue, store, now=now)
+
+
 if __name__ == "__main__":
     unittest.main()
