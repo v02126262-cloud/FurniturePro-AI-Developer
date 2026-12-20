@@ -42,6 +42,8 @@
 - [x] Connect assigned agent roles to the provider gateway with strict JSON output validation.
 - [x] Make every SQLite-backed agent role handoff explicit and auditable with persisted artifact digests, idempotent event keys, and resume-time reconciliation.
 - [x] Validate structured agent outputs and restored task/artifact snapshots before accepting an agent handoff.
+- [x] Add an optional HTTPS handoff-anchor client with verified TLS, bounded payloads/timeouts, strong ETags, conditional compare-and-swap, and fail-closed error handling; no endpoint is configured.
+- [ ] Deploy and independently secure the remote anchor service; verify atomic server-side CAS, authorization, durability, backup/restore, key rotation, and rollback/fork rejection before production activation.
 
 ## Stage 4 — isolated execution sandbox
 
