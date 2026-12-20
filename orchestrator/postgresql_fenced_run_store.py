@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import json
 from typing import Any, Callable
 
-from .agents import Phase, Role, WorkflowState
+from .agents import Phase, ROLE_CATALOG, Role, WorkflowState
 from .dispatcher import Artifact, Assignment, TaskRun, validate_run_snapshot
 from .storage import (
     RunStoreError, _artifact_data, _assignments_data, _json,
@@ -81,6 +81,26 @@ class PostgreSQLFencedRunStore:
                 (task_id,),
             )
             artifact_rows = cursor.fetchall()
+            artifacts = tuple(
+                Artifact(
+                    artifact_id=item[0], task_id=item[1], role=Role(item[2]),
+                    kind=item[3], content=item[4], phase=Phase(item[5]),
+                )
+                for item in artifact_rows
+            )
+            # SQL row order is not the in-memory append order. Reconstruct the
+            # canonical role/output order so a durable round-trip is identical.
+            role_order = {item.role: index for index, item in enumerate(ROLE_CATALOG)}
+            output_order = {
+                item.role: {kind: index for index, kind in enumerate(item.required_outputs)}
+                for item in ROLE_CATALOG
+            }
+            artifacts = tuple(sorted(
+                artifacts,
+                key=lambda item: (
+                    role_order[item.role], output_order[item.role][item.kind],
+                ),
+            ))
             run = TaskRun(
                 task_id=row[0],
                 spec=TaskSpec(
@@ -100,13 +120,7 @@ class PostgreSQLFencedRunStore:
                     Assignment(Role(item["role"]), Phase(item["phase"]))
                     for item in assignments_data
                 ),
-                artifacts=tuple(
-                    Artifact(
-                        artifact_id=item[0], task_id=item[1], role=Role(item[2]),
-                        kind=item[3], content=item[4], phase=Phase(item[5]),
-                    )
-                    for item in artifact_rows
-                ),
+                artifacts=artifacts,
             )
             validate_run_snapshot(run)
             return run
