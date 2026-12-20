@@ -2,9 +2,9 @@
 
 ## Status
 
-This document defines the storage contract required before GitHub Actions workers may share autonomous task execution state. It is an architecture decision, not a connected backend. No database service, account, credential, or provider is provisioned by this change.
+This document defines the storage contract and rollout gates for shared autonomous task execution state. SQLite remains the local reference backend. PostgreSQL queue, fenced run/artifact, approval, request-quota, token-budget, provider-journal, and free-tier adapters plus a checksum-verified migration runner are implemented and covered by real-server integration tests on PostgreSQL 15–18. The PostgreSQL backend is opt-in: no hosted database service, account, credential, or provider is provisioned by the repository, and no autonomous worker is enabled.
 
-The current SQLite stores remain the reference implementation for local development and tests. A runner-local SQLite file, backup archive, GitHub Actions cache, or workflow artifact is not a shared transactional database.
+A runner-local SQLite file, backup archive, GitHub Actions cache, or workflow artifact is not a shared transactional database. A configured external PostgreSQL service can provide shared durable state, but it still requires operator-managed access, backups, restore drills, and worker integration.
 
 ## Decision
 
@@ -27,7 +27,7 @@ Do not use GitHub Issues, labels, Actions cache, or Actions artifacts as a subst
 
 ## Interface boundary to extract
 
-The first implementation should define protocols around existing use cases rather than rewrite every SQLite query at once:
+The backend-neutral protocols and PostgreSQL adapters are now implemented for the following use cases; issue-source identity/digest tracking remains the missing intake-specific boundary:
 
 - `TaskQueueStore`: enqueue, claim, renew, assert ownership, complete/block/requeue, and event history.
 - `RunStore`: save/load run state and immutable artifacts, including fenced save.
@@ -40,14 +40,14 @@ SQLite implementations remain the local adapter. The remote adapter must impleme
 
 ## Migration sequence
 
-1. Freeze the behavioral contract with adapter conformance tests using two independent connections and concurrent workers.
-2. Introduce narrow Python protocols and type the controller/gateway against them while retaining SQLite implementations.
-3. Add a PostgreSQL schema and migration runner with explicit schema versioning.
-4. Implement transactional claim, fencing, budget reservation, and fenced run persistence first.
-5. Port approvals, provider journal/reconciliation, and issue-intake idempotency.
-6. Run the same conformance suite against SQLite and PostgreSQL; add crash/restart and concurrent-claim tests.
-7. Configure a hosted database only after the user explicitly selects a provider and supplies credentials through the platform's secret manager.
-8. Enable a manual worker dispatch first. Keep scheduled provider calls disabled until restore drills, concurrency tests, budget enforcement, and operator stop controls pass.
+1. [x] Freeze core behavioral contracts with adapter tests using independent connections and concurrent workers; complete any remaining cross-adapter contract gaps.
+2. [x] Introduce narrow Python protocols and type queued controller resume against them while retaining SQLite implementations.
+3. [x] Add PostgreSQL schema migrations and a checksum-verified, serialized migration runner.
+4. [x] Implement transactional claim, lease-generation fencing, request/token budget reservations, and fenced run/artifact persistence.
+5. [x] Port approvals, provider journal/reconciliation, and free-tier evidence; issue-intake idempotency remains SQLite-only and is not connected to PostgreSQL yet.
+6. [x] Add PostgreSQL 15–18 integration coverage for concurrent claims, quota/token races, stale-worker fencing, crash recovery, migration behavior, and backup/restore rehearsal. Complete any remaining SQLite/PostgreSQL shared adapter-conformance gaps.
+7. [ ] Configure a hosted database only after the user explicitly selects a provider and supplies credentials through the platform's secret manager; no service or credentials are provisioned by this repository.
+8. [ ] Enable manual worker dispatch only after issue ingestion, operational restore drills, budget enforcement, least-privilege credentials, and operator stop controls are integrated and reviewed. Keep scheduled provider calls disabled.
 
 ## Acceptance gate for enabling GitHub Actions workers
 
