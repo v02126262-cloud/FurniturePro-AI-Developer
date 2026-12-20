@@ -410,9 +410,18 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         )
         self.assertIsNotNone(first_claim)
         store.save_if_claim_owned(run, first_claim, now=self.now)
+        stale_claim = first_claim
+        recovered_claim = queue.claim_next_fenced(
+            "planning-recovery-worker", lease_seconds=120,
+            now=self.now + timedelta(seconds=121),
+        )
+        self.assertIsNotNone(recovered_claim)
+        self.assertEqual(
+            recovered_claim.lease_generation, stale_claim.lease_generation + 1,
+        )
         approvals.record_decision(
             task_id, ApprovalStage.INTAKE, "integration-reviewer",
-            scope_fingerprint(spec), True, now=self.now,
+            scope_fingerprint(spec), True, now=self.now + timedelta(seconds=121),
         )
 
         class TechnicalLeadAdapter:
@@ -441,8 +450,8 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
 
         result = resume_claimed_task(
             task_id, "planning-recovery-worker", gateway,
-            queue, store, approval_ledger=approvals, lease_claim=first_claim,
-            lease_seconds=120, now=self.now + timedelta(seconds=1),
+            queue, store, approval_ledger=approvals, lease_claim=recovered_claim,
+            lease_seconds=120, now=self.now + timedelta(seconds=122),
         )
 
         self.assertEqual(result.run.workflow.phase, Phase.PLANNING)
@@ -466,7 +475,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         )
         queued = queue.get(task_id)
         self.assertEqual(queued.status.value, "claimed")
-        self.assertEqual(queued.lease_generation, first_claim.lease_generation)
+        self.assertEqual(queued.lease_generation, recovered_claim.lease_generation)
 
     def test_controller_rejects_reclaimed_postgresql_claim_before_provider_call(self):
         """A stale same-worker generation cannot enter controller/provider execution."""
