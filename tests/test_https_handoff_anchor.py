@@ -50,6 +50,23 @@ class HttpsAnchorStoreTests(unittest.TestCase):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 HttpsAnchorStore(url)
 
+    def test_rejects_ambiguous_or_unsafe_base_urls(self):
+        for url in (
+            "https://anchor.example/api/../admin",
+            "https://anchor.example/api/%2e%2e/admin",
+            "https://anchor.example/api\\\\admin",
+            "https://anchor.example:bad/api",
+            "https://[::1",
+            "https://anchor.example/line\nbreak",
+        ):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                HttpsAnchorStore(url)
+
+    def test_rejects_non_printable_bearer_token(self):
+        for token in ("bad\x00token", "bad\ttoken", "bad\x7ftoken"):
+            with self.subTest(token=repr(token)), self.assertRaises(ValueError):
+                HttpsAnchorStore("https://anchor.example", bearer_token=token)
+
     def test_get_returns_none_for_missing_anchor(self):
         store = self.make_store(FakeResponse(404))
         self.assertIsNone(store.read("journal-1"))
