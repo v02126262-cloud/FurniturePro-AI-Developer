@@ -1585,6 +1585,17 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         run = make_run(task_id)
         queue = PostgreSQLTaskQueue(self.connect)
         store = PostgreSQLFencedRunStore(self.connect)
+        # This test shares a per-class schema with other integration cases.
+        # Remove unrelated eligible rows so the competing process can only
+        # reclaim the task whose stale save is under test.
+        with self.connect() as conn:
+            conn.execute(
+                """UPDATE queued_tasks
+                   SET status='completed',worker_id=NULL,lease_until=NULL,
+                       next_attempt_at=NULL
+                   WHERE status IN ('pending','claimed')"""
+            )
+            conn.commit()
         queue.enqueue(task_id, {
             "task": run.spec.task,
             "project": run.spec.project,
