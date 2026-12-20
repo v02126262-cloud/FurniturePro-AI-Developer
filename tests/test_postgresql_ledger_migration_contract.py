@@ -66,7 +66,7 @@ class PostgreSQLLedgerMigrationContractTests(unittest.TestCase):
         self.assertNotIn("create extension", self.normalized)
         self.assertNotIn("password", self.normalized)
         self.assertNotIn("api_key", self.normalized)
-        self.assertIn("values (2, '0002_approval_quota_provider_ledgers')", self.normalized)
+        self.assertNotIn("insert into schema_migrations", self.normalized)
 
 
 if __name__ == "__main__":
