@@ -40,7 +40,7 @@ class PostgreSQLIssueIntakeConnectionTests(unittest.TestCase):
                     repository_task_id(repository, 42),
                 )
 
-    def test_autocommit_connection_is_rejected_before_issue_intake_sql(self):    def test_autocommit_connection_is_rejected_before_issue_intake_sql(self):
+    def test_autocommit_connection_is_rejected_before_issue_intake_sql(self):
         connection = AutocommitConnection()
         batch = IssueBatch(
             accepted=(IssueTask(

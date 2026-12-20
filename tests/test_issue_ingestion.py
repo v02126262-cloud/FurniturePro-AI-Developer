@@ -93,7 +93,7 @@ class IssueIngestionTests(unittest.TestCase):
         self.assertEqual(self.queue.get(first_id).spec.priority, 50)
         self.assertEqual(
             ingest_issue_batch(
-                self.batch(repository=first_repo), self.queue, first_repo,
+                self.batch(rich_spec, repository=first_repo), self.queue, first_repo,
             ).already_present,
             (42,),
         )
