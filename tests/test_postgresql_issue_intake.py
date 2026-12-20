@@ -40,6 +40,30 @@ class PostgreSQLIssueIntakeConnectionTests(unittest.TestCase):
                     repository_task_id(repository, 42),
                 )
 
+    def test_invalid_batch_elements_are_reported_without_opening_a_connection(self):
+        calls = []
+        intake = PostgreSQLIssueIntake(lambda: calls.append(True))
+        invalid_task = IssueTask(
+            issue_number=17,
+            title="AI task: Invalid internal TaskSpec",
+            html_url="https://github.com/example/project/issues/17",
+            task="not-a-TaskSpec",
+        )
+        batch = IssueBatch(
+            accepted=(object(), invalid_task),
+            rejected=(),
+        )
+
+        report = intake.ingest(batch, "example/project", now=STAMP)
+
+        self.assertEqual(report.added, ())
+        self.assertEqual(report.already_present, ())
+        self.assertEqual(
+            [conflict.issue_number for conflict in report.conflicts],
+            [0, 17],
+        )
+        self.assertEqual(calls, [])
+
     def test_autocommit_connection_is_rejected_before_issue_intake_sql(self):
         connection = AutocommitConnection()
         batch = IssueBatch(

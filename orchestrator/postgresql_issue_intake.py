@@ -11,11 +11,11 @@ import json
 import re
 from typing import Any, Callable
 
-from .github_issue_source import IssueBatch
+from .github_issue_source import IssueBatch, IssueTask
 from .issue_ingestion import IngestionConflict, IngestionReport, repository_task_id
 from .postgresql_task_queue import PostgreSQLTaskQueue, _utc
 from .task_queue import QueueError, _encode_spec
-from .task_contract import parse_task
+from .task_contract import TaskSpec, parse_task
 
 _REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
@@ -57,16 +57,27 @@ class PostgreSQLIssueIntake:
         conflicts: list[IngestionConflict] = []
 
         for issue in batch.accepted:
-            if (not isinstance(issue.issue_number, int)
-                    or isinstance(issue.issue_number, bool)
-                    or issue.issue_number < 1
-                    or not isinstance(issue.title, str)
-                    or not isinstance(issue.html_url, str)
-                    or issue.html_url != (
-                        f"https://github.com/{repository}/issues/{issue.issue_number}"
-                    )):
+            if (
+                not isinstance(issue, IssueTask)
+                or not isinstance(issue.issue_number, int)
+                or isinstance(issue.issue_number, bool)
+                or issue.issue_number < 1
+                or not isinstance(issue.title, str)
+                or not isinstance(issue.task, TaskSpec)
+                or not isinstance(issue.html_url, str)
+                or issue.html_url != (
+                    f"https://github.com/{repository}/issues/{issue.issue_number}"
+                )
+            ):
+                issue_number = (
+                    issue.issue_number
+                    if isinstance(issue, IssueTask)
+                    and isinstance(issue.issue_number, int)
+                    and not isinstance(issue.issue_number, bool)
+                    else 0
+                )
                 conflicts.append(IngestionConflict(
-                    issue.issue_number if isinstance(issue.issue_number, int) else 0,
+                    issue_number,
                     "Issue identity or URL does not match the configured repository.",
                 ))
                 continue
