@@ -25,6 +25,8 @@ from .learning import SQLiteLearningLedger
 from .learning_regression import build_approved_lesson_dataset
 from .learning_evaluator import evaluate_declared_lesson_use, report_to_json
 from .handoff_journal import SQLiteHandoffJournal, HandoffJournalError, verify_handoff_journal
+from .handoff_anchor import SignedHandoffAnchor
+from .handoff_anchor_runtime import verify_and_advance_handoff_anchor
 
 
 class ControllerError(RuntimeError):
@@ -94,6 +96,8 @@ def execute_current_phase(
     lease_guard: Callable[[], None] | None = None,
     lease_owner: tuple[str, str] | None = None,
     lease_claim=None,
+    handoff_anchor: SignedHandoffAnchor | None = None,
+    anchor_journal_id: str | None = None,
 ) -> PhaseExecution:
     """Execute missing role outputs in this phase and persist after every role.
 
@@ -106,6 +110,15 @@ def execute_current_phase(
         or any(not isinstance(item, str) or not item.strip() for item in lease_owner)
     ):
         raise ControllerError("lease_owner must contain the queue database path and worker ID.")
+    if (handoff_anchor is None) != (anchor_journal_id is None):
+        raise ControllerError("handoff_anchor and anchor_journal_id must be supplied together.")
+    if handoff_anchor is not None:
+        if not isinstance(handoff_anchor, SignedHandoffAnchor):
+            raise ControllerError("An explicit SignedHandoffAnchor is required.")
+        if not isinstance(store, SQLiteRunStore):
+            raise ControllerError("External handoff anchoring currently requires SQLiteRunStore.")
+        if not isinstance(anchor_journal_id, str) or not anchor_journal_id.strip():
+            raise ControllerError("A non-empty external anchor journal ID is required.")
     if approval_ledger is not None:
         required_stage = {
             Phase.INTAKE: ApprovalStage.INTAKE,
@@ -156,14 +169,22 @@ def execute_current_phase(
     # on resume by reconciling the already-saved role artifact below.
     journal = SQLiteHandoffJournal(store.db_path) if isinstance(store, SQLiteRunStore) else None
     try:
-        # Verify the complete persisted chain before any provider call or state write.
+        # Verify local integrity and, when configured, reconcile the external
+        # checkpoint before any provider call or workflow-state write.
         if journal is not None:
             try:
-                verification = verify_handoff_journal(store.db_path)
+                if handoff_anchor is not None:
+                    verify_and_advance_handoff_anchor(
+                        handoff_anchor, store.db_path, anchor_journal_id,
+                    )
+                else:
+                    verification = verify_handoff_journal(store.db_path)
+                    if not verification.get("ok", False):
+                        raise ControllerError("The durable handoff journal failed integrity verification.")
             except Exception as exc:
-                raise ControllerError("The durable handoff journal could not be verified; refusing provider work.") from exc
-            if not verification.get("ok", False):
-                raise ControllerError("The durable handoff journal failed integrity verification; refusing provider work.")
+                raise ControllerError(
+                    "The durable handoff journal or external checkpoint could not be verified; refusing provider work."
+                ) from exc
 
         # Save the initial run before making any model call.
         if lease_guard is not None:
@@ -173,6 +194,15 @@ def execute_current_phase(
             if artifacts_for_role(current, role):
                 if journal is not None:
                     _ensure_role_handoff(journal, current, role)
+                    if handoff_anchor is not None:
+                        try:
+                            verify_and_advance_handoff_anchor(
+                                handoff_anchor, store.db_path, anchor_journal_id,
+                            )
+                        except Exception as exc:
+                            raise ControllerError(
+                                "The external handoff checkpoint could not be advanced; refusing further provider work."
+                            ) from exc
                 skipped.append(role.value)
                 continue
             if lease_guard is not None:
@@ -190,6 +220,15 @@ def execute_current_phase(
             # the skipped-artifact reconciliation path on the next resume.
             if journal is not None:
                 _ensure_role_handoff(journal, current, role)
+                if handoff_anchor is not None:
+                    try:
+                        verify_and_advance_handoff_anchor(
+                            handoff_anchor, store.db_path, anchor_journal_id,
+                        )
+                    except Exception as exc:
+                        raise ControllerError(
+                            "The external handoff checkpoint could not be advanced; refusing further provider work."
+                        ) from exc
             completed.append(role.value)
 
         return PhaseExecution(current, tuple(completed), tuple(skipped))
