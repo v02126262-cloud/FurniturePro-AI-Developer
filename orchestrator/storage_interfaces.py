@@ -159,6 +159,7 @@ class FencedRunStore(Protocol):
         self, run: TaskRun, claim: ClaimIdentity,
         *, now: datetime | None = None,
     ) -> None: ...
+    def load(self, task_id: str) -> TaskRun | None: ...
 
 
 @runtime_checkable
