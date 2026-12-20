@@ -1597,8 +1597,23 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             self.assertIsNotNone(recovered)
             self.assertEqual(recovered.task_id, task_id)
             self.assertGreater(recovered.lease_generation, first.lease_generation)
+
+            # A worker that died mid-transaction must remain fenced out after
+            # another worker has reclaimed the task, even if it later retries.
+            with self.assertRaises(RunStoreError):
+                store.save_if_claim_owned(
+                    run, first, now=self.now + timedelta(seconds=3),
+                )
+            with self.connect() as conn:
+                self.assertEqual(conn.execute(
+                    "SELECT COUNT(*) FROM task_runs WHERE task_id=%s", (task_id,),
+                ).fetchone()[0], 0)
+                self.assertEqual(conn.execute(
+                    "SELECT COUNT(*) FROM artifacts WHERE task_id=%s", (task_id,),
+                ).fetchone()[0], 0)
+
             store.save_if_claim_owned(
-                run, recovered, now=self.now + timedelta(seconds=3),
+                run, recovered, now=self.now + timedelta(seconds=4),
             )
             completed = queue.complete_claim(
                 recovered, now=self.now + timedelta(seconds=4),
