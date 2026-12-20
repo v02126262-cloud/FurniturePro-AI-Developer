@@ -36,6 +36,7 @@
 - [x] Add idempotent issue-to-SQLite-queue ingestion; changed task bodies are reported as conflicts, never silently overwritten.
 - [x] Add an explicit manual CLI for issue ingestion with a required database path and no task execution.
 - [x] Add an initial transactional PostgreSQL core migration draft for run snapshots, immutable artifacts, fenced queue rows, and append-only queue events; add static migration-invariant tests. This is not a PostgreSQL adapter or server-side integration test.
+- [x] Add a second PostgreSQL migration draft for approvals, request quotas, exact-token reservations, provider request/usage journals, and free-tier evidence; add stable token-budget serialization guard and per-attempt terminal-event uniqueness. Server-side validation remains open.
 - [ ] Implement a transactional PostgreSQL adapter behind the persistence contracts, including cross-store fencing and atomic quota reservations. Keep the existing same-file SQLite fence in its explicitly SQLite-only protocol; do not treat it as a portable remote contract.
 - [ ] Integrate read-only issue intake with durable cross-run idempotency, queue leases, and quota storage for ephemeral GitHub Actions workers. See [Durable cross-run state contract](durable-state-contract.md) for required invariants and rollout gates.
 - [x] Add an append-only, scope-bound SQLite approval ledger for intake, plan, implementation, sandbox execution, and final acceptance; enforce it in the controller and final queue-completion gate when configured.
