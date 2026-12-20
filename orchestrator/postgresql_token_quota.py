@@ -123,6 +123,20 @@ class PostgreSQLDailyTokenUsageLedger:
             cursor = connection.cursor()
             self._lock_budget(cursor, provider_id, model_id)
             cursor.execute(
+                """SELECT daily_limit FROM provider_token_budget_limits
+                   WHERE provider_id=%s AND model_id=%s
+                   ORDER BY configured_at DESC,limit_id DESC LIMIT 1""",
+                (provider_id, model_id),
+            )
+            latest = cursor.fetchone()
+            effective_daily_limit = (
+                min(daily_limit, int(latest[0])) if latest is not None else daily_limit
+            )
+            if max_tokens_per_request > effective_daily_limit:
+                raise DailyTokenBudgetExceeded(
+                    "The reservation exceeds the latest persisted daily token policy."
+                )
+            cursor.execute(
                 """SELECT COALESCE(SUM(input_tokens+output_tokens),0),
                           COALESCE(SUM(CASE WHEN metered=false THEN 1 ELSE 0 END),0)
                    FROM provider_daily_token_events
@@ -144,7 +158,7 @@ class PostgreSQLDailyTokenUsageLedger:
                 raise TokenUsageUnavailable(
                     "A previous provider attempt had no exact token counts; token-budget enforcement is paused."
                 )
-            if used + outstanding + max_tokens_per_request > daily_limit:
+            if used + outstanding + max_tokens_per_request > effective_daily_limit:
                 raise DailyTokenBudgetExceeded(
                     "Daily token budget cannot safely reserve the maximum for another request."
                 )

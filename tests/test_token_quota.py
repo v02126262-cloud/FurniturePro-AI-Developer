@@ -74,6 +74,13 @@ class DailyTokenUsageLedgerTests(unittest.TestCase):
             with self.assertRaises(DailyTokenBudgetExceeded):
                 ledger.reserve("p", "m", 100, 50, self.now)
 
+    def test_stale_caller_cannot_bypass_lowered_persisted_policy(self):
+        with DailyTokenUsageLedger(self.path) as ledger:
+            ledger.configure_limit("p", "m", 80, self.now)
+            ledger.record("p", "m", 60, 0, self.now)
+            with self.assertRaises(DailyTokenBudgetExceeded):
+                ledger.reserve("p", "m", 100, 30, self.now)
+
     def test_unknown_settlement_pauses_later_reservations(self):
         with DailyTokenUsageLedger(self.path) as ledger:
             reservation = ledger.reserve("p", "m", 100, 80, self.now)

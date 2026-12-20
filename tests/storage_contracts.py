@@ -105,6 +105,13 @@ def assert_token_budget_contract(testcase, ledger, *, now):
     other_model = ledger.reserve(provider_id, model_id + "-other", 100, 100, now=now)
     ledger.settle(other_model, 0, 0, now=now)
 
+    # A stale caller cannot bypass a newer, lower persisted policy.
+    policy_provider = provider_id + "-lowered-policy"
+    ledger.configure_limit(policy_provider, model_id, 80, now=now)
+    ledger.record(policy_provider, model_id, 60, 0, now=now)
+    with testcase.assertRaises(DailyTokenBudgetExceeded):
+        ledger.reserve(policy_provider, model_id, 100, 30, now=now)
+
     # Missing provider usage is never guessed: enforcement pauses for that bucket.
     unknown_model = model_id + "-unknown"
     unknown = ledger.reserve(provider_id, unknown_model, 100, 50, now=now)

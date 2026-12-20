@@ -121,6 +121,31 @@ class PostgreSQLTokenBudgetTests(unittest.TestCase):
             for statement, _ in connection.statements
         ))
 
+    def test_stale_caller_cannot_bypass_latest_persisted_policy(self):
+        connection = FakeConnection(
+            usage=(60, 0), reserved=(0,), latest_limit=(80,),
+        )
+        ledger = PostgreSQLDailyTokenUsageLedger(lambda: connection)
+
+        with self.assertRaises(DailyTokenBudgetExceeded):
+            ledger.reserve("provider-a", "model-a", 100, 30, now=STAMP)
+
+        statements = [statement for statement, _ in connection.statements]
+        lock_index = next(i for i, statement in enumerate(statements)
+                          if statement.startswith("select provider_id from provider_token_budget_guard"))
+        policy_index = next(i for i, statement in enumerate(statements)
+                            if statement.startswith("select daily_limit from provider_token_budget_limits"))
+        usage_index = next(i for i, statement in enumerate(statements)
+                           if statement.startswith("select coalesce(sum(input_tokens+output_tokens)"))
+        self.assertLess(lock_index, policy_index)
+        self.assertLess(policy_index, usage_index)
+        self.assertEqual(connection.commits, 0)
+        self.assertEqual(connection.rollbacks, 1)
+        self.assertFalse(any(
+            statement.startswith("insert into provider_token_reservations")
+            for statement, _ in connection.statements
+        ))
+
     def test_reservation_limit_includes_active_reservations(self):
         connection = FakeConnection(usage=(500, 0), reserved=(450,))
         ledger = PostgreSQLDailyTokenUsageLedger(lambda: connection)

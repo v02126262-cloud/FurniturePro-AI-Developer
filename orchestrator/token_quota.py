@@ -103,23 +103,28 @@ class DailyTokenUsageLedger:
         _, configured_at = self._identity(provider_id, model_id, now)
         if not isinstance(daily_limit, int) or isinstance(daily_limit, bool) or daily_limit <= 0:
             raise ValueError("daily_limit must be a positive integer.")
-        latest = self._connection.execute(
-            """SELECT daily_limit FROM provider_token_budget_limits
-               WHERE provider_id = ? AND model_id = ?
-               ORDER BY configured_at DESC, limit_id DESC LIMIT 1""",
-            (provider_id, model_id),
-        ).fetchone()
-        if latest is not None and int(latest["daily_limit"]) == daily_limit:
-            return
         try:
-            with self._connection:
-                self._connection.execute(
-                    """INSERT INTO provider_token_budget_limits
-                       (provider_id, model_id, daily_limit, configured_at)
-                       VALUES (?, ?, ?, ?)""",
-                    (provider_id, model_id, daily_limit, configured_at),
-                )
+            # Serialize policy changes with reservations. SQLite's immediate
+            # transaction prevents a writer from reserving against a stale row.
+            self._connection.execute("BEGIN IMMEDIATE")
+            latest = self._connection.execute(
+                """SELECT daily_limit FROM provider_token_budget_limits
+                   WHERE provider_id = ? AND model_id = ?
+                   ORDER BY configured_at DESC, limit_id DESC LIMIT 1""",
+                (provider_id, model_id),
+            ).fetchone()
+            if latest is not None and int(latest["daily_limit"]) == daily_limit:
+                self._connection.commit()
+                return
+            self._connection.execute(
+                """INSERT INTO provider_token_budget_limits
+                   (provider_id, model_id, daily_limit, configured_at)
+                   VALUES (?, ?, ?, ?)""",
+                (provider_id, model_id, daily_limit, configured_at),
+            )
+            self._connection.commit()
         except sqlite3.Error as exc:
+            self._connection.rollback()
             raise RuntimeError(f"Could not persist token budget policy: {type(exc).__name__}") from exc
 
     def reserve(self, provider_id: str, model_id: str, daily_limit: int, max_tokens_per_request: int, now: datetime | None = None) -> str:
@@ -133,11 +138,25 @@ class DailyTokenUsageLedger:
         reservation_id = uuid.uuid4().hex
         try:
             self._connection.execute("BEGIN IMMEDIATE")
+            latest = self._connection.execute(
+                """SELECT daily_limit FROM provider_token_budget_limits
+                   WHERE provider_id = ? AND model_id = ?
+                   ORDER BY configured_at DESC, limit_id DESC LIMIT 1""",
+                (provider_id, model_id),
+            ).fetchone()
+            effective_daily_limit = (
+                min(daily_limit, int(latest["daily_limit"]))
+                if latest is not None else daily_limit
+            )
+            if max_tokens_per_request > effective_daily_limit:
+                raise DailyTokenBudgetExceeded(
+                    "The reservation exceeds the latest persisted daily token policy."
+                )
             usage = self._connection.execute("SELECT COALESCE(SUM(input_tokens + output_tokens), 0) AS used, COALESCE(SUM(CASE WHEN metered = 0 THEN 1 ELSE 0 END), 0) AS unmetered FROM provider_daily_token_events WHERE provider_id = ? AND model_id = ? AND utc_date = ?", (provider_id, model_id, utc_day)).fetchone()
             reserved = self._connection.execute("SELECT COALESCE(SUM(reserved_tokens), 0) AS total FROM provider_token_reservations WHERE provider_id = ? AND model_id = ? AND utc_date = ?", (provider_id, model_id, utc_day)).fetchone()["total"]
             if int(usage["unmetered"] or 0):
                 raise TokenUsageUnavailable("A previous provider attempt had no exact token counts; token-budget enforcement is paused.")
-            if int(usage["used"] or 0) + int(reserved or 0) + max_tokens_per_request > daily_limit:
+            if int(usage["used"] or 0) + int(reserved or 0) + max_tokens_per_request > effective_daily_limit:
                 raise DailyTokenBudgetExceeded("Daily token budget cannot safely reserve the maximum for another request.")
             self._connection.execute("INSERT INTO provider_token_reservations VALUES (?, ?, ?, ?, ?, ?)", (reservation_id, provider_id, model_id, utc_day, max_tokens_per_request, recorded_at))
             self._connection.execute("INSERT INTO provider_token_reservation_events (reservation_id, provider_id, model_id, utc_date, event_type, token_count, recorded_at) VALUES (?, ?, ?, ?, 'reserved', ?, ?)", (reservation_id, provider_id, model_id, utc_day, max_tokens_per_request, recorded_at))
