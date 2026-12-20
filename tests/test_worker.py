@@ -219,6 +219,39 @@ class WorkerIterationTests(unittest.TestCase):
         finally:
             ledger.close()
 
+    def test_worker_fails_closed_when_handoff_journal_is_corrupt_before_claim(self):
+        from orchestrator.handoff_journal import SQLiteHandoffJournal
+        from orchestrator.worker import WorkerError
+        with SQLiteHandoffJournal(self.db) as journal:
+            journal.record_handoff(
+                task_id="journal-task", from_agent="lead", to_agent="qa",
+                phase="qa", artifact_digests=("a" * 64,),
+                idempotency_key="journal-event-1", occurred_at=1,
+            )
+        with sqlite3.connect(self.db) as connection:
+            connection.execute("DROP TRIGGER agent_handoff_events_no_update")
+            connection.execute(
+                "UPDATE agent_handoff_events SET phase='tampered' WHERE sequence=1"
+            )
+        with self.assertRaises(WorkerError):
+            run_one_iteration(
+                "worker-corrupt-handoff", NeverCalledGateway(),
+                self.queue, self.store, self.approvals,
+            )
+        self.assertIsNone(self.queue.get("unrelated-task"))
+
+    def test_worker_rejects_missing_handoff_journal_when_artifacts_exist(self):
+        from orchestrator.worker import WorkerError
+        spec = TaskSpec("Existing artifact task", "AI Developer", ("src/a.py",))
+        self.store.save(create_run(spec, "legacy-artifact-task"))
+        with sqlite3.connect(self.db) as connection:
+            connection.execute("DROP TABLE IF EXISTS agent_handoff_events")
+        with self.assertRaises(WorkerError):
+            run_one_iteration(
+                "worker-missing-handoff", NeverCalledGateway(),
+                self.queue, self.store, self.approvals,
+            )
+
     def test_worker_fails_closed_when_provider_journal_is_corrupt(self):
         task_id = "worker-recovery-corrupt"
         spec = TaskSpec("Implement a bounded worker.", "AI Developer", ("orchestrator/worker.py",))
