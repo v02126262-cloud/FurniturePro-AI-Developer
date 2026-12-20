@@ -1,0 +1,63 @@
+"""PostgreSQL atomic UTC daily provider request quota adapter."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Callable
+
+from .quota_ledger import DailyQuotaExceeded
+
+
+class PostgreSQLDailyUsageLedger:
+    """Atomically consume provider request slots using one conditional upsert."""
+
+    def __init__(self, connection_factory: Callable[[], Any]):
+        if not callable(connection_factory):
+            raise ValueError("An explicit PostgreSQL connection factory is required.")
+        self._connection_factory = connection_factory
+
+    def reserve(self, provider_id: str, daily_limit: int,
+                now: datetime | None = None) -> int:
+        if not isinstance(provider_id, str) or not provider_id.strip():
+            raise ValueError("provider_id must be non-empty text.")
+        if not isinstance(daily_limit, int) or isinstance(daily_limit, bool) or daily_limit <= 0:
+            raise ValueError("daily_limit must be a positive integer.")
+        moment = now or datetime.now(timezone.utc)
+        if not isinstance(moment, datetime) or moment.tzinfo is None:
+            raise ValueError("now must be a timezone-aware datetime.")
+        utc_day = moment.astimezone(timezone.utc).date()
+        try:
+            connection = self._connection_factory()
+        except Exception as exc:
+            raise RuntimeError(f"Could not connect to PostgreSQL: {type(exc).__name__}") from exc
+        cursor = None
+        try:
+            cursor = connection.cursor()
+            cursor.execute(
+                """INSERT INTO provider_daily_usage(provider_id,utc_date,requests)
+                   VALUES (%s,%s,1)
+                   ON CONFLICT(provider_id,utc_date)
+                   DO UPDATE SET requests=provider_daily_usage.requests+1
+                   WHERE provider_daily_usage.requests < %s
+                   RETURNING requests""",
+                (provider_id, utc_day, daily_limit),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                connection.rollback()
+                raise DailyQuotaExceeded("Daily provider request limit reached.")
+            count = row[0]
+            if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+                raise RuntimeError("PostgreSQL returned an invalid daily quota count.")
+            connection.commit()
+            return count
+        except DailyQuotaExceeded:
+            raise
+        except Exception as exc:
+            connection.rollback()
+            raise RuntimeError(
+                f"Could not reserve daily provider quota: {type(exc).__name__}"
+            ) from exc
+        finally:
+            if cursor is not None:
+                cursor.close()
+            connection.close()
