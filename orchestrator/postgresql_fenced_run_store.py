@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 from typing import Any, Callable
 
 from .agents import Phase, Role, WorkflowState
@@ -71,9 +72,9 @@ class PostgreSQLFencedRunStore:
             row = cursor.fetchone()
             if row is None:
                 return None
-            spec_data = __import__("json").loads(row[1])
-            workflow_data = __import__("json").loads(row[2])
-            assignments_data = __import__("json").loads(row[3])
+            spec_data = json.loads(row[1])
+            workflow_data = json.loads(row[2])
+            assignments_data = json.loads(row[3])
             cursor.execute(
                 "SELECT artifact_id,task_id,role,kind,content,phase "
                 "FROM artifacts WHERE task_id=%s ORDER BY artifact_id",
