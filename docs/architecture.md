@@ -23,7 +23,7 @@ Build a coordinated team of AI roles that can understand a bounded task, plan a 
 
 `GitHubIssueSource` is an opt-in, read-only adapter for open issues in the explicitly configured AI Developer repository. It uses the fixed GitHub API host over HTTPS, sends GET only, optionally reads a token from one named environment variable, requests at most 50 issues, and bounds response bytes and timeout. It ignores pull requests and ordinary issues, accepts only the `AI task:` title prefix, verifies that each issue URL belongs to the configured repository, and validates the issue-form body through the existing strict parser. Invalid task forms are returned as bounded rejection records rather than silently entering a queue.
 
-The adapter does not add labels, assign, comment, close, claim, enqueue, call an AI provider, or run code. It is intentionally a read-only ingestion boundary. A future worker must add durable cross-run idempotency, claim/lease semantics, and human approval transitions before it may execute any task. GitHub Actions' ephemeral local filesystem is not a suitable shared queue.
+The adapter does not add labels, assign, comment, close, claim, enqueue, call an AI provider, or run code. It is intentionally a read-only ingestion boundary. Durable PostgreSQL queue, approval, and quota primitives now exist, but this GitHub issue ingestion path still targets SQLite and is not wired to a PostgreSQL-backed worker. Cross-run idempotency, external database configuration, human approval transitions, and operational recovery must be integrated and tested before any automatic worker may execute tasks. GitHub Actions' ephemeral local filesystem is not a suitable shared queue.
 
 ## Idempotent issue ingestion
 
@@ -51,6 +51,14 @@ Every SQLite and PostgreSQL queue state transition is recorded in an append-only
 ## Queue and durability boundary
 
 The SQLite task queue is durable only when its database path is on storage that survives worker restarts and is shared by the workers. The PostgreSQL queue and its related persistence adapters provide a shared cross-process backend when configured against an external PostgreSQL service; PostgreSQL 15–18 are covered by the integration matrix. GitHub-hosted Actions runners are ephemeral, so a runner-local SQLite database is not a cross-run queue. The issue form currently stores requests in GitHub Issues and its ingestion path is not yet wired to the PostgreSQL queue or an automatic worker. Do not enable scheduled model calls until issue ingestion, external database operations and backups, durable quota accounting, and human approval transitions are integrated and reviewed.
+
+## PostgreSQL persistence and recovery
+
+The PostgreSQL backend is opt-in and uses an explicit DB-API connection factory; importing the package does not connect to a database. The ordered migration runner serializes concurrent migrators with a transaction-scoped advisory lock, verifies the complete applied migration prefix and SHA-256 checksums, and commits each schema change with its migration-ledger row. Applied migrations are forward-only; an operator must take and verify a restorable backup before upgrades.
+
+The PostgreSQL task queue records append-only lifecycle events in the same transaction as each state transition. Lease generations fence stale workers even when a worker ID is reused. `PostgreSQLFencedRunStore` locks the queue row and checks status, worker identity, generation, and lease expiry before changing a run snapshot or inserting immutable artifacts. It rechecks lease liveness against the database clock before commit, so a reclaim cannot overtake a writer holding the queue-row lock and an expired or superseded worker cannot persist output.
+
+The PostgreSQL adapters also implement approval, request-quota, token-budget, provider-request-journal, and free-tier-registry contracts. The controller recovery integration tests exercise a reclaimed worker resuming from a persisted phase and skipping role outputs already present in durable storage. The CI integration matrix targets PostgreSQL 15, 16, 17, and 18 and includes migration concurrency and a disposable backup/restore rehearsal. These tests are evidence for adapter behavior, not a production backup service, deployment, or worker scheduler.
 
 ## Sandbox policy boundary
 
