@@ -22,7 +22,7 @@ from orchestrator.postgresql_provider_usage import PostgreSQLProviderUsageLedger
 from orchestrator.postgresql_quota_ledger import PostgreSQLDailyUsageLedger
 from orchestrator.postgresql_task_queue import PostgreSQLTaskQueue
 from orchestrator.postgresql_token_quota import PostgreSQLDailyTokenUsageLedger
-from storage_contracts import assert_fenced_queue_contract
+from storage_contracts import assert_fenced_queue_contract, assert_request_quota_contract
 
 
 class SQLiteStorageProtocolTests(unittest.TestCase):
@@ -124,6 +124,10 @@ class SQLiteStorageProtocolTests(unittest.TestCase):
     def test_sqlite_request_quota_implements_request_quota_contract(self):
         with DailyUsageLedger(self.db) as ledger:
             self.assertIsInstance(ledger, RequestQuotaStore)
+    def test_shared_request_quota_behavior_contract(self):
+        now = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+        with DailyUsageLedger(self.db) as ledger:
+            assert_request_quota_contract(self, ledger, now=now)
 
     def test_sqlite_token_ledger_implements_token_budget_contract(self):
         with DailyTokenUsageLedger(self.db) as ledger:
