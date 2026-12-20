@@ -104,3 +104,9 @@ class DailyTokenUsageLedgerTests(unittest.TestCase):
         with DailyTokenUsageLedger(self.path) as ledger:
             count = ledger._connection.execute("SELECT COUNT(*) FROM provider_token_reservations").fetchone()[0]
         self.assertEqual(count, 1)
+
+
+    def test_shared_token_budget_behavior_contract(self):
+        from storage_contracts import assert_token_budget_contract
+        with DailyTokenUsageLedger(self.path) as ledger:
+            assert_token_budget_contract(self, ledger, now=self.now)
