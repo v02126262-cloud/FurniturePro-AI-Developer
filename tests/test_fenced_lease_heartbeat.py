@@ -51,6 +51,11 @@ class FencedLeaseHeartbeatTests(unittest.TestCase):
         ) as heartbeat:
             self.assertTrue(queue.renewed.wait(timeout=1))
             heartbeat.require_live()
+            self.assertEqual(heartbeat.current_claim.lease_generation, 7)
+            self.assertGreater(
+                datetime.fromisoformat(heartbeat.current_claim.lease_until),
+                datetime.now(timezone.utc),
+            )
         self.assertGreaterEqual(queue.calls, 1)
 
     def test_stops_when_claim_is_lost(self):
@@ -69,6 +74,17 @@ class FencedLeaseHeartbeatTests(unittest.TestCase):
             self.fail("heartbeat did not surface a lost claim")
         with self.assertRaises(QueueError):
             heartbeat.stop()
+
+    def test_shutdown_failure_does_not_mask_primary_provider_error(self):
+        with self.assertRaisesRegex(RuntimeError, "provider failed") as caught:
+            with FencedLeaseHeartbeat(
+                _FailingQueue(), _claim(), lease_seconds=30,
+                interval_seconds=0.01,
+            ):
+                time.sleep(0.05)
+                raise RuntimeError("provider failed")
+        self.assertTrue(any("Lease heartbeat also failed" in note
+                            for note in getattr(caught.exception, "__notes__", ())))
 
     def test_rejects_generation_change_during_renewal(self):
         heartbeat = FencedLeaseHeartbeat(
