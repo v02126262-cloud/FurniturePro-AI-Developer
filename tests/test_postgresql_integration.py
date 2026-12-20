@@ -24,6 +24,7 @@ from orchestrator.approvals import ApprovalError, ApprovalStage
 from orchestrator.dispatcher import advance_run, create_run, record_role_outputs
 from orchestrator.free_tier_registry import FreeTierVerificationError
 from orchestrator.postgresql_approvals import PostgreSQLApprovalLedger
+from orchestrator.postgresql_migrations import MigrationError, PostgreSQLMigrationRunner
 from orchestrator.postgresql_fenced_run_store import PostgreSQLFencedRunStore
 from orchestrator.postgresql_free_tier_registry import PostgreSQLFreeTierRegistry
 from orchestrator.postgresql_provider_usage import PostgreSQLProviderUsageLedger
@@ -78,10 +79,10 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
 
         cls.connect = staticmethod(connect)
         migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
-        with cls.connect() as conn:
-            for migration in sorted(migration_dir.glob("*.sql")):
-                conn.execute(migration.read_text(encoding="utf-8"), prepare=False)
-            conn.commit()
+        cls.migration_runner = PostgreSQLMigrationRunner(cls.connect, migration_dir)
+        applied = cls.migration_runner.apply_all()
+        if tuple(item.version for item in applied) != (1, 2):
+            raise AssertionError("Fresh PostgreSQL schema did not apply both migrations.")
 
     @classmethod
     def tearDownClass(cls):
@@ -101,7 +102,12 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                    WHERE table_schema=%s""",
                 (self.schema,),
             ).fetchall()
+            ledger = conn.execute(
+                "SELECT version,migration_name,checksum_sha256 FROM schema_migrations ORDER BY version"
+            ).fetchall()
         tables = {row[0] for row in rows}
+        self.assertEqual([row[0] for row in ledger], [1, 2])
+        self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
         self.assertTrue({
             "schema_migrations", "queued_tasks", "queue_events",
             "task_runs", "artifacts", "approval_events",
@@ -110,6 +116,28 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             "provider_request_events", "provider_request_reconciliations",
             "provider_usage_events", "free_tier_verifications",
         }.issubset(tables))
+
+    def test_migration_runner_is_idempotent_and_rejects_checksum_drift(self):
+        self.assertEqual(self.migration_runner.apply_all(), ())
+        with self.connect() as conn:
+            original = conn.execute(
+                "SELECT checksum_sha256 FROM schema_migrations WHERE version=1"
+            ).fetchone()[0].strip()
+            conn.execute(
+                "UPDATE schema_migrations SET checksum_sha256=%s WHERE version=1",
+                ("f" * 64,),
+            )
+            conn.commit()
+        try:
+            with self.assertRaises(MigrationError):
+                self.migration_runner.apply_all()
+        finally:
+            with self.connect() as conn:
+                conn.execute(
+                    "UPDATE schema_migrations SET checksum_sha256=%s WHERE version=1",
+                    (original,),
+                )
+                conn.commit()
 
     def test_skip_locked_claims_a_different_task_while_oldest_row_is_locked(self):
         queue = PostgreSQLTaskQueue(self.connect)
