@@ -254,6 +254,91 @@ class AnchorServiceTests(unittest.TestCase):
             ).fetchall()
         self.assertEqual(rows, [(1, 0), (2, 1)])
 
+
+    def test_service_restart_and_lost_response_reconcile_via_get(self):
+        payload = self.checkpoint(0, "0" * 64)
+        # Simulate the write being committed while the HTTP response is discarded.
+        environ = {
+            "REQUEST_METHOD": "PUT",
+            "PATH_INFO": "/v1/anchors/journal-1",
+            "HTTP_AUTHORIZATION": f"Bearer {self.token}",
+            "CONTENT_LENGTH": str(len(payload)),
+            "HTTP_IF_NONE_MATCH": "*",
+            "wsgi.input": io.BytesIO(payload),
+        }
+
+        def discard_response(status, headers):
+            pass
+
+        b"".join(self.app(environ, discard_response))
+        restarted = AnchorServiceApp(AnchorServiceConfig(
+            database_path=self.db_path,
+            bearer_tokens={self.token: frozenset({"journal-1"})},
+            verification_keys={"journal-1": {"key-1": self.key}},
+        ))
+        get_environ = {
+            "REQUEST_METHOD": "GET",
+            "PATH_INFO": "/v1/anchors/journal-1",
+            "HTTP_AUTHORIZATION": f"Bearer {self.token}",
+            "wsgi.input": io.BytesIO(),
+        }
+        captured = {}
+
+        def start_response(status, headers):
+            captured["status"] = status
+            captured["headers"] = dict(headers)
+
+        body = b"".join(restarted(get_environ, start_response))
+        self.assertEqual(captured["status"], "200 OK")
+        self.assertEqual(captured["headers"]["ETag"], '"rev-1"')
+        self.assertEqual(body, payload)
+
+    def test_key_rotation_accepts_old_and_new_key_ids(self):
+        old_payload = self.checkpoint(0, "0" * 64)
+        new_key = b"n" * 32
+        new_body = {
+            "format": "furniturepro-handoff-anchor-v1",
+            "journal_id": "journal-1",
+            "sequence": 1,
+            "last_hash": "1" * 64,
+        }
+        signed = {"key_id": "key-2", "body": new_body}
+        signature = hmac.new(
+            new_key,
+            json.dumps(signed, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode(),
+            hashlib.sha256,
+        ).hexdigest()
+        new_payload = json.dumps(
+            {"key_id": "key-2", "body": new_body, "hmac_sha256": signature},
+            sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+        ).encode()
+        rotating = AnchorServiceApp(AnchorServiceConfig(
+            database_path=self.db_path,
+            bearer_tokens={self.token: frozenset({"journal-1"})},
+            verification_keys={"journal-1": {"key-1": self.key, "key-2": new_key}},
+        ))
+        status, _, _ = self.request(
+            "PUT", payload=old_payload, headers={"If-None-Match": "*"},
+        )
+        self.assertEqual(status, "204 No Content")
+        environ = {
+            "REQUEST_METHOD": "PUT",
+            "PATH_INFO": "/v1/anchors/journal-1",
+            "HTTP_AUTHORIZATION": f"Bearer {self.token}",
+            "CONTENT_LENGTH": str(len(new_payload)),
+            "HTTP_IF_MATCH": '"rev-1"',
+            "wsgi.input": io.BytesIO(new_payload),
+        }
+        captured = {}
+
+        def start_response(status, headers):
+            captured["status"] = status
+            captured["headers"] = dict(headers)
+
+        b"".join(rotating(environ, start_response))
+        self.assertEqual(captured["status"], "204 No Content")
+        self.assertEqual(captured["headers"]["ETag"], '"rev-2"')
+
     def test_authorization_is_scoped_to_journal(self):
         environ = {
             "REQUEST_METHOD": "GET",
