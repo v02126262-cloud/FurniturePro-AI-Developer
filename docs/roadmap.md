@@ -153,6 +153,8 @@ Private repository credentials, automatic source inspection, application code ch
 - [x] Implement PostgreSQL append-only approval ledger with exact scope-digest checks and latest-decision semantics.
 - [x] Implement PostgreSQL atomic daily request quota reservation using a conditional upsert that cannot exceed the configured provider/day limit.
 - [x] Implement PostgreSQL exact-token budget policy, usage, active reservation, and settlement operations serialized by a provider/model guard row; fail closed on unknown token usage.
+- [x] Implement PostgreSQL provider request start/terminal journal, operator reconciliation, and content-free telemetry adapters.
+- [x] Implement PostgreSQL source-attributed free-tier verification registry with latest-evidence and expiry checks.
 - [ ] Execute migrations and queue adapter against supported real PostgreSQL server versions; add multi-process/multi-connection race tests.
 - [ ] Extend PostgreSQL fenced run persistence with real-server tests for concurrent reclaim-versus-save races and SQLite/PostgreSQL artifact conformance.
 - [ ] Implement PostgreSQL approval, request quota, token budget, provider journal/telemetry, and free-tier adapters.
