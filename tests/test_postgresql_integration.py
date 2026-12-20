@@ -962,10 +962,15 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ("legacy-null-metered-input", "legacy-model"),
                 )
 
-            with self.assertRaises(MigrationError):
+            with self.assertRaises(MigrationError) as migration_failure:
                 PostgreSQLMigrationRunner(
                     connect_isolated, self.migration_dir,
                 ).apply_all()
+            self.assertEqual(
+                getattr(migration_failure.exception.__cause__, "sqlstate", None),
+                "P0001",
+                "Migration must fail in the explicit legacy-row preflight, not midway through constraint creation.",
+            )
 
             with connect_isolated() as connection:
                 ledger_versions = connection.execute(

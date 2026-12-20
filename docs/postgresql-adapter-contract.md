@@ -91,7 +91,22 @@ The migration uses the same global advisory lock as migration 0001. The request-
 
 `migrations/postgresql/0004_immutable_schema_migration_ledger.sql` adds database triggers rejecting UPDATE, DELETE, and TRUNCATE against `schema_migrations`. The migration runner may append the new version row, but ordinary SQL cannot rewrite or remove applied checksum evidence.
 
-`migrations/postgresql/0005_require_exact_metered_token_counts.sql` tightens the token-event shape constraint: metered rows require both exact non-negative token counts, while explicitly unmetered rows require both counts to be NULL. The explicit `IS NOT NULL` predicates avoid PostgreSQL CHECK's three-valued-logic acceptance of UNKNOWN.
+`migrations/postgresql/0005_require_exact_metered_token_counts.sql` tightens the token-event shape constraint: metered rows require both exact non-negative token counts, while explicitly unmetered rows require both counts to be NULL. The explicit `IS NOT NULL` predicates avoid PostgreSQL CHECK's three-valued-logic acceptance of UNKNOWN. A preflight block rejects legacy rows that do not satisfy the new shape before attempting to add the constraint; it never rewrites or deletes append-only evidence. Before upgrading a database with migration 0002 already applied, inspect incompatible rows with:
+
+```sql
+SELECT provider_id, model_id, utc_date, input_tokens, output_tokens, metered
+FROM provider_daily_token_events
+WHERE (metered = true AND (
+        input_tokens IS NULL OR output_tokens IS NULL
+        OR input_tokens < 0 OR output_tokens < 0
+      ))
+   OR (metered = false AND (
+        input_tokens IS NOT NULL OR output_tokens IS NOT NULL
+      ))
+ORDER BY provider_id, model_id, utc_date, event_id;
+```
+
+If this query returns rows, do not bypass the append-only trigger or invent token counts. Reconcile the original usage from authoritative provider evidence using a separately reviewed, auditable recovery procedure before retrying the migration. The migration intentionally stops rather than silently discarding partial usage evidence.
 
 `orchestrator/postgresql_migrations.py` now applies migrations through a checksum-aware runner. It computes SHA-256 from the exact UTF-8 migration bytes, verifies every previously applied version/name/checksum, rejects unknown versions and checksum drift, serializes application with the global advisory lock, and inserts the migration ledger row in the same transaction as the migration SQL. The runner fails closed on a legacy ledger without the checksum column. Real PostgreSQL integration tests verify fresh application, idempotent reapplication, checksum-drift rejection, ledger-gap rejection, and transactional rollback after a deliberately failed migration. The runner validates the complete applied migration prefix before changing the database; it never tries to repair a missing earlier version automatically.
 

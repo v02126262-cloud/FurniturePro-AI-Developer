@@ -23,6 +23,35 @@ BEGIN
 END
 $migration$;
 
+-- Fail with a targeted diagnostic before attempting the constraint scan.
+-- Existing rows are append-only evidence: this migration never rewrites or drops them.
+DO $preflight$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM provider_daily_token_events
+        WHERE (
+            metered = true
+            AND (
+                input_tokens IS NULL
+                OR output_tokens IS NULL
+                OR input_tokens < 0
+                OR output_tokens < 0
+            )
+        ) OR (
+            metered = false
+            AND (
+                input_tokens IS NOT NULL
+                OR output_tokens IS NOT NULL
+            )
+        )
+    ) THEN
+        RAISE EXCEPTION
+            'PostgreSQL migration 0005 blocked: provider_daily_token_events contains legacy rows that do not satisfy the exact metering contract; inspect and reconcile them before retrying.';
+    END IF;
+END
+$preflight$;
+
 -- PostgreSQL CHECK constraints accept UNKNOWN. Explicit IS NOT NULL predicates
 -- are therefore required so a metered row cannot hide a missing token count.
 ALTER TABLE provider_daily_token_events

@@ -104,6 +104,11 @@ class PostgreSQLTokenMeteringMigrationContractTests(unittest.TestCase):
             self.normalized,
         )
         self.assertIn("input_tokens >= 0 and output_tokens >= 0", self.normalized)
+        self.assertIn("do $preflight$", self.normalized)
+        self.assertIn("contains legacy rows", self.normalized)
+        self.assertIn("reconcile them before retrying", self.normalized)
+        self.assertNotIn("update provider_daily_token_events", self.normalized)
+        self.assertNotIn("delete from provider_daily_token_events", self.normalized)
         self.assertNotIn("drop table", self.normalized)
         self.assertNotIn("drop constraint", self.normalized)
 
