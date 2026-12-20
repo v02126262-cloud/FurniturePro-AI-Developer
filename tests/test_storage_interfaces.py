@@ -8,11 +8,12 @@ from orchestrator.provider_usage import SQLiteProviderUsageLedger
 from orchestrator.free_tier_registry import SQLiteFreeTierRegistry
 from orchestrator.quota_ledger import DailyUsageLedger
 from orchestrator.storage import SQLiteRunStore
+from orchestrator.fenced_run_store import SQLiteFencedRunStoreAdapter
 from orchestrator.task_queue import QueueError, SQLiteTaskQueue
 from orchestrator.token_quota import DailyTokenUsageLedger
 from orchestrator.storage_interfaces import (
     ApprovalStore, ProviderRequestJournal, RequestQuotaStore, RunStore,
-    TaskQueueStore, FencedTaskQueueStore, TokenBudgetStore, FreeTierRegistry, ProviderUsageStore, SQLiteLeaseFencedRunStore,
+    TaskQueueStore, FencedTaskQueueStore, TokenBudgetStore, FreeTierRegistry, ProviderUsageStore, SQLiteLeaseFencedRunStore, FencedRunStore,
 )
 
 
@@ -28,6 +29,18 @@ class SQLiteStorageProtocolTests(unittest.TestCase):
         with SQLiteRunStore(self.db) as store:
             self.assertIsInstance(store, RunStore)
             self.assertIsInstance(store, SQLiteLeaseFencedRunStore)
+
+
+    def test_sqlite_fenced_run_adapter_implements_portable_contract(self):
+        with SQLiteRunStore(self.db) as store:
+            adapter = SQLiteFencedRunStoreAdapter(store, self.db)
+            self.assertIsInstance(adapter, FencedRunStore)
+
+    def test_sqlite_fenced_run_adapter_rejects_split_database(self):
+        other = Path(self.temp.name) / "other.sqlite"
+        with SQLiteRunStore(self.db) as store:
+            with self.assertRaises(ValueError):
+                SQLiteFencedRunStoreAdapter(store, other)
 
     def test_sqlite_queue_implements_queue_contract(self):
         with SQLiteTaskQueue(self.db) as queue:
