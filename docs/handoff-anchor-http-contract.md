@@ -50,10 +50,31 @@ HTTP conditional request rules in [RFC 9110, section 13](https://www.rfc-editor.
 - Keep service credentials and HMAC signing keys separate. The signing key remains in
   a secret manager and is not stored by this adapter.
 
+## Signing-key rotation
+
+The signed envelope now carries a `key_id`. A coordinator accepts one active signing
+key plus up to 16 explicitly configured verification keys. To rotate:
+
+1. Create a new random key of at least 32 bytes in the deployment secret manager.
+2. Roll out the new key to every verifier as a verification key while the old key remains
+   active for signing. Do not copy secret material into repository files, logs, or SQLite.
+3. Switch the active signer to the new key ID and new key. Keep the old key in the
+   verification keyring while old checkpoints or rollback/recovery windows may require it.
+4. Verify that newly advanced checkpoints carry the new key ID and that all workers can
+   verify both old and new envelopes.
+5. After the documented recovery/backup-retention window, remove the old key from every
+   verifier and secret manager. Treat emergency key compromise as a separate incident:
+   stop writes, revoke the compromised key, rotate service credentials, and re-establish
+   trust from an independently verified checkpoint.
+
+Pre-key-ID envelopes remain verifiable only while the matching historical key remains
+loaded. This is a staged application-level rotation mechanism, not a cloud secret-manager
+integration; operators must supply key bytes at runtime.
+
 ## Activation gate
 
 Before production activation, deploy a service and run integration tests against it:
 concurrent conditional writes, unauthorized access, lost response after commit, service
-restart, backup/restore, key rotation, and rollback/fork rejection. The in-memory test
-double is not evidence of remote durability. The adapter alone does not make the journal
+restart, backup/restore, staged key rotation, and rollback/fork rejection. The in-memory
+test double is not evidence of remote durability. The adapter alone does not make the journal
 externally anchored or tamper-proof.
