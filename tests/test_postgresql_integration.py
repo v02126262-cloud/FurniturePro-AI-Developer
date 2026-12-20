@@ -609,6 +609,119 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         self.assertEqual(artifact_count, len(run.artifacts))
         self.assertEqual(duplicate_groups, [])
 
+    def test_existing_run_update_and_artifact_append_roll_back_together(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        store = PostgreSQLFencedRunStore(self.connect)
+        task_id = "atomic-existing-run-rollback"
+        original = make_run(task_id)
+        task = {
+            "task": original.spec.task,
+            "project": original.spec.project,
+            "allowed_paths": list(original.spec.allowed_paths),
+        }
+        queue.enqueue(task_id, task, now=self.now)
+        claim = queue.claim_next_fenced(
+            "atomic-update-worker", lease_seconds=300, now=self.now,
+        )
+        store.save_if_claim_owned(original, claim, now=self.now + timedelta(seconds=1))
+
+        evolved = advance_run(
+            original, Phase.SPECIALIST_WORK, human_approval=True,
+        )
+        evolved = record_role_outputs(evolved, Role.SPECIALIST_ENGINEER, {
+            "implementation_proposal": "Implement the durable storage change.",
+            "changed_file_list": "orchestrator/storage.py",
+        })
+        with self.connect() as conn:
+            conn.execute(
+                """CREATE FUNCTION reject_existing_run_artifact_insert()
+                   RETURNS trigger LANGUAGE plpgsql AS $
+                   BEGIN
+                       RAISE EXCEPTION 'injected append failure after workflow update';
+                   END
+                   $"""
+            )
+            conn.execute(
+                """CREATE TRIGGER reject_existing_run_artifact_insert
+                   BEFORE INSERT ON artifacts FOR EACH ROW
+                   EXECUTE FUNCTION reject_existing_run_artifact_insert()"""
+            )
+            conn.commit()
+        try:
+            with self.assertRaises(RunStoreError):
+                store.save_if_claim_owned(
+                    evolved, claim, now=self.now + timedelta(seconds=2),
+                )
+        finally:
+            with self.connect() as conn:
+                conn.execute(
+                    "DROP TRIGGER IF EXISTS reject_existing_run_artifact_insert ON artifacts"
+                )
+                conn.execute("DROP FUNCTION IF EXISTS reject_existing_run_artifact_insert()")
+                conn.commit()
+
+        self.assertEqual(store.load(task_id), original)
+        with self.connect() as conn:
+            workflow_json = conn.execute(
+                "SELECT workflow_json FROM task_runs WHERE task_id=%s", (task_id,),
+            ).fetchone()[0]
+            artifact_count = conn.execute(
+                "SELECT COUNT(*) FROM artifacts WHERE task_id=%s", (task_id,),
+            ).fetchone()[0]
+        self.assertEqual(json.loads(workflow_json)["phase"], Phase.PLANNING.value)
+        self.assertEqual(artifact_count, len(original.artifacts))
+        self.assertEqual(queue.get(task_id).status.value, "claimed")
+
+    def test_queue_event_history_is_complete_and_append_only(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        task_id = "append-only-queue-history"
+        task = {
+            "task": "Verify queue event history",
+            "project": "PostgreSQL Integration",
+            "allowed_paths": ["tests/test_queue_history.py"],
+        }
+        queue.enqueue(task_id, task, now=self.now)
+        claim = queue.claim_next_fenced(
+            "history-worker", lease_seconds=300, now=self.now + timedelta(seconds=1),
+        )
+        renewed = queue.renew_claim(
+            claim, lease_seconds=300, now=self.now + timedelta(seconds=2),
+        )
+        queue.complete_claim(renewed, now=self.now + timedelta(seconds=3))
+
+        events = queue.events_for(task_id)
+        self.assertEqual(
+            [event.event_type for event in events],
+            ["enqueued", "claimed", "lease_renewed", "completed"],
+        )
+        self.assertEqual(
+            [(event.previous_status, event.new_status) for event in events],
+            [(None, "pending"), ("pending", "claimed"),
+             ("claimed", "claimed"), ("claimed", "completed")],
+        )
+        self.assertEqual(
+            [event.lease_generation for event in events],
+            [0, claim.lease_generation, claim.lease_generation, claim.lease_generation],
+        )
+        self.assertEqual(
+            [event.attempt for event in events],
+            [0, 1, 1, 1],
+        )
+        with self.assertRaises(Exception):
+            with self.connect() as conn:
+                conn.execute(
+                    "UPDATE queue_events SET reason='tampered' WHERE task_id=%s",
+                    (task_id,),
+                )
+                conn.commit()
+        with self.assertRaises(Exception):
+            with self.connect() as conn:
+                conn.execute(
+                    "DELETE FROM queue_events WHERE task_id=%s", (task_id,),
+                )
+                conn.commit()
+        self.assertEqual(queue.events_for(task_id), events)
+
     def test_artifact_insert_failure_rolls_back_run_and_all_artifacts(self):
         queue = PostgreSQLTaskQueue(self.connect)
         store = PostgreSQLFencedRunStore(self.connect)
