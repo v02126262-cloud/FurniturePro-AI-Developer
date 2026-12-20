@@ -43,6 +43,7 @@ from orchestrator.storage import RunStoreError, SQLiteRunStore
 from orchestrator.task_contract import TaskSpec
 from orchestrator.task_queue import QueueError
 from orchestrator.token_quota import DailyTokenBudgetExceeded, TokenUsageUnavailable
+from storage_contracts import assert_fenced_queue_contract
 
 
 DSN = os.environ.get("TEST_POSTGRES_DSN")
