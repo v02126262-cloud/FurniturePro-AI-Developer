@@ -54,6 +54,15 @@ def _canonical(value: object) -> bytes:
     ).encode("utf-8")
 
 
+def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON object key")
+        result[key] = value
+    return result
+
+
 class SignedHandoffAnchor:
     """HMAC-authenticated monotonic checkpoint coordinator.
 
@@ -78,6 +87,8 @@ class SignedHandoffAnchor:
         if verification_keys is not None and not isinstance(verification_keys, Mapping):
             raise AnchorError("verification_keys must be a mapping of key IDs to key bytes.")
         keys = dict(verification_keys or {})
+        if len(keys) > 16:
+            raise AnchorError("At most 16 active/retired verification keys may be loaded.")
         for candidate_id, candidate_key in keys.items():
             if (not isinstance(candidate_id, str)
                     or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", candidate_id)
@@ -123,7 +134,7 @@ class SignedHandoffAnchor:
         if not isinstance(payload, bytes) or not 1 <= len(payload) <= _MAX_ENVELOPE_BYTES:
             raise AnchorError("Stored anchor payload is missing or oversized.")
         try:
-            envelope = json.loads(payload)
+            envelope = json.loads(payload, object_pairs_hook=_unique_json_object)
             body = envelope["body"]
             signature = envelope["hmac_sha256"]
             if set(body) != {"format", "journal_id", "sequence", "last_hash"}:
