@@ -193,10 +193,11 @@ class AnchorServiceApp:
     @staticmethod
     def _response(start_response, status: str, body: bytes = b"", headers=None):
         output_headers = [
-            ("Content-Length", str(len(body))),
             ("Cache-Control", "no-store"),
             ("X-Content-Type-Options", "nosniff"),
         ]
+        if not status.startswith("204 "):
+            output_headers.append(("Content-Length", str(len(body))))
         if headers:
             output_headers.extend(headers)
         if body:
