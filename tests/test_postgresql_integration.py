@@ -1130,6 +1130,11 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         self.assertEqual(queue.get(task_id).status.value, "claimed")
         self.assertEqual(store.load(task_id), run)
 
+    def test_shared_approval_ledger_behavior_contract(self):
+        from storage_contracts import assert_approval_ledger_contract
+        ledger = PostgreSQLApprovalLedger(self.connect)
+        assert_approval_ledger_contract(self, ledger, now=self.now)
+
     def test_approval_latest_deny_overrides_prior_approval(self):
         ledger = PostgreSQLApprovalLedger(self.connect)
         digest = "a" * 64
