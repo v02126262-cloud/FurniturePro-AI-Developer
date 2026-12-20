@@ -259,6 +259,14 @@ def _create_migration_objects_then_crash(dsn, schema, ready_event):
     conn.execute("SELECT pg_advisory_xact_lock(%s,%s)", (731904221, 0))
     conn.execute("CREATE TABLE migration_crash_probe(id INTEGER PRIMARY KEY)")
     conn.execute("INSERT INTO migration_crash_probe(id) VALUES (1)")
+    # Model the runner's ledger write in the same still-open transaction.
+    # A process death before COMMIT must roll back both the DDL and this row.
+    conn.execute(
+        """INSERT INTO schema_migrations(
+               version,migration_name,checksum_sha256
+           ) VALUES (3,'0003_crash_retry_probe',%s)""",
+        ("0" * 64,),
+    )
     ready_event.set()
     os._exit(76)
 
@@ -1715,66 +1723,106 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         )
 
     def test_migration_process_crash_rolls_back_ddl_and_allows_retry(self):
-        """A dead migration process must leave neither partial DDL nor a ledger row."""
+        """A dead migration process must roll back DDL and its ledger row."""
         context = multiprocessing.get_context("spawn")
         ready = context.Event()
-        process = context.Process(
-            target=_create_migration_objects_then_crash,
-            args=(DSN, self.schema, ready),
+        crash_schema = "fp_migration_crash_" + uuid.uuid4().hex
+        self.admin.execute(
+            sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(crash_schema))
         )
-        process.start()
+        self.admin.commit()
+
+        def connect_crash():
+            conn = psycopg.connect(DSN)
+            conn.execute(
+                sql.SQL("SET search_path TO {}").format(
+                    sql.Identifier(crash_schema)
+                )
+            )
+            conn.commit()
+            return conn
+
+        source_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
         try:
-            self.assertTrue(ready.wait(timeout=20), "Child did not reach transactional DDL.")
-            process.join(timeout=20)
-            if process.is_alive():
-                process.terminate()
-                process.join(timeout=10)
-                self.fail("Migration crash simulation process did not terminate.")
-            self.assertEqual(process.exitcode, 76)
-
-            with self.connect() as conn:
-                table = conn.execute(
-                    """SELECT 1 FROM information_schema.tables
-                       WHERE table_schema=%s AND table_name='migration_crash_probe'""",
-                    (self.schema,),
-                ).fetchone()
-                ledger = conn.execute(
-                    "SELECT 1 FROM schema_migrations WHERE version=3"
-                ).fetchone()
-            self.assertIsNone(table, "Uncommitted migration DDL survived process death.")
-            self.assertIsNone(ledger, "Uncommitted migration ledger row survived process death.")
-
-            source_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
-            with tempfile.TemporaryDirectory() as temporary:
-                target = Path(temporary)
-                shutil.copyfile(source_dir / "0001_core_persistence.sql", target / "0001_core_persistence.sql")
+            # Establish only the committed migration prefix. Version 3 must
+            # genuinely be pending before the child simulates its transaction.
+            with tempfile.TemporaryDirectory() as baseline_dir:
+                baseline = Path(baseline_dir)
+                shutil.copyfile(
+                    source_dir / "0001_core_persistence.sql",
+                    baseline / "0001_core_persistence.sql",
+                )
                 shutil.copyfile(
                     source_dir / "0002_approval_quota_provider_ledgers.sql",
-                    target / "0002_approval_quota_provider_ledgers.sql",
+                    baseline / "0002_approval_quota_provider_ledgers.sql",
                 )
-                (target / "0003_crash_retry_probe.sql").write_text(
-                    "BEGIN;\nCREATE TABLE migration_crash_probe(id INTEGER PRIMARY KEY);\n"
-                    "INSERT INTO migration_crash_probe(id) VALUES (1);\nCOMMIT;\n",
-                    encoding="utf-8",
+                applied = PostgreSQLMigrationRunner(connect_crash, baseline).apply_all()
+            self.assertEqual(tuple(item.version for item in applied), (1, 2))
+
+            process = context.Process(
+                target=_create_migration_objects_then_crash,
+                args=(DSN, crash_schema, ready),
+            )
+            process.start()
+            try:
+                self.assertTrue(
+                    ready.wait(timeout=20),
+                    "Child did not reach transactional DDL and ledger insertion.",
                 )
-                applied = PostgreSQLMigrationRunner(self.connect, target).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (3,))
-            with self.connect() as conn:
-                self.assertEqual(
-                    conn.execute("SELECT id FROM migration_crash_probe").fetchall(), [(1,)],
+                process.join(timeout=20)
+                if process.is_alive():
+                    process.terminate()
+                    process.join(timeout=10)
+                    self.fail("Migration crash simulation process did not terminate.")
+                self.assertEqual(process.exitcode, 76)
+
+                with connect_crash() as conn:
+                    table = conn.execute(
+                        """SELECT 1 FROM information_schema.tables
+                           WHERE table_schema=%s AND table_name='migration_crash_probe'""",
+                        (crash_schema,),
+                    ).fetchone()
+                    ledger = conn.execute(
+                        "SELECT 1 FROM schema_migrations WHERE version=3"
+                    ).fetchone()
+                self.assertIsNone(table, "Uncommitted migration DDL survived process death.")
+                self.assertIsNone(
+                    ledger, "Uncommitted migration ledger row survived process death."
                 )
-                self.assertEqual(
-                    conn.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall(),
-                    [(1,), (2,), (3,)],
-                )
+
+                with tempfile.TemporaryDirectory() as retry_dir:
+                    target = Path(retry_dir)
+                    for migration in source_dir.glob("*.sql"):
+                        shutil.copyfile(migration, target / migration.name)
+                    (target / "0003_crash_retry_probe.sql").write_text(
+                        "BEGIN;\\nCREATE TABLE migration_crash_probe(id INTEGER PRIMARY KEY);\\n"
+                        "INSERT INTO migration_crash_probe(id) VALUES (1);\\nCOMMIT;\\n",
+                        encoding="utf-8",
+                    )
+                    applied = PostgreSQLMigrationRunner(connect_crash, target).apply_all()
+                self.assertEqual(tuple(item.version for item in applied), (3,))
+                with connect_crash() as conn:
+                    self.assertEqual(
+                        conn.execute("SELECT id FROM migration_crash_probe").fetchall(),
+                        [(1,)],
+                    )
+                    self.assertEqual(
+                        conn.execute(
+                            "SELECT version FROM schema_migrations ORDER BY version"
+                        ).fetchall(),
+                        [(1,), (2,), (3,)],
+                    )
+            finally:
+                if process.is_alive():
+                    process.terminate()
+                    process.join(timeout=10)
         finally:
-            if process.is_alive():
-                process.terminate()
-                process.join(timeout=10)
-            with self.connect() as conn:
-                conn.execute("DROP TABLE IF EXISTS migration_crash_probe")
-                conn.execute("DELETE FROM schema_migrations WHERE version=3")
-                conn.commit()
+            self.admin.execute(
+                sql.SQL("DROP SCHEMA {} CASCADE").format(
+                    sql.Identifier(crash_schema)
+                )
+            )
+            self.admin.commit()
 
     def test_database_connection_crash_rolls_back_uncommitted_transaction(self):
         """A dead worker connection must not leave a partially committed write."""
