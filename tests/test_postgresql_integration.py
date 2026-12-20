@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 from threading import Barrier, Event
 import shutil
+import subprocess
 import tempfile
 import uuid
 import unittest
@@ -48,6 +49,7 @@ from storage_contracts import (assert_fenced_queue_contract, assert_request_quot
 
 DSN = os.environ.get("TEST_POSTGRES_DSN")
 SKIP_REASON = "Set TEST_POSTGRES_DSN and install psycopg[binary] to run real PostgreSQL integration tests."
+POSTGRES_VERSION = os.environ.get("TEST_POSTGRES_VERSION")
 
 
 def make_run(task_id="fenced-run-1"):
@@ -247,6 +249,110 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 admin.execute(
                     sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema))
                 )
+
+    @unittest.skipUnless(
+        POSTGRES_VERSION,
+        "TEST_POSTGRES_VERSION is set by the PostgreSQL CI matrix for pg_dump/pg_restore rehearsal.",
+    )
+    def test_database_backup_restore_rehearsal_preserves_schema_and_data(self):
+        """Dump a disposable migrated database and restore it into a second database."""
+        suffix = uuid.uuid4().hex[:12]
+        source_db = f"fp_backup_src_{suffix}"
+        restored_db = f"fp_backup_dst_{suffix}"
+        schema = "fp_backup_probe"
+        archive = f"/tmp/{source_db}.dump"
+        source_dsn = psycopg.conninfo.make_conninfo(DSN, dbname=source_db)
+        restored_dsn = psycopg.conninfo.make_conninfo(DSN, dbname=restored_db)
+
+        # GitHub Actions exposes the service container to the runner's Docker daemon.
+        lookup = subprocess.run(
+            ["docker", "ps", "--filter", f"ancestor=postgres:{POSTGRES_VERSION}", "--format", "{{.ID}}"],
+            check=True, capture_output=True, text=True, timeout=15,
+        )
+        containers = [line.strip() for line in lookup.stdout.splitlines() if line.strip()]
+        self.assertEqual(len(containers), 1, "Expected exactly one PostgreSQL service container.")
+        container_id = containers[0]
+
+        with psycopg.connect(DSN, autocommit=True) as admin:
+            admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(source_db)))
+            admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(restored_db)))
+
+        def connect_source():
+            connection = psycopg.connect(source_dsn)
+            connection.execute(
+                sql.SQL("SET search_path TO {}").format(sql.Identifier(schema))
+            )
+            connection.commit()
+            return connection
+
+        try:
+            with psycopg.connect(source_dsn) as connection:
+                connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+            migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
+            applied = PostgreSQLMigrationRunner(connect_source, migration_dir).apply_all()
+            self.assertEqual(tuple(item.version for item in applied), (1, 2))
+
+            with connect_source() as connection:
+                connection.execute(
+                    """INSERT INTO task_runs(task_id,spec_json,workflow_json,assignments_json)
+                       VALUES (%s,%s,%s,%s)""",
+                    ("backup-restore-task", '{"task":"backup probe"}', '{"phase":"complete"}', '{"lead":"test"}'),
+                )
+                connection.execute(
+                    """INSERT INTO artifacts(artifact_id,task_id,role,kind,content,phase)
+                       VALUES (%s,%s,%s,%s,%s,%s)""",
+                    ("backup-restore-artifact", "backup-restore-task", "reviewer", "report", "durable evidence", "complete"),
+                )
+                connection.execute(
+                    """INSERT INTO approval_events(task_id,stage,actor_id,scope_digest,approved,decided_at)
+                       VALUES (%s,%s,%s,%s,%s,now())""",
+                    ("backup-restore-task", "final_acceptance", "backup-test", "a" * 64, True),
+                )
+
+            subprocess.run(
+                ["docker", "exec", container_id, "pg_dump", "-U", "postgres", "-d", source_db,
+                 "-Fc", "-f", archive],
+                check=True, capture_output=True, text=True, timeout=60,
+            )
+            subprocess.run(
+                ["docker", "exec", container_id, "pg_restore", "-U", "postgres", "-d", restored_db,
+                 "--exit-on-error", archive],
+                check=True, capture_output=True, text=True, timeout=60,
+            )
+
+            with psycopg.connect(restored_dsn) as restored:
+                ledger = restored.execute(
+                    sql.SQL("SELECT version,migration_name,checksum_sha256 FROM {}.schema_migrations ORDER BY version").format(sql.Identifier(schema))
+                ).fetchall()
+                run = restored.execute(
+                    sql.SQL("SELECT spec_json,workflow_json,assignments_json FROM {}.task_runs WHERE task_id=%s").format(sql.Identifier(schema)),
+                    ("backup-restore-task",),
+                ).fetchone()
+                artifact = restored.execute(
+                    sql.SQL("SELECT content FROM {}.artifacts WHERE artifact_id=%s").format(sql.Identifier(schema)),
+                    ("backup-restore-artifact",),
+                ).fetchone()
+                approvals = restored.execute(
+                    sql.SQL("SELECT COUNT(*) FROM {}.approval_events WHERE task_id=%s").format(sql.Identifier(schema)),
+                    ("backup-restore-task",),
+                ).fetchone()[0]
+            self.assertEqual([row[0] for row in ledger], [1, 2])
+            self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
+            self.assertEqual(run, ('{"task":"backup probe"}', '{"phase":"complete"}', '{"lead":"test"}'))
+            self.assertEqual(artifact, ("durable evidence",))
+            self.assertEqual(approvals, 1)
+        finally:
+            with psycopg.connect(DSN, autocommit=True) as admin:
+                admin.execute(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN (%s,%s) AND pid <> pg_backend_pid()",
+                    (source_db, restored_db),
+                )
+                admin.execute(sql.SQL("DROP DATABASE IF EXISTS {}").format(sql.Identifier(source_db)))
+                admin.execute(sql.SQL("DROP DATABASE IF EXISTS {}").format(sql.Identifier(restored_db)))
+            subprocess.run(
+                ["docker", "exec", container_id, "rm", "-f", archive],
+                check=False, capture_output=True, text=True, timeout=15,
+            )
 
     def test_migration_runner_is_idempotent_and_rejects_checksum_drift(self):
         self.assertEqual(self.migration_runner.apply_all(), ())
