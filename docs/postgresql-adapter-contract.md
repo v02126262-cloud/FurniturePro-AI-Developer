@@ -1,6 +1,6 @@
 # PostgreSQL Adapter Contract (Design Draft)
 
-**Status:** an initial DB-API PostgreSQL fenced queue adapter and two transactional migration drafts are implemented. The adapter has fake-connection unit tests only; neither migration nor adapter has been exercised against a live PostgreSQL server.
+**Status:** two transactional migrations and DB-API adapters for every current persistence domain are implemented. CI applies both migrations to an isolated schema on a real PostgreSQL 16 service and runs server-side integration/concurrency tests. Broader cross-process, crash/restart, and multi-version coverage remains open.
 
 This document records the persistence behavior that a future PostgreSQL adapter must preserve. It is based on the current SQLite implementations in `orchestrator/storage.py`, `task_queue.py`, `approvals.py`, `quota_ledger.py`, `token_quota.py`, `provider_usage.py`, and `free_tier_registry.py`.
 
@@ -99,4 +99,4 @@ Do not call the PostgreSQL backend complete until all of the following exist:
 - Adapter contract tests that run the same behavioral suite against SQLite and PostgreSQL.
 - Explicit operator-provisioned connection configuration and secret handling. No hosted database or credentials are provisioned by this project automatically.
 
-Until those gates pass, SQLite remains the only persistence adapter verified against a real database in CI. All PostgreSQL adapters are unverified implementation slices; the SQL migration drafts and fake-connection tests do not establish server compatibility or production readiness.
+PostgreSQL 16 migration application and the current adapter slices are now verified in a disposable CI service, including selected concurrent-connection cases. This is not yet production readiness: additional server versions, cross-process races, crash/restart recovery, migration checksum verification, and upgrade/rollback drills remain required.
