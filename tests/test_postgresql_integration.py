@@ -30,7 +30,7 @@ except ImportError:  # pragma: no cover - optional outside the PostgreSQL CI job
 from orchestrator.agents import Phase, Role
 from orchestrator.approvals import ApprovalError, ApprovalStage
 from orchestrator.dispatcher import advance_run, create_run, record_role_outputs
-from orchestrator.controller import resume_claimed_task
+from orchestrator.controller import ControllerError, resume_claimed_task
 from orchestrator.approvals import scope_fingerprint
 from orchestrator.free_tier_registry import FreeTierVerificationError
 from orchestrator.postgresql_approvals import PostgreSQLApprovalLedger
@@ -285,6 +285,70 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         self.assertEqual(queued.worker_id, "controller-integration-worker")
         self.assertEqual(queued.lease_generation, claim.lease_generation)
         self.assertEqual(adapter.last_request.task_id, task_id)
+
+    def test_controller_rejects_reclaimed_postgresql_claim_before_provider_call(self):
+        """A stale same-worker generation cannot enter controller/provider execution."""
+        task_id = "controller-stale-" + uuid.uuid4().hex[:12]
+        spec = TaskSpec(
+            "Do not execute stale work", "Controller Fencing",
+            ("src/guard.py",),
+        )
+        queue = PostgreSQLTaskQueue(self.connect)
+        approvals = PostgreSQLApprovalLedger(self.connect)
+        store = PostgreSQLFencedRunStore(self.connect)
+        run = create_run(spec, task_id)
+        queue.enqueue(task_id, {
+            "task": spec.task,
+            "project": spec.project,
+            "allowed_paths": list(spec.allowed_paths),
+        }, now=self.now)
+        stale_claim = queue.claim_next_fenced(
+            "same-worker", lease_seconds=120, now=self.now,
+        )
+        self.assertIsNotNone(stale_claim)
+        store.save_if_claim_owned(run, stale_claim, now=self.now)
+        approvals.record_decision(
+            task_id, ApprovalStage.INTAKE, "integration-reviewer",
+            scope_fingerprint(spec), True, now=self.now,
+        )
+        current_claim = queue.claim_next_fenced(
+            "same-worker", lease_seconds=120,
+            now=self.now + timedelta(seconds=121),
+        )
+        self.assertIsNotNone(current_claim)
+        self.assertEqual(current_claim.lease_generation, stale_claim.lease_generation + 1)
+
+        class NeverCallAdapter:
+            provider_id = "offline"
+            model_id = "stale-claim-guard"
+
+            def __init__(self):
+                self.calls = 0
+
+            def generate(self, request):
+                self.calls += 1
+                raise AssertionError("Provider must not be called for a stale claim.")
+
+        adapter = NeverCallAdapter()
+        gateway = ProviderGateway(
+            ProviderConfig(
+                "offline", "stale-claim-guard", free_tier_only=False,
+                max_requests_per_run=2, max_input_chars=20_000,
+                max_output_chars=8_000, max_total_chars_per_run=60_000,
+            ),
+            adapter,
+        )
+        with self.assertRaises(ControllerError):
+            resume_claimed_task(
+                task_id, "same-worker", gateway, queue, store,
+                approval_ledger=approvals, lease_claim=stale_claim,
+                lease_seconds=120, now=self.now + timedelta(seconds=122),
+            )
+        self.assertEqual(adapter.calls, 0)
+        self.assertEqual(store.load(task_id), run)
+        latest = queue.get(task_id)
+        self.assertEqual(latest.lease_generation, current_claim.lease_generation)
+        self.assertEqual(latest.worker_id, "same-worker")
 
     def test_both_migrations_create_all_persistence_domains(self):
         with self.connect() as conn:
