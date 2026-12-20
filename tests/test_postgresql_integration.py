@@ -25,6 +25,8 @@ except ImportError:  # pragma: no cover - optional outside the PostgreSQL CI job
 from orchestrator.agents import Phase, Role
 from orchestrator.approvals import ApprovalError, ApprovalStage
 from orchestrator.dispatcher import advance_run, create_run, record_role_outputs
+from orchestrator.controller import resume_claimed_task
+from orchestrator.approvals import scope_fingerprint
 from orchestrator.free_tier_registry import FreeTierVerificationError
 from orchestrator.postgresql_approvals import PostgreSQLApprovalLedger
 from orchestrator.postgresql_migrations import MigrationError, PostgreSQLMigrationRunner
@@ -493,6 +495,50 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             [0, first.lease_generation, recovered.lease_generation,
              recovered.lease_generation],
         )
+
+    def test_claimed_resume_uses_postgresql_queue_run_store_and_approval_contracts(self):
+        task_id = "postgres-generic-resume"
+        run = create_run(
+            TaskSpec("Resume without SQLite assumptions", "PostgreSQL Integration",
+                     ("src/resume.py",)),
+            task_id,
+        )
+        run = record_role_outputs(run, Role.COORDINATOR, {
+            "task_record": "Scope accepted",
+            "status_report": "Ready for planning",
+        })
+        queue = PostgreSQLTaskQueue(self.connect)
+        store = PostgreSQLFencedRunStore(self.connect)
+        approvals = PostgreSQLApprovalLedger(self.connect)
+        task = {
+            "task": run.spec.task,
+            "project": run.spec.project,
+            "allowed_paths": list(run.spec.allowed_paths),
+        }
+        queue.enqueue(task_id, task, now=self.now)
+        claim = queue.claim_next_fenced(
+            "postgres-resume-worker", lease_seconds=300, now=self.now,
+        )
+        store.save_if_claim_owned(
+            run, claim, now=self.now + timedelta(seconds=1),
+        )
+        approvals.record_decision(
+            task_id, ApprovalStage.INTAKE, "human-reviewer",
+            scope_fingerprint(run.spec), True,
+            now=self.now + timedelta(seconds=1),
+        )
+
+        result = resume_claimed_task(
+            task_id, "postgres-resume-worker", None, queue, store,
+            approval_ledger=approvals, lease_claim=claim,
+            lease_seconds=300, now=self.now + timedelta(seconds=2),
+        )
+
+        self.assertEqual(result.run, run)
+        self.assertEqual(result.completed_roles, ())
+        self.assertEqual(result.skipped_roles, (Role.COORDINATOR.value,))
+        self.assertEqual(queue.get(task_id).status.value, "claimed")
+        self.assertEqual(store.load(task_id), run)
 
     def test_approval_latest_deny_overrides_prior_approval(self):
         ledger = PostgreSQLApprovalLedger(self.connect)
