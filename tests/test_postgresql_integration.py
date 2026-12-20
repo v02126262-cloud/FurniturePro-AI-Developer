@@ -302,6 +302,15 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
 
     def test_reclaim_cannot_overtake_a_fenced_writer_holding_the_queue_row(self):
         queue = PostgreSQLTaskQueue(self.connect)
+        # Shared integration schema: make this the only eligible queue row.
+        with self.connect() as conn:
+            conn.execute(
+                """UPDATE queued_tasks
+                   SET status='completed',worker_id=NULL,lease_until=NULL,
+                       next_attempt_at=NULL
+                   WHERE status IN ('pending','claimed')"""
+            )
+            conn.commit()
         run = make_run("writer-reclaim-race")
         task = {
             "task": run.spec.task,
