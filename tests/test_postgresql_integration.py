@@ -5,7 +5,8 @@ Local unit-test runs skip this module when no explicit test DSN is configured.
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+import multiprocessing
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
@@ -58,6 +59,47 @@ def make_run(task_id="fenced-run-1"):
         "technical_plan": "Use transactional storage",
         "acceptance_criteria": "Round-trip and immutability tests pass",
     })
+
+
+def _claim_task_in_process(dsn, schema, worker_id, now_iso):
+    import psycopg
+    from psycopg import sql as psycopg_sql
+    from orchestrator.postgresql_task_queue import PostgreSQLTaskQueue
+
+    def connect():
+        conn = psycopg.connect(dsn)
+        conn.execute(
+            psycopg_sql("SET search_path TO {}").format(psycopg_sql.Identifier(schema))
+        )
+        conn.commit()
+        return conn
+
+    claim = PostgreSQLTaskQueue(connect).claim_next_fenced(
+        worker_id, lease_seconds=120, now=datetime.fromisoformat(now_iso),
+    )
+    return claim.task_id if claim is not None else None
+
+
+def _reserve_quota_in_process(dsn, schema, provider_id, now_iso):
+    import psycopg
+    from psycopg import sql as psycopg_sql
+    from orchestrator.postgresql_quota_ledger import PostgreSQLDailyUsageLedger
+    from orchestrator.quota_ledger import DailyQuotaExceeded
+
+    def connect():
+        conn = psycopg.connect(dsn)
+        conn.execute(
+            psycopg_sql("SET search_path TO {}").format(psycopg_sql.Identifier(schema))
+        )
+        conn.commit()
+        return conn
+
+    try:
+        return PostgreSQLDailyUsageLedger(connect).reserve(
+            provider_id, 1, now=datetime.fromisoformat(now_iso),
+        )
+    except DailyQuotaExceeded:
+        return "exhausted"
 
 
 @unittest.skipUnless(DSN and psycopg is not None, SKIP_REASON)
@@ -267,6 +309,43 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         )
         with self.assertRaises(ApprovalError):
             ledger.require_approved("approval-task", ApprovalStage.PLAN, digest)
+
+    def test_separate_processes_claim_distinct_tasks(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        task = {
+            "task": "Cross-process queue claim",
+            "project": "PostgreSQL Integration",
+            "allowed_paths": ["src/process_claim.py"],
+        }
+        queue.enqueue("process-task-a", task, now=self.now)
+        queue.enqueue("process-task-b", task, now=self.now)
+        with ProcessPoolExecutor(
+            max_workers=2, mp_context=multiprocessing.get_context("spawn")
+        ) as pool:
+            futures = [
+                pool.submit(
+                    _claim_task_in_process, DSN, self.schema,
+                    f"process-worker-{index}", self.now.isoformat(),
+                )
+                for index in range(2)
+            ]
+            claimed = [future.result(timeout=30) for future in futures]
+        self.assertEqual(set(claimed), {"process-task-a", "process-task-b"})
+
+    def test_separate_processes_cannot_oversubscribe_request_quota(self):
+        with ProcessPoolExecutor(
+            max_workers=2, mp_context=multiprocessing.get_context("spawn")
+        ) as pool:
+            futures = [
+                pool.submit(
+                    _reserve_quota_in_process, DSN, self.schema,
+                    "process-quota-provider", self.now.isoformat(),
+                )
+                for _ in range(2)
+            ]
+            outcomes = [future.result(timeout=30) for future in futures]
+        self.assertEqual(sum(value == "exhausted" for value in outcomes), 1)
+        self.assertEqual(sum(isinstance(value, int) for value in outcomes), 1)
 
     def test_request_quota_race_never_exceeds_limit(self):
         ledger = PostgreSQLDailyUsageLedger(self.connect)
