@@ -236,7 +236,7 @@ class ProviderUsageLedgerTests(unittest.TestCase):
             rows = ledger._connection.execute(
                 "SELECT event_type FROM provider_request_events ORDER BY event_id"
             ).fetchall()
-            self.assertEqual([row["event_type"] for row in rows], ["started", "provider_rejected"])
+            self.assertEqual([row["event_type"] for row in rows], ["started", "response_received"])
             self.assertEqual(ledger.unresolved_requests(), ())
             self.assertNotIn("sensitive prompt", str(rows))
 
