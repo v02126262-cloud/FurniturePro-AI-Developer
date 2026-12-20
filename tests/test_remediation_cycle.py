@@ -146,6 +146,32 @@ class RemediationCycleTests(unittest.TestCase):
                 malformed, spec=self.spec, handoff=self.failed_handoff()
             )
 
+    def test_boolean_attempt_number_is_rejected(self):
+        first = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
+        request = replace(first.attempts[0], attempt=True)
+        malformed = replace(first, attempts=(request,))
+        with self.assertRaises(RemediationError):
+            record_remediation_result(
+                malformed, spec=self.spec, handoff=self.failed_handoff()
+            )
+
+    def test_mutable_or_non_string_path_payload_is_rejected(self):
+        first = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
+        request = replace(first.attempts[0], allowed_paths=["src", 7])
+        malformed = replace(first, attempts=(request,))
+        with self.assertRaises(RemediationError):
+            record_remediation_result(
+                malformed, spec=self.spec, handoff=self.failed_handoff()
+            )
+
+    def test_terminal_status_requires_matching_audit_evidence(self):
+        first = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
+        malformed = replace(first, status=CycleStatus.PASSED)
+        with self.assertRaises(RemediationError):
+            record_remediation_result(
+                malformed, spec=self.spec, handoff=self.failed_handoff()
+            )
+
     def test_scope_expansion_is_rejected_on_next_attempt(self):
         first = create_remediation_cycle(
             spec=self.spec, handoff=self.failed_handoff(), max_attempts=2
