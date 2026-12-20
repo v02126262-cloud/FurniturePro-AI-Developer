@@ -207,6 +207,47 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             "provider_usage_events", "free_tier_verifications",
         }.issubset(tables))
 
+    def test_concurrent_migration_runners_apply_each_version_once(self):
+        schema = "fp_mig_race_" + uuid.uuid4().hex
+        with psycopg.connect(DSN) as admin:
+            admin.execute(
+                sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema))
+            )
+
+        def connect_isolated():
+            connection = psycopg.connect(DSN)
+            connection.execute(
+                sql.SQL("SET search_path TO {}").format(sql.Identifier(schema))
+            )
+            connection.commit()
+            return connection
+
+        migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
+        runner = PostgreSQLMigrationRunner(connect_isolated, migration_dir)
+        barrier = Barrier(2)
+
+        def apply():
+            barrier.wait(timeout=10)
+            return runner.apply_all()
+
+        try:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(lambda _: apply(), range(2)))
+            applied_versions = sorted(
+                record.version for batch in results for record in batch
+            )
+            self.assertEqual(applied_versions, [1, 2])
+            with connect_isolated() as connection:
+                rows = connection.execute(
+                    "SELECT version FROM schema_migrations ORDER BY version"
+                ).fetchall()
+            self.assertEqual([row[0] for row in rows], [1, 2])
+        finally:
+            with psycopg.connect(DSN) as admin:
+                admin.execute(
+                    sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema))
+                )
+
     def test_migration_runner_is_idempotent_and_rejects_checksum_drift(self):
         self.assertEqual(self.migration_runner.apply_all(), ())
         with self.connect() as conn:
