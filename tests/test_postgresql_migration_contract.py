@@ -1,5 +1,8 @@
 from pathlib import Path
+import tempfile
 import unittest
+
+from orchestrator.postgresql_migrations import MigrationError, PostgreSQLMigrationRunner
 
 
 MIGRATION = (
@@ -8,6 +11,38 @@ MIGRATION = (
     / "postgresql"
     / "0001_core_persistence.sql"
 )
+
+
+class PostgreSQLMigrationRunnerConnectionTests(unittest.TestCase):
+    def test_runner_rejects_autocommit_connections_before_executing_sql(self):
+        class AutocommitConnection:
+            autocommit = True
+
+            def __init__(self):
+                self.closed = False
+                self.cursor_requested = False
+
+            def cursor(self):
+                self.cursor_requested = True
+                raise AssertionError("SQL must not run on an autocommit connection.")
+
+            def rollback(self):
+                pass
+
+            def close(self):
+                self.closed = True
+
+        connection = AutocommitConnection()
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "0001_probe.sql").write_text(
+                "BEGIN;\\nSELECT 1;\\nCOMMIT;\\n", encoding="utf-8",
+            )
+            runner = PostgreSQLMigrationRunner(lambda: connection, directory)
+            with self.assertRaisesRegex(MigrationError, "autocommit disabled"):
+                runner.apply_all()
+
+        self.assertFalse(connection.cursor_requested)
+        self.assertTrue(connection.closed)
 
 
 class PostgreSQLCoreMigrationContractTests(unittest.TestCase):
