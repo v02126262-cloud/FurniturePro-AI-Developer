@@ -1,0 +1,280 @@
+"""Real PostgreSQL integration tests.
+
+The CI PostgreSQL job sets TEST_POSTGRES_DSN and provisions an ephemeral service.
+Local unit-test runs skip this module when no explicit test DSN is configured.
+"""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+import os
+from pathlib import Path
+import uuid
+import unittest
+
+try:
+    import psycopg
+    from psycopg import sql
+except ImportError:  # pragma: no cover - optional outside the PostgreSQL CI job
+    psycopg = None
+    sql = None
+
+from orchestrator.agents import Phase, Role
+from orchestrator.approvals import ApprovalError, ApprovalStage
+from orchestrator.dispatcher import advance_run, create_run, record_role_outputs
+from orchestrator.free_tier_registry import FreeTierVerificationError
+from orchestrator.postgresql_approvals import PostgreSQLApprovalLedger
+from orchestrator.postgresql_fenced_run_store import PostgreSQLFencedRunStore
+from orchestrator.postgresql_free_tier_registry import PostgreSQLFreeTierRegistry
+from orchestrator.postgresql_provider_usage import PostgreSQLProviderUsageLedger
+from orchestrator.postgresql_quota_ledger import PostgreSQLDailyUsageLedger
+from orchestrator.postgresql_task_queue import PostgreSQLTaskQueue
+from orchestrator.postgresql_token_quota import PostgreSQLDailyTokenUsageLedger
+from orchestrator.quota_ledger import DailyQuotaExceeded
+from orchestrator.storage import RunStoreError
+from orchestrator.task_contract import TaskSpec
+from orchestrator.task_queue import QueueError
+from orchestrator.token_quota import DailyTokenBudgetExceeded, TokenUsageUnavailable
+
+
+DSN = os.environ.get("TEST_POSTGRES_DSN")
+SKIP_REASON = "Set TEST_POSTGRES_DSN and install psycopg[binary] to run real PostgreSQL integration tests."
+
+
+def make_run(task_id="fenced-run-1"):
+    run = create_run(
+        TaskSpec("Build safe storage", "Integration Demo", ("src/storage.py",)),
+        task_id,
+    )
+    run = record_role_outputs(run, Role.COORDINATOR, {
+        "task_record": "Task accepted",
+        "status_report": "Ready for planning",
+    })
+    run = advance_run(run, Phase.PLANNING)
+    return record_role_outputs(run, Role.TECHNICAL_LEAD, {
+        "technical_plan": "Use transactional storage",
+        "acceptance_criteria": "Round-trip and immutability tests pass",
+    })
+
+
+@unittest.skipUnless(DSN and psycopg is not None, SKIP_REASON)
+class PostgreSQLRealIntegrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.schema = "fp_it_" + uuid.uuid4().hex
+        cls.admin = psycopg.connect(DSN)
+        cls.admin.execute(
+            sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(cls.schema))
+        )
+        cls.admin.commit()
+
+        def connect():
+            conn = psycopg.connect(DSN)
+            conn.execute(
+                sql.SQL("SET search_path TO {}").format(sql.Identifier(cls.schema))
+            )
+            conn.commit()
+            return conn
+
+        cls.connect = staticmethod(connect)
+        migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
+        with cls.connect() as conn:
+            for migration in sorted(migration_dir.glob("*.sql")):
+                conn.execute(migration.read_text(encoding="utf-8"), prepare=False)
+            conn.commit()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.admin.execute(
+            sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(cls.schema))
+        )
+        cls.admin.commit()
+        cls.admin.close()
+
+    def setUp(self):
+        self.now = datetime.now(timezone.utc)
+
+    def test_both_migrations_create_all_persistence_domains(self):
+        with self.connect() as conn:
+            rows = conn.execute(
+                """SELECT table_name FROM information_schema.tables
+                   WHERE table_schema=%s""",
+                (self.schema,),
+            ).fetchall()
+        tables = {row[0] for row in rows}
+        self.assertTrue({
+            "schema_migrations", "queued_tasks", "queue_events",
+            "task_runs", "artifacts", "approval_events",
+            "provider_daily_usage", "provider_token_budget_guard",
+            "provider_daily_token_events", "provider_token_reservations",
+            "provider_request_events", "provider_request_reconciliations",
+            "provider_usage_events", "free_tier_verifications",
+        }.issubset(tables))
+
+    def test_skip_locked_claims_a_different_task_while_oldest_row_is_locked(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        task = {
+            "task": "Implement integration fixture",
+            "project": "PostgreSQL Integration",
+            "allowed_paths": ["src/fixture.py"],
+        }
+        queue.enqueue("a-task", task, now=self.now)
+        queue.enqueue("b-task", task, now=self.now)
+
+        locker = self.connect()
+        locker.execute("BEGIN")
+        locker.execute(
+            "SELECT task_id FROM queued_tasks WHERE task_id=%s FOR UPDATE",
+            ("a-task",),
+        ).fetchone()
+        claim = queue.claim_next_fenced(
+            "worker-b", lease_seconds=120, now=self.now,
+        )
+        self.assertIsNotNone(claim)
+        self.assertEqual(claim.task_id, "b-task")
+        queue.complete_claim(claim, now=self.now + timedelta(seconds=1))
+        locker.rollback()
+        locker.close()
+
+    def test_fenced_run_save_rejects_reclaimed_generation_then_accepts_current(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        store = PostgreSQLFencedRunStore(self.connect)
+        run = make_run()
+        task = {
+            "task": run.spec.task,
+            "project": run.spec.project,
+            "allowed_paths": list(run.spec.allowed_paths),
+        }
+        queue.enqueue(run.task_id, task, now=self.now)
+        stale = queue.claim_next_fenced(
+            "same-worker", lease_seconds=30, now=self.now,
+        )
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE queued_tasks SET lease_until=%s WHERE task_id=%s",
+                (self.now - timedelta(seconds=1), run.task_id),
+            )
+            conn.commit()
+        current = queue.claim_next_fenced(
+            "same-worker", lease_seconds=300, now=self.now + timedelta(seconds=2),
+        )
+        self.assertGreater(current.lease_generation, stale.lease_generation)
+        with self.assertRaises(RunStoreError):
+            store.save_if_claim_owned(
+                run, stale, now=self.now + timedelta(seconds=3),
+            )
+        store.save_if_claim_owned(
+            run, current, now=self.now + timedelta(seconds=3),
+        )
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM artifacts WHERE task_id=%s",
+                (run.task_id,),
+            ).fetchone()
+        self.assertEqual(row[0], len(run.artifacts))
+
+    def test_approval_latest_deny_overrides_prior_approval(self):
+        ledger = PostgreSQLApprovalLedger(self.connect)
+        digest = "a" * 64
+        ledger.record_decision(
+            "approval-task", ApprovalStage.PLAN, "human-1", digest, True,
+            now=self.now,
+        )
+        self.assertTrue(ledger.require_approved(
+            "approval-task", ApprovalStage.PLAN, digest,
+        ).approved)
+        ledger.record_decision(
+            "approval-task", ApprovalStage.PLAN, "human-1", digest, False,
+            now=self.now + timedelta(seconds=1),
+        )
+        with self.assertRaises(ApprovalError):
+            ledger.require_approved("approval-task", ApprovalStage.PLAN, digest)
+
+    def test_request_quota_race_never_exceeds_limit(self):
+        ledger = PostgreSQLDailyUsageLedger(self.connect)
+
+        def reserve(_):
+            try:
+                return ledger.reserve("quota-provider", 1, now=self.now)
+            except DailyQuotaExceeded:
+                return "exhausted"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(reserve, range(2)))
+        self.assertEqual(sum(value == "exhausted" for value in outcomes), 1)
+        self.assertEqual(sum(isinstance(value, int) for value in outcomes), 1)
+
+    def test_token_reservation_race_serializes_active_capacity(self):
+        ledger = PostgreSQLDailyTokenUsageLedger(self.connect)
+
+        def reserve(_):
+            try:
+                return ledger.reserve(
+                    "token-provider", "token-model", 100, 60, now=self.now,
+                )
+            except DailyTokenBudgetExceeded:
+                return "exhausted"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(reserve, range(2)))
+        self.assertEqual(sum(value == "exhausted" for value in outcomes), 1)
+        reservation_id = next(value for value in outcomes if value != "exhausted")
+        usage = ledger.settle(reservation_id, None, None, now=self.now)
+        self.assertEqual(usage["unmetered_attempts"], 1)
+        with self.assertRaises(TokenUsageUnavailable):
+            ledger.reserve("token-provider", "token-model", 100, 10, now=self.now)
+
+    def test_provider_request_terminal_and_reconciliation_are_serialized(self):
+        ledger = PostgreSQLProviderUsageLedger(self.connect)
+        attempt = ledger.begin_request(
+            provider_id="journal-provider", model_id="journal-model",
+            role="specialist", task_id="journal-task",
+            phase="implementation", now=self.now,
+        )
+        ledger.finish_request(attempt, "transport_error_unknown", now=self.now)
+        with self.assertRaises(ValueError):
+            ledger.finish_request(attempt, "response_received", now=self.now)
+        unresolved = ledger.unresolved_requests()
+        self.assertTrue(any(row["attempt_id"] == attempt for row in unresolved))
+        ledger.reconcile_request(
+            attempt, actor_id="operator-1",
+            resolution="confirmed_not_received",
+            evidence_ref="ticket-42", now=self.now,
+        )
+        self.assertFalse(any(
+            row["attempt_id"] == attempt for row in ledger.unresolved_requests()
+        ))
+        ledger.record_attempt(
+            provider_id="journal-provider", model_id="journal-model",
+            role="specialist", input_chars=100, output_chars=50,
+            outcome="success", input_tokens=20, output_tokens=10,
+            now=self.now,
+        )
+
+    def test_free_tier_registry_uses_latest_unexpired_operator_evidence(self):
+        registry = PostgreSQLFreeTierRegistry(self.connect)
+        registry.record_verification(
+            provider_id="free-provider", model_id="free-model", status="free",
+            verified_at=self.now, recheck_after=self.now + timedelta(days=7),
+            source_name="Official pricing",
+            source_url="https://provider.example/pricing",
+        )
+        self.assertEqual(
+            registry.require_current_free("free-provider", "free-model", now=self.now)["status"],
+            "free",
+        )
+        registry.record_verification(
+            provider_id="free-provider", model_id="free-model", status="unknown",
+            verified_at=self.now + timedelta(seconds=1),
+            recheck_after=self.now + timedelta(days=8),
+            source_name="Recheck",
+            source_url="https://provider.example/pricing",
+        )
+        with self.assertRaises(FreeTierVerificationError):
+            registry.require_current_free(
+                "free-provider", "free-model", now=self.now + timedelta(seconds=2),
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
