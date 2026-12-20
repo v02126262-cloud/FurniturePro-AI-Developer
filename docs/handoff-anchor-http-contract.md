@@ -2,10 +2,7 @@
 
 ## Status
 
-The repository includes a client adapter, not a hosted service. No endpoint, account,
-credential, or remote database is provisioned by this change. Production use remains
-disabled until an operator deploys and independently secures a service implementing
-this contract.
+The repository includes a bounded HTTPS client adapter and a testable reference WSGI service in `orchestrator/anchor_service.py`. The reference service uses runtime bearer-token journal allowlists, per-journal HMAC verification keys, SQLite WAL with FULL synchronous mode, transactional conditional writes, and append-only revision history. It is not deployed or internet-exposed by this repository. No endpoint, account, credential, secret manager, backup system, or production database is provisioned. Production use remains disabled until an operator deploys and independently secures the service and completes the activation tests below.
 
 ## Resource model
 
