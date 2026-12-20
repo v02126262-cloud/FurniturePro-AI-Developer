@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import tempfile
 from dataclasses import replace
 import unittest
@@ -80,6 +81,25 @@ class ResumableControllerTests(unittest.TestCase):
         self.assertEqual(result.completed_roles, (Role.COORDINATOR.value,))
         self.assertEqual(len(self.store.load(self.run.task_id).artifacts), 2)
         self.assertEqual(adapter.calls, 1)
+
+    def test_corrupt_handoff_journal_blocks_provider_call_on_resume(self):
+        first_gateway, _ = make_gateway([coordinator_output()])
+        first = execute_current_phase(self.run, first_gateway, self.store)
+        connection = sqlite3.connect(self.store.db_path)
+        try:
+            connection.execute("DROP TRIGGER agent_handoff_events_no_update")
+            connection.execute(
+                "UPDATE agent_handoff_events SET event_hash=? WHERE task_id=?",
+                ("0" * 64, self.run.task_id),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        gateway, adapter = make_gateway([lead_output()])
+        with self.assertRaises(ControllerError):
+            execute_current_phase(first.run, gateway, self.store)
+        self.assertEqual(adapter.calls, 0)
 
     def test_resume_skips_already_saved_roles(self):
         gateway, _ = make_gateway([coordinator_output()])
