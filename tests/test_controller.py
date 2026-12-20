@@ -15,6 +15,8 @@ from orchestrator.storage import SQLiteRunStore
 from orchestrator.learning import SQLiteLearningLedger, EvidenceKind, LessonDecision
 from orchestrator.task_contract import TaskSpec
 from orchestrator.task_queue import QueueStatus, SQLiteTaskQueue
+from orchestrator.handoff_anchor import SignedHandoffAnchor, VersionedAnchor
+from orchestrator.handoff_anchor_runtime import initialize_handoff_anchor
 
 
 class SequenceAdapter:
@@ -52,6 +54,24 @@ def lead_output():
     return json.dumps({"technical_plan": "Plan", "acceptance_criteria": "Criteria"})
 
 
+class MemoryAnchorStore:
+    def __init__(self):
+        self.records = {}
+        self.counter = 0
+
+    def read(self, journal_id):
+        return self.records.get(journal_id)
+
+    def compare_and_swap(self, journal_id, expected_revision, payload):
+        current = self.records.get(journal_id)
+        if (current.revision if current else None) != expected_revision:
+            return None
+        self.counter += 1
+        revision = f'"controller-rev-{self.counter}"'
+        self.records[journal_id] = VersionedAnchor(revision, payload)
+        return revision
+
+
 class ResumableControllerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -81,6 +101,62 @@ class ResumableControllerTests(unittest.TestCase):
         self.assertEqual(result.completed_roles, (Role.COORDINATOR.value,))
         self.assertEqual(len(self.store.load(self.run.task_id).artifacts), 2)
         self.assertEqual(adapter.calls, 1)
+
+    def test_external_anchor_is_verified_and_advanced_by_controller(self):
+        gateway, _ = make_gateway([coordinator_output()])
+        first = execute_current_phase(self.run, gateway, self.store)
+        remote_store = MemoryAnchorStore()
+        anchor = SignedHandoffAnchor(remote_store, b"z" * 32)
+        journal_id = "controller-global-journal"
+        initial = initialize_handoff_anchor(anchor, self.store.db_path, journal_id)
+        self.assertEqual(initial.sequence, 1)
+
+        planned = advance_run(first.run, Phase.PLANNING)
+        self.store.save(planned)
+        next_gateway, adapter = make_gateway([lead_output()])
+        result = execute_current_phase(
+            planned, next_gateway, self.store,
+            handoff_anchor=anchor, anchor_journal_id=journal_id,
+        )
+        self.assertEqual(result.completed_roles, (Role.TECHNICAL_LEAD.value,))
+        self.assertEqual(adapter.calls, 1)
+        self.assertEqual(anchor.read_trusted(journal_id).sequence, 2)
+
+    def test_external_anchor_missing_blocks_provider_before_call(self):
+        remote_store = MemoryAnchorStore()
+        anchor = SignedHandoffAnchor(remote_store, b"z" * 32)
+        gateway, adapter = make_gateway([coordinator_output()])
+        with self.assertRaises(ControllerError):
+            execute_current_phase(
+                self.run, gateway, self.store,
+                handoff_anchor=anchor, anchor_journal_id="controller-global-journal",
+            )
+        self.assertEqual(adapter.calls, 0)
+
+    def test_external_anchor_detects_local_journal_tampering_before_provider(self):
+        gateway, _ = make_gateway([coordinator_output()])
+        first = execute_current_phase(self.run, gateway, self.store)
+        remote_store = MemoryAnchorStore()
+        anchor = SignedHandoffAnchor(remote_store, b"z" * 32)
+        journal_id = "controller-global-journal"
+        initialize_handoff_anchor(anchor, self.store.db_path, journal_id)
+        connection = sqlite3.connect(self.store.db_path)
+        try:
+            connection.execute("DROP TRIGGER agent_handoff_events_no_update")
+            connection.execute(
+                "UPDATE agent_handoff_events SET event_hash=? WHERE sequence=1",
+                ("f" * 64,),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        gateway2, adapter = make_gateway([lead_output()])
+        with self.assertRaises(ControllerError):
+            execute_current_phase(
+                first.run, gateway2, self.store,
+                handoff_anchor=anchor, anchor_journal_id=journal_id,
+            )
+        self.assertEqual(adapter.calls, 0)
 
     def test_corrupt_handoff_journal_blocks_provider_call_on_resume(self):
         first_gateway, _ = make_gateway([coordinator_output()])
