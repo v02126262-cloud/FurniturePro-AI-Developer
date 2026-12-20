@@ -130,6 +130,22 @@ def _save_run_then_crash_in_process(dsn, schema, task_id, claim_values, now_iso)
     os._exit(73 if outcome == "saved" else 74)
 
 
+
+def _insert_then_crash_before_commit(dsn, schema, marker, ready_event):
+    """Exit abruptly with an open transaction so PostgreSQL must roll it back."""
+    import psycopg
+    from psycopg import sql as psycopg_sql
+
+    conn = psycopg.connect(dsn)
+    conn.execute(
+        psycopg_sql.SQL("SET search_path TO {}").format(psycopg_sql.Identifier(schema))
+    )
+    conn.execute(
+        "INSERT INTO crash_atomicity_probe(marker) VALUES (%s)", (marker,),
+    )
+    ready_event.set()
+    os._exit(75)
+
 def _reserve_quota_in_process(dsn, schema, provider_id, now_iso):
     import psycopg
     from psycopg import sql as psycopg_sql
@@ -1121,6 +1137,51 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         self.assertEqual(
             queue_row, ("claimed", claim.worker_id, claim.lease_generation),
         )
+
+    def test_database_connection_crash_rolls_back_uncommitted_transaction(self):
+        """A dead worker connection must not leave a partially committed write."""
+        marker = "crash-" + uuid.uuid4().hex
+        with self.connect() as conn:
+            conn.execute("CREATE TABLE crash_atomicity_probe (marker TEXT PRIMARY KEY)")
+            conn.commit()
+
+        ready = multiprocessing.get_context("spawn").Event()
+        process = multiprocessing.get_context("spawn").Process(
+            target=_insert_then_crash_before_commit,
+            args=(DSN, self.schema, marker, ready),
+        )
+        try:
+            process.start()
+            self.assertTrue(ready.wait(timeout=20), "Child did not reach the uncommitted write.")
+            process.join(timeout=20)
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=10)
+                self.fail("Crash simulation process did not terminate.")
+            self.assertEqual(process.exitcode, 75)
+
+            # The server detects the closed client socket and aborts its transaction.
+            with self.connect() as conn:
+                self.assertEqual(conn.execute(
+                    "SELECT COUNT(*) FROM crash_atomicity_probe WHERE marker=%s",
+                    (marker,),
+                ).fetchone()[0], 0)
+                conn.execute(
+                    "INSERT INTO crash_atomicity_probe(marker) VALUES (%s)",
+                    (marker + "-recovery",),
+                )
+                conn.commit()
+                self.assertEqual(conn.execute(
+                    "SELECT COUNT(*) FROM crash_atomicity_probe WHERE marker=%s",
+                    (marker + "-recovery",),
+                ).fetchone()[0], 1)
+        finally:
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=10)
+            with self.connect() as conn:
+                conn.execute("DROP TABLE IF EXISTS crash_atomicity_probe")
+                conn.commit()
 
     def test_worker_crash_after_durable_save_is_recoverable_without_duplicate_artifacts(self):
         queue = PostgreSQLTaskQueue(self.connect)
