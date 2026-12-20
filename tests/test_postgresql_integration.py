@@ -383,6 +383,91 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         self.assertEqual(queued.lease_generation, claim.lease_generation)
         self.assertEqual(adapter.last_request.task_id, task_id)
 
+    def test_controller_recovers_postgresql_workflow_from_persisted_planning_phase(self):
+        """A reclaimed worker resumes the saved phase without replaying completed intake."""
+        task_id = "controller-resume-" + uuid.uuid4().hex[:12]
+        spec = TaskSpec(
+            "Resume a partially completed workflow", "Controller Recovery",
+            ("src/recovery.py",),
+        )
+        run = create_run(spec, task_id)
+        run = record_role_outputs(run, Role.COORDINATOR, {
+            "task_record": "Original intake scope",
+            "status_report": "Intake completed before worker interruption",
+        })
+        run = advance_run(run, Phase.PLANNING)
+
+        queue = PostgreSQLTaskQueue(self.connect)
+        approvals = PostgreSQLApprovalLedger(self.connect)
+        store = PostgreSQLFencedRunStore(self.connect)
+        queue.enqueue(task_id, {
+            "task": spec.task,
+            "project": spec.project,
+            "allowed_paths": list(spec.allowed_paths),
+        }, now=self.now)
+        first_claim = queue.claim_next_fenced(
+            "planning-recovery-worker", lease_seconds=120, now=self.now,
+        )
+        self.assertIsNotNone(first_claim)
+        store.save_if_claim_owned(run, first_claim, now=self.now)
+        approvals.record_decision(
+            task_id, ApprovalStage.INTAKE, "integration-reviewer",
+            scope_fingerprint(spec), True, now=self.now,
+        )
+
+        class TechnicalLeadAdapter:
+            provider_id = "offline"
+            model_id = "planning-recovery-fixture"
+
+            def __init__(self):
+                self.calls = 0
+
+            def generate(self, request):
+                self.calls += 1
+                return json.dumps({
+                    "technical_plan": "Resume from the durable planning checkpoint",
+                    "acceptance_criteria": "Preserve intake and persist both planning outputs",
+                })
+
+        adapter = TechnicalLeadAdapter()
+        gateway = ProviderGateway(
+            ProviderConfig(
+                "offline", "planning-recovery-fixture", free_tier_only=False,
+                max_requests_per_run=5, max_input_chars=20_000,
+                max_output_chars=8_000, max_total_chars_per_run=60_000,
+            ),
+            adapter,
+        )
+
+        result = resume_claimed_task(
+            task_id, "planning-recovery-worker", gateway,
+            queue, store, approval_ledger=approvals, lease_claim=first_claim,
+            lease_seconds=120, now=self.now + timedelta(seconds=1),
+        )
+
+        self.assertEqual(result.run.workflow.phase, Phase.PLANNING)
+        self.assertEqual(result.completed_roles, (Role.TECHNICAL_LEAD.value,))
+        self.assertEqual(result.skipped_roles, ())
+        self.assertEqual(adapter.calls, 1)
+        self.assertEqual(len(result.run.artifacts), 4)
+        persisted = store.load(task_id)
+        self.assertEqual(persisted.workflow.history, (
+            Phase.INTAKE.value, Phase.PLANNING.value,
+        ))
+        self.assertEqual(
+            next(item.content for item in persisted.artifacts
+                 if item.kind == "task_record"),
+            "Original intake scope",
+        )
+        self.assertEqual(
+            next(item.content for item in persisted.artifacts
+                 if item.kind == "technical_plan"),
+            "Resume from the durable planning checkpoint",
+        )
+        queued = queue.get(task_id)
+        self.assertEqual(queued.status.value, "claimed")
+        self.assertEqual(queued.lease_generation, first_claim.lease_generation)
+
     def test_controller_rejects_reclaimed_postgresql_claim_before_provider_call(self):
         """A stale same-worker generation cannot enter controller/provider execution."""
         task_id = "controller-stale-" + uuid.uuid4().hex[:12]
