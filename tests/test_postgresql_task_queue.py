@@ -30,10 +30,10 @@ class FakeCursor:
         normalized = " ".join(sql.lower().split())
         if normalized.startswith("select task_id,spec_json,status"):
             if "for update skip locked" in normalized:
-                self.many = [(
+                self.one = (
                     "task-1", SPEC, "pending", STAMP, STAMP, None, None,
                     0, 0, None,
-                )]
+                )
             else:
                 self.one = self.connection.claim_row
         elif normalized.startswith("update queued_tasks"):
@@ -89,6 +89,9 @@ class PostgreSQLTaskQueueContractTests(unittest.TestCase):
         sql = [statement for statement, _ in connection.statements]
         claim_sql = next(statement for statement in sql if "for update skip locked" in statement)
         self.assertIn("order by", claim_sql)
+        self.assertIn("limit 1 for update skip locked", claim_sql)
+        self.assertIn("required_capabilities", claim_sql)
+        self.assertIn("required_roles", claim_sql)
         self.assertIn("lease_generation=lease_generation+1", " ".join(sql))
         self.assertIn("queue_events", " ".join(sql))
         self.assertEqual(connection.commits, 1)
