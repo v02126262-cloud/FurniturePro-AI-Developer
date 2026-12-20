@@ -141,3 +141,16 @@ Private repository credentials, automatic source inspection, application code ch
 - [x] Require queue and run state to share one SQLite file for queued execution; atomically verify live claim ownership and persist each run update under one IMMEDIATE transaction. Split-database queued execution is rejected.
 - [x] Add an append-only, source-attributed free-tier verification registry with expiry/recheck dates and opt-in gateway enforcement.
 - [ ] Keep provider switching manual until duplicate-call, request-idempotency, and cross-provider cost semantics are explicitly reviewed.
+
+
+## PostgreSQL persistence implementation
+
+- [x] Add transactional PostgreSQL core schema migration for queue, run snapshots, and immutable artifacts; static contract tests only.
+- [x] Add transactional PostgreSQL migrations for approvals, request quotas, token reservations, provider request/usage journals, and free-tier evidence; static contract tests only.
+- [x] Implement the initial DB-API PostgreSQL fenced task-queue adapter with one-row `FOR UPDATE SKIP LOCKED` claiming, capability/role filtering, monotonically increasing generations, atomic event writes, renewal, assertion, completion, and blocking.
+- [x] Add fake-connection unit tests for PostgreSQL queue protocol conformance, SQL shape, generation behavior, expiry rejection, and transaction rollback.
+- [ ] Execute migrations and queue adapter against supported real PostgreSQL server versions; add multi-process/multi-connection race tests.
+- [ ] Implement PostgreSQL fenced run/artifact persistence in the same transaction as exact queue-generation verification.
+- [ ] Implement PostgreSQL approval, request quota, token budget, provider journal/telemetry, and free-tier adapters.
+- [ ] Add SQLite/PostgreSQL shared adapter-conformance suites and migration checksum/upgrade policy.
+- [ ] Migrate controller and workers to portable persistence protocols without enabling remote execution by default.
