@@ -296,6 +296,83 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
 
             with connect_source() as connection:
                 connection.execute(
+                    """INSERT INTO queued_tasks(
+                           task_id,spec_json,status,created_at,updated_at,attempts,lease_generation
+                       ) VALUES (%s,%s,%s,now(),now(),%s,%s)""",
+                    ("backup-restore-task", '{"task":"backup probe"}', "completed", 1, 1),
+                )
+                connection.execute(
+                    """INSERT INTO queue_events(
+                           task_id,event_type,actor_id,occurred_at,previous_status,
+                           new_status,attempt,lease_generation
+                       ) VALUES (%s,%s,%s,now(),%s,%s,%s,%s)""",
+                    ("backup-restore-task", "completed", "backup-test", "claimed", "completed", 1, 1),
+                )
+                connection.execute(
+                    """INSERT INTO provider_daily_usage(provider_id,utc_date,requests)
+                       VALUES (%s,current_date,%s)""",
+                    ("backup-provider", 1),
+                )
+                connection.execute(
+                    """INSERT INTO provider_daily_token_events(
+                           provider_id,model_id,utc_date,input_tokens,output_tokens,metered,recorded_at
+                       ) VALUES (%s,%s,current_date,%s,%s,%s,now())""",
+                    ("backup-provider", "backup-model", 7, 5, True),
+                )
+                connection.execute(
+                    """INSERT INTO provider_token_budget_guard(provider_id,model_id)
+                       VALUES (%s,%s)""",
+                    ("backup-provider", "backup-model"),
+                )
+                connection.execute(
+                    """INSERT INTO provider_token_budget_limits(
+                           provider_id,model_id,daily_limit,configured_at
+                       ) VALUES (%s,%s,%s,now())""",
+                    ("backup-provider", "backup-model", 1000),
+                )
+                connection.execute(
+                    """INSERT INTO provider_token_reservations(
+                           reservation_id,provider_id,model_id,utc_date,reserved_tokens,created_at
+                       ) VALUES (%s,%s,%s,current_date,%s,now())""",
+                    ("backup-reservation", "backup-provider", "backup-model", 20),
+                )
+                connection.execute(
+                    """INSERT INTO provider_token_reservation_events(
+                           reservation_id,provider_id,model_id,utc_date,event_type,token_count,recorded_at
+                       ) VALUES (%s,%s,%s,current_date,%s,%s,now())""",
+                    ("backup-reservation", "backup-provider", "backup-model", "reserved", 20),
+                )
+                connection.execute(
+                    """INSERT INTO provider_request_events(
+                           attempt_id,occurred_at,provider_id,model_id,role,task_id,phase,event_type
+                       ) VALUES (%s,now(),%s,%s,%s,%s,%s,%s),(%s,now(),%s,%s,%s,%s,%s,%s)""",
+                    (
+                        "backup-attempt", "backup-provider", "backup-model", "reviewer",
+                        "backup-restore-task", "final_acceptance", "started",
+                        "backup-attempt", "backup-provider", "backup-model", "reviewer",
+                        "backup-restore-task", "final_acceptance", "response_received",
+                    ),
+                )
+                connection.execute(
+                    """INSERT INTO provider_request_reconciliations(
+                           attempt_id,reconciled_at,actor_id,resolution,evidence_ref
+                       ) VALUES (%s,now(),%s,%s,%s)""",
+                    ("backup-reconciled-attempt", "backup-operator", "indeterminate", "backup-ticket"),
+                )
+                connection.execute(
+                    """INSERT INTO provider_usage_events(
+                           occurred_at,provider_id,model_id,role,input_chars,output_chars,
+                           outcome,input_tokens,output_tokens
+                       ) VALUES (now(),%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    ("backup-provider", "backup-model", "reviewer", 120, 80, "success", 7, 5),
+                )
+                connection.execute(
+                    """INSERT INTO free_tier_verifications(
+                           provider_id,model_id,status,verified_at,recheck_after,source_name,source_url
+                       ) VALUES (%s,%s,%s,now(),now()+interval '1 day',%s,%s)""",
+                    ("backup-provider", "backup-model", "free", "backup test", "https://provider.example/pricing"),
+                )
+                connection.execute(
                     """INSERT INTO task_runs(task_id,spec_json,workflow_json,assignments_json)
                        VALUES (%s,%s,%s,%s)""",
                     ("backup-restore-task", '{"task":"backup probe"}', '{"phase":"complete"}', '{"lead":"test"}'),
@@ -338,6 +415,33 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     sql.SQL("SELECT COUNT(*) FROM {}.approval_events WHERE task_id=%s").format(sql.Identifier(schema)),
                     ("backup-restore-task",),
                 ).fetchone()[0]
+                expected_table_rows = {
+                    "schema_migrations": 2,
+                    "queued_tasks": 1,
+                    "queue_events": 1,
+                    "task_runs": 1,
+                    "artifacts": 1,
+                    "approval_events": 1,
+                    "provider_daily_usage": 1,
+                    "provider_daily_token_events": 1,
+                    "provider_token_budget_guard": 1,
+                    "provider_token_budget_limits": 1,
+                    "provider_token_reservations": 1,
+                    "provider_token_reservation_events": 1,
+                    "provider_request_events": 2,
+                    "provider_request_reconciliations": 1,
+                    "provider_usage_events": 1,
+                    "free_tier_verifications": 1,
+                }
+                restored_table_rows = {}
+                for table_name in expected_table_rows:
+                    count = restored.execute(
+                        sql.SQL("SELECT COUNT(*) FROM {}.{}").format(
+                            sql.Identifier(schema), sql.Identifier(table_name),
+                        )
+                    ).fetchone()[0]
+                    restored_table_rows[table_name] = count
+            self.assertEqual(restored_table_rows, expected_table_rows)
             self.assertEqual([row[0] for row in ledger], [1, 2])
             self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
             self.assertEqual(run, ('{"task":"backup probe"}', '{"phase":"complete"}', '{"lead":"test"}'))
