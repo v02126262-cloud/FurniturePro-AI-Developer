@@ -3,6 +3,10 @@ from datetime import timedelta
 import uuid
 
 from orchestrator.task_queue import QueueError
+from orchestrator.agents import Role
+from orchestrator.dispatcher import create_run, record_role_outputs
+from orchestrator.storage import RunStoreError
+from orchestrator.task_contract import TaskSpec
 
 
 TASK = {
@@ -112,3 +116,46 @@ def assert_token_budget_contract(testcase, ledger, *, now):
         provider_id, unknown_model, 100, 100, now=next_day,
     )
     ledger.settle(next_unknown_day, 0, 0, now=next_day)
+
+
+
+def assert_fenced_run_store_contract(testcase, queue, store, *, now):
+    """Verify stale-claim rejection and atomic run/artifact round-trip."""
+    task_id = "contract-run-" + uuid.uuid4().hex[:16]
+    spec = TaskSpec(
+        "Verify fenced run persistence", "Storage Contract",
+        ("orchestrator/storage.py",),
+    )
+    run = create_run(spec, task_id)
+    run = record_role_outputs(run, Role.COORDINATOR, {
+        "task_record": "Contract task accepted",
+        "status_report": "Ready for planning",
+    })
+    queue.enqueue(task_id, {
+        "task": spec.task, "project": spec.project,
+        "allowed_paths": list(spec.allowed_paths),
+    }, now=now)
+
+    stale = queue.claim_next_fenced(
+        "contract-run-worker-a", lease_seconds=30, now=now,
+    )
+    testcase.assertIsNotNone(stale)
+    current = queue.claim_next_fenced(
+        "contract-run-worker-b", lease_seconds=300,
+        now=now + timedelta(seconds=31),
+    )
+    testcase.assertIsNotNone(current)
+    testcase.assertGreater(current.lease_generation, stale.lease_generation)
+
+    with testcase.assertRaises(RunStoreError):
+        store.save_if_claim_owned(
+            run, stale, now=now + timedelta(seconds=32),
+        )
+    testcase.assertIsNone(store.load(task_id))
+
+    store.save_if_claim_owned(
+        run, current, now=now + timedelta(seconds=33),
+    )
+    restored = store.load(task_id)
+    testcase.assertEqual(restored, run)
+    testcase.assertEqual(restored.artifacts, run.artifacts)
