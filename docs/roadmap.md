@@ -40,7 +40,7 @@
 - [x] Add a local manual approval-recording CLI that requires explicit database paths and never starts execution.
 - [x] Require exact-scope durable human intake approval before a queued task can enter its first provider call; blocked-task requeue remains explicit and audited.
 - [x] Connect assigned agent roles to the provider gateway with strict JSON output validation.
-- Make every handoff explicit and auditable.
+- [x] Make every SQLite-backed agent role handoff explicit and auditable with persisted artifact digests, idempotent event keys, and resume-time reconciliation.
 - [x] Validate structured agent outputs and restored task/artifact snapshots before accepting an agent handoff.
 
 ## Stage 4 — isolated execution sandbox
