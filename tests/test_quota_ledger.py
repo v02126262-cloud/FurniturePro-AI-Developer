@@ -53,5 +53,10 @@ class DailyUsageLedgerTests(unittest.TestCase):
                 ledger.reserve("openrouter", 2, datetime(2026, 12, 18))
 
 
+    def test_shared_request_quota_behavior_contract(self):
+        with DailyUsageLedger(self.path) as ledger:
+            assert_request_quota_contract(self, ledger, now=self.now)
+
+
 if __name__ == "__main__":
     unittest.main()
