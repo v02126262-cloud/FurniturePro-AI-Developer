@@ -67,6 +67,16 @@ class ResumableControllerTests(unittest.TestCase):
     def test_runs_current_phase_and_persists_role_output(self):
         gateway, adapter = make_gateway([coordinator_output()])
         result = execute_current_phase(self.run, gateway, self.store)
+        from orchestrator.handoff_journal import verify_handoff_journal
+        journal_report = verify_handoff_journal(self.store.db_path)
+        self.assertTrue(journal_report["ok"], journal_report["issues"])
+        self.assertEqual(journal_report["event_count"], 1)
+        from orchestrator.handoff_journal import SQLiteHandoffJournal
+        with SQLiteHandoffJournal(self.store.db_path) as journal:
+            events = journal.events(self.run.task_id)
+        self.assertEqual(events[0]["from_agent"], "orchestrator")
+        self.assertEqual(events[0]["to_agent"], "COORDINATOR")
+        self.assertEqual(events[0]["phase"], "intake")
         self.assertEqual(result.completed_roles, (Role.COORDINATOR.value,))
         self.assertEqual(len(self.store.load(self.run.task_id).artifacts), 2)
         self.assertEqual(adapter.calls, 1)
@@ -74,6 +84,8 @@ class ResumableControllerTests(unittest.TestCase):
     def test_resume_skips_already_saved_roles(self):
         gateway, _ = make_gateway([coordinator_output()])
         first = execute_current_phase(self.run, gateway, self.store)
+        from orchestrator.handoff_journal import verify_handoff_journal
+        self.assertEqual(verify_handoff_journal(self.store.db_path)["event_count"], 1)
         next_phase = advance_run(first.run, Phase.PLANNING)
         self.store.save(next_phase)
         second_gateway, second_adapter = make_gateway([lead_output()])
