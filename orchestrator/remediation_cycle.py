@@ -269,6 +269,7 @@ def authorize_remediation_request(
     """
     if not isinstance(cycle, RemediationCycle):
         raise RemediationError("A valid remediation cycle is required.")
+    _validate_cycle(cycle)
     if cycle.status != CycleStatus.NEEDS_AUTHORIZATION or not cycle.attempts:
         raise RemediationError("No remediation request is awaiting authorization.")
     request = cycle.attempts[-1]
