@@ -383,6 +383,118 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         self.assertEqual(queued.lease_generation, claim.lease_generation)
         self.assertEqual(adapter.last_request.task_id, task_id)
 
+    def test_controller_recovers_independent_review_without_replaying_saved_security_review(self):
+        """A reclaimed worker skips durable review output and executes only the missing reviewer."""
+        task_id = "controller-review-" + uuid.uuid4().hex[:12]
+        spec = TaskSpec(
+            "Recover a partially completed independent review", "Controller Recovery",
+            ("src/review.py",),
+        )
+        run = create_run(spec, task_id)
+        run = record_role_outputs(run, Role.COORDINATOR, {
+            "task_record": "Review scope accepted",
+            "status_report": "Intake completed",
+        })
+        run = advance_run(run, Phase.PLANNING)
+        run = record_role_outputs(run, Role.TECHNICAL_LEAD, {
+            "technical_plan": "Bounded implementation plan",
+            "acceptance_criteria": "All required checks are reproducible",
+        })
+        run = advance_run(run, Phase.SPECIALIST_WORK, human_approval=True)
+        run = record_role_outputs(run, Role.SPECIALIST_ENGINEER, {
+            "implementation_proposal": "Implementation evidence is available",
+            "changed_file_list": "src/review.py",
+        })
+        run = advance_run(run, Phase.QA, human_approval=True)
+        run = record_role_outputs(run, Role.QA_ENGINEER, {
+            "test_plan": "Run the focused regression suite",
+            "test_evidence": "Focused regression suite passed",
+        })
+        run = advance_run(run, Phase.INDEPENDENT_REVIEW, qa_passed=True)
+        run = record_role_outputs(run, Role.SECURITY_REVIEWER, {
+            "security_findings": "No secrets or permission-boundary violations found",
+        })
+
+        queue = PostgreSQLTaskQueue(self.connect)
+        approvals = PostgreSQLApprovalLedger(self.connect)
+        store = PostgreSQLFencedRunStore(self.connect)
+        queue.enqueue(task_id, {
+            "task": spec.task,
+            "project": spec.project,
+            "allowed_paths": list(spec.allowed_paths),
+        }, now=self.now)
+        first_claim = queue.claim_next_fenced(
+            "review-recovery-worker", lease_seconds=120, now=self.now,
+        )
+        self.assertIsNotNone(first_claim)
+        store.save_if_claim_owned(run, first_claim, now=self.now)
+        recovered_claim = queue.claim_next_fenced(
+            "review-recovery-worker", lease_seconds=120,
+            now=self.now + timedelta(seconds=121),
+        )
+        self.assertIsNotNone(recovered_claim)
+        self.assertEqual(
+            recovered_claim.lease_generation, first_claim.lease_generation + 1,
+        )
+        approvals.record_decision(
+            task_id, ApprovalStage.INTAKE, "integration-reviewer",
+            scope_fingerprint(spec), True, now=self.now + timedelta(seconds=121),
+        )
+
+        class IndependentReviewerAdapter:
+            provider_id = "offline"
+            model_id = "review-recovery-fixture"
+
+            def __init__(self):
+                self.calls = 0
+
+            def generate(self, request):
+                self.calls += 1
+                return json.dumps({
+                    "review_report": "The saved implementation and QA evidence are consistent",
+                    "blockers": "None",
+                })
+
+        adapter = IndependentReviewerAdapter()
+        gateway = ProviderGateway(
+            ProviderConfig(
+                "offline", "review-recovery-fixture", free_tier_only=False,
+                max_requests_per_run=5, max_input_chars=20_000,
+                max_output_chars=8_000, max_total_chars_per_run=60_000,
+            ),
+            adapter,
+        )
+        result = resume_claimed_task(
+            task_id, "review-recovery-worker", gateway,
+            queue, store, approval_ledger=approvals, lease_claim=recovered_claim,
+            lease_seconds=120, now=self.now + timedelta(seconds=122),
+        )
+
+        self.assertEqual(result.run.workflow.phase, Phase.INDEPENDENT_REVIEW)
+        self.assertEqual(result.completed_roles, (Role.INDEPENDENT_REVIEWER.value,))
+        self.assertEqual(result.skipped_roles, (Role.SECURITY_REVIEWER.value,))
+        self.assertEqual(adapter.calls, 1)
+        persisted = store.load(task_id)
+        self.assertIsNotNone(persisted)
+        self.assertEqual(len(persisted.artifacts), 11)
+        self.assertEqual(persisted.workflow.history, (
+            Phase.INTAKE.value, Phase.PLANNING.value, Phase.SPECIALIST_WORK.value,
+            Phase.QA.value, Phase.INDEPENDENT_REVIEW.value,
+        ))
+        self.assertEqual(
+            next(item.content for item in persisted.artifacts
+                 if item.kind == "security_findings"),
+            "No secrets or permission-boundary violations found",
+        )
+        self.assertEqual(
+            next(item.content for item in persisted.artifacts
+                 if item.kind == "review_report"),
+            "The saved implementation and QA evidence are consistent",
+        )
+        queued = queue.get(task_id)
+        self.assertEqual(queued.status.value, "claimed")
+        self.assertEqual(queued.lease_generation, recovered_claim.lease_generation)
+
     def test_controller_recovers_postgresql_workflow_from_persisted_planning_phase(self):
         """A reclaimed worker resumes the saved phase without replaying completed intake."""
         task_id = "controller-resume-" + uuid.uuid4().hex[:12]
