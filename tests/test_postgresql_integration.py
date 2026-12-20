@@ -327,7 +327,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             cls.connect, cls.migration_dir,
         )
         applied = self.migration_runner.apply_all()
-        if tuple(item.version for item in applied) != (1, 2, 3, 4, 5):
+        if tuple(item.version for item in applied) != (1, 2, 3, 4, 5, 6):
             raise AssertionError("Fresh PostgreSQL schema did not apply all migrations.")
         self.now = datetime.now(timezone.utc)
 
@@ -1030,12 +1030,12 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             applied_versions = sorted(
                 record.version for batch in results for record in batch
             )
-            self.assertEqual(applied_versions, [1, 2, 3, 4, 5])
+            self.assertEqual(applied_versions, [1, 2, 3, 4, 5, 6])
             with connect_isolated() as connection:
                 rows = connection.execute(
                     "SELECT version FROM schema_migrations ORDER BY version"
                 ).fetchall()
-            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4, 5])
+            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4, 5, 6])
         finally:
             with psycopg.connect(DSN) as admin:
                 admin.execute(
@@ -1082,7 +1082,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect_source, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6))
 
             with connect_source() as connection:
                 connection.execute(
@@ -2574,7 +2574,7 @@ COMMIT;
         try:
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6))
 
             task_id = "postgres-process-race-" + uuid.uuid4().hex[:12]
             run = make_run(task_id)
