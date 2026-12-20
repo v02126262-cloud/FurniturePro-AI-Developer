@@ -44,6 +44,8 @@ class FakeCursor:
     def fetchone(self):
         if self.last_sql.startswith("select status,worker_id,lease_until"):
             return self.connection.queue_row
+        if self.last_sql.startswith("select lease_until > clock_timestamp()"):
+            return (self.connection.lease_live,)
         if self.last_sql.startswith("select spec_json,assignments_json"):
             return self.connection.existing_run
         return None
@@ -62,6 +64,7 @@ class FakeConnection:
         self.queue_row = queue_row
         self.existing_run = None
         self.artifacts = []
+        self.lease_live = True
         self.statements = []
         self.commits = 0
         self.rollbacks = 0
@@ -103,6 +106,7 @@ class PostgreSQLFencedRunStoreTests(unittest.TestCase):
             sum(x.startswith("insert into artifacts") for x in sql),
             len(run.artifacts),
         )
+        self.assertTrue(any("lease_until > clock_timestamp()" in sql for sql, _ in connection.statements))
         self.assertEqual(connection.commits, 1)
         self.assertEqual(connection.rollbacks, 0)
         self.assertTrue(connection.closed)
@@ -132,6 +136,17 @@ class PostgreSQLFencedRunStoreTests(unittest.TestCase):
             statement.startswith("insert into task_runs")
             for statement, _ in connection.statements
         ))
+
+    def test_lease_expiring_during_persistence_rolls_back_before_commit(self):
+        connection = self._connection()
+        connection.lease_live = False
+        adapter = PostgreSQLFencedRunStore(lambda: connection)
+        run = make_run()
+        claim = LeaseClaim(run.task_id, "worker-a", 4, "2026-12-20T12:05:00+00:00")
+        with self.assertRaises(RunStoreError):
+            adapter.save_if_claim_owned(run, claim, now=STAMP)
+        self.assertEqual(connection.commits, 0)
+        self.assertEqual(connection.rollbacks, 1)
 
     def test_claim_task_id_must_match_run(self):
         connection = self._connection()
