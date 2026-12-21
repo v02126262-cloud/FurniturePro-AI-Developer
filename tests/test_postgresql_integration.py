@@ -47,6 +47,7 @@ from orchestrator.postgresql_provider_usage import PostgreSQLProviderUsageLedger
 from orchestrator.postgresql_quota_ledger import PostgreSQLDailyUsageLedger
 from orchestrator.postgresql_task_queue import PostgreSQLTaskQueue
 from orchestrator.postgresql_token_quota import PostgreSQLDailyTokenUsageLedger
+from orchestrator.postgresql_worker import run_one_postgresql_iteration
 from orchestrator.providers import ProviderConfig, ProviderGateway
 from orchestrator.quota_ledger import DailyQuotaExceeded
 from orchestrator.storage import RunStoreError, SQLiteRunStore
@@ -438,6 +439,67 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(completed.status.value, "completed")
         store.close()
+
+    def test_postgresql_worker_blocks_unapproved_task_without_provider_call(self):
+        factory = self.connect
+        queue = PostgreSQLTaskQueue(factory)
+        store = PostgreSQLFencedRunStore(factory)
+        approvals = PostgreSQLApprovalLedger(factory)
+        quota = PostgreSQLDailyUsageLedger(factory)
+        telemetry = PostgreSQLProviderUsageLedger(factory)
+
+        class NeverCallAdapter:
+            provider_id = "offline-worker"
+            model_id = "deterministic-v1"
+
+            def __init__(self):
+                self.calls = 0
+
+            def generate(self, request):
+                self.calls += 1
+                raise AssertionError("Provider must not be called without intake approval.")
+
+        adapter = NeverCallAdapter()
+        gateway = ProviderGateway(
+            ProviderConfig(
+                "offline-worker", "deterministic-v1",
+                free_tier_only=False, max_requests_per_day=10,
+            ),
+            adapter, usage_ledger=quota, telemetry_ledger=telemetry,
+        )
+        run = make_run("pg-worker-unapproved")
+        queue.enqueue(run.task_id, {
+            "task": run.spec.task,
+            "project": run.spec.project,
+            "allowed_paths": list(run.spec.allowed_paths),
+        }, now=self.now)
+        seed_claim = queue.claim_next_fenced(
+            "pg-worker-seed", lease_seconds=60, now=self.now,
+        )
+        store.save_if_claim_owned(
+            run, seed_claim, now=self.now + timedelta(seconds=1),
+        )
+        queue.block_claim(seed_claim, reason="prepare saved run", now=self.now + timedelta(seconds=2))
+        queue.requeue(
+            run.task_id, "pg-worker-operator",
+            reason="return seeded task to pending", now=self.now + timedelta(seconds=3),
+        )
+
+        result = run_one_postgresql_iteration(
+            "pg-worker", gateway, queue, store, approvals,
+            connection_factory=factory, lease_seconds=60,
+            now=self.now + timedelta(seconds=4),
+        )
+        self.assertEqual(result.outcome, "BLOCKED")
+        self.assertEqual(result.reason_code, "ControllerError")
+        self.assertEqual(adapter.calls, 0)
+        self.assertEqual(queue.get(run.task_id).status.value, "blocked")
+        with self.connect() as connection:
+            request_count = connection.execute(
+                "SELECT COUNT(*) FROM provider_request_events WHERE task_id=%s",
+                (run.task_id,),
+            ).fetchone()[0]
+        self.assertEqual(request_count, 0)
 
     def test_postgresql_issue_intake_is_atomic_idempotent_and_conflict_safe(self):
         intake = PostgreSQLIssueIntake(self.connect)
