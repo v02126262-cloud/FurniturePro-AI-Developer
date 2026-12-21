@@ -262,6 +262,7 @@ class ProviderGateway:
                 token_reservation = self.token_usage_ledger.reserve(
                     self.config.provider_id, self.config.model_id,
                     self.config.max_tokens_per_day, self.config.max_tokens_per_request,
+                    attempt_id=request_attempt_id,
                 )
             except (RuntimeError, ValueError) as exc:
                 if request_attempt_id is not None:
