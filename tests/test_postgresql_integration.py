@@ -1731,6 +1731,51 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             ["enqueued", "claimed"],
         )
 
+    def test_postgresql_concurrent_heartbeat_and_finish_keep_one_terminal_event(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        task_id = "heartbeat-finish-race"
+        queue.enqueue(task_id, {
+            "task": "Race heartbeat against completion",
+            "project": "PostgreSQL Integration",
+            "allowed_paths": ["tests/test_heartbeat_finish_race.py"],
+        }, now=self.now)
+        claim = queue.claim_next_fenced(
+            "race-worker", lease_seconds=300, now=self.now,
+        )
+        barrier = threading.Barrier(2)
+
+        def renew():
+            local_queue = PostgreSQLTaskQueue(self.connect)
+            barrier.wait(timeout=5)
+            try:
+                return ("renewed", local_queue.renew_claim(
+                    claim, lease_seconds=300, now=self.now + timedelta(seconds=1),
+                ))
+            except QueueError:
+                return ("rejected", None)
+
+        def finish():
+            local_queue = PostgreSQLTaskQueue(self.connect)
+            barrier.wait(timeout=5)
+            return local_queue.finish_claim(claim, now=self.now + timedelta(seconds=2))
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            renew_future = pool.submit(renew)
+            finish_future = pool.submit(finish)
+            renewal = renew_future.result(timeout=15)
+            completed = finish_future.result(timeout=15)
+
+        self.assertEqual(completed.status.value, "completed")
+        self.assertIn(renewal[0], ("renewed", "rejected"))
+        self.assertEqual(queue.get(task_id).status.value, "completed")
+        events = queue.events_for(task_id)
+        event_types = [event.event_type for event in events]
+        self.assertIn(event_types, (
+            ["enqueued", "claimed", "completed"],
+            ["enqueued", "claimed", "lease_renewed", "completed"],
+        ))
+        self.assertEqual(event_types.count("completed"), 1)
+
     def test_fenced_run_save_rejects_reclaimed_generation_then_accepts_current(self):
         queue = PostgreSQLTaskQueue(self.connect)
         store = PostgreSQLFencedRunStore(self.connect)
