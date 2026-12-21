@@ -112,6 +112,7 @@ class TokenBudgetStore(Protocol):
     def reserve(
         self, provider_id: str, model_id: str, daily_limit: int,
         max_tokens_per_request: int, now: datetime | None = None,
+        *, attempt_id: str | None = None,
     ) -> str: ...
     def settle(
         self, reservation_id: str, input_tokens: int | None,
