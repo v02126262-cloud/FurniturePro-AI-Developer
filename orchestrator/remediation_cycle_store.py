@@ -59,25 +59,47 @@ def remediation_task_spec(request: RemediationRequest):
         raise RemediationStoreError("Remediation prompt does not fit the bounded task contract.") from exc
 
 
+def _request_to_dict(item: RemediationRequest) -> dict[str, object]:
+    return {
+        "remediation_id": item.remediation_id,
+        "parent_task_id": item.parent_task_id,
+        "attempt": item.attempt,
+        "max_attempts": item.max_attempts,
+        "project": item.project,
+        "task": item.task,
+        "allowed_paths": list(item.allowed_paths),
+        "finding_codes": list(item.finding_codes),
+        "prompt": item.prompt,
+    }
+
+
+def _request_from_dict(item: object) -> RemediationRequest:
+    if not isinstance(item, dict) or set(item) != {
+        "remediation_id", "parent_task_id", "attempt", "max_attempts",
+        "project", "task", "allowed_paths", "finding_codes", "prompt",
+    }:
+        raise ValueError("invalid remediation attempt shape")
+    if not isinstance(item["allowed_paths"], list) or not isinstance(item["finding_codes"], list):
+        raise ValueError("invalid remediation attempt collections")
+    return RemediationRequest(
+        remediation_id=item["remediation_id"],
+        parent_task_id=item["parent_task_id"],
+        attempt=item["attempt"],
+        max_attempts=item["max_attempts"],
+        project=item["project"],
+        task=item["task"],
+        allowed_paths=tuple(item["allowed_paths"]),
+        finding_codes=tuple(item["finding_codes"]),
+        prompt=item["prompt"],
+    )
+
+
 def _cycle_to_dict(cycle: RemediationCycle) -> dict[str, object]:
     _validate_cycle(cycle)
     return {
         "parent_task_id": cycle.parent_task_id,
         "max_attempts": cycle.max_attempts,
-        "attempts": [
-            {
-                "remediation_id": item.remediation_id,
-                "parent_task_id": item.parent_task_id,
-                "attempt": item.attempt,
-                "max_attempts": item.max_attempts,
-                "project": item.project,
-                "task": item.task,
-                "allowed_paths": list(item.allowed_paths),
-                "finding_codes": list(item.finding_codes),
-                "prompt": item.prompt,
-            }
-            for item in cycle.attempts
-        ],
+        "attempts": [_request_to_dict(item) for item in cycle.attempts],
         "status": cycle.status.value,
         "latest_audit_passed": cycle.latest_audit_passed,
     }
@@ -90,24 +112,7 @@ def _cycle_from_json(raw: str) -> RemediationCycle:
             "parent_task_id", "max_attempts", "attempts", "status", "latest_audit_passed",
         } or not isinstance(data["attempts"], list):
             raise ValueError("invalid cycle shape")
-        attempts = []
-        for item in data["attempts"]:
-            if not isinstance(item, dict) or set(item) != {
-                "remediation_id", "parent_task_id", "attempt", "max_attempts",
-                "project", "task", "allowed_paths", "finding_codes", "prompt",
-            }:
-                raise ValueError("invalid remediation attempt shape")
-            attempts.append(RemediationRequest(
-                remediation_id=item["remediation_id"],
-                parent_task_id=item["parent_task_id"],
-                attempt=item["attempt"],
-                max_attempts=item["max_attempts"],
-                project=item["project"],
-                task=item["task"],
-                allowed_paths=tuple(item["allowed_paths"]),
-                finding_codes=tuple(item["finding_codes"]),
-                prompt=item["prompt"],
-            ))
+        attempts = [_request_from_dict(item) for item in data["attempts"]]
         cycle = RemediationCycle(
             parent_task_id=data["parent_task_id"],
             max_attempts=data["max_attempts"],
@@ -159,6 +164,19 @@ class SQLiteRemediationCycleStore:
                 );
                 CREATE INDEX IF NOT EXISTS remediation_cycle_events_parent_idx
                     ON remediation_cycle_events(parent_task_id,event_id);
+                CREATE TABLE IF NOT EXISTS remediation_attempt_index (
+                    remediation_id TEXT PRIMARY KEY,
+                    parent_task_id TEXT NOT NULL,
+                    attempt INTEGER NOT NULL CHECK(attempt >= 1),
+                    request_json TEXT NOT NULL,
+                    request_digest TEXT NOT NULL
+                );
+                CREATE TRIGGER IF NOT EXISTS remediation_attempt_index_no_update
+                BEFORE UPDATE ON remediation_attempt_index
+                BEGIN SELECT RAISE(ABORT, 'remediation attempt index is immutable'); END;
+                CREATE TRIGGER IF NOT EXISTS remediation_attempt_index_no_delete
+                BEFORE DELETE ON remediation_attempt_index
+                BEGIN SELECT RAISE(ABORT, 'remediation attempt index is immutable'); END;
                 CREATE TABLE IF NOT EXISTS remediation_dispatches (
                     remediation_id TEXT PRIMARY KEY,
                     parent_task_id TEXT NOT NULL,
@@ -203,6 +221,20 @@ class SQLiteRemediationCycleStore:
             ) from exc
 
     @staticmethod
+    def _insert_attempt_index(connection, request: RemediationRequest) -> None:
+        payload = _canonical_json(_request_to_dict(request))
+        digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        try:
+            connection.execute(
+                """INSERT INTO remediation_attempt_index(
+                       remediation_id,parent_task_id,attempt,request_json,request_digest
+                   ) VALUES(?,?,?,?,?)""",
+                (request.remediation_id, request.parent_task_id, request.attempt, payload, digest),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise RemediationStoreError("A remediation attempt ID already exists in the immutable index.") from exc
+
+    @staticmethod
     def _actor(actor_id: str) -> str:
         if not isinstance(actor_id, str) or not actor_id.strip() or len(actor_id) > 100:
             raise RemediationStoreError("actor_id must be non-empty text within 100 characters.")
@@ -231,6 +263,8 @@ class SQLiteRemediationCycleStore:
                 "INSERT INTO remediation_cycles(parent_task_id,cycle_json,revision,updated_at) VALUES(?,?,1,?)",
                 (cycle.parent_task_id, payload, stamp),
             )
+            for request in cycle.attempts:
+                self._insert_attempt_index(self._connection, request)
             self._connection.execute(
                 """INSERT INTO remediation_cycle_events(
                        parent_task_id,event_type,actor_id,occurred_at,revision,idempotency_key,payload_json
@@ -300,11 +334,17 @@ class SQLiteRemediationCycleStore:
                 self._connection.commit()
                 return _cycle_from_json(current["cycle_json"]), int(current["revision"])
             current = self._connection.execute(
-                "SELECT revision FROM remediation_cycles WHERE parent_task_id=?",
+                "SELECT cycle_json,revision FROM remediation_cycles WHERE parent_task_id=?",
                 (cycle.parent_task_id,),
             ).fetchone()
             if current is None or int(current["revision"]) != expected_revision:
                 raise RemediationStoreError("Remediation cycle revision changed; reload before retrying.")
+            previous_cycle = _cycle_from_json(current["cycle_json"])
+            if (len(cycle.attempts) < len(previous_cycle.attempts)
+                    or cycle.attempts[:len(previous_cycle.attempts)] != previous_cycle.attempts):
+                raise RemediationStoreError("Persisted remediation attempts are immutable and append-only.")
+            for request in cycle.attempts[len(previous_cycle.attempts):]:
+                self._insert_attempt_index(self._connection, request)
             next_revision = expected_revision + 1
             changed = self._connection.execute(
                 """UPDATE remediation_cycles SET cycle_json=?,revision=?,updated_at=?
@@ -376,6 +416,27 @@ class SQLiteRemediationCycleStore:
         connection = queue._connection
         try:
             connection.execute("BEGIN IMMEDIATE")
+            attempt_row = connection.execute(
+                """SELECT parent_task_id,attempt,request_json,request_digest
+                   FROM remediation_attempt_index WHERE remediation_id=?""",
+                (remediation_id,),
+            ).fetchone()
+            if attempt_row is None:
+                raise RemediationStoreError("Remediation attempt is not present in the immutable attempt index.")
+            cycle_row = connection.execute(
+                "SELECT cycle_json FROM remediation_cycles WHERE parent_task_id=?",
+                (attempt_row["parent_task_id"],),
+            ).fetchone()
+            if cycle_row is None:
+                raise RemediationStoreError("Indexed remediation attempt has no parent cycle.")
+            cycle = _cycle_from_json(cycle_row["cycle_json"])
+            matches = tuple(item for item in cycle.attempts if item.remediation_id == remediation_id)
+            if len(matches) != 1 or _canonical_json(_request_to_dict(matches[0])) != attempt_row["request_json"]:
+                raise RemediationStoreError("Indexed remediation request conflicts with its parent cycle.")
+            request = matches[0]
+            spec = remediation_task_spec(request)
+            spec_json = _encode_spec(spec)
+            task_digest = hashlib.sha256(spec_json.encode("utf-8")).hexdigest()
             dispatch = connection.execute(
                 "SELECT * FROM remediation_dispatches WHERE remediation_id=?",
                 (remediation_id,),
@@ -388,40 +449,20 @@ class SQLiteRemediationCycleStore:
                 if queued is None or queued["spec_json"] is None:
                     raise RemediationStoreError("Dispatch receipt exists but its queue task is missing.")
                 task = _decode(queued)
-                spec_json = _encode_spec(task.spec)
-                digest = hashlib.sha256(spec_json.encode("utf-8")).hexdigest()
-                if (dispatch["parent_task_id"] != task.spec.project and False):
-                    raise RemediationStoreError("Dispatch receipt parent linkage is invalid.")
-                if digest != dispatch["task_digest"]:
+                digest = hashlib.sha256(_encode_spec(task.spec).encode("utf-8")).hexdigest()
+                if (dispatch["parent_task_id"] != request.parent_task_id
+                        or dispatch["attempt"] != request.attempt
+                        or dispatch["task_digest"] != digest
+                        or dispatch["task_digest"] != attempt_row["request_digest"]):
                     raise RemediationStoreError("Queued remediation task differs from its immutable dispatch receipt.")
                 connection.commit()
                 return task
 
-            cycle_row = connection.execute(
-                "SELECT cycle_json FROM remediation_cycles WHERE parent_task_id IN "
-                "(SELECT parent_task_id FROM remediation_cycle_events WHERE idempotency_key=?)",
-                (f"create:{remediation_id.split('.fix')[0]}",),
-            ).fetchone()
-            if cycle_row is None:
-                # Parent IDs may themselves contain '.fix'; resolve from the
-                # attempt's exact deterministic ID rather than guessing a prefix.
-                candidates = connection.execute(
-                    "SELECT cycle_json FROM remediation_cycles"
-                ).fetchall()
-                matched = []
-                for candidate in candidates:
-                    candidate_cycle = _cycle_from_json(candidate["cycle_json"])
-                    if any(item.remediation_id == remediation_id for item in candidate_cycle.attempts):
-                        matched.append(candidate_cycle)
-                if len(matched) != 1:
-                    raise RemediationStoreError("Remediation attempt is not uniquely linked to a stored cycle.")
-                cycle = matched[0]
-            else:
-                cycle = _cycle_from_json(cycle_row["cycle_json"])
-            request = authorize_remediation_request(cycle, remediation_id)
-            spec = remediation_task_spec(request)
-            spec_json = _encode_spec(spec)
-            task_digest = hashlib.sha256(spec_json.encode("utf-8")).hexdigest()
+            # Only the current outstanding request may be dispatched for the first time.
+            try:
+                authorize_remediation_request(cycle, remediation_id)
+            except RemediationError as exc:
+                raise RemediationStoreError("Only the current pending remediation attempt may be dispatched.") from exc
 
             approval = connection.execute(
                 """SELECT approval_id,actor_id,scope_digest,approved
