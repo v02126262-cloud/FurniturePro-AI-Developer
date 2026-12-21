@@ -113,7 +113,12 @@ def _validate_event_chains(events, task_by_id, issues: list[dict[str, str]]) -> 
             previous_generation = generation
 
         if history:
+            first = history[0]
             latest = history[-1]
+            if first["occurred_at"] != task["created_at"]:
+                issues.append({"code": "event_chain_created_at_mismatch", "detail": str(task_id)[:80]})
+            if latest["occurred_at"] != task["updated_at"]:
+                issues.append({"code": "event_chain_updated_at_mismatch", "detail": str(task_id)[:80]})
             if (latest["new_status"] != task["status"]
                     or latest["attempt"] != task["attempts"]
                     or latest["lease_generation"] != task["lease_generation"]):
