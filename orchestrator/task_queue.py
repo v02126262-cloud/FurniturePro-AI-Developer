@@ -530,13 +530,24 @@ class SQLiteTaskQueue:
         try:
             self._connection.execute("BEGIN IMMEDIATE")
             row = self._require_claim_row(claim, stamp)
-            self._connection.execute(
-                "UPDATE queued_tasks SET status=?,updated_at=?,worker_id=NULL,lease_until=NULL WHERE task_id=? AND lease_generation=?",
-                (status.value, stamp, claim.task_id, claim.lease_generation),
+            updated = self._connection.execute(
+                "UPDATE queued_tasks SET status=?,updated_at=?,worker_id=NULL,lease_until=NULL WHERE task_id=? AND status='claimed' AND worker_id=? AND lease_generation=?",
+                (status.value, stamp, claim.task_id, claim.worker_id, claim.lease_generation),
             )
+            if updated.rowcount != 1:
+                raise QueueError("The fenced claim changed before completion.")
             self._append_event(claim.task_id, status.value, claim.worker_id, stamp, "claimed", status.value, row["attempts"], reason)
+            # Read the committed result before commit, on this same connection.
+            # A post-commit read failure must not make a durable completion look
+            # like a failed operation to the caller.
+            updated_row = self._connection.execute(
+                "SELECT * FROM queued_tasks WHERE task_id=?", (claim.task_id,)
+            ).fetchone()
+            if updated_row is None:
+                raise QueueError("The completed queue row could not be read before commit.")
+            updated_task = _decode(updated_row)
             self._connection.commit()
-            return self.get(claim.task_id)
+            return updated_task
         except QueueError:
             self._connection.rollback(); raise
         except sqlite3.Error as exc:
