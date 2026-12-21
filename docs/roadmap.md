@@ -70,7 +70,8 @@
 - [x] Add a post-run audit that rejects unapproved file changes and unsafe workspace mutations.
 - [x] Write the trusted executor security contract and failure semantics.
 - [x] Add a bounded process supervisor with aggregate output accounting, wall-clock deadline, terminate/kill escalation, and fake-adapter tests.
-- [ ] Close host path TOCTOU races through private workspace staging or a trusted exclusive workspace lock.
+- [x] Add fd-based private staging of exact scoped files with O_NOFOLLOW traversal, source-stability checks, bounded copies, and cleanup tests.
+- [ ] Integrate staged-session ownership, exact approval revalidation, and immediate pre-launch workspace verification into one trusted execution entry point; direct mutable source-workspace checks alone do not close TOCTOU races.
 - [ ] Add a trusted OS process adapter and Docker launcher with rootless-daemon/image preflight, container-ID tracking, and independently enforced limits.
 - [ ] Add isolated workspaces, default-deny networking, and explicit execution approval enforcement.
 
