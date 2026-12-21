@@ -34,7 +34,7 @@ Exit codes:
 
 ## Implemented PostgreSQL boundary
 
-The repository contains eleven ordered, checksum-verified transactional migrations and PostgreSQL adapters for the fenced task queue, fenced run/artifact persistence, approvals, request quotas, token budgets, provider request/usage journals, free-tier evidence, and GitHub issue intake. Disposable CI applies the migrations and runs real-server integration tests on PostgreSQL 15, 16, 17, and 18. It also performs a disposable `pg_dump`/`pg_restore` rehearsal for representative durable records.
+The repository contains twelve ordered, checksum-verified transactional migrations and PostgreSQL adapters for the fenced task queue, fenced run/artifact persistence, approvals, request quotas, token budgets, provider request/usage journals, free-tier evidence, and GitHub issue intake. Disposable CI applies the migrations and runs real-server integration tests on PostgreSQL 15, 16, 17, and 18. It also performs a disposable `pg_dump`/`pg_restore` rehearsal for representative durable records.
 
 These checks are test evidence, not production backup automation. Follow the [PostgreSQL backup and restore runbook](postgresql-operations-runbook.md) for the operator-led procedure; it still requires deployment-specific credentials, encryption-key custody, retention, and restore drills. Historical upgrade paths, full SQLite/PostgreSQL behavioral parity, operator-provisioned connection and secret handling, and production worker operations remain open.
 
