@@ -6,6 +6,8 @@ from orchestrator.quota_ledger import DailyUsageLedger
 from orchestrator.token_quota import DailyTokenUsageLedger
 from orchestrator.free_tier_registry import SQLiteFreeTierRegistry
 
+from orchestrator.provider_usage import ProviderUsageLedgerError
+
 from orchestrator.providers import (
     AdapterResponse, GenerationRequest, ProviderConfig, ProviderError, ProviderGateway,
 )
@@ -153,7 +155,7 @@ class ProviderGatewayTests(unittest.TestCase):
     def test_journal_start_failure_consumes_no_durable_quotas(self):
         adapter = FakeAdapter()
         quota = FakeRequestQuotaStore()
-        telemetry = FakeProviderUsageStore(RuntimeError("journal unavailable"))
+        telemetry = FakeProviderUsageStore(ProviderUsageLedgerError("journal unavailable"))
         tokens = FakeTokenBudgetStore()
         gateway = ProviderGateway(
             self.config(max_tokens_per_day=100, max_tokens_per_request=50),
