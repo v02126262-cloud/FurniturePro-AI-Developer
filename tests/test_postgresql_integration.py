@@ -38,6 +38,8 @@ from orchestrator.postgresql_issue_intake import PostgreSQLIssueIntake
 from orchestrator.postgresql_approvals import PostgreSQLApprovalLedger
 from orchestrator.postgresql_migrations import MigrationError, PostgreSQLMigrationRunner
 from orchestrator.postgresql_fenced_run_store import PostgreSQLFencedRunStore
+from orchestrator.postgresql_execution_store import PostgreSQLFencedExecutionStore
+from orchestrator.storage_interfaces import FencedExecutionStore
 from orchestrator.postgresql_handoff_journal import PostgreSQLHandoffJournal
 from orchestrator.handoff_journal import HandoffJournalError
 from orchestrator.postgresql_free_tier_registry import PostgreSQLFreeTierRegistry
@@ -398,6 +400,44 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         self.assertTrue(final_report["ok"], final_report["issues"])
         self.assertEqual(final_report["event_count"], 3)
         self.assertEqual(len(final_report["last_hash"]), 64)
+
+    def test_postgresql_composite_execution_store_implements_portable_fenced_boundary(self):
+        store = PostgreSQLFencedExecutionStore(self.connect)
+        self.assertIsInstance(store, FencedExecutionStore)
+        run = make_run("pg-composite-execution")
+        store.enqueue(run.task_id, {
+            "task": run.spec.task,
+            "project": run.spec.project,
+            "allowed_paths": list(run.spec.allowed_paths),
+        }, now=self.now)
+        stale = store.claim_next_fenced(
+            "pg-composite-worker-a", lease_seconds=30, now=self.now,
+        )
+        current = store.claim_next_fenced(
+            "pg-composite-worker-b", lease_seconds=60,
+            now=self.now + timedelta(seconds=31),
+        )
+        self.assertIsNotNone(stale)
+        self.assertIsNotNone(current)
+        self.assertGreater(current.lease_generation, stale.lease_generation)
+
+        with self.assertRaises(RunStoreError):
+            store.persist_run(
+                run, stale, now=self.now + timedelta(seconds=32),
+            )
+        with store.heartbeat(
+            current, lease_seconds=60, interval_seconds=10,
+        ) as heartbeat:
+            heartbeat.require_live()
+            store.persist_run(
+                run, current, now=self.now + timedelta(seconds=33),
+            )
+        self.assertEqual(store.load_run(run.task_id), run)
+        completed = store.complete_claim(
+            current, now=self.now + timedelta(seconds=34),
+        )
+        self.assertEqual(completed.status.value, "completed")
+        store.close()
 
     def test_postgresql_issue_intake_is_atomic_idempotent_and_conflict_safe(self):
         intake = PostgreSQLIssueIntake(self.connect)
