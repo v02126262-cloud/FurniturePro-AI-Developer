@@ -11,11 +11,14 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+from threading import Lock
 from typing import Mapping
 
 _EXECUTION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _CONTAINER_ID = re.compile(r"^[0-9a-f]{64}$")
 _WORKER_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+_INITIALIZE_LOCK = Lock()
+
 _EVENT_TYPES = frozenset({
     "reserved", "candidate_recorded", "rejected_recorded",
     "completed", "blocked", "lease_expired",
@@ -54,12 +57,18 @@ class SQLiteDockerRecoveryJournal:
             raise RecoveryJournalError("An explicit journal database path is required.")
         self.db_path = str(db_path)
         try:
-            self._db = sqlite3.connect(self.db_path, timeout=10, isolation_level=None)
-            self._db.row_factory = sqlite3.Row
-            self._db.execute("PRAGMA busy_timeout=10000")
-            self._db.execute("PRAGMA journal_mode=WAL")
-            self._db.execute("PRAGMA synchronous=FULL")
-            self._db.executescript("""
+            # SQLite's journal_mode transition takes a database-wide lock. Serialize
+            # first-open/schema initialization within this process so two workers
+            # opening the same fresh file cannot race the WAL pragma.
+            with _INITIALIZE_LOCK:
+                self._db = sqlite3.connect(self.db_path, timeout=10, isolation_level=None)
+                self._db.row_factory = sqlite3.Row
+                self._db.execute("PRAGMA busy_timeout=10000")
+                current_mode = self._db.execute("PRAGMA journal_mode").fetchone()[0]
+                if str(current_mode).lower() != "wal":
+                    self._db.execute("PRAGMA journal_mode=WAL")
+                self._db.execute("PRAGMA synchronous=FULL")
+                self._db.executescript("""
                 CREATE TABLE IF NOT EXISTS docker_recovery_executions (
                     execution_id TEXT PRIMARY KEY,
                     container_id TEXT NOT NULL,
@@ -88,8 +97,11 @@ class SQLiteDockerRecoveryJournal:
                 CREATE TRIGGER IF NOT EXISTS docker_recovery_events_no_delete
                     BEFORE DELETE ON docker_recovery_events
                     BEGIN SELECT RAISE(ABORT, 'recovery events are append-only'); END;
-            """)
+                """)
         except sqlite3.Error as exc:
+            db = getattr(self, "_db", None)
+            if db is not None:
+                db.close()
             raise RecoveryJournalError(f"Could not initialize recovery journal: {type(exc).__name__}") from exc
 
     @staticmethod

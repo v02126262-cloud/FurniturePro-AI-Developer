@@ -21,6 +21,11 @@ class SQLiteApprovalLedgerTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_shared_approval_ledger_behavior_contract(self):
+        from storage_contracts import assert_approval_ledger_contract
+        with SQLiteApprovalLedger(self.path) as ledger:
+            assert_approval_ledger_contract(self, ledger, now=self.now)
+
     def test_records_and_persists_approval_for_exact_scope(self):
         with SQLiteApprovalLedger(self.path) as ledger:
             record = ledger.record_decision(
