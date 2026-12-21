@@ -1,4 +1,5 @@
 name: AI Developer Foundation CI
+# Lease-expiry offset regression coverage
 
 on:
   push:
