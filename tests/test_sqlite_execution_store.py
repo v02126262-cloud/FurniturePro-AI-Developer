@@ -11,6 +11,7 @@ from orchestrator.sqlite_execution_store import (
     SQLiteFencedExecutionStore,
 )
 from orchestrator.task_contract import TaskSpec
+from orchestrator.task_queue import QueueError
 
 
 def make_run():
@@ -123,7 +124,7 @@ class SQLiteFencedExecutionStoreTests(unittest.TestCase):
             heartbeat.start()
             try:
                 self.assertTrue(heartbeat._lost.wait(timeout=1.0))
-                with self.assertRaises(Exception):
+                with self.assertRaises(QueueError):
                     heartbeat.require_live()
             finally:
                 heartbeat._stop.set()
