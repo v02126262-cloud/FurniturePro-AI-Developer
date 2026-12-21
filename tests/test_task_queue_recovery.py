@@ -92,6 +92,38 @@ class TaskQueueRecoveryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 inspect_task_queue_recovery(self.path, **kwargs)
 
+    def test_recovery_rejects_journal_state_that_disagrees_with_task(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("journal-state", TASK, now=self.now)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER queue_events_no_update")
+            connection.execute(
+                "UPDATE queue_events SET new_status='blocked' WHERE task_id='journal-state'"
+            )
+        report = inspect_task_queue_recovery(self.path, now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "event_task_state_mismatch",
+            {item["code"] for item in report["issues"]},
+        )
+
+    def test_recovery_rejects_impossible_journal_transition(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("journal-transition", TASK, now=self.now)
+            queue.claim_next("worker-a", now=self.now, lease_seconds=300)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER queue_events_no_update")
+            connection.execute(
+                "UPDATE queue_events SET previous_status='blocked' "
+                "WHERE task_id='journal-transition' AND event_type='claimed'"
+            )
+        report = inspect_task_queue_recovery(self.path, now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "invalid_event_transition",
+            {item["code"] for item in report["issues"]},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
