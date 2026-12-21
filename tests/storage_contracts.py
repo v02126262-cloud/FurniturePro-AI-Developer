@@ -452,6 +452,31 @@ def assert_provider_request_journal_contract(testcase, ledger, *, now):
         ledger.request_attempt(reconciled_only_id), reconciled_history,
     )
 
+    # A failed preflight is conclusive evidence that no provider network call began.
+    not_sent_id = ledger.begin_request(
+        provider_id="contract-provider",
+        model_id="contract-model",
+        role="SPECIALIST_ENGINEER",
+        now=now + timedelta(seconds=8),
+    )
+    ledger.finish_request(
+        not_sent_id, "not_sent", now=now + timedelta(seconds=9),
+    )
+    testcase.assertEqual(
+        [event["event_type"] for event in ledger.request_attempt(not_sent_id)],
+        ["started", "not_sent"],
+    )
+    testcase.assertFalse(any(
+        row["attempt_id"] == not_sent_id for row in ledger.unresolved_requests()
+    ))
+    with testcase.assertRaises(ValueError):
+        ledger.reconcile_request(
+            not_sent_id, actor_id="contract-operator",
+            resolution="confirmed_not_received",
+            evidence_ref="preflight-not-sent",
+            now=now + timedelta(seconds=10),
+        )
+
     # A process crash after durable begin remains discoverable after reopening.
     crashed_id = ledger.begin_request(
         provider_id="contract-provider",
