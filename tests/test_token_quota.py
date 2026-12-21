@@ -150,6 +150,8 @@ class DailyTokenUsageLedgerTests(unittest.TestCase):
                     (reservation, "p-life", "m", self.now.date().isoformat(),
                      "reserved", 40, self.now.isoformat()),
                 )
+            # Clear SQLite's implicit transaction after the expected constraint failure.
+            db.rollback()
             ledger.settle(reservation, 5, 7, self.now)
             terminal = db.execute(
                 """SELECT provider_id,model_id,utc_date,event_type,token_count,recorded_at,usage_event_id
