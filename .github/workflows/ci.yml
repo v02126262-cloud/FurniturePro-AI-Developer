@@ -16,6 +16,7 @@ on:
       - feature/queue-journal-integrity
       - feature/fenced-heartbeat-identity
       - feature/utc-lease-expiry-comparison
+      - feature/sqlite-terminal-readback-atomicity
   pull_request:
     branches:
       - main
@@ -27,6 +28,8 @@ on:
       - feature/sqlite-read-snapshot
       - feature/queue-journal-integrity
       - feature/fenced-heartbeat-identity
+      - feature/utc-lease-expiry-comparison
+      - feature/sqlite-terminal-readback-atomicity
   workflow_dispatch:
 
 permissions:
