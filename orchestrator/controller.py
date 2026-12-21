@@ -80,7 +80,7 @@ def verify_task_handoff_coverage(
     can append it from already persisted immutable artifacts before continuing.
     Missing historical evidence or an event without matching artifacts fails closed.
     """
-    expected: dict[tuple[object, object], tuple[str, ...]] = {}
+    expected: dict[tuple[object, object], tuple[object, ...]] = {}
     for artifact in run.artifacts:
         key = (artifact.phase, artifact.role)
         expected.setdefault(key, ())
@@ -106,11 +106,13 @@ def verify_task_handoff_coverage(
                 continue
             issues.append({"code": "missing_historical_handoff", "detail": key})
             continue
+        event_digests = event.get("artifact_digests")
         if (
             event.get("from_agent") != "orchestrator"
             or event.get("to_agent") != role.value
             or event.get("phase") != phase.value
-            or tuple(event.get("artifact_digests", ())) != digests
+            or not isinstance(event_digests, (list, tuple))
+            or tuple(event_digests) != digests
         ):
             issues.append({"code": "handoff_artifact_mismatch", "detail": key})
 
