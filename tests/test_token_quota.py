@@ -291,6 +291,20 @@ class DailyTokenUsageLedgerTests(unittest.TestCase):
             ).fetchone()
             self.assertEqual((terminal["event_type"],terminal["attempt_id"]),("not_sent","attempt-safe"))
 
+    def test_recovery_keeps_legacy_or_unlinked_reservations_fail_closed(self):
+        cutoff = self.now + timedelta(minutes=5)
+        with DailyTokenUsageLedger(self.path) as ledger:
+            reservation = ledger.reserve("p-legacy", "m", 100, 30, self.now)
+            self.assertEqual(ledger.recover_not_dispatched(cutoff), ())
+            self.assertFalse(ledger.release_not_dispatched(reservation, cutoff))
+            self.assertEqual(
+                ledger._connection.execute(
+                    "SELECT COUNT(*) FROM provider_token_reservations WHERE reservation_id=?",
+                    (reservation,),
+                ).fetchone()[0],
+                1,
+            )
+
     def test_dispatch_recovery_rejects_naive_cutoff(self):
         with DailyTokenUsageLedger(self.path) as ledger:
             with self.assertRaises(ValueError):
