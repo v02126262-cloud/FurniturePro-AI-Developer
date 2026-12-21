@@ -35,8 +35,11 @@ class ControllerError(RuntimeError):
     """Raised when a persisted run cannot safely be resumed."""
 
 
-def _require_queued_gateway_controls(gateway: ProviderGateway) -> None:
-    """Require durable shared quota and request-journal stores for queued work."""
+def _require_queued_gateway_controls(gateway: ProviderGateway, run: TaskRun) -> None:
+    """Require durable shared controls only when the resumed phase will call a provider."""
+    pending_roles = [role for role in current_assignments(run) if not artifacts_for_role(run, role)]
+    if not pending_roles:
+        return
     if not isinstance(getattr(gateway, "usage_ledger", None), RequestQuotaStore):
         raise ControllerError(
             "A shared daily request-quota store is required before queued provider work."
@@ -437,7 +440,7 @@ def resume_claimed_task(
         raise ControllerError("Queued task scope does not match the saved workflow specification.")
     if not isinstance(approval_ledger, ApprovalStore):
         raise ControllerError("A durable approval store with explicit intake approval is required before queued provider work.")
-    _require_queued_gateway_controls(gateway)
+    _require_queued_gateway_controls(gateway, saved)
     try:
         approval_ledger.require_approved(
             task_id, ApprovalStage.INTAKE, scope_fingerprint(saved.spec)
