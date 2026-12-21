@@ -504,6 +504,29 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             self.assertIn("reason", columns)
 
 
+    def test_finish_claim_returns_transaction_snapshot_without_post_commit_read(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("terminal-readback", TASK, now=self.now)
+            claim = queue.claim_next_fenced("worker-a", now=self.now)
+
+            def fail_post_commit_read(_task_id):
+                raise sqlite3.OperationalError("simulated post-commit read failure")
+
+            # A terminal transition must return its transaction-local row and
+            # must not depend on a second read after the durable commit.
+            queue.get = fail_post_commit_read
+            completed = queue.finish_claim(claim, now=self.now + timedelta(seconds=1))
+            self.assertEqual(completed.status, QueueStatus.COMPLETED)
+            self.assertIsNone(completed.worker_id)
+
+            queue.get = SQLiteTaskQueue.get.__get__(queue, SQLiteTaskQueue)
+            persisted = queue.get("terminal-readback")
+            self.assertEqual(persisted.status, QueueStatus.COMPLETED)
+            self.assertEqual(
+                [event.event_type for event in queue.events_for("terminal-readback")],
+                ["enqueued", "claimed", "completed"],
+            )
+
     def test_shared_fenced_queue_behavior_contract(self):
         from storage_contracts import assert_fenced_queue_contract
         with SQLiteTaskQueue(self.path) as queue:
