@@ -93,7 +93,11 @@ def run_one_postgresql_iteration(
             raise WorkerError("PostgreSQL handoff journal integrity check failed; no task was claimed.")
         provider_report = inspect_postgresql_task_resume_state(connection_factory)
         if not provider_report.get("ok"):
-            raise WorkerError("PostgreSQL provider recovery inspection failed closed; no task was claimed.")
+            raise WorkerError(
+                "PostgreSQL provider recovery inspection failed closed: "
+                + repr(provider_report.get("issues", ()))
+                + "; no task was claimed."
+            )
 
         try:
             claim = queue.claim_next_fenced(
