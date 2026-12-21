@@ -30,3 +30,12 @@ The invocation builder enforces network disabled, read-only root filesystem, dro
 The CLI lifecycle adapter still requires integration testing against a real, operator-controlled rootless Docker daemon. Before enabling agent-triggered execution, add and verify the full approval/session/audit orchestration, daemon identity recheck immediately before create, a separately approved cleanup workflow built on the dry-run reconciliation plan, cancellation handling, and cleanup confirmation. Recovery journal data must be included in the future shared transactional persistence boundary before multi-runner deployment. CI does not launch Docker or execute model-generated code.
 
 No automatic Git commit, push, pull request, merge, or deployment is permitted. Real Docker execution remains disabled by default until the operator explicitly enables it on a trusted host.
+
+
+## Exact-approval execution gate
+
+The current implementation adds `orchestrator.authorized_sandbox_execution` as the single fail-closed composition point. It revalidates the live prepared session and exact `sandbox_execution` approval, requires the read-only Docker probe and CLI backend to use the same pinned local Unix socket, checks the operator-pinned rootless daemon ID and immutable preloaded image, then executes through the bounded container lifecycle and audits the staged workspace. The gate never copies changes back to the source repository.
+
+For the real POSIX launcher, the Docker executable must be an absolute path in its exact executable allowlist and the launcher must have an explicit local `DOCKER_HOST`. The backend passes both the executable and socket explicitly on every Docker CLI operation; it does not rely on the current Docker context. A fake/injected launcher may still be used by unit tests, but it is not accepted by the production execution gate unless the executable path is absolute and the socket binding is explicit.
+
+Post-run files remain in the private staged workspace for review. Applying them to a repository, creating commits, or pushing changes is a separate human-authorized workflow.
