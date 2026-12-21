@@ -17,7 +17,7 @@ from .remediation_cycle_store import (
     RemediationStoreError, _canonical_json, _cycle_from_json,
     _cycle_to_dict, _request_to_dict, remediation_task_spec,
 )
-from .task_queue import _encode_spec
+from .task_queue import QueueError, _encode_spec
 
 
 def _utc(value: datetime | None = None) -> datetime:
@@ -80,6 +80,10 @@ class PostgreSQLRemediationCycleStore:
         connection = self._connect()
         try:
             cursor = connection.cursor()
+            cursor.execute(
+                "SELECT pg_advisory_xact_lock(hashtext(%s), hashtext('remediation-cycle'))",
+                (cycle.parent_task_id,),
+            )
             cursor.execute(
                 "SELECT cycle_json FROM remediation_cycles WHERE parent_task_id=%s FOR UPDATE",
                 (cycle.parent_task_id,),
@@ -162,6 +166,12 @@ class PostgreSQLRemediationCycleStore:
         connection = self._connect()
         try:
             cursor = connection.cursor()
+            cursor.execute(
+                "SELECT parent_task_id FROM remediation_cycles WHERE parent_task_id=%s FOR UPDATE",
+                (cycle.parent_task_id,),
+            )
+            if cursor.fetchone() is None:
+                raise RemediationStoreError("Remediation cycle does not exist in durable storage.")
             cursor.execute(
                 """SELECT parent_task_id,event_type,payload_json,revision
                    FROM remediation_cycle_events WHERE idempotency_key=%s""",
