@@ -3413,6 +3413,89 @@ COMMIT;
         with self.assertRaises(TokenUsageUnavailable):
             ledger.reserve("token-provider", "token-model", 100, 10, now=self.now)
 
+    def test_token_dispatch_marker_blocks_recovery_and_pre_dispatch_reservation_is_released(self):
+        ledger = PostgreSQLDailyTokenUsageLedger(self.connect)
+        provider = "dispatch-recovery-" + uuid.uuid4().hex[:8]
+        model = "dispatch-recovery-model"
+        dispatched = ledger.reserve(
+            provider, model, 200, 30, now=self.now, attempt_id="attempt-dispatched",
+        )
+        safe = ledger.reserve(
+            provider, model, 200, 30, now=self.now, attempt_id="attempt-not-sent",
+        )
+        ledger.mark_dispatch_intent(dispatched, now=self.now)
+
+        self.assertFalse(ledger.release_not_dispatched(dispatched, now=self.now))
+        released = ledger.recover_not_dispatched(self.now + timedelta(minutes=1))
+        self.assertEqual(released, (safe,))
+        self.assertEqual(ledger.recover_not_dispatched(self.now + timedelta(minutes=1)), ())
+
+        with self.connect() as connection:
+            active = connection.execute(
+                """SELECT reservation_id FROM provider_token_reservations
+                   WHERE provider_id=%s ORDER BY reservation_id""",
+                (provider,),
+            ).fetchall()
+            history = connection.execute(
+                """SELECT reservation_id,event_type,attempt_id
+                   FROM provider_token_reservation_events
+                   WHERE reservation_id IN (%s,%s) ORDER BY event_id""",
+                (dispatched,safe),
+            ).fetchall()
+        self.assertEqual(active, [(dispatched,)])
+        self.assertEqual(
+            history,
+            [
+                (dispatched,"reserved","attempt-dispatched"),
+                (safe,"reserved","attempt-not-sent"),
+                (dispatched,"dispatch_intent","attempt-dispatched"),
+                (safe,"not_sent","attempt-not-sent"),
+            ],
+        )
+
+    def test_dispatch_marker_and_safe_release_serialize_on_reservation_row(self):
+        ledger = PostgreSQLDailyTokenUsageLedger(self.connect)
+        reservation = ledger.reserve(
+            "dispatch-race-" + uuid.uuid4().hex[:8], "model-a", 100, 40,
+            now=self.now, attempt_id="attempt-dispatch-race",
+        )
+        barrier = Barrier(2)
+
+        def mark(_):
+            barrier.wait(timeout=10)
+            try:
+                ledger.mark_dispatch_intent(reservation, now=self.now)
+                return "marked"
+            except ValueError:
+                return "reservation-finalized"
+
+        def release(_):
+            barrier.wait(timeout=10)
+            try:
+                return "released" if ledger.release_not_dispatched(reservation, now=self.now) else "retained"
+            except ValueError:
+                return "reservation-finalized"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(lambda fn: fn(0), (mark, release)))
+        self.assertIn(outcomes, (["marked","retained"], ["reservation-finalized","released"]))
+        with self.connect() as connection:
+            active = connection.execute(
+                "SELECT COUNT(*) FROM provider_token_reservations WHERE reservation_id=%s",
+                (reservation,),
+            ).fetchone()[0]
+            markers = connection.execute(
+                """SELECT COUNT(*) FROM provider_token_reservation_events
+                   WHERE reservation_id=%s AND event_type='dispatch_intent'""",
+                (reservation,),
+            ).fetchone()[0]
+            terminal = connection.execute(
+                """SELECT COUNT(*) FROM provider_token_reservation_events
+                   WHERE reservation_id=%s AND event_type='not_sent'""",
+                (reservation,),
+            ).fetchone()[0]
+        self.assertEqual((active,markers,terminal) in ((1,1,0),(0,0,1)), True)
+
     def test_shared_provider_request_journal_behavior_contract(self):
         ledger = PostgreSQLProviderUsageLedger(self.connect)
         assert_provider_request_journal_contract(self, ledger, now=self.now)
