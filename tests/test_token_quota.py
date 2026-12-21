@@ -235,6 +235,67 @@ class DailyTokenUsageLedgerTests(unittest.TestCase):
             self.assertIn("usage_event_id", columns)
 
 
+    def test_dispatch_marker_prevents_automatic_reservation_release(self):
+        import sqlite3
+        with DailyTokenUsageLedger(self.path) as ledger:
+            reservation = ledger.reserve(
+                "p-dispatch", "m", 100, 40, self.now, attempt_id="attempt-1",
+            )
+            ledger.mark_dispatch_intent(reservation, self.now)
+            self.assertFalse(ledger.release_not_dispatched(reservation, self.now))
+            self.assertEqual(
+                ledger._connection.execute(
+                    "SELECT attempt_id FROM provider_token_reservations WHERE reservation_id=?",
+                    (reservation,),
+                ).fetchone()["attempt_id"],
+                "attempt-1",
+            )
+            with self.assertRaises(sqlite3.IntegrityError):
+                ledger._connection.execute(
+                    """INSERT INTO provider_token_reservation_events
+                       (reservation_id,provider_id,model_id,utc_date,event_type,token_count,recorded_at,attempt_id)
+                       VALUES (?,?,?,?, 'not_sent',0,?,?)""",
+                    (reservation,"p-dispatch","m",self.now.date().isoformat(),
+                     self.now.isoformat(),"attempt-1"),
+                )
+            ledger._connection.rollback()
+            self.assertEqual(
+                ledger._connection.execute(
+                    "SELECT COUNT(*) FROM provider_token_reservations WHERE reservation_id=?",
+                    (reservation,),
+                ).fetchone()[0],
+                1,
+            )
+
+    def test_recovery_releases_only_stale_reservations_without_dispatch_intent(self):
+        cutoff = self.now + timedelta(minutes=5)
+        with DailyTokenUsageLedger(self.path) as ledger:
+            safe = ledger.reserve("p-recovery", "m", 200, 30, self.now, attempt_id="attempt-safe")
+            sent = ledger.reserve("p-recovery", "m", 200, 30, self.now, attempt_id="attempt-sent")
+            fresh = ledger.reserve("p-recovery", "m", 200, 30, cutoff, attempt_id="attempt-fresh")
+            ledger.mark_dispatch_intent(sent, self.now)
+
+            released = ledger.recover_not_dispatched(cutoff)
+
+            self.assertEqual(released, (safe,))
+            self.assertEqual(ledger.recover_not_dispatched(cutoff), ())
+            active = {
+                row["reservation_id"] for row in ledger._connection.execute(
+                    "SELECT reservation_id FROM provider_token_reservations"
+                ).fetchall()
+            }
+            self.assertEqual(active, {sent, fresh})
+            terminal = ledger._connection.execute(
+                "SELECT event_type,attempt_id FROM provider_token_reservation_events WHERE reservation_id=? AND event_type='not_sent'",
+                (safe,),
+            ).fetchone()
+            self.assertEqual((terminal["event_type"],terminal["attempt_id"]),("not_sent","attempt-safe"))
+
+    def test_dispatch_recovery_rejects_naive_cutoff(self):
+        with DailyTokenUsageLedger(self.path) as ledger:
+            with self.assertRaises(ValueError):
+                ledger.recover_not_dispatched(datetime(2026, 12, 19))
+
     def test_shared_token_budget_behavior_contract(self):
         from storage_contracts import assert_token_budget_contract
         with DailyTokenUsageLedger(self.path) as ledger:
