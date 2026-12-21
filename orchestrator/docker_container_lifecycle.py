@@ -218,6 +218,16 @@ class DockerCliBackend:
     def docker_host(self) -> str | None:
         return self._docker_host
 
+    @property
+    def production_ready(self) -> bool:
+        return (
+            isinstance(self._launcher, PosixSubprocessLauncher)
+            and self._docker_executable in self._launcher.allowed_executables
+            and self._docker_executable.startswith("/")
+            and self._docker_host is not None
+            and self._launcher.configured_docker_host in (None, self._docker_host)
+        )
+
     def _run_result(self, argv: tuple[str, ...], timeout: float, output_limit: int) -> ProcessResult:
         command = (self._docker_executable, *argv[1:])
         if self._docker_host is not None:
