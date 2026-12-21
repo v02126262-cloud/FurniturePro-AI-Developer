@@ -184,6 +184,16 @@ class SQLiteRemediationCycleStoreTests(unittest.TestCase):
         self.assertEqual(queued.spec.allowed_paths, request.allowed_paths)
         self.assertEqual([event.event_type for event in self.queue.events_for(request.remediation_id)], ["enqueued"])
         self.assertEqual(len(self.store.dispatch_events(request.remediation_id)), 1)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store._connection.execute(
+                "UPDATE remediation_dispatches SET task_digest='tampered' WHERE remediation_id=?",
+                (request.remediation_id,),
+            )
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store._connection.execute(
+                "UPDATE remediation_attempt_index SET request_digest='tampered' WHERE remediation_id=?",
+                (request.remediation_id,),
+            )
 
         replay = self.store.dispatch_attempt(
             request.remediation_id, queue=self.queue,
