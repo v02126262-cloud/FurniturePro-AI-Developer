@@ -18,7 +18,7 @@ on:
       - feature/remediation-scope-invariant
       - feature/remote-anchor-reference-service
       - feature/postgres-persistence-contract
-      - feature/queue-event-chain-audit
+      - feature/postgres-readiness-diagnostic
   workflow_dispatch:
 
 permissions:
