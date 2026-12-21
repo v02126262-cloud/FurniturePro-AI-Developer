@@ -51,6 +51,9 @@ from orchestrator.postgresql_token_quota import PostgreSQLDailyTokenUsageLedger
 from orchestrator.postgresql_worker import run_one_postgresql_iteration
 from orchestrator.postgresql_remediation_cycle_store import PostgreSQLRemediationCycleStore
 from orchestrator.postgresql_docker_recovery_journal import PostgreSQLDockerRecoveryJournal
+from orchestrator.postgresql_recovery_inspector import (
+    inspect_postgresql_recovery_state, verify_postgresql_recovery_journal,
+)
 from orchestrator.execution_recovery_journal import RecoveryJournalError
 from orchestrator.audit_handoff import coordinate_independent_audit
 from orchestrator.remediation_cycle import create_remediation_cycle, record_remediation_result
@@ -1061,6 +1064,40 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         self.assertEqual(
             [event.event_type for event in journal.events("pg-recovery-events")],
             ["reserved", "candidate_recorded"],
+        )
+
+    def test_postgresql_recovery_inspector_verifies_and_classifies_without_mutation(self):
+        journal = PostgreSQLDockerRecoveryJournal(self.connect)
+        journal.claim(
+            "pg-inspector-active", "a" * 64, "worker-active",
+            now_epoch=100, lease_seconds=300,
+        )
+        journal.claim(
+            "pg-inspector-expired", "b" * 64, "worker-expired",
+            now_epoch=100, lease_seconds=30,
+        )
+        terminal = journal.claim(
+            "pg-inspector-terminal", "c" * 64, "worker-terminal",
+            now_epoch=100, lease_seconds=300,
+        )
+        journal.finish(terminal, outcome="completed", now_epoch=110)
+        verification = verify_postgresql_recovery_journal(self.connect)
+        self.assertTrue(verification["ok"], verification["issues"])
+        self.assertTrue(verification["read_only"])
+        report = inspect_postgresql_recovery_state(
+            self.connect, now_epoch=200, max_items=10,
+        )
+        self.assertTrue(report["ok"], report.get("verification"))
+        self.assertTrue(report["read_only"])
+        self.assertFalse(report["automatic_resume"])
+        self.assertEqual(report["counts"]["active_lease"], 1)
+        self.assertEqual(report["counts"]["expired_lease"], 1)
+        self.assertEqual(report["counts"]["terminal"], 1)
+        limited = verify_postgresql_recovery_journal(self.connect, max_rows=1)
+        self.assertFalse(limited["ok"])
+        self.assertTrue(limited["truncated"])
+        self.assertEqual(
+            len(journal.events("pg-inspector-terminal")), 2,
         )
 
     def test_postgresql_issue_intake_is_atomic_idempotent_and_conflict_safe(self):
