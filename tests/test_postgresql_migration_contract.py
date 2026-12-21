@@ -130,7 +130,7 @@ class PostgreSQLHandoffJournalMigrationTests(unittest.TestCase):
 
     def test_handoff_journal_migration_is_ordered_and_transactional(self):
         self.assertTrue(self.sql.lstrip().startswith("-- PostgreSQL migration"))
-        self.assertIn("\\nbegin;", self.sql.lower())
+        self.assertIn("\nbegin;", self.sql.lower())
         self.assertTrue(self.sql.rstrip().endswith("COMMIT;"))
         self.assertIn("version = 10", self.normalized)
         self.assertIn("'0010_token_reservation_dispatch_recovery'", self.normalized)
