@@ -64,9 +64,18 @@ def _validate_event_chains(events, task_by_id, issues: list[dict[str, str]]) -> 
         previous_status = None
         previous_attempt = 0
         previous_generation = 0
+        previous_occurred_at = None
         for index, event in enumerate(history):
             event_id = event["event_id"]
             event_type = event["event_type"]
+            try:
+                occurred_at = _timestamp(event["occurred_at"], "occurred_at")
+            except (TypeError, ValueError):
+                occurred_at = None
+            if occurred_at is not None:
+                if previous_occurred_at is not None and occurred_at < previous_occurred_at:
+                    issues.append({"code": "event_chain_timestamp_order", "detail": f"event_id={event_id}"})
+                previous_occurred_at = occurred_at
             expected = transitions.get(event_type)
             if expected is None:
                 continue  # The general event validator reports unknown types.
@@ -230,6 +239,14 @@ def inspect_task_queue_recovery(
                 issues.append({"code": "orphan_queue_event", "detail": f"event_id={event_id}"})
             if row["event_type"] not in _EVENT_TYPES:
                 issues.append({"code": "unknown_queue_event", "detail": f"event_id={event_id}"})
+            actor_id = row["actor_id"]
+            if not isinstance(actor_id, str) or not actor_id.strip() or len(actor_id) > 100:
+                issues.append({"code": "invalid_event_actor", "detail": f"event_id={event_id}"})
+            reason = row["reason"]
+            if reason is not None and (
+                not isinstance(reason, str) or not reason.strip() or len(reason) > 1000
+            ):
+                issues.append({"code": "invalid_event_reason", "detail": f"event_id={event_id}"})
             if row["new_status"] not in _STATUSES:
                 issues.append({"code": "invalid_event_status", "detail": f"event_id={event_id}"})
             if (isinstance(row["attempt"], bool) or not isinstance(row["attempt"], int)
@@ -252,7 +269,12 @@ def inspect_task_queue_recovery(
             }
 
         items = []
-        for row in tasks[:max_items]:
+        counts = {
+            key: 0 for key in (
+                "pending", "scheduled_wait", "active_lease", "expired_lease", "terminal"
+            )
+        }
+        for task_index, row in enumerate(tasks):
             status = row["status"]
             lease_until = _timestamp(row["lease_until"], "lease_until") if status == "claimed" else None
             scheduled_at = _timestamp(row["next_attempt_at"], "next_attempt_at") if row["next_attempt_at"] else None
@@ -266,20 +288,21 @@ def inspect_task_queue_recovery(
                 classification, recommendation = "expired_lease", "eligible_for_atomic_fenced_reclaim"
             else:
                 classification, recommendation = "terminal", "preserve_terminal_record"
-            items.append({
-                "task_id": row["task_id"], "status": status,
-                "worker_id": row["worker_id"], "lease_until": row["lease_until"],
-                "attempts": row["attempts"], "lease_generation": row["lease_generation"],
-                "next_attempt_at": row["next_attempt_at"],
-                "classification": classification, "recommendation": recommendation,
-            })
+            counts[classification] += 1
+            if task_index < max_items:
+                items.append({
+                    "task_id": row["task_id"], "status": status,
+                    "worker_id": row["worker_id"], "lease_until": row["lease_until"],
+                    "attempts": row["attempts"], "lease_generation": row["lease_generation"],
+                    "next_attempt_at": row["next_attempt_at"],
+                    "classification": classification, "recommendation": recommendation,
+                })
         connection.execute("COMMIT")
         return {
             "ok": True, "read_only": True, "automatic_recovery": False,
             "reason": "inspection_only", "task_count": task_count,
             "event_count": event_count, "returned_count": len(items),
-            "counts": {key: sum(item["classification"] == key for item in items)
-                       for key in ("pending", "scheduled_wait", "active_lease", "expired_lease", "terminal")},
+            "counts": counts,
             "items": items, "truncated": task_count > max_items,
             "integrity_check": integrity,
         }
