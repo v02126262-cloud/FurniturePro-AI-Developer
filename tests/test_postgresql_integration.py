@@ -51,7 +51,7 @@ from orchestrator.postgresql_token_quota import PostgreSQLDailyTokenUsageLedger
 from orchestrator.postgresql_worker import run_one_postgresql_iteration
 from orchestrator.postgresql_remediation_cycle_store import PostgreSQLRemediationCycleStore
 from orchestrator.audit_handoff import coordinate_independent_audit
-from orchestrator.remediation_cycle import create_remediation_cycle
+from orchestrator.remediation_cycle import create_remediation_cycle, record_remediation_result
 from orchestrator.remediation_cycle_store import RemediationStoreError, remediation_task_spec
 from orchestrator.providers import ProviderConfig, ProviderGateway
 from orchestrator.quota_ledger import DailyQuotaExceeded
@@ -827,6 +827,50 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         self.assertEqual(replay, queued)
         self.assertEqual(len(store.dispatch_events(request.remediation_id)), 1)
         self.assertEqual(len(queue.events_for(request.remediation_id)), 1)
+
+    def test_postgresql_remediation_cycle_uses_revisioned_idempotent_append_only_events(self):
+        run, cycle, store, queue, approvals = self._new_postgresql_remediation_fixture(
+            "pg-remediation-revisioned"
+        )
+        store.create_cycle(cycle, actor_id="pg-reviewer", now=self.now)
+        fresh_handoff = coordinate_independent_audit(
+            run, observed_changed_paths=(), qa_passed=False,
+            workspace_audit_passed=True,
+        )
+        updated_cycle = record_remediation_result(
+            cycle, spec=run.spec, handoff=fresh_handoff,
+        )
+        saved, revision = store.save_cycle(
+            updated_cycle, expected_revision=1, event_type="audit_recorded",
+            actor_id="pg-auditor", idempotency_key="audit:pg-remediation-revisioned:1",
+            now=self.now,
+        )
+        self.assertEqual(revision, 2)
+        self.assertEqual(len(saved.attempts), 2)
+        replay, replay_revision = store.save_cycle(
+            updated_cycle, expected_revision=1, event_type="audit_recorded",
+            actor_id="pg-auditor", idempotency_key="audit:pg-remediation-revisioned:1",
+            now=self.now,
+        )
+        self.assertEqual(replay, saved)
+        self.assertEqual(replay_revision, 2)
+        self.assertEqual(
+            [event["event_type"] for event in store.events(run.task_id)],
+            ["created", "audit_recorded"],
+        )
+        with self.assertRaises(RemediationStoreError):
+            store.save_cycle(
+                updated_cycle, expected_revision=1, event_type="audit_recorded",
+                actor_id="pg-auditor", idempotency_key="audit:stale-revision",
+                now=self.now,
+            )
+        with self.connect() as connection:
+            with self.assertRaises(psycopg.Error):
+                connection.execute(
+                    "UPDATE remediation_cycle_events SET actor_id=%s WHERE parent_task_id=%s",
+                    ("tampered", run.task_id),
+                )
+            connection.rollback()
 
     def test_postgresql_remediation_dispatch_requires_latest_exact_scope_approval(self):
         run, cycle, store, queue, approvals = self._new_postgresql_remediation_fixture(
