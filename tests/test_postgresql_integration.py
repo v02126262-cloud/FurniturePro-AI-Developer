@@ -857,7 +857,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
     def test_migration_runner_upgrades_every_valid_applied_prefix(self):
         migration_files = sorted(self.migration_dir.glob("*.sql"))
         expected_names = [path.stem for path in migration_files]
-        self.assertEqual(len(migration_files), 8)
+        self.assertEqual(len(migration_files), 9)
 
         for prefix_length in range(1, len(migration_files)):
             with self.subTest(applied_prefix=prefix_length):
@@ -1194,7 +1194,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             applied_versions = sorted(
                 record.version for batch in results for record in batch
             )
-            self.assertEqual(applied_versions, [1, 2, 3, 4, 5, 6, 7, 8])
+            self.assertEqual(applied_versions, [1, 2, 3, 4, 5, 6, 7, 8, 9])
             with connect_isolated() as connection:
                 rows = connection.execute(
                     "SELECT version FROM schema_migrations ORDER BY version"
@@ -1246,7 +1246,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect_source, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9))
 
             with connect_source() as connection:
                 connection.execute(
@@ -2838,7 +2838,7 @@ COMMIT;
         try:
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9))
 
             task_id = "postgres-process-race-" + uuid.uuid4().hex[:12]
             run = make_run(task_id)
