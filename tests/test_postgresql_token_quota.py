@@ -279,7 +279,8 @@ class PostgreSQLTokenBudgetTests(unittest.TestCase):
             if statement.startswith("insert into provider_token_reservation_events")
         )
         self.assertEqual(terminal[5], 120)
-        self.assertEqual(terminal[-1], settlement.usage_event_id)
+        self.assertEqual(terminal[-2], settlement.usage_event_id)
+        self.assertIsNone(terminal[-1])
         self.assertEqual(settlement.commits, 1)
         self.assertEqual(settlement.rollbacks, 0)
 
@@ -320,7 +321,7 @@ class PostgreSQLTokenBudgetTests(unittest.TestCase):
 
     def test_dispatch_intent_is_locked_and_persisted_before_adapter_call(self):
         connection = FakeConnection(
-            reservation=("provider-a", "model-a", date(2026, 12, 20), 250, "attempt-7"),
+            reservation=("provider-a", "model-a", date(2026, 12, 20), "attempt-7"),
         )
         ledger = PostgreSQLDailyTokenUsageLedger(lambda: connection)
 
@@ -342,7 +343,7 @@ class PostgreSQLTokenBudgetTests(unittest.TestCase):
 
     def test_safe_release_refuses_reservations_with_dispatch_intent(self):
         connection = FakeConnection(
-            reservation=("provider-a", "model-a", date(2026, 12, 20), 250, "attempt-8"),
+            reservation=("provider-a", "model-a", date(2026, 12, 20), "attempt-8"),
             dispatch_row=(1,),
         )
         ledger = PostgreSQLDailyTokenUsageLedger(lambda: connection)
