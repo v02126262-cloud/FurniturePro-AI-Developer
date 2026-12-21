@@ -199,22 +199,27 @@ class SQLiteRemediationCycleStoreTests(unittest.TestCase):
         request = cycle.attempts[0]
         self.approve(request)
 
-        def dispatch_once(actor):
-            store = SQLiteRemediationCycleStore(self.db_path)
-            queue = SQLiteTaskQueue(self.db_path)
-            approvals = SQLiteApprovalLedger(self.db_path)
-            try:
-                return store.dispatch_attempt(
-                    request.remediation_id, queue=queue,
-                    approval_ledger=approvals, actor_id=actor, now=self.now,
-                ).task_id
-            finally:
-                approvals.close()
-                queue.close()
-                store.close()
+        store_b = SQLiteRemediationCycleStore(self.db_path)
+        queue_b = SQLiteTaskQueue(self.db_path)
+        approvals_b = SQLiteApprovalLedger(self.db_path)
 
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            results = tuple(pool.map(dispatch_once, ("dispatcher-a", "dispatcher-b")))
+        def dispatch_once(args):
+            actor, store, queue, approvals = args
+            return store.dispatch_attempt(
+                request.remediation_id, queue=queue,
+                approval_ledger=approvals, actor_id=actor, now=self.now,
+            ).task_id
+
+        try:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = tuple(pool.map(dispatch_once, (
+                    ("dispatcher-a", self.store, self.queue, self.approvals),
+                    ("dispatcher-b", store_b, queue_b, approvals_b),
+                )))
+        finally:
+            approvals_b.close()
+            queue_b.close()
+            store_b.close()
         self.assertEqual(results, (request.remediation_id, request.remediation_id))
         self.assertEqual(len(self.queue.events_for(request.remediation_id)), 1)
         self.assertEqual(len(self.store.dispatch_events(request.remediation_id)), 1)
