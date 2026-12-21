@@ -718,17 +718,18 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         queue = PostgreSQLTaskQueue(self.connect)
         ledger = PostgreSQLProviderUsageLedger(self.connect)
         task_id = "pg-fenced-provider-start"
+        actual_now = datetime.now(timezone.utc)
         queue.enqueue(task_id, {
             "task": "Check provider dispatch fencing",
             "project": "Integration Demo",
             "allowed_paths": ["orchestrator/providers.py"],
-        }, now=self.now)
+        }, now=actual_now)
         stale = queue.claim_next_fenced(
-            "pg-dispatch-worker-a", lease_seconds=30, now=self.now,
+            "pg-dispatch-worker-a", lease_seconds=30, now=actual_now,
         )
         current = queue.claim_next_fenced(
             "pg-dispatch-worker-b", lease_seconds=60,
-            now=self.now + timedelta(seconds=31),
+            now=actual_now + timedelta(seconds=31),
         )
         self.assertGreater(current.lease_generation, stale.lease_generation)
 
