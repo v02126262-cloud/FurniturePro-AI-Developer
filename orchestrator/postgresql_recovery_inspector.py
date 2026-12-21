@@ -137,6 +137,12 @@ def verify_postgresql_recovery_journal(
                     and not isinstance(generation, bool) and event_type in _EVENT_TYPES):
                 if key != _event_key(execution_id, generation, event_type):
                     issues.append({"code": "idempotency_key_mismatch", "detail": f"{execution_id}:{event_id}"})
+                if event_type in ("reserved", "lease_expired", "completed", "blocked"):
+                    payload_worker = payload.get(
+                        "previous_worker" if event_type == "lease_expired" else "worker_id"
+                    )
+                    if payload.get("generation") != generation or payload_worker != worker_id:
+                        issues.append({"code": "event_payload_claim_mismatch", "detail": f"{execution_id}:{event_id}"})
             if isinstance(execution_id, str):
                 grouped.setdefault(execution_id, []).append({
                     "event_id": event_id, "container_id": container_id,
@@ -156,6 +162,8 @@ def verify_postgresql_recovery_journal(
                 issues.append({"code": "invalid_container_id", "detail": execution_id})
             if status not in ("reserved", "completed", "blocked"):
                 issues.append({"code": "invalid_execution_status", "detail": execution_id})
+            if isinstance(updated_at, bool) or not isinstance(updated_at, int) or updated_at < 0:
+                issues.append({"code": "invalid_execution_time", "detail": execution_id})
             if isinstance(generation, bool) or not isinstance(generation, int) or generation < 1:
                 issues.append({"code": "invalid_generation", "detail": execution_id})
                 continue
