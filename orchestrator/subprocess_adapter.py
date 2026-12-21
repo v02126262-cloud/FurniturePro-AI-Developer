@@ -153,6 +153,16 @@ class PosixSubprocessLauncher:
         self._cwd = str(root)
         self._environment = safe_env
 
+    @property
+    def allowed_executables(self) -> tuple[str, ...]:
+        """Return the immutable executable allowlist used by this launcher."""
+        return tuple(sorted(self._allowed))
+
+    @property
+    def configured_docker_host(self) -> str | None:
+        """Return the explicitly configured local Docker socket, if present."""
+        return self._environment.get("DOCKER_HOST")
+
     def __call__(self, argv: tuple[str, ...]) -> PosixSubprocessHandle:
         if (not isinstance(argv, tuple) or not argv or argv[0] not in self._allowed
                 or any(not isinstance(part, str) or not part or "\x00" in part for part in argv)):
