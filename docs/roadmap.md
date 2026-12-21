@@ -154,7 +154,7 @@ Private repository credentials, automatic source inspection, application code ch
 - [x] Add migration 0009 to distinguish conclusive preflight `not_sent` outcomes from ambiguous provider transport outcomes.
 - [x] Add migration 0010 to bind token reservations to provider attempts, persist `dispatch_intent` before adapter invocation, and release only reservations proven not dispatched; legacy/unlinked reservations remain fail-closed.
 - [x] Add migration 0011 for the PostgreSQL append-only, globally hash-chained agent handoff journal, including database-level UPDATE/DELETE/TRUNCATE protection.
-- [x] Add migration 0012 and PostgreSQL storage for revisioned remediation cycles, immutable attempts, and atomic exact-scope-approved queue dispatch; PostgreSQL 15–18 CI passed.\n- [ ] Add migration 0013 and PostgreSQL storage for generation-fenced Docker recovery claims and append-only evidence; validate on PostgreSQL 15–18.
+- [x] Add migration 0012 and PostgreSQL storage for revisioned remediation cycles, immutable attempts, and atomic exact-scope-approved queue dispatch; PostgreSQL 15–18 CI passed.\n- [x] Add migration 0013 and PostgreSQL storage for generation-fenced Docker recovery claims and append-only evidence; PostgreSQL 15–18 CI passed.
 - [x] Add a PostgreSQL handoff-journal adapter with idempotent writes, concurrent-writer serialization, and read-only full-chain verification.
 - [x] Add a bounded PostgreSQL worker iteration and loop API that requires shared request quota, provider journal, durable approvals, read-only replay-safety inspection, and the PostgreSQL handoff journal before provider work; production service deployment remains blocked.
 
