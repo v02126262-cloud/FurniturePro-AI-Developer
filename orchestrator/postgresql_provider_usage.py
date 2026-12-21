@@ -85,6 +85,78 @@ class PostgreSQLProviderUsageLedger:
                 cursor.close()
             connection.close()
 
+    def begin_request_fenced(
+        self, *, provider_id: str, model_id: str, role: str,
+        task_id: str, phase: str, lease_claim,
+    ) -> str:
+        """Commit request-start evidence only while the exact queue claim is live.
+
+        The queue row lock and journal insert share one transaction. A reclaimed
+        generation therefore cannot race past recovery inspection and create a
+        late provider-start marker after a newer worker has already claimed.
+        """
+        from .task_queue import LeaseClaim
+
+        for name, value in (("provider_id", provider_id), ("model_id", model_id), ("role", role)):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be non-empty text.")
+        for name, value in (("task_id", task_id), ("phase", phase)):
+            if (not isinstance(value, str) or not value.strip() or len(value) > 64
+                    or not all(ch.isalnum() or ch in "._-" for ch in value)):
+                raise ValueError(f"{name} must be a short opaque identifier.")
+        if not isinstance(lease_claim, LeaseClaim) or lease_claim.task_id != task_id:
+            raise ValueError("The exact generation-bearing LeaseClaim for task_id is required.")
+
+        attempt_id = uuid.uuid4().hex
+        connection = self._connect()
+        cursor = None
+        try:
+            cursor = connection.cursor()
+            cursor.execute(
+                """SELECT status,worker_id,lease_generation,lease_until
+                   FROM queued_tasks WHERE task_id=%s FOR UPDATE""",
+                (task_id,),
+            )
+            queue_row = cursor.fetchone()
+            if queue_row is None:
+                raise ProviderUsageLedgerError("The claimed task no longer exists.")
+            cursor.execute("SELECT clock_timestamp()")
+            clock_row = cursor.fetchone()
+            if (clock_row is None or not isinstance(clock_row[0], datetime)
+                    or clock_row[0].tzinfo is None):
+                raise ProviderUsageLedgerError("PostgreSQL did not return an aware queue clock.")
+            moment = clock_row[0].astimezone(timezone.utc)
+            lease_until = queue_row[3]
+            if (queue_row[0] != "claimed"
+                    or queue_row[1] != lease_claim.worker_id
+                    or queue_row[2] != lease_claim.lease_generation
+                    or not isinstance(lease_until, datetime)
+                    or lease_until.tzinfo is None
+                    or lease_until.astimezone(timezone.utc) <= moment):
+                raise ProviderUsageLedgerError(
+                    "The exact queue generation is no longer live; provider dispatch was not started."
+                )
+            cursor.execute(
+                """INSERT INTO provider_request_events(
+                       attempt_id,occurred_at,provider_id,model_id,role,task_id,phase,event_type
+                   ) VALUES (%s,%s,%s,%s,%s,%s,%s,'started')""",
+                (attempt_id, moment, provider_id, model_id, role, task_id, phase),
+            )
+            connection.commit()
+            return attempt_id
+        except ProviderUsageLedgerError:
+            connection.rollback()
+            raise
+        except Exception as exc:
+            connection.rollback()
+            raise ProviderUsageLedgerError(
+                f"Could not persist fenced provider request start: {type(exc).__name__}"
+            ) from exc
+        finally:
+            if cursor is not None:
+                cursor.close()
+            connection.close()
+
     def finish_request(self, attempt_id: str, event_type: str, *,
                        now: datetime | None = None) -> int:
         if not isinstance(attempt_id, str) or not attempt_id.strip():
