@@ -13,6 +13,7 @@ on:
   pull_request:
     branches:
       - main
+      - feature/queue-event-chain-audit
       - feature/docker-daemon-preflight
       - feature/remediation-scope-invariant
       - feature/remote-anchor-reference-service
