@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import sqlite3
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from orchestrator.approvals import ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
@@ -189,6 +190,32 @@ class SQLiteRemediationCycleStoreTests(unittest.TestCase):
             approval_ledger=self.approvals, actor_id="retry-dispatcher", now=self.now,
         )
         self.assertEqual(replay, queued)
+        self.assertEqual(len(self.queue.events_for(request.remediation_id)), 1)
+        self.assertEqual(len(self.store.dispatch_events(request.remediation_id)), 1)
+
+    def test_concurrent_dispatches_create_one_queue_task_and_one_receipt(self):
+        cycle = self.new_cycle()
+        self.store.create_cycle(cycle, actor_id="reviewer", now=self.now)
+        request = cycle.attempts[0]
+        self.approve(request)
+
+        def dispatch_once(actor):
+            store = SQLiteRemediationCycleStore(self.db_path)
+            queue = SQLiteTaskQueue(self.db_path)
+            approvals = SQLiteApprovalLedger(self.db_path)
+            try:
+                return store.dispatch_attempt(
+                    request.remediation_id, queue=queue,
+                    approval_ledger=approvals, actor_id=actor, now=self.now,
+                ).task_id
+            finally:
+                approvals.close()
+                queue.close()
+                store.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = tuple(pool.map(dispatch_once, ("dispatcher-a", "dispatcher-b")))
+        self.assertEqual(results, (request.remediation_id, request.remediation_id))
         self.assertEqual(len(self.queue.events_for(request.remediation_id)), 1)
         self.assertEqual(len(self.store.dispatch_events(request.remediation_id)), 1)
 
