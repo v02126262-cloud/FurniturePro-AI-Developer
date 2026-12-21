@@ -1,6 +1,6 @@
 # Persistence deployment preflight
 
-**Status:** SQLite single-host configuration is supported. PostgreSQL persistence adapters and twelve ordered migration files are present; migration 0012 adds durable remediation-cycle storage and is undergoing CI validation. A bounded PostgreSQL worker API now composes shared quota, token-budget, approval, provider-recovery, and handoff-journal controls; production worker service activation remains intentionally blocked.
+**Status:** SQLite single-host configuration is supported. PostgreSQL persistence adapters and thirteen ordered migration files are present; migration 0013 adds the generation-fenced Docker recovery journal and is undergoing CI validation. A bounded PostgreSQL worker API now composes shared quota, token-budget, approval, provider-recovery, and handoff-journal controls; production worker service activation remains intentionally blocked.
 
 Run the credential-free configuration check before enabling any worker:
 
@@ -34,7 +34,7 @@ Exit codes:
 
 ## Implemented PostgreSQL boundary
 
-The repository contains twelve ordered, checksum-verified transactional migrations and PostgreSQL adapters for the fenced task queue, fenced run/artifact persistence, approvals, request quotas, token budgets, provider request/usage journals, free-tier evidence, and GitHub issue intake. Disposable CI applies the migrations and runs real-server integration tests on PostgreSQL 15, 16, 17, and 18. It also performs a disposable `pg_dump`/`pg_restore` rehearsal for representative durable records.
+The repository contains thirteen ordered, checksum-verified transactional migrations and PostgreSQL adapters for the fenced task queue, fenced run/artifact persistence, approvals, request quotas, token budgets, provider request/usage journals, free-tier evidence, GitHub issue intake, remediation cycles, and Docker recovery journaling. Disposable CI applies the migrations and runs real-server integration tests on PostgreSQL 15, 16, 17, and 18. It also performs a disposable `pg_dump`/`pg_restore` rehearsal for representative durable records.
 
 These checks are test evidence, not production backup automation. Follow the [PostgreSQL backup and restore runbook](postgresql-operations-runbook.md) for the operator-led procedure; it still requires deployment-specific credentials, encryption-key custody, retention, and restore drills. Historical upgrade paths, full SQLite/PostgreSQL behavioral parity, operator-provisioned connection and secret handling, and production worker operations remain open.
 
