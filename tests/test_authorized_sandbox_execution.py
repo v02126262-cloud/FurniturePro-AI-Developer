@@ -11,6 +11,7 @@ from orchestrator.docker_container_lifecycle import DockerCliBackend, DockerCont
 from orchestrator.sandbox import build_sandbox_plan
 from orchestrator.sandbox_session import prepare_sandbox_session
 from orchestrator.task_contract import TaskSpec
+from orchestrator.subprocess_adapter import PosixSubprocessLauncher
 
 
 class FakeReadOnlyDockerProbe:
@@ -46,11 +47,12 @@ class AuthorizedSandboxExecutionTests(unittest.TestCase):
         self.image = "registry.example/ai-sandbox@sha256:" + "a" * 64
         self.socket = "unix:///run/user/1000/docker.sock"
         self.probe = FakeReadOnlyDockerProbe(self.socket, self.image)
-        self.backend = DockerCliBackend(
-            lambda argv: None,
-            docker_executable="/usr/bin/docker",
-            docker_host=self.socket,
+        launcher = PosixSubprocessLauncher(
+            allowed_executables=("/usr/bin/docker",),
+            cwd=str(self.root),
+            environment={"DOCKER_HOST": self.socket},
         )
+        self.backend = DockerCliBackend(launcher)
         self.ledger = SQLiteApprovalLedger(str(self.root / "approvals.sqlite"))
 
     def tearDown(self):
