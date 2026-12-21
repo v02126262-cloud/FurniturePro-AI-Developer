@@ -20,6 +20,8 @@ class DockerPreflightError(RuntimeError):
 class DockerReadOnlyProbe(Protocol):
     """Minimal read-only Docker Engine adapter; implementations must not mutate state."""
 
+    docker_host: str
+
     def daemon_info(self) -> Mapping[str, object]: ...
     def inspect_image(self, immutable_reference: str) -> Mapping[str, object]: ...
 
@@ -44,6 +46,7 @@ def verify_docker_host(
     *,
     expected_daemon_id: str,
     image_digest: str,
+    expected_docker_host: str | None = None,
 ) -> DockerPreflightReport:
     """Require the configured rootless daemon and exact locally cached image.
 
@@ -55,6 +58,15 @@ def verify_docker_host(
         raise DockerPreflightError("An operator-pinned expected daemon ID is required.")
     if not isinstance(image_digest, str) or not _IMAGE_DIGEST.fullmatch(image_digest):
         raise DockerPreflightError("The image must be identified by an immutable sha256 digest.")
+    if expected_docker_host is not None:
+        if (not isinstance(expected_docker_host, str)
+                or not expected_docker_host.startswith("unix:///")
+                or "," in expected_docker_host or "\\x00" in expected_docker_host
+                or any(part in {"", ".", ".."} for part in expected_docker_host[8:].split("/"))
+                or getattr(probe, "docker_host", None) != expected_docker_host):
+            raise DockerPreflightError(
+                "Read-only preflight and Docker CLI must use the same pinned local Unix socket."
+            )
     if not callable(getattr(probe, "daemon_info", None)) or not callable(
         getattr(probe, "inspect_image", None)
     ):
