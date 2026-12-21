@@ -487,6 +487,22 @@ class ProviderUsageLedgerTests(unittest.TestCase):
                 )
 
 
+    def test_not_sent_terminal_is_conclusive_and_cannot_be_reconciled(self):
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            attempt_id = ledger.begin_request(
+                provider_id="offline", model_id="fixture", role="QA_ENGINEER"
+            )
+            ledger.finish_request(attempt_id, "not_sent")
+            events = ledger.list_request_events()
+            self.assertEqual(events[-1]["event_type"], "not_sent")
+            self.assertEqual(ledger.unresolved_requests(), ())
+            with self.assertRaises(ValueError):
+                ledger.reconcile_request(
+                    attempt_id, actor_id="operator-1",
+                    resolution="confirmed_not_received",
+                    evidence_ref="preflight-not-sent",
+                )
+
     def test_shared_provider_request_journal_behavior_contract(self):
         from datetime import datetime, timezone
         from storage_contracts import assert_provider_request_journal_contract
