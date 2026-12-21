@@ -123,7 +123,8 @@ BEGIN
     END IF;
 
     IF NEW.event_type = 'not_sent' THEN
-        IF NEW.token_count <> 0 OR NEW.usage_event_id IS NOT NULL
+        IF NEW.attempt_id IS NULL
+           OR NEW.token_count <> 0 OR NEW.usage_event_id IS NOT NULL
            OR EXISTS (
                SELECT 1 FROM provider_token_reservation_events dispatched
                WHERE dispatched.reservation_id = NEW.reservation_id
