@@ -12,6 +12,7 @@ on:
       - feature/postgres-persistence-contract
       - feature/sqlite-migration-atomicity
       - feature/sqlite-read-snapshot
+      - feature/queue-journal-integrity
   pull_request:
     branches:
       - main
@@ -20,6 +21,7 @@ on:
       - feature/remote-anchor-reference-service
       - feature/postgres-persistence-contract
       - feature/sqlite-migration-atomicity
+      - feature/sqlite-read-snapshot
   workflow_dispatch:
 
 permissions:
