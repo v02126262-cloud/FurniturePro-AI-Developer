@@ -67,7 +67,8 @@ class DailyTokenUsageLedger:
                     event_id INTEGER PRIMARY KEY AUTOINCREMENT, reservation_id TEXT NOT NULL,
                     provider_id TEXT NOT NULL, model_id TEXT NOT NULL, utc_date TEXT NOT NULL,
                     event_type TEXT NOT NULL CHECK (event_type IN ('reserved', 'settled', 'unknown')),
-                    token_count INTEGER NOT NULL CHECK (token_count >= 0), recorded_at TEXT NOT NULL
+                    token_count INTEGER NOT NULL CHECK (token_count >= 0), recorded_at TEXT NOT NULL,
+                    usage_event_id INTEGER
                 );
                 CREATE INDEX IF NOT EXISTS provider_token_reservations_lookup
                 ON provider_token_reservations(provider_id, model_id, utc_date);
@@ -83,6 +84,90 @@ class DailyTokenUsageLedger:
                 CREATE TRIGGER IF NOT EXISTS provider_daily_token_no_delete
                 BEFORE DELETE ON provider_daily_token_events
                 BEGIN SELECT RAISE(ABORT, 'token usage events are immutable'); END;
+            """)
+            # Upgrade ledgers created before usage-event linkage was introduced.
+            reservation_columns = {
+                row["name"] for row in self._connection.execute(
+                    "PRAGMA table_info(provider_token_reservation_events)"
+                ).fetchall()
+            }
+            if "usage_event_id" not in reservation_columns:
+                self._connection.execute(
+                    "ALTER TABLE provider_token_reservation_events ADD COLUMN usage_event_id INTEGER"
+                )
+            self._connection.executescript("""
+                CREATE UNIQUE INDEX IF NOT EXISTS provider_token_reservation_reserved_once
+                ON provider_token_reservation_events(reservation_id)
+                WHERE event_type = 'reserved';
+                CREATE UNIQUE INDEX IF NOT EXISTS provider_token_reservation_terminal_once
+                ON provider_token_reservation_events(reservation_id)
+                WHERE event_type IN ('settled', 'unknown');
+                CREATE UNIQUE INDEX IF NOT EXISTS provider_token_reservation_usage_once
+                ON provider_token_reservation_events(usage_event_id)
+                WHERE usage_event_id IS NOT NULL;
+                CREATE TRIGGER IF NOT EXISTS provider_token_reservation_event_validate_insert
+                BEFORE INSERT ON provider_token_reservation_events
+                BEGIN
+                    SELECT CASE
+                        WHEN NOT EXISTS (
+                            SELECT 1 FROM provider_token_reservations active
+                            WHERE active.reservation_id = NEW.reservation_id
+                              AND active.provider_id = NEW.provider_id
+                              AND active.model_id = NEW.model_id
+                              AND active.utc_date = NEW.utc_date
+                        ) THEN RAISE(ABORT, 'reservation event has no matching active reservation')
+                    END;
+                    SELECT CASE
+                        WHEN NEW.event_type = 'reserved' AND NOT EXISTS (
+                            SELECT 1 FROM provider_token_reservations active
+                            WHERE active.reservation_id = NEW.reservation_id
+                              AND active.reserved_tokens = NEW.token_count
+                        ) THEN RAISE(ABORT, 'reserved event token count mismatch')
+                    END;
+                    SELECT CASE
+                        WHEN NEW.event_type IN ('settled', 'unknown') AND NOT EXISTS (
+                            SELECT 1 FROM provider_token_reservation_events started
+                            WHERE started.reservation_id = NEW.reservation_id
+                              AND started.event_type = 'reserved'
+                              AND started.provider_id = NEW.provider_id
+                              AND started.model_id = NEW.model_id
+                              AND started.utc_date = NEW.utc_date
+                        ) THEN RAISE(ABORT, 'terminal event has no matching reserved event')
+                    END;
+                    SELECT CASE
+                        WHEN NEW.event_type = 'unknown' AND NEW.token_count <> 0
+                        THEN RAISE(ABORT, 'unknown outcome must have zero token count')
+                    END;
+                    SELECT CASE
+                        WHEN NEW.event_type IN ('settled', 'unknown') AND NEW.usage_event_id IS NULL
+                        THEN RAISE(ABORT, 'terminal event requires usage evidence')
+                    END;
+                    SELECT CASE
+                        WHEN NEW.event_type IN ('settled', 'unknown') AND NOT EXISTS (
+                            SELECT 1 FROM provider_daily_token_events usage
+                            WHERE usage.event_id = NEW.usage_event_id
+                              AND usage.provider_id = NEW.provider_id
+                              AND usage.model_id = NEW.model_id
+                              AND usage.utc_date = NEW.utc_date
+                              AND ((NEW.event_type = 'settled' AND usage.metered = 1
+                                    AND usage.input_tokens + usage.output_tokens = NEW.token_count)
+                                OR (NEW.event_type = 'unknown' AND usage.metered = 0
+                                    AND usage.input_tokens IS NULL AND usage.output_tokens IS NULL
+                                    AND NEW.token_count = 0))
+                        ) THEN RAISE(ABORT, 'terminal event does not match exact usage evidence')
+                    END;
+                END;
+                CREATE TRIGGER IF NOT EXISTS provider_token_reservation_delete_requires_terminal
+                BEFORE DELETE ON provider_token_reservations
+                WHEN NOT EXISTS (
+                    SELECT 1 FROM provider_token_reservation_events terminal
+                    WHERE terminal.reservation_id = OLD.reservation_id
+                      AND terminal.provider_id = OLD.provider_id
+                      AND terminal.model_id = OLD.model_id
+                      AND terminal.utc_date = OLD.utc_date
+                      AND terminal.event_type IN ('settled', 'unknown')
+                )
+                BEGIN SELECT RAISE(ABORT, 'reservation cannot be released without terminal event'); END;
             """)
         except (sqlite3.Error, OSError) as exc:
             raise RuntimeError(f"Could not initialize daily token ledger: {type(exc).__name__}") from exc
@@ -181,8 +266,9 @@ class DailyTokenUsageLedger:
             reservation = self._connection.execute("SELECT * FROM provider_token_reservations WHERE reservation_id = ?", (reservation_id,)).fetchone()
             if reservation is None: raise ValueError("Unknown or already settled token reservation.")
             recorded_at = self._identity(reservation["provider_id"], reservation["model_id"], now)[1]
-            self._connection.execute("INSERT INTO provider_daily_token_events (provider_id, model_id, utc_date, input_tokens, output_tokens, metered, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?)", (reservation["provider_id"], reservation["model_id"], reservation["utc_date"], input_tokens, output_tokens, int(metered), recorded_at))
-            self._connection.execute("INSERT INTO provider_token_reservation_events (reservation_id, provider_id, model_id, utc_date, event_type, token_count, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?)", (reservation_id, reservation["provider_id"], reservation["model_id"], reservation["utc_date"], "settled" if metered else "unknown", input_tokens + output_tokens if metered else 0, recorded_at))
+            usage_cursor = self._connection.execute("INSERT INTO provider_daily_token_events (provider_id, model_id, utc_date, input_tokens, output_tokens, metered, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?)", (reservation["provider_id"], reservation["model_id"], reservation["utc_date"], input_tokens, output_tokens, int(metered), recorded_at))
+            usage_event_id = usage_cursor.lastrowid
+            self._connection.execute("INSERT INTO provider_token_reservation_events (reservation_id, provider_id, model_id, utc_date, event_type, token_count, recorded_at, usage_event_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (reservation_id, reservation["provider_id"], reservation["model_id"], reservation["utc_date"], "settled" if metered else "unknown", input_tokens + output_tokens if metered else 0, recorded_at, usage_event_id))
             self._connection.execute("DELETE FROM provider_token_reservations WHERE reservation_id = ?", (reservation_id,))
             self._connection.commit()
         except ValueError:
