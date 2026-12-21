@@ -110,8 +110,13 @@ BEGIN
                SELECT 1 FROM provider_token_reservation_events dispatched
                WHERE dispatched.reservation_id = NEW.reservation_id
                  AND dispatched.event_type = 'dispatch_intent'
+           )
+           OR EXISTS (
+               SELECT 1 FROM provider_token_reservation_events terminal
+               WHERE terminal.reservation_id = NEW.reservation_id
+                 AND terminal.event_type IN ('settled', 'unknown', 'not_sent')
            ) THEN
-            RAISE EXCEPTION 'Dispatch intent event shape is invalid or duplicated'
+            RAISE EXCEPTION 'Dispatch intent event shape or lifecycle is invalid'
                 USING ERRCODE = '55000';
         END IF;
         RETURN NEW;
