@@ -44,6 +44,7 @@ from orchestrator.postgresql_handoff_journal import PostgreSQLHandoffJournal
 from orchestrator.handoff_journal import HandoffJournalError
 from orchestrator.postgresql_free_tier_registry import PostgreSQLFreeTierRegistry
 from orchestrator.postgresql_provider_usage import PostgreSQLProviderUsageLedger
+from orchestrator.provider_usage import ProviderUsageLedgerError
 from orchestrator.postgresql_quota_ledger import PostgreSQLDailyUsageLedger
 from orchestrator.postgresql_task_queue import PostgreSQLTaskQueue
 from orchestrator.postgresql_token_quota import PostgreSQLDailyTokenUsageLedger
@@ -629,6 +630,53 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         self.assertEqual(result.reason_code, "ProviderReconciliationRequired")
         self.assertEqual(adapter.calls, 0)
         self.assertEqual(queue.get(run.task_id).status.value, "blocked")
+
+    def test_postgresql_provider_start_is_fenced_to_live_queue_generation(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        ledger = PostgreSQLProviderUsageLedger(self.connect)
+        task_id = "pg-fenced-provider-start"
+        queue.enqueue(task_id, {
+            "task": "Check provider dispatch fencing",
+            "project": "Integration Demo",
+            "allowed_paths": ["orchestrator/providers.py"],
+        }, now=self.now)
+        stale = queue.claim_next_fenced(
+            "pg-dispatch-worker-a", lease_seconds=30, now=self.now,
+        )
+        current = queue.claim_next_fenced(
+            "pg-dispatch-worker-b", lease_seconds=60,
+            now=self.now + timedelta(seconds=31),
+        )
+        self.assertGreater(current.lease_generation, stale.lease_generation)
+
+        with self.assertRaises(ProviderUsageLedgerError):
+            ledger.begin_request_fenced(
+                provider_id="offline-fenced", model_id="deterministic-v1",
+                role="technical_lead", task_id=task_id, phase="planning",
+                lease_claim=stale,
+            )
+        with self.connect() as connection:
+            self.assertEqual(
+                connection.execute(
+                    "SELECT COUNT(*) FROM provider_request_events WHERE task_id=%s",
+                    (task_id,),
+                ).fetchone()[0],
+                0,
+            )
+
+        attempt_id = ledger.begin_request_fenced(
+            provider_id="offline-fenced", model_id="deterministic-v1",
+            role="technical_lead", task_id=task_id, phase="planning",
+            lease_claim=current,
+        )
+        ledger.finish_request(attempt_id, "provider_rejected")
+        with self.connect() as connection:
+            rows = connection.execute(
+                """SELECT event_type FROM provider_request_events
+                   WHERE attempt_id=%s ORDER BY event_id""",
+                (attempt_id,),
+            ).fetchall()
+        self.assertEqual([row[0] for row in rows], ["started", "provider_rejected"])
 
     def test_postgresql_issue_intake_is_atomic_idempotent_and_conflict_safe(self):
         intake = PostgreSQLIssueIntake(self.connect)
