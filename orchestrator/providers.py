@@ -270,6 +270,23 @@ class ProviderGateway:
                     except (ProviderUsageLedgerError, ValueError) as journal_exc:
                         raise ProviderError("Token budget reservation failed and its not-sent outcome could not be journaled; reconcile manually.") from journal_exc
                 raise ProviderError("Persistent daily token budget could not be reserved.") from exc
+        if token_reservation is not None:
+            try:
+                # The marker is committed before adapter invocation. Recovery may
+                # release only reservations that never acquired this marker.
+                self.token_usage_ledger.mark_dispatch_intent(token_reservation)
+            except (RuntimeError, ValueError) as exc:
+                try:
+                    self.token_usage_ledger.release_not_dispatched(token_reservation)
+                except (RuntimeError, ValueError):
+                    # An uncertain marker commit must retain capacity.
+                    pass
+                if request_attempt_id is not None:
+                    try:
+                        self.telemetry_ledger.finish_request(request_attempt_id, "not_sent")
+                    except (ProviderUsageLedgerError, ValueError):
+                        pass
+                raise ProviderError("Token dispatch intent could not be durably recorded; provider adapter was not invoked.") from exc
         try:
             raw_output = self.adapter.generate(request)
         except Exception as exc:
