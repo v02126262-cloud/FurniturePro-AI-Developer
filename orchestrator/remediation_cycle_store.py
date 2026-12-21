@@ -167,7 +167,7 @@ class SQLiteRemediationCycleStore:
                     event_id INTEGER PRIMARY KEY AUTOINCREMENT,
                     parent_task_id TEXT NOT NULL,
                     event_type TEXT NOT NULL CHECK(event_type IN
-                        ('created','audit_recorded','attempt_authorized','dispatch_recorded')),
+                        ('created','audit_recorded','attempt_authorized')),
                     actor_id TEXT NOT NULL,
                     occurred_at TEXT NOT NULL,
                     revision INTEGER NOT NULL CHECK(revision >= 1),
