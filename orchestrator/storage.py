@@ -64,14 +64,24 @@ class SQLiteRunStore:
         if not isinstance(db_path, (str, Path)) or not str(db_path).strip():
             raise RunStoreError("An explicit non-empty SQLite database path is required.")
         self.db_path = str(db_path)
+        self._connection = None
         try:
             self._connection = sqlite3.connect(self.db_path)
             self._connection.row_factory = sqlite3.Row
             self._connection.execute("PRAGMA foreign_keys = ON")
             self._connection.execute("PRAGMA busy_timeout = 5000")
             self._initialize()
-        except (sqlite3.Error, OSError) as exc:
-            raise RunStoreError(f"Could not open run history database: {exc}") from exc
+        except BaseException as exc:
+            if self._connection is not None:
+                try:
+                    self._connection.close()
+                except sqlite3.Error:
+                    pass
+            if isinstance(exc, RunStoreError):
+                raise
+            if isinstance(exc, (sqlite3.Error, OSError)):
+                raise RunStoreError(f"Could not open run history database: {exc}") from exc
+            raise
 
     def _initialize(self) -> None:
         version = self._connection.execute("PRAGMA user_version").fetchone()[0]
@@ -80,14 +90,18 @@ class SQLiteRunStore:
                 f"Database schema {version} is newer than supported schema {SCHEMA_VERSION}."
             )
         if version == 0:
-            self._connection.executescript(
+            # Fresh schema creation is also a migration: every table, index,
+            # trigger, and the version marker must commit or roll back together.
+            statements = (
                 """
                 CREATE TABLE task_runs (
                     task_id TEXT PRIMARY KEY,
                     spec_json TEXT NOT NULL,
                     workflow_json TEXT NOT NULL,
                     assignments_json TEXT NOT NULL
-                );
+                )
+                """,
+                """
                 CREATE TABLE artifacts (
                     artifact_id TEXT PRIMARY KEY,
                     task_id TEXT NOT NULL REFERENCES task_runs(task_id) ON DELETE RESTRICT,
@@ -95,23 +109,37 @@ class SQLiteRunStore:
                     kind TEXT NOT NULL,
                     content TEXT NOT NULL,
                     phase TEXT NOT NULL
-                );
-                CREATE INDEX artifacts_task_id_idx ON artifacts(task_id);
+                )
+                """,
+                "CREATE INDEX artifacts_task_id_idx ON artifacts(task_id)",
+                """
                 CREATE UNIQUE INDEX artifacts_task_role_kind_uq
-                    ON artifacts(task_id, role, kind);
+                    ON artifacts(task_id, role, kind)
+                """,
+                """
                 CREATE TRIGGER artifacts_no_update
                 BEFORE UPDATE ON artifacts
                 BEGIN
                     SELECT RAISE(ABORT, 'saved artifacts are immutable');
-                END;
+                END
+                """,
+                """
                 CREATE TRIGGER artifacts_no_delete
                 BEFORE DELETE ON artifacts
                 BEGIN
                     SELECT RAISE(ABORT, 'saved artifacts are immutable');
-                END;
-                PRAGMA user_version = 2;
-                """
+                END
+                """,
+                "PRAGMA user_version = 2",
             )
+            try:
+                self._connection.execute("BEGIN IMMEDIATE")
+                for statement in statements:
+                    self._connection.execute(statement)
+                self._connection.commit()
+            except sqlite3.Error:
+                self._connection.rollback()
+                raise
         elif version == 1:
             # Upgrade existing run stores in one explicit transaction. Avoid
             # executescript(): sqlite3 commits any pending transaction before
