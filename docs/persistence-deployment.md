@@ -1,6 +1,6 @@
 # Persistence deployment preflight
 
-**Status:** configuration guard implemented; shared PostgreSQL runtime is not.
+**Status:** SQLite single-host configuration is supported. PostgreSQL persistence adapters, eight ordered migrations, and real-server integration tests are implemented. PostgreSQL-backed queued-worker orchestration is not yet enabled; this preflight intentionally keeps it blocked.
 
 Run the credential-free configuration check before enabling any worker:
 
@@ -9,9 +9,9 @@ python -m orchestrator.persistence_config
 ```
 
 Exit codes:
-- `0`: the configured SQLite single-host mode is internally consistent, or no worker has been enabled in the local environment.
+- `0`: the selected SQLite single-host configuration is internally consistent, or no worker has been enabled in the local environment.
 - `2`: unsafe topology or configuration; do not start workers.
-- `3`: PostgreSQL settings are syntactically valid, but the PostgreSQL adapter and its distributed fencing guarantees are not implemented.
+- `3`: PostgreSQL connection settings are syntactically valid and the persistence adapters exist, but worker orchestration and production-operational gates are not enabled. This is an intentional fail-closed result, not a claim that the adapters are missing.
 
 ## Environment
 
@@ -28,11 +28,14 @@ Exit codes:
 - SQLite is supported only for a single-host deployment. A shared file may coordinate processes on one host; it is not a multi-host database.
 - An in-memory SQLite database is rejected when workers are enabled because independent connections do not share durable lease state.
 - SQLite workers are rejected on GitHub-hosted Actions when `GITHUB_ACTIONS=true`: each hosted runner is ephemeral and its local filesystem is not a cross-run queue.
-- Multi-host workers require a PostgreSQL configuration with TLS. Passing this check does **not** mean PostgreSQL is implemented: the command returns exit code 3 and reports the missing adapter.
+- Multi-host workers require a PostgreSQL configuration with TLS. Passing this check validates configuration syntax only; it does not authorize or start workers.
+- PostgreSQL adapter availability is reported accurately, but `runtime_ready` remains false until the durable worker service is wired to shared queue, quota, token-budget, and human-approval enforcement and the operational gates are reviewed.
 - Diagnostics expose the database hostname only. They never print the connection URI, username, password, or query credentials.
 
-## What remains before PostgreSQL can be enabled
+## Implemented PostgreSQL boundary
 
-The existing [PostgreSQL adapter contract](postgresql-adapter-contract.md) remains the implementation specification. A production backend still needs versioned migrations, all persistence-domain adapters, atomic queue/run/artifact writes under one transaction, monotonically increasing fencing generations, and real PostgreSQL concurrency/migration tests. No hosted database, account, or secret is provisioned by this repository.
+The repository contains eight ordered, checksum-verified transactional migrations and PostgreSQL adapters for the fenced task queue, fenced run/artifact persistence, approvals, request quotas, token budgets, provider request/usage journals, free-tier evidence, and GitHub issue intake. Disposable CI applies the migrations and runs real-server integration tests on PostgreSQL 15, 16, 17, and 18. It also performs a disposable `pg_dump`/`pg_restore` rehearsal for representative durable records.
 
-The GitHub Actions workflow remains offline and read-only. Do not add a provider call or worker start to scheduled workflows until the shared persistence backend and its integration gates pass.
+These checks are test evidence, not production backup automation or a complete operator restore runbook. Historical upgrade paths, full SQLite/PostgreSQL behavioral parity, operator-provisioned connection and secret handling, and end-to-end worker integration remain open.
+
+The GitHub Actions workflow remains offline and does not start workers or call AI providers. Do not enable scheduled AI calls or autonomous dispatch until the shared worker integration and operational gates pass.
