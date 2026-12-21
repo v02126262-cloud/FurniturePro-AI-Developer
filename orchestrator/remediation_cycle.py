@@ -13,11 +13,11 @@ import hashlib
 
 from .audit_handoff import AuditHandoff
 from .independent_auditor import AuditFinding, AuditReport, Severity
-from .task_contract import TaskContractError, TaskSpec, parse_task
+from .task_contract import MAX_TASK_CHARS, TaskContractError, TaskSpec, parse_task
 
 DEFAULT_MAX_ATTEMPTS = 3
 MAX_ATTEMPTS_LIMIT = 5
-MAX_REMEDIATION_CHARS = 12_000
+MAX_REMEDIATION_CHARS = MAX_TASK_CHARS
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
@@ -107,12 +107,15 @@ def _build_prompt(parent_task: str, findings: tuple[AuditFinding, ...]) -> str:
         "Return a concise change summary, exact changed-file list, and remaining risks.",
         "Required findings:",
     ]
-    selected = findings[:20]
+    # A remediation prompt must fit the same 4,000-character task contract
+    # used by the durable queue; include a bounded leading set and re-audit the
+    # remaining findings on the next cycle rather than creating an oversized task.
+    selected = findings[:6]
     for item in selected:
         lines.extend((
-            f"- [{item.severity.name}] {item.code}: {item.title}",
-            "  Evidence: " + item.evidence[:1_000],
-            "  Recommendation: " + item.recommendation[:1_000],
+            f"- [{item.severity.name}] {item.code}: {item.title[:120]}",
+            "  Evidence: " + item.evidence[:160],
+            "  Recommendation: " + item.recommendation[:160],
         ))
     if len(findings) > len(selected):
         lines.append(f"- {len(findings) - len(selected)} additional blockers remain in the audit report and are not included in this prompt.")
