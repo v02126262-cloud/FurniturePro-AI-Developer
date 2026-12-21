@@ -25,6 +25,7 @@ export PGSERVICE=ai-developer-prod
 
 BACKUP_DIR="/secure-backup-staging"
 mkdir -p "$BACKUP_DIR"
+chmod 700 "$BACKUP_DIR"
 BACKUP_FILE="$BACKUP_DIR/ai-developer-$(date -u +%Y%m%dT%H%M%SZ).dump.age"
 
 pg_dump --format=custom --no-owner --no-acl --dbname="service=$PGSERVICE" \
@@ -40,6 +41,8 @@ Verify the encrypted archive can be decrypted and parsed before marking the back
 
 ```bash
 set -euo pipefail
+: "${BACKUP_FILE:?Set the exact encrypted archive path}"
+: "${AGE_IDENTITY_FILE:?Set the approved age private identity file path}"
 sha256sum --check "$BACKUP_FILE.sha256"
 age --decrypt --identity "$AGE_IDENTITY_FILE" "$BACKUP_FILE" \
   | pg_restore --list > /dev/null
@@ -58,6 +61,8 @@ Restore into a **new, empty database** first. Never test a restore over the live
 
 ```bash
 set -euo pipefail
+: "${BACKUP_FILE:?Set the exact encrypted archive path}"
+: "${AGE_IDENTITY_FILE:?Set the approved age private identity file path}"
 age --decrypt --identity "$AGE_IDENTITY_FILE" "$BACKUP_FILE" \
   | pg_restore --dbname="service=ai-developer-restore" \
       --exit-on-error --single-transaction --no-owner --no-acl
@@ -105,7 +110,26 @@ The expected migration prefix above is for the current ten-migration repository 
 ## Migration and rollback policy
 
 - Take and verify a pre-upgrade encrypted backup before applying migrations.
-- Apply migrations only through `PostgreSQLMigrationRunner` with autocommit disabled. The runner verifies the contiguous applied prefix and exact SHA-256 migration checksums, serializes execution with an advisory transaction lock, and commits each migration with its ledger row.
+- Apply migrations only through `PostgreSQLMigrationRunner` with autocommit disabled. The runner verifies the contiguous applied prefix and exact SHA-256 migration checksums, serializes execution with an advisory transaction lock, and commits each migration with its ledger row. A migration-only invocation from the repository root is:
+
+```bash
+: "${AI_DEVELOPER_DATABASE_URL:?Set the DSN through the approved secret manager}"
+python - <<'PY'
+import os
+from pathlib import Path
+import psycopg
+from orchestrator.postgresql_migrations import PostgreSQLMigrationRunner
+
+runner = PostgreSQLMigrationRunner(
+    lambda: psycopg.connect(os.environ["AI_DEVELOPER_DATABASE_URL"]),
+    Path("migrations/postgresql"),
+)
+applied = runner.apply_all()
+print("Applied migration versions:", [item.version for item in applied])
+PY
+```
+
+Install the repository's supported `psycopg` driver before running this command. The DSN is read from the environment and is never printed.
 - Do not apply migration SQL manually, edit an applied migration, delete ledger rows, or attempt a destructive down-migration.
 - The issue-ingestion CLI is not a migration-only command: `--apply-migrations` also performs intake. Do not use it as a generic production migration runner.
 - If a migration fails, stop and inspect the error and database ledger. Transactional DDL should roll back with its ledger insert. Do not skip a version or repair the ledger by hand. Recover from the verified pre-upgrade backup or apply a reviewed forward-only correction.
