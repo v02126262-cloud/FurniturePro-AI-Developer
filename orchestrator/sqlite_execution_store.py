@@ -85,9 +85,10 @@ class SQLiteFencedExecutionStore:
         queue, _ = self._require_open()
         if not isinstance(claim, LeaseClaim):
             raise SQLiteExecutionStoreError("A generation-bearing lease claim is required.")
+        # Pass the complete generation-bearing claim. Passing only task_id
+        # and worker_id silently selects the legacy unfenced heartbeat path.
         return queue.heartbeat(
-            claim.task_id, claim.worker_id, lease_seconds=lease_seconds,
-            interval_seconds=interval_seconds,
+            claim, lease_seconds=lease_seconds, interval_seconds=interval_seconds,
         )
 
     def persist_run(self, run: TaskRun, claim: LeaseClaim, *, now: datetime | None = None) -> None:
