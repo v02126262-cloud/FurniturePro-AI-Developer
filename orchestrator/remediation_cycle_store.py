@@ -95,7 +95,10 @@ def _request_from_dict(item: object) -> RemediationRequest:
 
 
 def _cycle_to_dict(cycle: RemediationCycle) -> dict[str, object]:
-    _validate_cycle(cycle)
+    try:
+        _validate_cycle(cycle)
+    except RemediationError as exc:
+        raise RemediationStoreError("Remediation cycle failed structural validation.") from exc
     return {
         "parent_task_id": cycle.parent_task_id,
         "max_attempts": cycle.max_attempts,
