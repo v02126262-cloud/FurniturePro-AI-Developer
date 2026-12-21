@@ -33,6 +33,24 @@ CREATE TABLE docker_recovery_executions (
     )
 );
 
+CREATE OR REPLACE FUNCTION guard_docker_recovery_execution_insert()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $function$
+BEGIN
+    IF NEW.status <> 'reserved' OR NEW.generation <> 1
+       OR NEW.worker_id IS NULL OR NEW.lease_until IS NULL THEN
+        RAISE EXCEPTION 'Docker recovery executions must start with generation one and a live owner'
+            USING ERRCODE = '55000';
+    END IF;
+    RETURN NEW;
+END
+$function$;
+
+CREATE TRIGGER docker_recovery_executions_insert_guard
+    BEFORE INSERT ON docker_recovery_executions
+    FOR EACH ROW EXECUTE FUNCTION guard_docker_recovery_execution_insert();
+
 CREATE OR REPLACE FUNCTION guard_docker_recovery_execution_transition()
 RETURNS trigger
 LANGUAGE plpgsql
