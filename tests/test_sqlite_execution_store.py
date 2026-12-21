@@ -121,15 +121,9 @@ class SQLiteFencedExecutionStoreTests(unittest.TestCase):
             heartbeat = store.heartbeat(
                 stale, lease_seconds=30, interval_seconds=0.01,
             )
-            heartbeat.start()
-            try:
-                self.assertTrue(heartbeat._lost.wait(timeout=1.0))
-                with self.assertRaises(QueueError):
-                    heartbeat.require_live()
-            finally:
-                heartbeat._stop.set()
-                if heartbeat._thread is not None:
-                    heartbeat._thread.join(timeout=1.0)
+            with self.assertRaises(QueueError):
+                with heartbeat:
+                    self.assertTrue(heartbeat._lost.wait(timeout=1.0))
 
 
 if __name__ == "__main__":
