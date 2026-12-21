@@ -192,6 +192,54 @@ class SQLiteRunStoreTests(unittest.TestCase):
                         (run.artifacts[0].artifact_id,),
                     )
 
+    def test_schema_v1_migration_rolls_back_all_ddl_when_a_later_step_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "legacy-v1-atomic.sqlite3"
+            run = make_run()
+            with SQLiteRunStore(path) as store:
+                store.save(run)
+
+            with sqlite3.connect(path) as connection:
+                connection.execute("DROP TRIGGER artifacts_no_update")
+                connection.execute("DROP TRIGGER artifacts_no_delete")
+                connection.execute("DROP INDEX artifacts_task_role_kind_uq")
+                connection.execute("PRAGMA user_version = 1")
+                # Force the second migration step to fail after the unique
+                # index has been created. The index must roll back with it.
+                connection.execute(
+                    """
+                    CREATE TRIGGER artifacts_no_delete
+                    BEFORE DELETE ON artifacts
+                    BEGIN
+                        SELECT RAISE(ABORT, 'pre-existing conflicting trigger');
+                    END
+                    """
+                )
+
+            with self.assertRaises(RunStoreError):
+                SQLiteRunStore(path)
+
+            with sqlite3.connect(path) as connection:
+                version = connection.execute("PRAGMA user_version").fetchone()[0]
+                indexes = {
+                    row[0] for row in connection.execute(
+                        "SELECT name FROM sqlite_master WHERE type='index'"
+                    )
+                }
+            self.assertEqual(version, 1)
+            self.assertNotIn("artifacts_task_role_kind_uq", indexes)
+
+            # Once the conflicting object is removed, the untouched v1
+            # database can be retried and upgraded normally.
+            with sqlite3.connect(path) as connection:
+                connection.execute("DROP TRIGGER artifacts_no_delete")
+            with SQLiteRunStore(path) as migrated:
+                self.assertEqual(migrated.load(run.task_id), run)
+            with sqlite3.connect(path) as connection:
+                self.assertEqual(
+                    connection.execute("PRAGMA user_version").fetchone()[0], 2,
+                )
+
     def test_database_from_newer_schema_is_rejected_without_downgrade(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "future.sqlite3"
