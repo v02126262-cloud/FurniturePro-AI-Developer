@@ -115,7 +115,7 @@ def inspect_postgresql_task_resume_state(
 
         task_ids = {row[0] for row in rows if isinstance(row[6], str)}
         cursor.execute(
-            "SELECT task_id FROM queued_tasks WHERE task_id = ANY(%s)",
+            "SELECT task_id FROM queued_tasks WHERE task_id::text = ANY(%s::text[])",
             (list(task_ids),),
         )
         known_tasks = {row[0] for row in cursor.fetchall()}
