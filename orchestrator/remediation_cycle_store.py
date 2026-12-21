@@ -493,10 +493,20 @@ class SQLiteRemediationCycleStore:
                     raise RemediationStoreError("Dispatch receipt exists but its queue task is missing.")
                 task = _decode(queued)
                 digest = hashlib.sha256(_encode_spec(task.spec).encode("utf-8")).hexdigest()
+                receipt_events = connection.execute(
+                    "SELECT * FROM remediation_dispatch_events WHERE remediation_id=?",
+                    (remediation_id,),
+                ).fetchall()
                 if (dispatch["parent_task_id"] != request.parent_task_id
                         or dispatch["attempt"] != request.attempt
-                        or dispatch["task_digest"] != digest):
-                    raise RemediationStoreError("Queued remediation task differs from its immutable dispatch receipt.")
+                        or dispatch["task_digest"] != digest
+                        or digest != task_digest
+                        or len(receipt_events) != 1
+                        or receipt_events[0]["parent_task_id"] != request.parent_task_id
+                        or receipt_events[0]["task_digest"] != task_digest
+                        or receipt_events[0]["approval_id"] != dispatch["approval_id"]
+                        or receipt_events[0]["idempotency_key"] != f"dispatch:{remediation_id}"):
+                    raise RemediationStoreError("Queued remediation task or dispatch journal differs from its immutable receipt.")
                 connection.commit()
                 return task
 
