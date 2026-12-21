@@ -10,12 +10,14 @@ on:
       - feature/remediation-scope-invariant
       - feature/remote-anchor-reference-service
       - feature/postgres-persistence-contract
+      - feature/postgres-readiness-diagnostic
   pull_request:
     branches:
       - main
       - feature/docker-daemon-preflight
       - feature/remediation-scope-invariant
       - feature/remote-anchor-reference-service
+      - feature/postgres-persistence-contract
   workflow_dispatch:
 
 permissions:
