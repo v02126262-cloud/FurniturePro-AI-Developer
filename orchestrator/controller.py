@@ -329,7 +329,6 @@ def resume_claimed_execution(
         raise ControllerError("A complete FencedExecutionStore implementation is required.")
     if not isinstance(approval_ledger, ApprovalStore):
         raise ControllerError("A durable approval store is required before queued provider work.")
-    _require_queued_gateway_controls(gateway)
     if not isinstance(task_id, str) or not task_id.strip():
         raise ControllerError("A non-empty task ID is required.")
     if not isinstance(worker_id, str) or not worker_id.strip():
@@ -458,6 +457,8 @@ def resume_claimed_task(
         )
     except (QueueError, ValueError) as exc:
         raise ControllerError("The exact queue claim could not be renewed; provider work was not started.") from exc
+
+    _require_queued_gateway_controls(gateway)
 
     if isinstance(queue, SQLiteTaskQueue) and isinstance(store, SQLiteRunStore):
         if Path(queue.db_path).expanduser().resolve() != Path(store.db_path).expanduser().resolve():
