@@ -47,15 +47,28 @@ class FakeTokenBudgetStore:
         self.configured = []
         self.reservations = 0
         self.settlements = []
+        self.dispatches = []
+        self.releases = []
 
     def configure_limit(self, provider_id, model_id, daily_limit, now=None):
         self.configured.append((provider_id, model_id, daily_limit))
 
-    def reserve(self, provider_id, model_id, daily_limit, max_tokens_per_request, now=None):
+    def reserve(self, provider_id, model_id, daily_limit, max_tokens_per_request, now=None, *, attempt_id=None):
         if self.error:
             raise self.error
         self.reservations += 1
+        self.last_attempt_id = attempt_id
         return f"reservation-{self.reservations}"
+
+    def mark_dispatch_intent(self, reservation_id, now=None):
+        self.dispatches.append(reservation_id)
+
+    def release_not_dispatched(self, reservation_id, now=None):
+        self.releases.append(reservation_id)
+        return True
+
+    def recover_not_dispatched(self, older_than):
+        return ()
 
     def settle(self, reservation_id, input_tokens, output_tokens, now=None):
         self.settlements.append((reservation_id, input_tokens, output_tokens))
