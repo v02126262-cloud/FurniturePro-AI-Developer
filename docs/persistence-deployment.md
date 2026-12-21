@@ -1,6 +1,6 @@
 # Persistence deployment preflight
 
-**Status:** SQLite single-host configuration is supported. PostgreSQL persistence adapters and thirteen ordered migration files are present; migration 0013 adds the generation-fenced Docker recovery journal and is undergoing CI validation. A bounded PostgreSQL worker API now composes shared quota, token-budget, approval, provider-recovery, and handoff-journal controls; production worker service activation remains intentionally blocked.
+**Status:** SQLite single-host configuration is supported. PostgreSQL persistence adapters and thirteen ordered migration files are present; migration 0013 adds the generation-fenced Docker recovery journal and has passed PostgreSQL 15–18 CI validation. A bounded PostgreSQL worker API now composes shared quota, token-budget, approval, provider-recovery, and handoff-journal controls; production worker service activation remains intentionally blocked.
 
 Run the credential-free configuration check before enabling any worker:
 
