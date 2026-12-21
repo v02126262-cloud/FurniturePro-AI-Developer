@@ -118,7 +118,6 @@ def execute_current_phase(
     handoff_journal=None,
     handoff_anchor: SignedHandoffAnchor | None = None,
     anchor_journal_id: str | None = None,
-    handoff_journal=None,
 ) -> PhaseExecution:
     """Execute missing role outputs in this phase and persist after every role.
 
@@ -426,6 +425,7 @@ def resume_claimed_task(
     lease_claim: LeaseClaim | None = None,
     handoff_anchor: SignedHandoffAnchor | None = None,
     anchor_journal_id: str | None = None,
+    handoff_journal=None,
 ) -> PhaseExecution:
     """Resume a saved workflow under a portable, exact-generation queue claim.
 
