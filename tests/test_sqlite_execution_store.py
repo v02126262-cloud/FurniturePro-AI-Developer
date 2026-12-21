@@ -99,6 +99,37 @@ class SQLiteFencedExecutionStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(SQLiteExecutionStoreError, "closed"):
             store.get("missing")
 
+    def test_heartbeat_cannot_renew_a_reclaimed_generation_for_reused_worker(self):
+        run = make_run()
+        now = datetime.now(timezone.utc)
+        with SQLiteFencedExecutionStore(self.path) as store:
+            store.enqueue(run.task_id, {
+                "task": run.spec.task,
+                "project": run.spec.project,
+                "allowed_paths": list(run.spec.allowed_paths),
+            }, now=now)
+            stale = store.claim_next_fenced("same-worker", lease_seconds=30, now=now)
+            store.queue._connection.execute(
+                "UPDATE queued_tasks SET lease_until=? WHERE task_id=?",
+                ((now - timedelta(seconds=1)).isoformat(), run.task_id),
+            )
+            store.queue._connection.commit()
+            current = store.claim_next_fenced("same-worker", lease_seconds=60, now=now)
+            self.assertGreater(current.lease_generation, stale.lease_generation)
+
+            heartbeat = store.heartbeat(
+                stale, lease_seconds=30, interval_seconds=0.01,
+            )
+            heartbeat.start()
+            try:
+                self.assertTrue(heartbeat._lost.wait(timeout=1.0))
+                with self.assertRaises(Exception):
+                    heartbeat.require_live()
+            finally:
+                heartbeat._stop.set()
+                if heartbeat._thread is not None:
+                    heartbeat._thread.join(timeout=1.0)
+
 
 if __name__ == "__main__":
     unittest.main()
