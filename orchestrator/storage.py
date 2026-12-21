@@ -113,33 +113,43 @@ class SQLiteRunStore:
                 """
             )
         elif version == 1:
-            # Upgrade existing run stores in place; conflicting legacy identities
-            # abort the migration rather than silently discarding artifacts.
+            # Upgrade existing run stores in one explicit transaction. Avoid
+            # executescript(): sqlite3 commits any pending transaction before
+            # running a script, which could leave a partial schema upgrade.
             try:
-                with self._connection:
-                    self._connection.execute(
-                        "CREATE UNIQUE INDEX artifacts_task_role_kind_uq "
-                        "ON artifacts(task_id, role, kind)"
-                    )
-                    self._connection.executescript(
-                        """
-                        CREATE TRIGGER artifacts_no_update
-                        BEFORE UPDATE ON artifacts
-                        BEGIN
-                            SELECT RAISE(ABORT, 'saved artifacts are immutable');
-                        END;
-                        CREATE TRIGGER artifacts_no_delete
-                        BEFORE DELETE ON artifacts
-                        BEGIN
-                            SELECT RAISE(ABORT, 'saved artifacts are immutable');
-                        END;
-                        """
-                    )
-                    self._connection.execute("PRAGMA user_version = 2")
+                self._connection.execute("BEGIN IMMEDIATE")
+                self._connection.execute(
+                    "CREATE UNIQUE INDEX artifacts_task_role_kind_uq "
+                    "ON artifacts(task_id, role, kind)"
+                )
+                self._connection.execute(
+                    """
+                    CREATE TRIGGER artifacts_no_update
+                    BEFORE UPDATE ON artifacts
+                    BEGIN
+                        SELECT RAISE(ABORT, 'saved artifacts are immutable');
+                    END
+                    """
+                )
+                self._connection.execute(
+                    """
+                    CREATE TRIGGER artifacts_no_delete
+                    BEFORE DELETE ON artifacts
+                    BEGIN
+                        SELECT RAISE(ABORT, 'saved artifacts are immutable');
+                    END
+                    """
+                )
+                self._connection.execute("PRAGMA user_version = 2")
+                self._connection.commit()
             except sqlite3.IntegrityError as exc:
+                self._connection.rollback()
                 raise RunStoreError(
                     "Legacy artifacts contain duplicate task/role/kind identities; migration stopped."
                 ) from exc
+            except sqlite3.Error:
+                self._connection.rollback()
+                raise
 
     def save(self, run: TaskRun) -> None:
         """Atomically persist state; existing artifact rows can never be changed or removed."""
