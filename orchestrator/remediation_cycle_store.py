@@ -17,15 +17,14 @@ import sqlite3
 
 from .approvals import ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
 from .remediation_cycle import (
-    CycleStatus,
     RemediationCycle,
     RemediationError,
     RemediationRequest,
     _validate_cycle,
     authorize_remediation_request,
 )
-from .task_contract import TaskContractError, parse_task
-from .task_queue import QueueError, QueueStatus, SQLiteTaskQueue, _decode, _encode_spec
+from .task_contract import TaskContractError, TaskSpec, parse_task
+from .task_queue import QueueError, SQLiteTaskQueue, _decode, _encode_spec
 
 
 class RemediationStoreError(RuntimeError):
@@ -45,7 +44,7 @@ def _path_key(value: str | Path) -> str:
     return os.path.realpath(os.fspath(value))
 
 
-def remediation_task_spec(request: RemediationRequest):
+def remediation_task_spec(request: RemediationRequest) -> TaskSpec:
     """Build the exact bounded task contract that the human must approve."""
     if not isinstance(request, RemediationRequest):
         raise RemediationStoreError("A valid remediation request is required.")
@@ -145,6 +144,7 @@ class SQLiteRemediationCycleStore:
             self._connection = sqlite3.connect(self.db_path, timeout=10)
             self._connection.row_factory = sqlite3.Row
             self._connection.execute("PRAGMA busy_timeout = 10000")
+            self._connection.execute("PRAGMA foreign_keys = ON")
             self._connection.execute("PRAGMA journal_mode = WAL")
             self._connection.executescript(
                 """
@@ -154,6 +154,14 @@ class SQLiteRemediationCycleStore:
                     revision INTEGER NOT NULL CHECK(revision >= 1),
                     updated_at TEXT NOT NULL
                 );
+                CREATE TRIGGER IF NOT EXISTS remediation_cycles_revision_guard
+                BEFORE UPDATE ON remediation_cycles
+                WHEN NEW.parent_task_id != OLD.parent_task_id
+                     OR NEW.revision != OLD.revision + 1
+                BEGIN SELECT RAISE(ABORT, 'remediation cycle revision must advance exactly once'); END;
+                CREATE TRIGGER IF NOT EXISTS remediation_cycles_no_delete
+                BEFORE DELETE ON remediation_cycles
+                BEGIN SELECT RAISE(ABORT, 'remediation cycle snapshots cannot be deleted'); END;
                 CREATE TABLE IF NOT EXISTS remediation_cycle_events (
                     event_id INTEGER PRIMARY KEY AUTOINCREMENT,
                     parent_task_id TEXT NOT NULL,
@@ -163,8 +171,18 @@ class SQLiteRemediationCycleStore:
                     occurred_at TEXT NOT NULL,
                     revision INTEGER NOT NULL CHECK(revision >= 1),
                     idempotency_key TEXT NOT NULL UNIQUE,
-                    payload_json TEXT NOT NULL
+                    payload_json TEXT NOT NULL,
+                    UNIQUE(parent_task_id,revision),
+                    FOREIGN KEY(parent_task_id) REFERENCES remediation_cycles(parent_task_id) ON DELETE RESTRICT
                 );
+                CREATE TRIGGER IF NOT EXISTS remediation_cycle_event_snapshot_guard
+                BEFORE INSERT ON remediation_cycle_events
+                WHEN NOT EXISTS (
+                    SELECT 1 FROM remediation_cycles
+                    WHERE parent_task_id=NEW.parent_task_id
+                      AND revision=NEW.revision AND cycle_json=NEW.payload_json
+                )
+                BEGIN SELECT RAISE(ABORT, 'remediation event must match its cycle snapshot'); END;
                 CREATE INDEX IF NOT EXISTS remediation_cycle_events_parent_idx
                     ON remediation_cycle_events(parent_task_id,event_id);
                 CREATE TABLE IF NOT EXISTS remediation_attempt_index (
@@ -172,7 +190,8 @@ class SQLiteRemediationCycleStore:
                     parent_task_id TEXT NOT NULL,
                     attempt INTEGER NOT NULL CHECK(attempt >= 1),
                     request_json TEXT NOT NULL,
-                    request_digest TEXT NOT NULL
+                    request_digest TEXT NOT NULL,
+                    FOREIGN KEY(parent_task_id) REFERENCES remediation_cycles(parent_task_id) ON DELETE RESTRICT
                 );
                 CREATE TRIGGER IF NOT EXISTS remediation_attempt_index_no_update
                 BEFORE UPDATE ON remediation_attempt_index
@@ -186,7 +205,9 @@ class SQLiteRemediationCycleStore:
                     attempt INTEGER NOT NULL CHECK(attempt >= 1),
                     task_digest TEXT NOT NULL,
                     approval_id INTEGER NOT NULL,
-                    queued_at TEXT NOT NULL
+                    queued_at TEXT NOT NULL,
+                    FOREIGN KEY(parent_task_id) REFERENCES remediation_cycles(parent_task_id) ON DELETE RESTRICT,
+                    FOREIGN KEY(remediation_id) REFERENCES remediation_attempt_index(remediation_id) ON DELETE RESTRICT
                 );
                 CREATE TABLE IF NOT EXISTS remediation_dispatch_events (
                     event_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -196,8 +217,20 @@ class SQLiteRemediationCycleStore:
                     occurred_at TEXT NOT NULL,
                     task_digest TEXT NOT NULL,
                     approval_id INTEGER NOT NULL,
-                    idempotency_key TEXT NOT NULL UNIQUE
+                    idempotency_key TEXT NOT NULL UNIQUE,
+                    FOREIGN KEY(remediation_id) REFERENCES remediation_dispatches(remediation_id) ON DELETE RESTRICT,
+                    FOREIGN KEY(parent_task_id) REFERENCES remediation_cycles(parent_task_id) ON DELETE RESTRICT
                 );
+                CREATE TRIGGER IF NOT EXISTS remediation_dispatch_event_receipt_guard
+                BEFORE INSERT ON remediation_dispatch_events
+                WHEN NOT EXISTS (
+                    SELECT 1 FROM remediation_dispatches
+                    WHERE remediation_id=NEW.remediation_id
+                      AND parent_task_id=NEW.parent_task_id
+                      AND task_digest=NEW.task_digest
+                      AND approval_id=NEW.approval_id
+                )
+                BEGIN SELECT RAISE(ABORT, 'dispatch event must match immutable dispatch receipt'); END;
                 CREATE TRIGGER IF NOT EXISTS remediation_cycle_events_no_update
                 BEFORE UPDATE ON remediation_cycle_events
                 BEGIN SELECT RAISE(ABORT, 'remediation cycle events are immutable'); END;
