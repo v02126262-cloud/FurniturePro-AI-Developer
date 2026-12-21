@@ -1548,6 +1548,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             "provider_usage_events", "free_tier_verifications", "github_issue_intake", "agent_handoff_events",
             "remediation_cycles", "remediation_cycle_events", "remediation_attempt_index",
             "remediation_dispatches", "remediation_dispatch_events",
+            "docker_recovery_executions", "docker_recovery_events",
         }.issubset(tables))
 
     def test_migration_runner_upgrades_every_valid_applied_prefix(self):
