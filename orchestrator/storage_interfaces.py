@@ -88,6 +88,14 @@ class FencedTaskQueueStore(Protocol):
 
 
 @runtime_checkable
+class RecoveryJournalStore(Protocol):
+    """Portable durable journal for generation-fenced recovery evidence."""
+
+    def claim(self, execution_id: str, container_id: str, worker_id: str, **kwargs: Any) -> Any: ...
+    def record(self, claim: Any, event_type: str, **kwargs: Any) -> bool: ...
+    def finish(self, claim: Any, **kwargs: Any) -> bool: ...
+
+
 class ApprovalStore(Protocol):
     """Append-only human decisions bound to an exact task-scope digest."""
 
