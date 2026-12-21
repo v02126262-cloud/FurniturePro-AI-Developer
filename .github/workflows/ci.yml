@@ -19,6 +19,7 @@ on:
       - feature/sqlite-terminal-readback-atomicity
       - feature/sqlite-claim-acquisition-readback
       - feature/sqlite-mutation-readback-atomicity
+      - feature/postgresql-sqlite-queue-parity-contract
   pull_request:
     branches:
       - main
@@ -34,6 +35,7 @@ on:
       - feature/sqlite-terminal-readback-atomicity
       - feature/sqlite-claim-acquisition-readback
       - feature/sqlite-mutation-readback-atomicity
+      - feature/postgresql-sqlite-queue-parity-contract
   workflow_dispatch:
 
 permissions:
