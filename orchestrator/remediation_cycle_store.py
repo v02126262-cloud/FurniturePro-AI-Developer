@@ -451,6 +451,7 @@ class SQLiteRemediationCycleStore:
         stamp = _utc(now).isoformat()
         connection = queue._connection
         try:
+            connection.execute("PRAGMA foreign_keys = ON")
             connection.execute("BEGIN IMMEDIATE")
             attempt_row = connection.execute(
                 """SELECT parent_task_id,attempt,request_json,request_digest
