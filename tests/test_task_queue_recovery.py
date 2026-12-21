@@ -97,6 +97,22 @@ class TaskQueueRecoveryTests(unittest.TestCase):
             {item["code"] for item in report["issues"]},
         )
 
+    def test_corrupt_attempt_counter_in_journal_fails_closed(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("counter-chain", TASK, now=self.now)
+            queue.claim_next("worker-a", now=self.now, lease_seconds=300)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                "UPDATE queue_events SET attempt=99 "
+                "WHERE task_id='counter-chain' AND event_type='claimed'"
+            )
+        report = inspect_task_queue_recovery(self.path, now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "event_chain_attempt",
+            {item["code"] for item in report["issues"]},
+        )
+
     def test_task_state_without_matching_journal_fails_closed(self):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("state-mismatch", TASK, now=self.now)
