@@ -80,6 +80,12 @@ class PostgreSQLFencedRunStore:
         try:
             connection = self._connect()
             cursor = connection.cursor()
+            # Both reads must observe one MVCC snapshot. Under READ COMMITTED a
+            # writer committing between these SELECTs could mix an old run row
+            # with a newer artifact set and produce an impossible TaskRun.
+            cursor.execute(
+                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+            )
             cursor.execute(
                 "SELECT task_id,spec_json,workflow_json,assignments_json "
                 "FROM task_runs WHERE task_id=%s",
@@ -87,6 +93,7 @@ class PostgreSQLFencedRunStore:
             )
             row = cursor.fetchone()
             if row is None:
+                connection.commit()
                 return None
             spec_data = json.loads(row[1])
             workflow_data = json.loads(row[2])
@@ -139,10 +146,21 @@ class PostgreSQLFencedRunStore:
                 artifacts=artifacts,
             )
             validate_run_snapshot(run)
+            connection.commit()
             return run
         except RunStoreError:
+            if connection is not None:
+                try:
+                    connection.rollback()
+                except Exception:
+                    pass
             raise
         except Exception as exc:
+            if connection is not None:
+                try:
+                    connection.rollback()
+                except Exception:
+                    pass
             raise RunStoreError(
                 f"Could not load PostgreSQL task run: {type(exc).__name__}"
             ) from exc

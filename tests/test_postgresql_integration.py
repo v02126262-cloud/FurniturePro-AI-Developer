@@ -1767,6 +1767,106 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(row[0], len(run.artifacts))
 
+    def test_load_reads_run_and_artifacts_from_one_repeatable_read_snapshot(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        store = PostgreSQLFencedRunStore(self.connect)
+        run = make_run("snapshot-consistency")
+        task = {
+            "task": run.spec.task,
+            "project": run.spec.project,
+            "allowed_paths": list(run.spec.allowed_paths),
+        }
+        queue.enqueue(run.task_id, task, now=self.now)
+        claim = queue.claim_next_fenced(
+            "snapshot-worker", lease_seconds=300, now=self.now,
+        )
+        store.save_if_claim_owned(run, claim, now=self.now)
+
+        artifact_inserted = Event()
+        artifact_select_reached = Event()
+
+        class PausingCursor:
+            def __init__(self, inner):
+                self.inner = inner
+
+            def execute(self, statement, params=()):
+                if statement.lstrip().upper().startswith(
+                    "SELECT ARTIFACT_ID,TASK_ID,ROLE,KIND,CONTENT,PHASE"
+                ):
+                    artifact_select_reached.set()
+                    if not artifact_inserted.wait(timeout=15):
+                        raise AssertionError("Concurrent artifact writer did not finish.")
+                return self.inner.execute(statement, params)
+
+            def __getattr__(self, name):
+                return getattr(self.inner, name)
+
+        class PausingConnection:
+            def __init__(self, inner):
+                self.inner = inner
+
+            def cursor(self):
+                return PausingCursor(self.inner.cursor())
+
+            def __getattr__(self, name):
+                return getattr(self.inner, name)
+
+        def paused_connect():
+            return PausingConnection(self.connect())
+
+        def concurrent_writer():
+            if not artifact_select_reached.wait(timeout=15):
+                raise AssertionError("Reader did not reach its artifact query.")
+            try:
+                advanced = advance_run(
+                    run, Phase.SPECIALIST_WORK, human_approval=True,
+                )
+                workflow = advanced.workflow
+                workflow_json = json.dumps({
+                    "phase": workflow.phase.value,
+                    "human_plan_approved": workflow.human_plan_approved,
+                    "human_implementation_approved": workflow.human_implementation_approved,
+                    "qa_passed": workflow.qa_passed,
+                    "independent_review_passed": workflow.independent_review_passed,
+                    "human_final_accepted": workflow.human_final_accepted,
+                    "history": list(workflow.history),
+                }, sort_keys=True, separators=(",", ":"))
+                with self.connect() as conn:
+                    conn.execute(
+                        "UPDATE task_runs SET workflow_json=%s WHERE task_id=%s",
+                        (workflow_json, run.task_id),
+                    )
+                    conn.execute(
+                        """INSERT INTO artifacts(
+                               artifact_id,task_id,role,kind,content,phase
+                           ) VALUES(%s,%s,%s,%s,%s,%s)""",
+                        (
+                            f"{run.task_id}:specialist_engineer:implementation_proposal",
+                            run.task_id, "specialist_engineer", "implementation_proposal",
+                            "Concurrent implementation proposal",
+                            Phase.SPECIALIST_WORK.value,
+                        ),
+                    )
+                    conn.commit()
+            finally:
+                artifact_inserted.set()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            writer = pool.submit(concurrent_writer)
+            reader = pool.submit(
+                PostgreSQLFencedRunStore(paused_connect).load, run.task_id,
+            )
+            loaded = reader.result(timeout=25)
+            writer.result(timeout=25)
+
+        self.assertEqual(loaded, run)
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT workflow_json FROM task_runs WHERE task_id=%s",
+                (run.task_id,),
+            ).fetchone()
+        self.assertIn(Phase.SPECIALIST_WORK.value, row[0]["history"])
+
     def test_separate_process_stale_worker_cannot_persist_after_lease_reclaim(self):
         queue = PostgreSQLTaskQueue(self.connect)
         task_id = "process-fenced-save"

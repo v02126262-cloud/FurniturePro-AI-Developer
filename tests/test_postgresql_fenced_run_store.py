@@ -42,6 +42,8 @@ class FakeCursor:
         self.connection.statements.append((normalized, params))
 
     def fetchone(self):
+        if self.last_sql.startswith("select task_id,spec_json,workflow_json,assignments_json"):
+            return self.connection.run_row
         if self.last_sql.startswith("select status,worker_id,lease_until"):
             return self.connection.queue_row
         if self.last_sql.startswith("select lease_until > clock_timestamp()"):
@@ -64,6 +66,7 @@ class FakeConnection:
         self.queue_row = queue_row
         self.existing_run = None
         self.artifacts = []
+        self.run_row = None
         self.lease_live = True
         self.statements = []
         self.commits = 0
@@ -116,6 +119,34 @@ class PostgreSQLFencedRunStoreTests(unittest.TestCase):
         connection = self._connection()
         adapter = PostgreSQLFencedRunStore(lambda: connection)
         self.assertIsInstance(adapter, FencedRunStore)
+
+    def test_load_uses_one_read_only_repeatable_read_snapshot(self):
+        connection = self._connection()
+        adapter = PostgreSQLFencedRunStore(lambda: connection)
+
+        self.assertIsNone(adapter.load("missing-task"))
+
+        statements = [statement for statement, _ in connection.statements]
+        self.assertEqual(
+            statements[0],
+            "set transaction isolation level repeatable read, read only",
+        )
+        self.assertTrue(statements[1].startswith("select task_id,spec_json"))
+        self.assertEqual(connection.commits, 1)
+        self.assertEqual(connection.rollbacks, 0)
+        self.assertTrue(connection.closed)
+
+    def test_load_rolls_back_snapshot_when_row_decoding_fails(self):
+        connection = self._connection()
+        connection.run_row = ("task-1", "{", "{}", "[]")
+        adapter = PostgreSQLFencedRunStore(lambda: connection)
+
+        with self.assertRaisesRegex(RunStoreError, "Could not load PostgreSQL task run"):
+            adapter.load("task-1")
+
+        self.assertEqual(connection.commits, 0)
+        self.assertEqual(connection.rollbacks, 1)
+        self.assertTrue(connection.closed)
 
     def test_default_lease_check_uses_database_clock_before_run_writes(self):
         connection = self._connection()
