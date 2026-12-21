@@ -19,7 +19,13 @@ from .subprocess_adapter import PosixSubprocessLauncher
 
 _CONTAINER_ID = re.compile(r"^[0-9a-f]{64}$")
 _EXIT_CODE = re.compile(r"^[0-9]{1,3}$")
-_DOCKER_HOST = re.compile(r"^unix:///[^,\\x00]+$")
+def _valid_docker_host(value: object) -> bool:
+    if (not isinstance(value, str) or not value.startswith("unix:///")
+            or "," in value or "\\x00" in value):
+        return False
+    path_parts = value[8:].split("/")
+    return bool(path_parts) and all(part not in {"", ".", ".."} for part in path_parts)
+
 
 
 class DockerLifecycleError(RuntimeError):
@@ -188,7 +194,7 @@ class DockerCliBackend:
         if isinstance(launcher, PosixSubprocessLauncher) and not docker_host:
             raise ValueError("A pinned local Docker Unix socket is required for the POSIX launcher.")
         if docker_host is not None and (
-            not isinstance(docker_host, str) or not _DOCKER_HOST.fullmatch(docker_host)
+            not _valid_docker_host(docker_host)
             or ".." in docker_host.split("/")
         ):
             raise ValueError("Docker host must be an explicit local Unix socket endpoint.")
