@@ -18,6 +18,7 @@ on:
       - feature/utc-lease-expiry-comparison
       - feature/sqlite-terminal-readback-atomicity
       - feature/sqlite-claim-acquisition-readback
+      - feature/sqlite-mutation-readback-atomicity
   pull_request:
     branches:
       - main
@@ -32,6 +33,7 @@ on:
       - feature/utc-lease-expiry-comparison
       - feature/sqlite-terminal-readback-atomicity
       - feature/sqlite-claim-acquisition-readback
+      - feature/sqlite-mutation-readback-atomicity
   workflow_dispatch:
 
 permissions:
