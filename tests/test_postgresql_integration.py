@@ -1014,7 +1014,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             "provider_daily_usage", "provider_token_budget_guard",
             "provider_daily_token_events", "provider_token_reservations",
             "provider_request_events", "provider_request_reconciliations",
-            "provider_usage_events", "free_tier_verifications", "github_issue_intake",
+            "provider_usage_events", "free_tier_verifications", "github_issue_intake", "agent_handoff_events",
         }.issubset(tables))
 
     def test_migration_runner_upgrades_every_valid_applied_prefix(self):
@@ -1534,6 +1534,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 ).fetchone()[0]
                 expected_table_rows = {
                     "schema_migrations": 11,
+                    "agent_handoff_events": 0,
                     "queued_tasks": 1,
                     "queue_events": 1,
                     "task_runs": 1,
