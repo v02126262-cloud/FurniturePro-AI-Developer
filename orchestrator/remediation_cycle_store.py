@@ -17,6 +17,7 @@ import sqlite3
 
 from .approvals import ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
 from .remediation_cycle import (
+    CycleStatus,
     RemediationCycle,
     RemediationError,
     RemediationRequest,
