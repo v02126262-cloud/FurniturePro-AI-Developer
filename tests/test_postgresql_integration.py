@@ -501,6 +501,71 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             ).fetchone()[0]
         self.assertEqual(request_count, 0)
 
+    def test_postgresql_worker_reconciles_saved_role_artifact_into_handoff_journal(self):
+        factory = self.connect
+        queue = PostgreSQLTaskQueue(factory)
+        store = PostgreSQLFencedRunStore(factory)
+        approvals = PostgreSQLApprovalLedger(factory)
+        quota = PostgreSQLDailyUsageLedger(factory)
+        telemetry = PostgreSQLProviderUsageLedger(factory)
+
+        class NeverCallAdapter:
+            provider_id = "offline-handoff"
+            model_id = "deterministic-v1"
+
+            def __init__(self):
+                self.calls = 0
+
+            def generate(self, request):
+                self.calls += 1
+                raise AssertionError("Saved role artifacts must be reused without provider calls.")
+
+        adapter = NeverCallAdapter()
+        gateway = ProviderGateway(
+            ProviderConfig(
+                "offline-handoff", "deterministic-v1",
+                free_tier_only=False, max_requests_per_day=10,
+            ),
+            adapter, usage_ledger=quota, telemetry_ledger=telemetry,
+        )
+        run = make_run("pg-worker-handoff-reconcile")
+        queue.enqueue(run.task_id, {
+            "task": run.spec.task,
+            "project": run.spec.project,
+            "allowed_paths": list(run.spec.allowed_paths),
+        }, now=self.now)
+        seed_claim = queue.claim_next_fenced(
+            "pg-handoff-seed", lease_seconds=60, now=self.now,
+        )
+        store.save_if_claim_owned(
+            run, seed_claim, now=self.now + timedelta(seconds=1),
+        )
+        approvals.record_decision(
+            run.task_id, ApprovalStage.INTAKE, "pg-human-reviewer",
+            scope_fingerprint(run.spec), True, now=self.now + timedelta(seconds=2),
+        )
+        queue.block_claim(seed_claim, reason="prepare saved run", now=self.now + timedelta(seconds=3))
+        queue.requeue(
+            run.task_id, "pg-handoff-operator",
+            reason="return seeded task to pending", now=self.now + timedelta(seconds=4),
+        )
+
+        result = run_one_postgresql_iteration(
+            "pg-handoff-worker", gateway, queue, store, approvals,
+            connection_factory=factory, lease_seconds=60,
+            now=self.now + timedelta(seconds=5),
+        )
+        self.assertEqual(result.outcome, "PHASE_EXECUTED")
+        self.assertEqual(adapter.calls, 0)
+        journal = PostgreSQLHandoffJournal(factory)
+        report = journal.verify()
+        self.assertTrue(report["ok"], report["issues"])
+        events = journal.events(run.task_id)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["from_agent"], "orchestrator")
+        self.assertEqual(events[0]["phase"], run.workflow.phase.value)
+        self.assertEqual(len(events[0]["artifact_digests"]), 2)
+
     def test_postgresql_issue_intake_is_atomic_idempotent_and_conflict_safe(self):
         intake = PostgreSQLIssueIntake(self.connect)
         spec = TaskSpec(
