@@ -1742,7 +1742,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         claim = queue.claim_next_fenced(
             "race-worker", lease_seconds=300, now=self.now,
         )
-        barrier = threading.Barrier(2)
+        barrier = Barrier(2)
 
         def renew():
             local_queue = PostgreSQLTaskQueue(self.connect)
