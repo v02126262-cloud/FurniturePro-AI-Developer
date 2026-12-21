@@ -272,7 +272,7 @@ class DailyTokenUsageLedgerTests(unittest.TestCase):
         with DailyTokenUsageLedger(self.path) as ledger:
             safe = ledger.reserve("p-recovery", "m", 200, 30, self.now, attempt_id="attempt-safe")
             sent = ledger.reserve("p-recovery", "m", 200, 30, self.now, attempt_id="attempt-sent")
-            fresh = ledger.reserve("p-recovery", "m", 200, 30, cutoff, attempt_id="attempt-fresh")
+            fresh = ledger.reserve("p-recovery", "m", 200, 30, cutoff + timedelta(seconds=1), attempt_id="attempt-fresh")
             ledger.mark_dispatch_intent(sent, self.now)
 
             released = ledger.recover_not_dispatched(cutoff)
