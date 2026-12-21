@@ -81,6 +81,13 @@ def _validate_event_chains(events, task_by_id, issues: list[dict[str, str]]) -> 
 
             attempt = event["attempt"]
             generation = event["lease_generation"]
+            if (isinstance(attempt, bool) or not isinstance(attempt, int) or attempt < 0
+                    or isinstance(generation, bool) or not isinstance(generation, int)
+                    or generation < 0):
+                # The general event validator has already recorded the malformed
+                # counter. Do not let corrupt values crash the recovery inspector.
+                previous_status = event["new_status"]
+                continue
             if index == 0:
                 if attempt != 0 or generation != 0:
                     issues.append({"code": "event_chain_initial_counters", "detail": f"event_id={event_id}"})
