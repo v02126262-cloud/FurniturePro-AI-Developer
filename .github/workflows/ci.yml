@@ -17,6 +17,7 @@ on:
       - feature/fenced-heartbeat-identity
       - feature/utc-lease-expiry-comparison
       - feature/sqlite-terminal-readback-atomicity
+      - feature/sqlite-claim-acquisition-readback
   pull_request:
     branches:
       - main
@@ -30,6 +31,7 @@ on:
       - feature/fenced-heartbeat-identity
       - feature/utc-lease-expiry-comparison
       - feature/sqlite-terminal-readback-atomicity
+      - feature/sqlite-claim-acquisition-readback
   workflow_dispatch:
 
 permissions:
