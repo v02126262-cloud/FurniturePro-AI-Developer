@@ -311,12 +311,18 @@ class SQLiteRunStore:
             raise
 
     def load(self, task_id: str) -> TaskRun | None:
-        """Load a run and its artifacts, returning None when the ID is unknown."""
+        """Load a run and its artifacts from one consistent SQLite snapshot."""
         try:
+            # A read transaction is required because the run row and artifact
+            # rows are fetched by separate SELECT statements. In WAL mode a
+            # writer may commit between them; without this transaction the
+            # returned TaskRun could combine two different database states.
+            self._connection.execute("BEGIN")
             row = self._connection.execute(
                 "SELECT * FROM task_runs WHERE task_id = ?", (task_id,)
             ).fetchone()
             if row is None:
+                self._connection.commit()
                 return None
             spec_data = json.loads(row["spec_json"])
             workflow_data = json.loads(row["workflow_json"])
@@ -349,9 +355,17 @@ class SQLiteRunStore:
                 )
                 for item in artifact_rows
             )
-            return TaskRun(task_id, spec, workflow, assignments, artifacts)
+            loaded = TaskRun(task_id, spec, workflow, assignments, artifacts)
+            self._connection.commit()
+            return loaded
         except (sqlite3.Error, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+            if self._connection.in_transaction:
+                self._connection.rollback()
             raise RunStoreError(f"Could not load task run: {exc}") from exc
+        except BaseException:
+            if self._connection.in_transaction:
+                self._connection.rollback()
+            raise
 
     def close(self) -> None:
         self._connection.close()

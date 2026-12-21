@@ -1,4 +1,5 @@
 from dataclasses import replace
+import json
 import sqlite3
 import tempfile
 from datetime import datetime, timedelta, timezone
@@ -80,6 +81,66 @@ class SQLiteRunStoreTests(unittest.TestCase):
                     store.save_if_lease_owned(
                         run, Path(directory) / "queue.sqlite3", "worker-a"
                     )
+
+    def test_load_reads_run_and_artifacts_from_one_wal_snapshot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "snapshot.sqlite3"
+            run = make_run()
+            with SQLiteRunStore(path) as store:
+                store.save(run)
+                with sqlite3.connect(path) as setup:
+                    setup.execute("PRAGMA journal_mode = WAL")
+
+                writer = sqlite3.connect(path, timeout=5)
+                injected = {"done": False}
+
+                def concurrent_writer(statement):
+                    normalized = " ".join(statement.lower().split())
+                    if injected["done"] or not normalized.startswith(
+                        "select * from artifacts"
+                    ):
+                        return
+                    injected["done"] = True
+                    workflow_row = writer.execute(
+                        "SELECT workflow_json FROM task_runs WHERE task_id=?",
+                        (run.task_id,),
+                    ).fetchone()
+                    workflow_data = json.loads(workflow_row[0])
+                    workflow_data["history"].append("concurrent-writer-commit")
+                    writer.execute(
+                        "UPDATE task_runs SET workflow_json=? WHERE task_id=?",
+                        (json.dumps(workflow_data), run.task_id),
+                    )
+                    writer.execute(
+                        "INSERT INTO artifacts "
+                        "(artifact_id,task_id,role,kind,content,phase) "
+                        "VALUES(?,?,?,?,?,?)",
+                        (
+                            "concurrent-artifact", run.task_id, Role.COORDINATOR.value,
+                            "concurrent_marker", "committed after first read",
+                            Phase.PLANNING.value,
+                        ),
+                    )
+                    writer.commit()
+
+                store._connection.set_trace_callback(concurrent_writer)
+                try:
+                    loaded = store.load(run.task_id)
+                finally:
+                    store._connection.set_trace_callback(None)
+                    writer.close()
+
+                self.assertTrue(injected["done"])
+                self.assertEqual(loaded.workflow, run.workflow)
+                self.assertEqual(loaded.artifacts, run.artifacts)
+
+            with SQLiteRunStore(path) as reopened:
+                latest = reopened.load(run.task_id)
+                self.assertIn("concurrent-writer-commit", latest.workflow.history)
+                self.assertIn(
+                    "concurrent-artifact",
+                    {item.artifact_id for item in latest.artifacts},
+                )
 
     def test_unknown_run_returns_none(self):
         with tempfile.TemporaryDirectory() as directory:
