@@ -265,6 +265,9 @@ class PostgreSQLDailyTokenUsageLedger:
                 connection.commit()
                 return False
             provider_id, model_id, utc_day, attempt_id = reservation
+            if attempt_id is None:
+                connection.rollback()
+                return False
             self._lock_budget(cursor, provider_id, model_id)
             cursor.execute(
                 """SELECT 1 FROM provider_token_reservation_events
@@ -311,6 +314,7 @@ class PostgreSQLDailyTokenUsageLedger:
             cursor.execute(
                 """SELECT reservation_id FROM provider_token_reservations active
                    WHERE created_at <= %s
+                     AND active.attempt_id IS NOT NULL
                      AND NOT EXISTS (
                          SELECT 1 FROM provider_token_reservation_events e
                          WHERE e.reservation_id=active.reservation_id
