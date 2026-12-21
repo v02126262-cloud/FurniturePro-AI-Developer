@@ -3032,6 +3032,10 @@ COMMIT;
         with self.assertRaises(ApprovalError):
             ledger.require_approved("approval-task", ApprovalStage.PLAN, digest)
 
+    def test_shared_fenced_queue_behavior_contract(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        assert_fenced_queue_contract(self, queue, now=self.now)
+
     def test_separate_processes_claim_distinct_tasks(self):
         queue = PostgreSQLTaskQueue(self.connect)
         task = {
