@@ -1,8 +1,14 @@
+import io
+import json
+import os
 import unittest
+from contextlib import redirect_stdout
+from unittest.mock import patch
 
 from orchestrator.persistence_config import (
     PersistenceConfigurationError,
     load_persistence_configuration,
+    main,
 )
 
 
@@ -82,6 +88,29 @@ class PersistenceConfigurationTests(unittest.TestCase):
         rendered = repr(config) + str(config.public_summary())
         self.assertNotIn("do-not-print", rendered)
         self.assertNotIn(secret_uri, rendered)
+
+    def test_postgres_cli_reports_specific_fail_closed_blocker_without_secrets(self):
+        secret_uri = "postgresql://operator:do-not-print@db.example.test/app?sslmode=verify-full"
+        output = io.StringIO()
+        environment = {
+            "AI_DEV_PERSISTENCE_BACKEND": "postgresql",
+            "AI_DEV_WORKER_TOPOLOGY": "multi_host",
+            "AI_DEV_WORKER_ENABLED": "true",
+            "GITHUB_ACTIONS": "true",
+            "DATABASE_URL": secret_uri,
+        }
+        with patch.dict(os.environ, environment, clear=True):
+            with redirect_stdout(output):
+                exit_code = main()
+
+        self.assertEqual(exit_code, 3)
+        report = json.loads(output.getvalue())
+        self.assertFalse(report["ready"])
+        self.assertIn("PostgreSQL", report["blocker"])
+        self.assertIn("Keep worker startup disabled", report["blocker"])
+        self.assertNotIn("selected SQLite", report["blocker"])
+        self.assertNotIn("do-not-print", output.getvalue())
+        self.assertNotIn(secret_uri, output.getvalue())
 
     def test_postgres_accepts_required_tls_modes(self):
         for mode in ("require", "verify-ca", "verify-full"):
