@@ -38,6 +38,8 @@ from orchestrator.postgresql_issue_intake import PostgreSQLIssueIntake
 from orchestrator.postgresql_approvals import PostgreSQLApprovalLedger
 from orchestrator.postgresql_migrations import MigrationError, PostgreSQLMigrationRunner
 from orchestrator.postgresql_fenced_run_store import PostgreSQLFencedRunStore
+from orchestrator.postgresql_handoff_journal import PostgreSQLHandoffJournal
+from orchestrator.handoff_journal import HandoffJournalError
 from orchestrator.postgresql_free_tier_registry import PostgreSQLFreeTierRegistry
 from orchestrator.postgresql_provider_usage import PostgreSQLProviderUsageLedger
 from orchestrator.postgresql_quota_ledger import PostgreSQLDailyUsageLedger
@@ -337,6 +339,65 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(cls.schema))
         )
         cls.admin.commit()
+
+    def test_postgresql_handoff_journal_is_idempotent_append_only_and_concurrency_safe(self):
+        journal = PostgreSQLHandoffJournal(self.connect)
+        base = {
+            "task_id": "handoff-contract-main",
+            "from_agent": "orchestrator",
+            "to_agent": "specialist-engineer",
+            "phase": "implementation",
+            "artifact_digests": ("a" * 64, "b" * 64),
+            "idempotency_key": "handoff-main-1",
+            "occurred_at": 1_800_000_000,
+        }
+        self.assertTrue(journal.record_handoff(**base))
+        self.assertFalse(journal.record_handoff(**base))
+        changed = dict(base, artifact_digests=("c" * 64,))
+        with self.assertRaises(HandoffJournalError):
+            journal.record_handoff(**changed)
+
+        events = journal.events(base["task_id"])
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["artifact_digests"], ["a" * 64, "b" * 64])
+        report = journal.verify()
+        self.assertTrue(report["ok"], report["issues"])
+        self.assertEqual(report["event_count"], 1)
+
+        # The database, not just the Python adapter, protects immutable history.
+        with self.connect() as connection:
+            with self.assertRaises(psycopg.Error):
+                connection.execute(
+                    "UPDATE agent_handoff_events SET phase='tampered' WHERE idempotency_key=%s",
+                    (base["idempotency_key"],),
+                )
+            connection.rollback()
+            with self.assertRaises(psycopg.Error):
+                connection.execute("TRUNCATE agent_handoff_events")
+            connection.rollback()
+
+        barrier = Barrier(2)
+
+        def append_concurrently(index):
+            worker_journal = PostgreSQLHandoffJournal(self.connect)
+            barrier.wait(timeout=10)
+            return worker_journal.record_handoff(
+                task_id=f"handoff-concurrent-{index}",
+                from_agent="orchestrator",
+                to_agent="qa-engineer",
+                phase="qa",
+                artifact_digests=(str(index) * 64,),
+                idempotency_key=f"handoff-concurrent-key-{index}",
+                occurred_at=1_800_000_010 + index,
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            appended = list(pool.map(append_concurrently, (1, 2)))
+        self.assertEqual(appended, [True, True])
+        final_report = journal.verify()
+        self.assertTrue(final_report["ok"], final_report["issues"])
+        self.assertEqual(final_report["event_count"], 3)
+        self.assertEqual(len(final_report["last_hash"]), 64)
 
     def test_postgresql_issue_intake_is_atomic_idempotent_and_conflict_safe(self):
         intake = PostgreSQLIssueIntake(self.connect)
