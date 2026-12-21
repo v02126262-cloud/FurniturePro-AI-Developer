@@ -18,6 +18,7 @@ on:
       - feature/remediation-scope-invariant
       - feature/remote-anchor-reference-service
       - feature/postgres-persistence-contract
+      - feature/queue-event-chain-audit
   workflow_dispatch:
 
 permissions:
