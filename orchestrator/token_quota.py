@@ -208,11 +208,19 @@ class DailyTokenUsageLedger:
                         ) THEN RAISE(ABORT, 'lifecycle event has no matching reserved event')
                     END;
                     SELECT CASE
-                        WHEN NEW.event_type = 'dispatch_intent' AND EXISTS (
-                            SELECT 1 FROM provider_token_reservation_events sent
-                            WHERE sent.reservation_id = NEW.reservation_id
-                              AND sent.event_type = 'dispatch_intent'
-                        ) THEN RAISE(ABORT, 'dispatch intent already exists')
+                        WHEN NEW.event_type = 'dispatch_intent' AND (
+                            NEW.token_count <> 0 OR NEW.usage_event_id IS NOT NULL
+                            OR EXISTS (
+                                SELECT 1 FROM provider_token_reservation_events sent
+                                WHERE sent.reservation_id = NEW.reservation_id
+                                  AND sent.event_type = 'dispatch_intent'
+                            )
+                            OR EXISTS (
+                                SELECT 1 FROM provider_token_reservation_events terminal
+                                WHERE terminal.reservation_id = NEW.reservation_id
+                                  AND terminal.event_type IN ('settled','unknown','not_sent')
+                            )
+                        ) THEN RAISE(ABORT, 'dispatch intent event shape or lifecycle is invalid')
                     END;
                     SELECT CASE
                         WHEN NEW.event_type = 'not_sent' AND (
