@@ -843,7 +843,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 "SELECT version,migration_name,checksum_sha256 FROM schema_migrations ORDER BY version"
             ).fetchall()
         tables = {row[0] for row in rows}
-        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8])
+        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9])
         self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
         self.assertTrue({
             "schema_migrations", "queued_tasks", "queue_events",
@@ -1199,7 +1199,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 rows = connection.execute(
                     "SELECT version FROM schema_migrations ORDER BY version"
                 ).fetchall()
-            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4, 5, 6, 7, 8])
+            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4, 5, 6, 7, 8, 9])
         finally:
             with psycopg.connect(DSN) as admin:
                 admin.execute(
@@ -1370,7 +1370,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ("backup-restore-task",),
                 ).fetchone()[0]
                 expected_table_rows = {
-                    "schema_migrations": 8,
+                    "schema_migrations": 9,
                     "queued_tasks": 1,
                     "queue_events": 1,
                     "task_runs": 1,
@@ -1397,7 +1397,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ).fetchone()[0]
                     restored_table_rows[table_name] = count
             self.assertEqual(restored_table_rows, expected_table_rows)
-            self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8])
+            self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9])
             self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
             self.assertEqual(run, ('{"task":"backup probe"}', '{"phase":"complete"}', '{"lead":"test"}'))
             self.assertEqual(artifact, ("durable evidence",))
