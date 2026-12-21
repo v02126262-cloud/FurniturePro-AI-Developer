@@ -33,8 +33,12 @@ class FakeCursor:
             return self.connection.reserved_row
         if sql.startswith("insert into provider_daily_token_events") and "returning event_id" in sql:
             return (self.connection.usage_event_id,)
+        if sql.startswith("select provider_id,model_id,utc_date,attempt_id"):
+            return self.connection.reservation_row
         if sql.startswith("select provider_id,model_id,utc_date,reserved_tokens"):
             return self.connection.reservation_row
+        if sql.startswith("select 1 from provider_token_reservation_events"):
+            return self.connection.dispatch_row
         if sql.startswith("select count(*)"):
             return self.connection.usage_summary
         if sql.startswith("select daily_limit from provider_token_budget_limits"):
@@ -48,7 +52,7 @@ class FakeCursor:
 class FakeConnection:
     def __init__(self, *, usage=(0, 0), reserved=(0,), reservation=None,
                  usage_summary=(0, 0, 0, 0), latest_limit=None,
-                 usage_event_id=41,
+                 usage_event_id=41, dispatch_row=None,
                  server_time=datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)):
         self.server_time = server_time
         self.usage_row = usage
@@ -57,6 +61,7 @@ class FakeConnection:
         self.usage_summary = usage_summary
         self.latest_limit = latest_limit
         self.usage_event_id = usage_event_id
+        self.dispatch_row = dispatch_row
         self.statements = []
         self.commits = 0
         self.rollbacks = 0
@@ -251,7 +256,8 @@ class PostgreSQLTokenBudgetTests(unittest.TestCase):
             if statement.startswith("insert into provider_token_reservation_events")
         )
         self.assertIn("unknown", event_write)
-        self.assertEqual(event_write[-1], connection.usage_event_id)
+        self.assertEqual(event_write[-2], connection.usage_event_id)
+        self.assertIsNone(event_write[-1])
         self.assertIn("usage_event_id", sql)
         self.assertIn("delete from provider_token_reservations", sql)
         self.assertIn("select count(*)", sql)
@@ -311,6 +317,46 @@ class PostgreSQLTokenBudgetTests(unittest.TestCase):
         self.assertEqual(connection.commits, 0)
         self.assertEqual(connection.rollbacks, 1)
         self.assertTrue(connection.closed)
+
+    def test_dispatch_intent_is_locked_and_persisted_before_adapter_call(self):
+        connection = FakeConnection(
+            reservation=("provider-a", "model-a", date(2026, 12, 20), 250, "attempt-7"),
+        )
+        ledger = PostgreSQLDailyTokenUsageLedger(lambda: connection)
+
+        ledger.mark_dispatch_intent("reservation-1", now=STAMP)
+
+        statements = [statement for statement, _ in connection.statements]
+        lock_index = next(i for i, statement in enumerate(statements)
+                          if statement.startswith("select provider_id,model_id,utc_date,attempt_id"))
+        budget_index = next(i for i, statement in enumerate(statements)
+                            if statement.startswith("select provider_id from provider_token_budget_guard"))
+        event_index = next(i for i, statement in enumerate(statements)
+                           if statement.startswith("insert into provider_token_reservation_events"))
+        self.assertLess(lock_index, budget_index)
+        self.assertLess(budget_index, event_index)
+        self.assertIn("for update", statements[lock_index])
+        self.assertEqual(connection.statements[event_index][1][-1], "attempt-7")
+        self.assertEqual(connection.commits, 1)
+        self.assertEqual(connection.rollbacks, 0)
+
+    def test_safe_release_refuses_reservations_with_dispatch_intent(self):
+        connection = FakeConnection(
+            reservation=("provider-a", "model-a", date(2026, 12, 20), 250, "attempt-8"),
+            dispatch_row=(1,),
+        )
+        ledger = PostgreSQLDailyTokenUsageLedger(lambda: connection)
+
+        self.assertFalse(ledger.release_not_dispatched("reservation-1", now=STAMP))
+
+        statements = [statement for statement, _ in connection.statements]
+        self.assertTrue(any("for update" in statement for statement in statements))
+        self.assertFalse(any(
+            statement.startswith("insert into provider_token_reservation_events")
+            for statement in statements
+        ))
+        self.assertEqual(connection.commits, 0)
+        self.assertEqual(connection.rollbacks, 1)
 
     def test_record_returns_usage_from_same_transaction_connection(self):
         connection = FakeConnection(usage_summary=(1, 0, 10, 5))
