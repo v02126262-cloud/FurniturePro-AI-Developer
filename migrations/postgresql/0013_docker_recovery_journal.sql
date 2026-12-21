@@ -64,13 +64,13 @@ BEGIN
             USING ERRCODE = '55000';
     END IF;
     IF NEW.status = 'reserved' THEN
-        IF NEW.generation <> OLD.generation + 1 THEN
-            RAISE EXCEPTION 'Docker recovery reclaim must advance generation exactly once'
+        IF NEW.generation <> OLD.generation + 1 OR OLD.lease_until > NEW.updated_at THEN
+            RAISE EXCEPTION 'Docker recovery reclaim requires an expired lease and one generation advance'
                 USING ERRCODE = '55000';
         END IF;
     ELSIF NEW.status IN ('completed','blocked') THEN
-        IF NEW.generation <> OLD.generation THEN
-            RAISE EXCEPTION 'Docker recovery terminal transition cannot change generation'
+        IF NEW.generation <> OLD.generation OR OLD.lease_until <= NEW.updated_at THEN
+            RAISE EXCEPTION 'Docker recovery terminal transition requires a live lease and stable generation'
                 USING ERRCODE = '55000';
         END IF;
     ELSE
@@ -123,7 +123,9 @@ BEGIN
        OR current_execution.container_id <> NEW.container_id
        OR current_execution.worker_id <> NEW.worker_id
        OR current_execution.generation <> NEW.generation
-       OR current_execution.status <> 'reserved' THEN
+       OR current_execution.status <> 'reserved'
+       OR (NEW.event_type = 'lease_expired' AND current_execution.lease_until > NEW.occurred_at)
+       OR (NEW.event_type <> 'lease_expired' AND current_execution.lease_until <= NEW.occurred_at) THEN
         RAISE EXCEPTION 'Docker recovery event is not bound to the current live generation'
             USING ERRCODE = '55000';
     END IF;
