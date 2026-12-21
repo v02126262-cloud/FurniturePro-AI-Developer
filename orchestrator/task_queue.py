@@ -383,7 +383,11 @@ class SQLiteTaskQueue:
                     (task_id, _encode_spec(spec), timestamp, timestamp),
                 )
                 self._append_event(task_id, "enqueued", "system", timestamp, None, "pending", 0)
-            return self.get(task_id)
+                queued_row = self._connection.execute("SELECT * FROM queued_tasks WHERE task_id=?", (task_id,)).fetchone()
+                if queued_row is None:
+                    raise QueueError("The enqueued queue row could not be read before commit.")
+                queued_task = _decode(queued_row)
+            return queued_task
         except sqlite3.IntegrityError as exc:
             raise QueueError("A task with this ID already exists.") from exc
         except sqlite3.Error as exc:
@@ -713,8 +717,12 @@ class SQLiteTaskQueue:
                 "SELECT attempts FROM queued_tasks WHERE task_id=?", (task_id,)
             ).fetchone()
             self._append_event(task_id, "lease_renewed", worker_id, stamp, "claimed", "claimed", current["attempts"])
+            updated_row = self._connection.execute("SELECT * FROM queued_tasks WHERE task_id=?", (task_id,)).fetchone()
+            if updated_row is None:
+                raise QueueError("The renewed queue row could not be read before commit.")
+            updated_task = _decode(updated_row)
             self._connection.commit()
-            return self.get(task_id)
+            return updated_task
         except QueueError:
             self._connection.rollback()
             raise
@@ -749,8 +757,12 @@ class SQLiteTaskQueue:
                 "SELECT attempts FROM queued_tasks WHERE task_id=?", (task_id,)
             ).fetchone()
             self._append_event(task_id, status.value, worker_id, stamp, "claimed", status.value, current["attempts"], reason)
+            updated_row = self._connection.execute("SELECT * FROM queued_tasks WHERE task_id=?", (task_id,)).fetchone()
+            if updated_row is None:
+                raise QueueError("The updated queue row could not be read before commit.")
+            updated_task = _decode(updated_row)
             self._connection.commit()
-            return self.get(task_id)
+            return updated_task
         except QueueError:
             self._connection.rollback()
             raise
@@ -795,8 +807,12 @@ class SQLiteTaskQueue:
             self._append_event(
                 task_id, "requeued", actor_id, stamp, "blocked", "pending", row["attempts"], reason,
             )
+            updated_row = self._connection.execute("SELECT * FROM queued_tasks WHERE task_id=?", (task_id,)).fetchone()
+            if updated_row is None:
+                raise QueueError("The requeued task row could not be read before commit.")
+            updated_task = _decode(updated_row)
             self._connection.commit()
-            return self.get(task_id)
+            return updated_task
         except QueueError:
             self._connection.rollback()
             raise
