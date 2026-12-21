@@ -54,6 +54,10 @@ from orchestrator.postgresql_docker_recovery_journal import PostgreSQLDockerReco
 from orchestrator.postgresql_recovery_inspector import (
     inspect_postgresql_recovery_state, verify_postgresql_recovery_journal,
 )
+from orchestrator.docker_orphan_reconciliation import (
+    DockerReconciliationPlan, ReconciliationCandidate, ReconciliationRejection,
+)
+from orchestrator.reconciliation_journal_sync import journal_reconciliation_plan
 from orchestrator.execution_recovery_journal import RecoveryJournalError
 from orchestrator.audit_handoff import coordinate_independent_audit
 from orchestrator.remediation_cycle import create_remediation_cycle, record_remediation_result
@@ -1099,6 +1103,45 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         self.assertEqual(
             len(journal.events("pg-inspector-terminal")), 2,
         )
+
+    def test_postgresql_reconciliation_plan_sync_uses_portable_recovery_journal(self):
+        journal = PostgreSQLDockerRecoveryJournal(self.connect)
+        plan = DockerReconciliationPlan(
+            daemon_id="rootless-daemon-001", dry_run=True,
+            candidates=(
+                ReconciliationCandidate(
+                    "a" * 64, "pg-sync-candidate", 7200,
+                    "stale_owned_stopped_container",
+                ),
+            ),
+            rejected=(ReconciliationRejection("untrusted-id", "invalid_container_id"),),
+            actions=(),
+        )
+        result = journal_reconciliation_plan(
+            journal, plan, worker_id="pg-sync-worker", now_epoch=1000,
+        )
+        self.assertEqual(result.recorded_candidates, ("pg-sync-candidate",))
+        self.assertEqual(result.recorded_rejections, ("untrusted-id",))
+        self.assertEqual(result.skipped, ())
+        self.assertEqual(result.blocked, ())
+        self.assertEqual(
+            [event.event_type for event in journal.events("pg-sync-candidate")],
+            ["reserved", "candidate_recorded", "completed"],
+        )
+        rejected_id = "rejected-" + hashlib.sha256(
+            b"rootless-daemon-001:untrusted-id:invalid_container_id"
+        ).hexdigest()
+        self.assertEqual(
+            [event.event_type for event in journal.events(rejected_id)],
+            ["reserved", "rejected_recorded", "completed"],
+        )
+        replay = journal_reconciliation_plan(
+            journal, plan, worker_id="pg-sync-worker", now_epoch=1001,
+        )
+        self.assertEqual(replay.recorded_candidates, ())
+        self.assertEqual(replay.recorded_rejections, ())
+        self.assertEqual(set(replay.skipped), {"pg-sync-candidate", rejected_id})
+        self.assertTrue(verify_postgresql_recovery_journal(self.connect)["ok"])
 
     def test_postgresql_issue_intake_is_atomic_idempotent_and_conflict_safe(self):
         intake = PostgreSQLIssueIntake(self.connect)
