@@ -1865,7 +1865,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 "SELECT workflow_json FROM task_runs WHERE task_id=%s",
                 (run.task_id,),
             ).fetchone()
-        self.assertIn(Phase.SPECIALIST_WORK.value, row[0]["history"])
+        self.assertIn(Phase.SPECIALIST_WORK.value, json.loads(row[0])["history"])
 
     def test_separate_process_stale_worker_cannot_persist_after_lease_reclaim(self):
         queue = PostgreSQLTaskQueue(self.connect)
