@@ -30,7 +30,7 @@ except ImportError:  # pragma: no cover - optional outside the PostgreSQL CI job
 from orchestrator.agents import Phase, Role
 from orchestrator.approvals import ApprovalError, ApprovalStage
 from orchestrator.dispatcher import advance_run, create_run, record_role_outputs
-from orchestrator.controller import ControllerError, resume_claimed_task
+from orchestrator.controller import ControllerError, resume_claimed_task, role_artifact_digests
 from orchestrator.approvals import scope_fingerprint
 from orchestrator.free_tier_registry import FreeTierVerificationError
 from orchestrator.github_issue_source import IssueBatch, IssueTask
@@ -541,6 +541,17 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         store.save_if_claim_owned(
             run, seed_claim, now=self.now + timedelta(seconds=1),
         )
+        journal = PostgreSQLHandoffJournal(factory)
+        historical_digests = role_artifact_digests(
+            run, Role.COORDINATOR, phase=Phase.INTAKE,
+        )
+        journal.record_handoff(
+            task_id=run.task_id, from_agent="orchestrator",
+            to_agent=Role.COORDINATOR.value, phase=Phase.INTAKE.value,
+            artifact_digests=historical_digests,
+            idempotency_key=f"role:{run.task_id}:intake:{Role.COORDINATOR.value}",
+            occurred_at=int(self.now.timestamp()),
+        )
         approvals.record_decision(
             run.task_id, ApprovalStage.INTAKE, "pg-human-reviewer",
             scope_fingerprint(run.spec), True, now=self.now + timedelta(seconds=2),
@@ -558,14 +569,73 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(result.outcome, "PHASE_EXECUTED")
         self.assertEqual(adapter.calls, 0)
-        journal = PostgreSQLHandoffJournal(factory)
         report = journal.verify()
         self.assertTrue(report["ok"], report["issues"])
         events = journal.events(run.task_id)
-        self.assertEqual(len(events), 1)
-        self.assertEqual(events[0]["from_agent"], "orchestrator")
-        self.assertEqual(events[0]["phase"], run.workflow.phase.value)
-        self.assertEqual(len(events[0]["artifact_digests"]), 2)
+        self.assertEqual(len(events), 2)
+        current_event = next(event for event in events if event["phase"] == run.workflow.phase.value)
+        self.assertEqual(current_event["from_agent"], "orchestrator")
+        self.assertEqual(current_event["to_agent"], Role.TECHNICAL_LEAD.value)
+        self.assertEqual(len(current_event["artifact_digests"]), 2)
+
+    def test_postgresql_worker_blocks_legacy_artifacts_without_historical_handoff(self):
+        factory = self.connect
+        queue = PostgreSQLTaskQueue(factory)
+        store = PostgreSQLFencedRunStore(factory)
+        approvals = PostgreSQLApprovalLedger(factory)
+        quota = PostgreSQLDailyUsageLedger(factory)
+        telemetry = PostgreSQLProviderUsageLedger(factory)
+
+        class NeverCallAdapter:
+            provider_id = "offline-legacy-handoff"
+            model_id = "deterministic-v1"
+
+            def __init__(self):
+                self.calls = 0
+
+            def generate(self, request):
+                self.calls += 1
+                raise AssertionError("Legacy handoff gaps must block before provider calls.")
+
+        adapter = NeverCallAdapter()
+        gateway = ProviderGateway(
+            ProviderConfig(
+                "offline-legacy-handoff", "deterministic-v1",
+                free_tier_only=False, max_requests_per_day=10,
+            ),
+            adapter, usage_ledger=quota, telemetry_ledger=telemetry,
+        )
+        run = make_run("pg-worker-legacy-handoff")
+        queue.enqueue(run.task_id, {
+            "task": run.spec.task,
+            "project": run.spec.project,
+            "allowed_paths": list(run.spec.allowed_paths),
+        }, now=self.now)
+        seed_claim = queue.claim_next_fenced(
+            "pg-legacy-seed", lease_seconds=60, now=self.now,
+        )
+        store.save_if_claim_owned(
+            run, seed_claim, now=self.now + timedelta(seconds=1),
+        )
+        approvals.record_decision(
+            run.task_id, ApprovalStage.INTAKE, "pg-human-reviewer",
+            scope_fingerprint(run.spec), True, now=self.now + timedelta(seconds=2),
+        )
+        queue.block_claim(seed_claim, reason="prepare legacy run", now=self.now + timedelta(seconds=3))
+        queue.requeue(
+            run.task_id, "pg-legacy-operator",
+            reason="exercise historical handoff coverage", now=self.now + timedelta(seconds=4),
+        )
+
+        result = run_one_postgresql_iteration(
+            "pg-legacy-worker", gateway, queue, store, approvals,
+            connection_factory=factory, lease_seconds=60,
+            now=self.now + timedelta(seconds=5),
+        )
+        self.assertEqual(result.outcome, "BLOCKED")
+        self.assertEqual(result.reason_code, "HandoffJournalCoverageFailure")
+        self.assertEqual(adapter.calls, 0)
+        self.assertEqual(queue.get(run.task_id).status.value, "blocked")
 
     def test_postgresql_worker_blocks_ambiguous_provider_attempt_without_replay(self):
         factory = self.connect
