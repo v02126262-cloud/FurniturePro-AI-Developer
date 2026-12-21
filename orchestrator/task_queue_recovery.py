@@ -37,6 +37,82 @@ def _timestamp(value: object, field: str) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
+def _validate_event_chains(events, task_by_id, issues: list[dict[str, str]]) -> None:
+    """Check that the append-only journal explains each task's current state."""
+    by_task: dict[str, list[sqlite3.Row]] = {}
+    for event in events:
+        task_id = event["task_id"]
+        if task_id in task_by_id:
+            by_task.setdefault(task_id, []).append(event)
+
+    transitions = {
+        "enqueued": (None, "pending"),
+        "claimed": ("pending", "claimed"),
+        "reclaimed": ("claimed", "claimed"),
+        "lease_renewed": ("claimed", "claimed"),
+        "completed": ("claimed", "completed"),
+        "blocked": ("claimed", "blocked"),
+        "requeued": ("blocked", "pending"),
+        "retry_scheduled": ("claimed", "pending"),
+    }
+    for task_id, task in task_by_id.items():
+        history = by_task.get(task_id, [])
+        if not history:
+            issues.append({"code": "missing_task_event_history", "detail": str(task_id)[:80]})
+            continue
+
+        previous_status = None
+        previous_attempt = 0
+        previous_generation = 0
+        for index, event in enumerate(history):
+            event_id = event["event_id"]
+            event_type = event["event_type"]
+            expected = transitions.get(event_type)
+            if expected is None:
+                continue  # The general event validator reports unknown types.
+            if index == 0:
+                if event_type != "enqueued" or event["previous_status"] is not None:
+                    issues.append({"code": "event_chain_start", "detail": f"event_id={event_id}"})
+            elif event["previous_status"] != previous_status:
+                issues.append({"code": "event_chain_status", "detail": f"event_id={event_id}"})
+
+            if (event["previous_status"], event["new_status"]) != expected:
+                issues.append({"code": "event_transition", "detail": f"event_id={event_id}"})
+
+            attempt = event["attempt"]
+            generation = event["lease_generation"]
+            if index == 0:
+                if attempt != 0 or generation != 0:
+                    issues.append({"code": "event_chain_initial_counters", "detail": f"event_id={event_id}"})
+            else:
+                is_claim = event_type in {"claimed", "reclaimed"}
+                expected_attempt = previous_attempt + 1 if is_claim else previous_attempt
+                if attempt != expected_attempt:
+                    issues.append({"code": "event_chain_attempt", "detail": f"event_id={event_id}"})
+
+                # Generation zero is retained for pre-fencing legacy journal
+                # entries. Once fencing is active, claims must advance exactly
+                # one generation and non-claim events must preserve it.
+                if generation == 0 and previous_generation == 0:
+                    pass
+                elif is_claim:
+                    if generation != previous_generation + 1:
+                        issues.append({"code": "event_chain_generation", "detail": f"event_id={event_id}"})
+                elif generation != previous_generation:
+                    issues.append({"code": "event_chain_generation", "detail": f"event_id={event_id}"})
+
+            previous_status = event["new_status"]
+            previous_attempt = attempt
+            previous_generation = generation
+
+        if history:
+            latest = history[-1]
+            if (latest["new_status"] != task["status"]
+                    or latest["attempt"] != task["attempts"]
+                    or latest["lease_generation"] != task["lease_generation"]):
+                issues.append({"code": "event_chain_state_mismatch", "detail": str(task_id)[:80]})
+
+
 def inspect_task_queue_recovery(
     db_path: str | Path, *, now: datetime | None = None,
     max_rows: int = 10_000, max_items: int = 500,
@@ -152,6 +228,8 @@ def inspect_task_queue_recovery(
                 _timestamp(row["occurred_at"], "occurred_at")
             except (TypeError, ValueError):
                 issues.append({"code": "invalid_event_timestamp", "detail": f"event_id={event_id}"})
+
+        _validate_event_chains(events, task_by_id, issues)
 
         if issues:
             return {
