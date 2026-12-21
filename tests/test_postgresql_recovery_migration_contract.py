@@ -32,6 +32,9 @@ class PostgreSQLDockerRecoveryMigrationTests(unittest.TestCase):
         self.assertIn("create trigger docker_recovery_events_no_truncate", self.normalized)
         self.assertIn("before truncate on docker_recovery_events", self.normalized)
         self.assertIn("new.generation <> old.generation + 1", self.normalized)
+        self.assertIn("old.lease_until > new.updated_at", self.normalized)
+        self.assertIn("old.lease_until <= new.updated_at", self.normalized)
+        self.assertIn("current_execution.lease_until > new.occurred_at", self.normalized)
         self.assertIn("execute function guard_docker_recovery_event_claim()", self.normalized)
 
     def test_recovery_state_cannot_be_deleted_or_truncated(self):
