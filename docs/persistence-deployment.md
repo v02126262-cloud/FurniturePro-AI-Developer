@@ -38,4 +38,6 @@ The repository contains ten ordered, checksum-verified transactional migrations 
 
 These checks are test evidence, not production backup automation. Follow the [PostgreSQL backup and restore runbook](postgresql-operations-runbook.md) for the operator-led procedure; it still requires deployment-specific credentials, encryption-key custody, retention, and restore drills. Historical upgrade paths, full SQLite/PostgreSQL behavioral parity, operator-provisioned connection and secret handling, and end-to-end worker integration remain open.
 
+The controller exposes a portable fenced-execution resume path, but the current `orchestrator.worker.run_one_iteration` and `run_worker_loop` still require SQLite queue/run/approval implementations. The cross-store task-resume inspector and durable agent-handoff journal are also SQLite-specific. There is not yet a PostgreSQL worker runtime that composes the PostgreSQL queue, fenced run store, approvals, request/token quotas, provider journal, and recovery inspection into one end-to-end loop. This is a hard deployment blocker, not a configuration toggle.
+
 The GitHub Actions workflow remains offline and does not start workers or call AI providers. Do not enable scheduled AI calls or autonomous dispatch until the shared worker integration and operational gates pass.
