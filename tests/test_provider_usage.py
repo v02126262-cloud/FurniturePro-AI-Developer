@@ -147,6 +147,7 @@ class ProviderUsageLedgerTests(unittest.TestCase):
                 "SELECT sql FROM sqlite_master WHERE type='table' AND name='provider_request_events'"
             ).fetchone()["sql"]
             self.assertIn("provider_rejected", schema)
+            self.assertIn("not_sent", schema)
             rows = ledger._connection.execute(
                 "SELECT event_id,attempt_id,event_type FROM provider_request_events ORDER BY event_id"
             ).fetchall()
@@ -188,6 +189,7 @@ class ProviderUsageLedgerTests(unittest.TestCase):
                 "SELECT sql FROM sqlite_master WHERE type='table' AND name='provider_request_events'"
             ).fetchone()["sql"]
             self.assertIn("provider_rejected", schema)
+            self.assertIn("not_sent", schema)
             rows = ledger._connection.execute(
                 "SELECT event_id,attempt_id,event_type FROM provider_request_events ORDER BY event_id"
             ).fetchall()
