@@ -186,7 +186,7 @@ def inspect_postgresql_task_resume_state(
                 }
                 for attempt, events in groups.items():
                     first = events[0]
-                    if first[6] != task_id or str(first[7]).casefold() != current_phase.casefold():
+                    if first[6] != task_id:
                         continue
                     matching_attempts.append(attempt)
                     types = [row[8] for row in events]
