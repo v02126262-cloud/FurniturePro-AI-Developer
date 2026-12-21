@@ -96,6 +96,7 @@ class RecoveryJournalStore(Protocol):
     def finish(self, claim: Any, **kwargs: Any) -> bool: ...
 
 
+@runtime_checkable
 class ApprovalStore(Protocol):
     """Append-only human decisions bound to an exact task-scope digest."""
 
