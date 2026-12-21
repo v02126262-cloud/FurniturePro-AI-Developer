@@ -39,7 +39,7 @@ class SQLiteProviderUsageLedger:
                     task_id TEXT,
                     phase TEXT,
                     event_type TEXT NOT NULL CHECK (event_type IN
-                        ('started', 'response_received', 'transport_error_unknown', 'provider_rejected'))
+                        ('started', 'response_received', 'transport_error_unknown', 'provider_rejected', 'not_sent'))
                 );
                 CREATE INDEX IF NOT EXISTS provider_request_attempt_idx
                     ON provider_request_events(attempt_id, event_id);
@@ -88,7 +88,7 @@ class SQLiteProviderUsageLedger:
             ).fetchone()
             if request_schema is None:
                 raise ProviderUsageLedgerError("Provider request event table is missing after initialization.")
-            if "'provider_rejected'" not in request_schema["sql"]:
+            if "'provider_rejected'" not in request_schema["sql"] or "'not_sent'" not in request_schema["sql"]:
                 # SQLite cannot alter a CHECK constraint. Rebuild the append-only
                 # table transactionally, preserving event IDs and all legacy rows.
                 self._connection.execute("BEGIN IMMEDIATE")
@@ -112,7 +112,7 @@ class SQLiteProviderUsageLedger:
                             task_id TEXT,
                             phase TEXT,
                             event_type TEXT NOT NULL CHECK (event_type IN
-                                ('started', 'response_received', 'transport_error_unknown', 'provider_rejected'))
+                                ('started', 'response_received', 'transport_error_unknown', 'provider_rejected', 'not_sent'))
                         )
                         """
                     )
@@ -216,7 +216,7 @@ class SQLiteProviderUsageLedger:
         """Append provider response, confirmed rejection, or ambiguous-failure evidence once."""
         if not isinstance(attempt_id, str) or not attempt_id.strip():
             raise ValueError("attempt_id must be non-empty text.")
-        if event_type not in ("response_received", "transport_error_unknown", "provider_rejected"):
+        if event_type not in ("response_received", "transport_error_unknown", "provider_rejected", "not_sent"):
             raise ValueError("Unsupported provider request terminal event.")
         moment = now or datetime.now(timezone.utc)
         if not isinstance(moment, datetime) or moment.tzinfo is None:
@@ -313,7 +313,7 @@ class SQLiteProviderUsageLedger:
                   AND (r.resolution IS NULL OR r.resolution='indeterminate')
                   AND NOT EXISTS (
                     SELECT 1 FROM provider_request_events t
-                    WHERE t.attempt_id=s.attempt_id AND t.event_type IN ('response_received','provider_rejected')
+                    WHERE t.attempt_id=s.attempt_id AND t.event_type IN ('response_received','provider_rejected','not_sent')
                   )
                 ORDER BY s.event_id"""
             ).fetchall()
@@ -354,7 +354,7 @@ class SQLiteProviderUsageLedger:
                 raise ValueError("Unknown provider request attempt.")
             terminal = self._connection.execute(
                 "SELECT 1 FROM provider_request_events "
-                "WHERE attempt_id=? AND event_type IN ('response_received','provider_rejected')",
+                "WHERE attempt_id=? AND event_type IN ('response_received','provider_rejected','not_sent')",
                 (attempt_id,),
             ).fetchone()
             if terminal is not None:
