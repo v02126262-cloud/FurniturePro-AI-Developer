@@ -539,7 +539,8 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 max_requests_per_run=5, max_input_chars=20_000,
                 max_output_chars=8_000, max_total_chars_per_run=60_000,
             ),
-            adapter,
+            adapter, usage_ledger=PostgreSQLDailyUsageLedger(self.connect),
+            telemetry_ledger=PostgreSQLProviderUsageLedger(self.connect),
         )
 
         result = resume_claimed_task(
@@ -638,7 +639,8 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 max_requests_per_run=5, max_input_chars=20_000,
                 max_output_chars=8_000, max_total_chars_per_run=60_000,
             ),
-            adapter,
+            adapter, usage_ledger=PostgreSQLDailyUsageLedger(self.connect),
+            telemetry_ledger=PostgreSQLProviderUsageLedger(self.connect),
         )
         result = resume_claimed_task(
             task_id, "review-recovery-worker", gateway,
@@ -733,7 +735,8 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 max_requests_per_run=5, max_input_chars=20_000,
                 max_output_chars=8_000, max_total_chars_per_run=60_000,
             ),
-            adapter,
+            adapter, usage_ledger=PostgreSQLDailyUsageLedger(self.connect),
+            telemetry_ledger=PostgreSQLProviderUsageLedger(self.connect),
         )
 
         result = resume_claimed_task(
