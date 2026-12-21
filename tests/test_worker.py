@@ -157,7 +157,8 @@ class WorkerIterationTests(unittest.TestCase):
         )
         gateway = ProviderGateway(
             ProviderConfig("offline", "fixture", free_tier_only=False),
-            RateLimitedAdapter(failure),
+            RateLimitedAdapter(failure), usage_ledger=self.quota,
+            telemetry_ledger=self.provider_usage,
         )
         result = run_one_iteration(
             "worker-ambiguous", gateway, self.queue, self.store, self.approvals,
