@@ -51,9 +51,9 @@ def execute_authorized_sandbox_session(
         raise AuthorizedSandboxExecutionError("A durable approval ledger is required.")
     if not isinstance(backend, DockerCliBackend):
         raise AuthorizedSandboxExecutionError("A pinned Docker CLI backend is required.")
-    if not backend.docker_executable.startswith("/"):
+    if not backend.production_ready:
         raise AuthorizedSandboxExecutionError(
-            "Production sandbox execution requires an absolute allowlisted Docker executable."
+            "Production sandbox execution requires a real POSIX launcher, an absolute allowlisted Docker executable, and a pinned local socket."
         )
     if not backend.docker_host:
         raise AuthorizedSandboxExecutionError(
