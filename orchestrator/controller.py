@@ -6,6 +6,9 @@ workflow phases, grants approvals, executes generated code, or performs Git I/O.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
+import json
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -21,10 +24,58 @@ from .task_queue import LeaseClaim, LeaseHeartbeat, QueueError, QueueStatus, SQL
 from .learning import SQLiteLearningLedger
 from .learning_regression import build_approved_lesson_dataset
 from .learning_evaluator import evaluate_declared_lesson_use, report_to_json
+from .handoff_journal import SQLiteHandoffJournal, HandoffJournalError, verify_handoff_journal
+from .handoff_anchor import SignedHandoffAnchor
+from .handoff_anchor_runtime import verify_and_advance_handoff_anchor
 
 
 class ControllerError(RuntimeError):
     """Raised when a persisted run cannot safely be resumed."""
+
+
+def _ensure_role_handoff(journal: SQLiteHandoffJournal, run: TaskRun, role) -> None:
+    """Reconcile a durable role artifact with its idempotent journal event."""
+    artifacts = artifacts_for_role(run, role)
+    if not artifacts:
+        raise ControllerError("A role handoff cannot be journaled without saved artifacts.")
+    if len(artifacts) > 40:
+        raise ControllerError("A role handoff exceeds the journal artifact limit.")
+    digests = tuple(
+        hashlib.sha256(json.dumps({
+            "artifact_id": item.artifact_id,
+            "task_id": item.task_id,
+            "role": item.role.value,
+            "kind": item.kind,
+            "phase": item.phase.value,
+            "content": item.content,
+        }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+        for item in artifacts
+    )
+    key = f"role:{run.task_id}:{run.workflow.phase.value}:{role.value}"
+    existing = next(
+        (item for item in journal.events(run.task_id)
+         if item["idempotency_key"] == key),
+        None,
+    )
+    if existing is not None:
+        if (existing["from_agent"] != "orchestrator"
+                or existing["to_agent"] != role.value
+                or existing["phase"] != run.workflow.phase.value
+                or tuple(existing["artifact_digests"]) != digests):
+            raise ControllerError("Saved role handoff conflicts with its durable journal entry.")
+        return
+    try:
+        journal.record_handoff(
+            task_id=run.task_id,
+            from_agent="orchestrator",
+            to_agent=role.value,
+            phase=run.workflow.phase.value,
+            artifact_digests=digests,
+            idempotency_key=key,
+            occurred_at=int(time.time()),
+        )
+    except HandoffJournalError as exc:
+        raise ControllerError("Could not durably record the completed agent handoff.") from exc
 
 
 @dataclass(frozen=True)
@@ -46,6 +97,8 @@ def execute_current_phase(
     lease_owner: tuple[str, str] | None = None,
     lease_claim=None,
     fenced_persist: Callable[[TaskRun], None] | None = None,
+    handoff_anchor: SignedHandoffAnchor | None = None,
+    anchor_journal_id: str | None = None,
 ) -> PhaseExecution:
     """Execute missing role outputs in this phase and persist after every role.
 
@@ -58,6 +111,15 @@ def execute_current_phase(
         or any(not isinstance(item, str) or not item.strip() for item in lease_owner)
     ):
         raise ControllerError("lease_owner must contain the queue database path and worker ID.")
+    if (handoff_anchor is None) != (anchor_journal_id is None):
+        raise ControllerError("handoff_anchor and anchor_journal_id must be supplied together.")
+    if handoff_anchor is not None:
+        if not isinstance(handoff_anchor, SignedHandoffAnchor):
+            raise ControllerError("An explicit SignedHandoffAnchor is required.")
+        if not isinstance(store, SQLiteRunStore):
+            raise ControllerError("External handoff anchoring currently requires SQLiteRunStore.")
+        if not isinstance(anchor_journal_id, str) or not anchor_journal_id.strip():
+            raise ControllerError("A non-empty external anchor journal ID is required.")
     if approval_ledger is not None:
         required_stage = {
             Phase.INTAKE: ApprovalStage.INTAKE,
@@ -108,28 +170,77 @@ def execute_current_phase(
                     "The legacy queue lease could not be atomically verified with run persistence."
                 ) from exc
 
-    # Save the initial run before making any model call.
-    if lease_guard is not None:
-        lease_guard()
-    persist_current()
-    for role in current_assignments(current):
-        if artifacts_for_role(current, role):
-            skipped.append(role.value)
-            continue
-        if lease_guard is not None:
-            lease_guard()
-        execution: AgentExecution = execute_current_role(
-            current, role, gateway, approved_lessons
-        )
-        current = execution.run
-        # A provider may return after this worker's lease has expired or been
-        # reclaimed. Never persist that response without rechecking ownership.
+    # SQLite-backed runs always get a journal in the same durable database.
+    # A crash after artifact persistence but before journal append is repaired
+    # on resume by reconciling the already-saved role artifact below.
+    journal = SQLiteHandoffJournal(store.db_path) if isinstance(store, SQLiteRunStore) else None
+    try:
+        # Verify local integrity and, when configured, reconcile the external
+        # checkpoint before any provider call or workflow-state write.
+        if journal is not None:
+            try:
+                if handoff_anchor is not None:
+                    verify_and_advance_handoff_anchor(
+                        handoff_anchor, store.db_path, anchor_journal_id,
+                    )
+                else:
+                    verification = verify_handoff_journal(store.db_path)
+                    if not verification.get("ok", False):
+                        raise ControllerError("The durable handoff journal failed integrity verification.")
+            except Exception as exc:
+                raise ControllerError(
+                    "The durable handoff journal or external checkpoint could not be verified; refusing provider work."
+                ) from exc
+
+        # Save the initial run before making any model call.
         if lease_guard is not None:
             lease_guard()
         persist_current()
-        completed.append(role.value)
+        for role in current_assignments(current):
+            if artifacts_for_role(current, role):
+                if journal is not None:
+                    _ensure_role_handoff(journal, current, role)
+                    if handoff_anchor is not None:
+                        try:
+                            verify_and_advance_handoff_anchor(
+                                handoff_anchor, store.db_path, anchor_journal_id,
+                            )
+                        except Exception as exc:
+                            raise ControllerError(
+                                "The external handoff checkpoint could not be advanced; refusing further provider work."
+                            ) from exc
+                skipped.append(role.value)
+                continue
+            if lease_guard is not None:
+                lease_guard()
+            execution: AgentExecution = execute_current_role(
+                current, role, gateway, approved_lessons
+            )
+            current = execution.run
+            # A provider may return after this worker's lease has expired or been
+            # reclaimed. Never persist that response without rechecking ownership.
+            if lease_guard is not None:
+                lease_guard()
+            persist_current()
+            # Persist first, journal second: a crash in between is repaired by
+            # the skipped-artifact reconciliation path on the next resume.
+            if journal is not None:
+                _ensure_role_handoff(journal, current, role)
+                if handoff_anchor is not None:
+                    try:
+                        verify_and_advance_handoff_anchor(
+                            handoff_anchor, store.db_path, anchor_journal_id,
+                        )
+                    except Exception as exc:
+                        raise ControllerError(
+                            "The external handoff checkpoint could not be advanced; refusing further provider work."
+                        ) from exc
+            completed.append(role.value)
 
-    return PhaseExecution(current, tuple(completed), tuple(skipped))
+        return PhaseExecution(current, tuple(completed), tuple(skipped))
+    finally:
+        if journal is not None:
+            journal.close()
 
 
 def resume_task(
@@ -137,6 +248,9 @@ def resume_task(
     approval_ledger: ApprovalStore | None = None,
     learning_ledger: SQLiteLearningLedger | None = None,
     learning_scope: str | None = None,
+    *,
+    handoff_anchor: SignedHandoffAnchor | None = None,
+    anchor_journal_id: str | None = None,
 ) -> PhaseExecution:
     """Reload a previously saved task and continue only missing current-phase work."""
     if not isinstance(task_id, str) or not task_id.strip():
@@ -145,7 +259,8 @@ def resume_task(
     if run is None:
         raise ControllerError(f"No saved task exists with ID {task_id}.")
     return execute_current_phase(
-        run, gateway, store, approval_ledger, learning_ledger, learning_scope
+        run, gateway, store, approval_ledger, learning_ledger, learning_scope,
+        handoff_anchor=handoff_anchor, anchor_journal_id=anchor_journal_id,
     )
 
 
@@ -263,6 +378,8 @@ def resume_claimed_task(
     lease_seconds: int = 900,
     now: datetime | None = None,
     lease_claim: LeaseClaim | None = None,
+    handoff_anchor: SignedHandoffAnchor | None = None,
+    anchor_journal_id: str | None = None,
 ) -> PhaseExecution:
     """Resume a saved workflow only with the original generation-bearing claim.
 
@@ -328,6 +445,7 @@ def resume_claimed_task(
             saved, gateway, store, approval_ledger, learning_ledger, learning_scope,
             lease_guard=require_live_claim,
             lease_owner=(queue.db_path, worker_id), lease_claim=claim,
+            handoff_anchor=handoff_anchor, anchor_journal_id=anchor_journal_id,
         )
 
 

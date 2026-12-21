@@ -12,8 +12,8 @@ import re
 import hashlib
 
 from .audit_handoff import AuditHandoff
-from .independent_auditor import AuditFinding, Severity
-from .task_contract import TaskSpec
+from .independent_auditor import AuditFinding, AuditReport, Severity
+from .task_contract import TaskContractError, TaskSpec, parse_task
 
 DEFAULT_MAX_ATTEMPTS = 3
 MAX_ATTEMPTS_LIMIT = 5
@@ -63,14 +63,39 @@ class RemediationCycle:
 
 
 def _validate_handoff(handoff: AuditHandoff) -> None:
+    """Validate the complete handoff envelope before trusting its findings."""
     if not isinstance(handoff, AuditHandoff):
         raise RemediationError("A valid AuditHandoff is required.")
-    if handoff.report.task_id != handoff.task_id:
-        raise RemediationError("Audit handoff task identity mismatch.")
-    if handoff.requires_remediation != bool(handoff.report.blockers):
-        raise RemediationError("Audit handoff remediation flag does not match its blockers.")
-    if handoff.requires_remediation and not handoff.remediation_items:
-        raise RemediationError("A blocked audit must include remediation findings.")
+    if (not isinstance(handoff.task_id, str) or not _SAFE_ID.fullmatch(handoff.task_id)
+            or not isinstance(handoff.report, AuditReport)):
+        raise RemediationError("Audit handoff identity or report is invalid.")
+    report = handoff.report
+    if report.task_id != handoff.task_id or not isinstance(report.findings, tuple):
+        raise RemediationError("Audit handoff task identity or finding collection is invalid.")
+    if len(report.findings) > 200:
+        raise RemediationError("Audit handoff contains too many findings.")
+    for finding in report.findings:
+        if (not isinstance(finding, AuditFinding)
+                or not isinstance(finding.code, str) or not finding.code
+                or len(finding.code) > 80
+                or not isinstance(finding.severity, Severity)
+                or not isinstance(finding.title, str) or not finding.title.strip()
+                or len(finding.title) > 2_000
+                or not isinstance(finding.evidence, str) or len(finding.evidence) > 2_000
+                or not isinstance(finding.recommendation, str)
+                or not finding.recommendation.strip() or len(finding.recommendation) > 2_000):
+            raise RemediationError("Audit handoff contains a malformed finding.")
+    blockers = tuple(item for item in report.findings if item.severity >= Severity.HIGH)
+    expected_action = ("BLOCK_AND_REQUEST_REMEDIATION" if blockers
+                       else "READY_FOR_HUMAN_ACCEPTANCE_REVIEW")
+    if (not isinstance(report.passed, bool)
+            or report.passed != (not blockers)
+            or not isinstance(handoff.requires_remediation, bool)
+            or handoff.requires_remediation != bool(blockers)
+            or not isinstance(handoff.remediation_items, tuple)
+            or handoff.remediation_items != blockers
+            or handoff.recommended_action != expected_action):
+        raise RemediationError("Audit handoff decision does not match its report evidence.")
 
 
 def _build_prompt(parent_task: str, findings: tuple[AuditFinding, ...]) -> str:
@@ -151,6 +176,87 @@ def _make_request(parent_task_id: str, spec: TaskSpec, handoff: AuditHandoff, *,
     )
 
 
+def _validate_cycle(cycle: RemediationCycle) -> None:
+    """Reject malformed cycle snapshots before they affect retry limits."""
+    if not isinstance(cycle, RemediationCycle):
+        raise RemediationError("A valid remediation cycle is required.")
+    if not isinstance(cycle.parent_task_id, str) or not _SAFE_ID.fullmatch(cycle.parent_task_id):
+        raise RemediationError("Remediation cycle parent task ID is invalid.")
+    if (not isinstance(cycle.max_attempts, int) or isinstance(cycle.max_attempts, bool)
+            or not 1 <= cycle.max_attempts <= MAX_ATTEMPTS_LIMIT):
+        raise RemediationError("Remediation cycle attempt limit is invalid.")
+    if not isinstance(cycle.attempts, tuple) or len(cycle.attempts) > cycle.max_attempts:
+        raise RemediationError("Remediation cycle attempt history is invalid.")
+    if not isinstance(cycle.status, CycleStatus):
+        raise RemediationError("Remediation cycle status is invalid.")
+    if cycle.latest_audit_passed is not None and not isinstance(cycle.latest_audit_passed, bool):
+        raise RemediationError("Remediation cycle audit result is invalid.")
+    original_scope = None
+    seen_ids = set()
+    for index, request in enumerate(cycle.attempts, start=1):
+        if not isinstance(request, RemediationRequest):
+            raise RemediationError("Remediation cycle contains an invalid attempt.")
+        if (request.parent_task_id != cycle.parent_task_id
+                or not isinstance(request.attempt, int) or isinstance(request.attempt, bool)
+                or request.attempt != index
+                or not isinstance(request.max_attempts, int) or isinstance(request.max_attempts, bool)
+                or request.max_attempts != cycle.max_attempts):
+            raise RemediationError("Remediation attempt sequence or parent linkage is invalid.")
+        if not isinstance(request.remediation_id, str) or not _SAFE_ID.fullmatch(request.remediation_id):
+            raise RemediationError("Remediation attempt ID is invalid.")
+        if request.remediation_id in seen_ids:
+            raise RemediationError("Duplicate remediation attempt ID.")
+        seen_ids.add(request.remediation_id)
+        if (not isinstance(request.project, str) or not isinstance(request.task, str)
+                or not isinstance(request.allowed_paths, tuple)
+                or any(not isinstance(path, str) for path in request.allowed_paths)
+                or not isinstance(request.finding_codes, tuple)
+                or not request.finding_codes
+                or len(request.finding_codes) > 20
+                or any(not isinstance(code, str) or not code or len(code) > 80
+                       for code in request.finding_codes)
+                or not isinstance(request.prompt, str)
+                or not request.prompt or len(request.prompt) > MAX_REMEDIATION_CHARS):
+            raise RemediationError("Remediation attempt payload is invalid.")
+        try:
+            validated_spec = parse_task({
+                "project": request.project,
+                "task": request.task,
+                "allowed_paths": list(request.allowed_paths),
+            })
+        except TaskContractError as exc:
+            raise RemediationError("Remediation attempt contains an invalid task scope.") from exc
+        if (validated_spec.project, validated_spec.task, validated_spec.allowed_paths) != (
+            request.project, request.task, request.allowed_paths
+        ):
+            raise RemediationError("Remediation attempt task scope is not canonical.")
+        scope = (request.project, request.task, request.allowed_paths)
+        if original_scope is None:
+            original_scope = scope
+        elif scope != original_scope:
+            raise RemediationError("Remediation attempt history contains a changed task scope.")
+    if cycle.status == CycleStatus.PASSED:
+        if cycle.latest_audit_passed is not True:
+            raise RemediationError("A passed remediation cycle requires a passing audit.")
+    elif cycle.status == CycleStatus.EXHAUSTED:
+        if cycle.attempts_used != cycle.max_attempts or cycle.latest_audit_passed is not False:
+            raise RemediationError("An exhausted remediation cycle must have a failed audit at its limit.")
+    elif not cycle.attempts or cycle.latest_audit_passed is True:
+        raise RemediationError("A non-terminal remediation cycle requires an outstanding attempt.")
+
+def _validate_cycle_scope(cycle: RemediationCycle, spec: TaskSpec) -> None:
+    """Prevent a later remediation attempt from changing the original task scope."""
+    if not cycle.attempts:
+        raise RemediationError("No remediation attempt exists to validate.")
+    original = cycle.attempts[0]
+    if (spec.project, spec.task, spec.allowed_paths) != (
+        original.project, original.task, original.allowed_paths
+    ):
+        raise RemediationError(
+            "Remediation project, task, and allowed paths must remain identical to the original request."
+        )
+
+
 def record_remediation_result(
     cycle: RemediationCycle,
     *,
@@ -164,6 +270,7 @@ def record_remediation_result(
     """
     if not isinstance(cycle, RemediationCycle) or not isinstance(spec, TaskSpec):
         raise RemediationError("A valid cycle and TaskSpec are required.")
+    _validate_cycle(cycle)
     _validate_handoff(handoff)
     expected_ids = {cycle.parent_task_id, cycle.attempts[-1].remediation_id if cycle.attempts else cycle.parent_task_id}
     if handoff.task_id not in expected_ids:
@@ -172,6 +279,7 @@ def record_remediation_result(
         raise RemediationError("This remediation cycle is already terminal.")
     if not cycle.attempts:
         raise RemediationError("No remediation attempt exists to re-audit.")
+    _validate_cycle_scope(cycle, spec)
     if not handoff.requires_remediation:
         return RemediationCycle(
             cycle.parent_task_id, cycle.max_attempts, cycle.attempts,
@@ -202,6 +310,7 @@ def authorize_remediation_request(
     """
     if not isinstance(cycle, RemediationCycle):
         raise RemediationError("A valid remediation cycle is required.")
+    _validate_cycle(cycle)
     if cycle.status != CycleStatus.NEEDS_AUTHORIZATION or not cycle.attempts:
         raise RemediationError("No remediation request is awaiting authorization.")
     request = cycle.attempts[-1]

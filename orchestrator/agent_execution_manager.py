@@ -14,6 +14,7 @@ from .dispatcher import (
     TaskRun,
     current_assignments,
     record_role_outputs,
+    validate_run_snapshot,
 )
 
 MAX_CONTEXT_CHARS = 40_000
@@ -38,8 +39,10 @@ AgentRunner = Callable[[AgentRequest], Mapping[str, str]]
 
 def build_agent_request(run: TaskRun, role: Role) -> AgentRequest:
     """Build a bounded handoff containing only task scope and prior artifacts."""
-    if not isinstance(run, TaskRun):
-        raise AgentExecutionError("A valid TaskRun is required.")
+    try:
+        validate_run_snapshot(run)
+    except DispatchError as exc:
+        raise AgentExecutionError("Task handoff snapshot failed integrity validation.") from exc
     if role not in current_assignments(run):
         raise AgentExecutionError("The requested role is not active in the current workflow phase.")
     artifacts = tuple(

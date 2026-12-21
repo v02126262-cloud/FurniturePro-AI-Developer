@@ -9,7 +9,7 @@ import json
 from dataclasses import dataclass
 
 from .agents import ROLE_CATALOG, Role
-from .dispatcher import DispatchError, TaskRun, current_assignments, record_role_outputs
+from .dispatcher import DispatchError, TaskRun, current_assignments, record_role_outputs, validate_run_snapshot
 from .providers import GenerationRequest, GenerationResult, ProviderError, ProviderGateway
 from .task_contract import TaskSpec
 from .learning import CandidateLesson
@@ -40,8 +40,12 @@ def build_role_prompt(
     approved_lessons: tuple[CandidateLesson, ...] = (),
 ) -> str:
     """Build a bounded, explicit prompt with the task's declared scope and evidence."""
-    if role not in current_assignments(run):
-        raise EngineError(f"{role.value} is not assigned in the current workflow phase.")
+    try:
+        validate_run_snapshot(run)
+    except DispatchError as exc:
+        raise EngineError("Task handoff snapshot failed integrity validation.") from exc
+    if not isinstance(role, Role) or role not in current_assignments(run):
+        raise EngineError("The requested role is not assigned in the current workflow phase.")
     catalog = next(item for item in ROLE_CATALOG if item.role == role)
     payload = {
         "task": spec.task,
