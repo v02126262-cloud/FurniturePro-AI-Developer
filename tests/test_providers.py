@@ -141,6 +141,8 @@ class ProviderGatewayTests(unittest.TestCase):
         self.assertEqual(free.checks, 1)
         self.assertEqual(tokens.configured, [("offline-test", "deterministic-v1", 100)])
         self.assertEqual(tokens.settlements, [("reservation-1", 12, 7)])
+        self.assertEqual(tokens.last_attempt_id, "attempt-1")
+        self.assertEqual(tokens.dispatches, ["reservation-1"])
         self.assertEqual([event[0] for event in telemetry.requests],
                          ["started", "response_received"])
         self.assertEqual(len(telemetry.attempts), 1)
