@@ -11,6 +11,7 @@ from typing import Protocol
 from .storage_interfaces import (
     FreeTierRegistry, ProviderUsageStore, RequestQuotaStore, TokenBudgetStore,
 )
+from .provider_usage import ProviderUsageLedgerError
 
 
 class ProviderError(RuntimeError):
