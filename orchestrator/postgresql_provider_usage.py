@@ -89,7 +89,7 @@ class PostgreSQLProviderUsageLedger:
                        now: datetime | None = None) -> int:
         if not isinstance(attempt_id, str) or not attempt_id.strip():
             raise ValueError("attempt_id must be non-empty text.")
-        if event_type not in ("response_received", "transport_error_unknown", "provider_rejected"):
+        if event_type not in ("response_received", "transport_error_unknown", "provider_rejected", "not_sent"):
             raise ValueError("Unsupported provider request terminal event.")
         moment = self._moment(now)
         connection = self._connect()
@@ -194,7 +194,7 @@ class PostgreSQLProviderUsageLedger:
                      AND NOT EXISTS (
                          SELECT 1 FROM provider_request_events t
                          WHERE t.attempt_id=s.attempt_id
-                           AND t.event_type IN ('response_received','provider_rejected')
+                           AND t.event_type IN ('response_received','provider_rejected','not_sent')
                      )
                    ORDER BY s.event_id"""
             )
@@ -235,7 +235,7 @@ class PostgreSQLProviderUsageLedger:
                 raise ValueError("Unknown provider request attempt.")
             cursor.execute(
                 """SELECT 1 FROM provider_request_events
-                   WHERE attempt_id=%s AND event_type IN ('response_received','provider_rejected')""",
+                   WHERE attempt_id=%s AND event_type IN ('response_received','provider_rejected','not_sent')""",
                 (attempt_id,),
             )
             if cursor.fetchone() is not None:
