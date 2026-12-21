@@ -180,6 +180,43 @@ class TaskQueueRecoveryTests(unittest.TestCase):
             {item["code"] for item in report["issues"]},
         )
 
+    def test_counts_cover_full_queue_when_items_are_truncated(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            for index in range(3):
+                queue.enqueue(f"count-task-{index}", TASK, now=self.now)
+        report = inspect_task_queue_recovery(self.path, now=self.now, max_items=1)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["returned_count"], 1)
+        self.assertTrue(report["truncated"])
+        self.assertEqual(report["counts"]["pending"], 3)
+        self.assertEqual(sum(report["counts"].values()), 3)
+
+    def test_event_timestamps_must_be_monotonic(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("time-order", TASK, now=self.now)
+            queue.claim_next("worker-a", now=self.now - timedelta(seconds=1))
+        report = inspect_task_queue_recovery(self.path, now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "event_chain_timestamp_order",
+            {item["code"] for item in report["issues"]},
+        )
+
+    def test_invalid_event_actor_fails_closed(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("bad-actor", TASK, now=self.now)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER queue_events_no_update")
+            connection.execute(
+                "UPDATE queue_events SET actor_id='' WHERE task_id='bad-actor'"
+            )
+        report = inspect_task_queue_recovery(self.path, now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "invalid_event_actor",
+            {item["code"] for item in report["issues"]},
+        )
+
     def test_invalid_time_and_limits_are_rejected(self):
         with SQLiteTaskQueue(self.path):
             pass
