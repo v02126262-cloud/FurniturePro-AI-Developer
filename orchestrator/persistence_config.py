@@ -1,9 +1,9 @@
 """Fail-closed deployment configuration for persistence topology.
 
-This module validates intent and environment only. It does not open a database
-or claim that a PostgreSQL adapter exists. SQLite is supported for a single
-host; PostgreSQL remains a planned backend until its adapter and integration
-suite are implemented.
+This module validates deployment intent and environment only. It does not open
+a database. SQLite is supported for a single host. PostgreSQL adapters and
+real-server integration tests exist, but durable worker orchestration is not
+yet enabled by this configuration gate.
 """
 from __future__ import annotations
 
@@ -28,11 +28,11 @@ class PersistenceConfiguration:
 
     @property
     def adapter_implemented(self) -> bool:
-        return self.backend == "sqlite"
+        return self.backend in {"sqlite", "postgresql"}
 
     @property
     def runtime_ready(self) -> bool:
-        return self.adapter_implemented and not (
+        return self.backend == "sqlite" and not (
             self.github_actions and self.worker_enabled
         )
 
@@ -172,8 +172,9 @@ def main() -> int:
     if not config.adapter_implemented:
         summary["ready"] = False
         summary["blocker"] = (
-            "PostgreSQL configuration is valid, but the PostgreSQL adapter, "
-            "transactional fencing implementation, and integration tests are not implemented."
+            "PostgreSQL adapters and integration tests exist, but queued-worker "
+            "orchestration, shared quota/approval enforcement, and production "
+            "operations are not enabled. Keep worker startup disabled."
         )
         print(json.dumps(summary, sort_keys=True))
         return 3
