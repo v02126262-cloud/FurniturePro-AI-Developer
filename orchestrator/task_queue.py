@@ -618,10 +618,10 @@ class SQLiteTaskQueue:
         )
 
     def heartbeat(
-        self, task_id: str, worker_id: str, *, lease_seconds: int = 900,
-        interval_seconds: float | None = None,
+        self, task_id: str | LeaseClaim, worker_id: str | None = None, *,
+        lease_seconds: int = 900, interval_seconds: float | None = None,
     ) -> LeaseHeartbeat:
-        """Create a background renewer; use it as a context manager around provider work."""
+        """Create a background renewer; fenced claims retain their generation."""
         return LeaseHeartbeat(
             self.db_path, task_id, worker_id, lease_seconds, interval_seconds
         )
