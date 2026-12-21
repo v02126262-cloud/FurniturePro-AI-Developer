@@ -81,6 +81,36 @@ class TaskQueueRecoveryTests(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertIn("orphan_queue_event", {item["code"] for item in report["issues"]})
 
+    def test_broken_event_transition_fails_closed(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("broken-chain", TASK, now=self.now)
+            queue.claim_next("worker-a", now=self.now, lease_seconds=300)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                "UPDATE queue_events SET previous_status='blocked' "
+                "WHERE task_id='broken-chain' AND event_type='claimed'"
+            )
+        report = inspect_task_queue_recovery(self.path, now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "event_chain_status",
+            {item["code"] for item in report["issues"]},
+        )
+
+    def test_task_state_without_matching_journal_fails_closed(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("state-mismatch", TASK, now=self.now)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                "UPDATE queued_tasks SET status='completed' WHERE task_id='state-mismatch'"
+            )
+        report = inspect_task_queue_recovery(self.path, now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "event_chain_state_mismatch",
+            {item["code"] for item in report["issues"]},
+        )
+
     def test_invalid_time_and_limits_are_rejected(self):
         with SQLiteTaskQueue(self.path):
             pass
