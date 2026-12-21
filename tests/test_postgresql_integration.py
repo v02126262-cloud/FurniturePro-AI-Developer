@@ -996,6 +996,37 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         events = PostgreSQLDockerRecoveryJournal(self.connect).events("pg-recovery-concurrent")
         self.assertEqual([event.event_type for event in events], ["reserved"])
 
+    def test_postgresql_recovery_database_guard_rejects_early_reclaim_and_rebinding(self):
+        journal = PostgreSQLDockerRecoveryJournal(self.connect)
+        journal.claim(
+            "pg-recovery-db-guard", "e" * 64, "worker-a",
+            now_epoch=500, lease_seconds=60,
+        )
+        with self.connect() as connection:
+            with self.assertRaises(psycopg.Error):
+                connection.execute(
+                    """UPDATE docker_recovery_executions
+                       SET worker_id=%s,lease_until=%s,generation=generation+1,updated_at=%s
+                       WHERE execution_id=%s""",
+                    ("worker-b", 700, 501, "pg-recovery-db-guard"),
+                )
+            connection.rollback()
+            with self.assertRaises(psycopg.Error):
+                connection.execute(
+                    "UPDATE docker_recovery_executions SET container_id=%s WHERE execution_id=%s",
+                    ("f" * 64, "pg-recovery-db-guard"),
+                )
+            connection.rollback()
+            with self.assertRaises(psycopg.Error):
+                connection.execute(
+                    """INSERT INTO docker_recovery_executions(
+                           execution_id,container_id,status,worker_id,lease_until,
+                           generation,updated_at
+                       ) VALUES (%s,%s,'reserved',%s,%s,2,%s)""",
+                    ("pg-recovery-invalid-generation", "f" * 64, "worker-x", 900, 600),
+                )
+            connection.rollback()
+
     def test_postgresql_recovery_journal_replay_and_append_only_guards(self):
         journal = PostgreSQLDockerRecoveryJournal(self.connect)
         claim = journal.claim("pg-recovery-events", "d" * 64, "worker-a", now_epoch=300)
