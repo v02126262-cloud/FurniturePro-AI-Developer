@@ -8,6 +8,7 @@ on:
       - feature/ai-developer-autonomous-core
       - feature/docker-daemon-preflight
       - feature/remediation-scope-invariant
+      - feature/remote-anchor-reference-service
   pull_request:
     branches:
       - main
