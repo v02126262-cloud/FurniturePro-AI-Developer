@@ -169,18 +169,22 @@ def main() -> int:
         return 2
 
     summary = config.public_summary()
-    if not config.adapter_implemented:
+    if config.backend == "postgresql":
         summary["ready"] = False
         summary["blocker"] = (
-            "PostgreSQL adapters and integration tests exist, but queued-worker "
-            "orchestration, shared quota/approval enforcement, and production "
-            "operations are not enabled. Keep worker startup disabled."
+            "PostgreSQL persistence adapters and integration tests exist, but "
+            "queued-worker orchestration, shared quota/approval enforcement, "
+            "and production operations are not enabled. Keep worker startup disabled."
         )
         print(json.dumps(summary, sort_keys=True))
         return 3
+
     summary["ready"] = config.runtime_ready
     if not config.runtime_ready:
-        summary["blocker"] = "The selected SQLite deployment is not durable across GitHub-hosted Actions runs."
+        summary["blocker"] = (
+            "The selected SQLite deployment is not durable across "
+            "GitHub-hosted Actions runs."
+        )
     print(json.dumps(summary, sort_keys=True))
     return 0 if config.runtime_ready else 2
 
