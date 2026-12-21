@@ -440,7 +440,6 @@ def resume_claimed_task(
         raise ControllerError("Queued task scope does not match the saved workflow specification.")
     if not isinstance(approval_ledger, ApprovalStore):
         raise ControllerError("A durable approval store with explicit intake approval is required before queued provider work.")
-    _require_queued_gateway_controls(gateway, saved)
     try:
         approval_ledger.require_approved(
             task_id, ApprovalStage.INTAKE, scope_fingerprint(saved.spec)
@@ -461,7 +460,7 @@ def resume_claimed_task(
     except (QueueError, ValueError) as exc:
         raise ControllerError("The exact queue claim could not be renewed; provider work was not started.") from exc
 
-    _require_queued_gateway_controls(gateway)
+    _require_queued_gateway_controls(gateway, saved)
 
     if isinstance(queue, SQLiteTaskQueue) and isinstance(store, SQLiteRunStore):
         if Path(queue.db_path).expanduser().resolve() != Path(store.db_path).expanduser().resolve():
