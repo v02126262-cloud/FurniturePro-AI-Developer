@@ -5,9 +5,7 @@ from functools import partial
 from datetime import datetime
 from typing import Any, Callable
 
-from .approvals import ApprovalStore
 from .controller import PhaseExecution, resume_claimed_task
-from .fenced_lease_heartbeat import FencedLeaseHeartbeat
 from .handoff_journal import HandoffJournalError
 from .postgresql_approvals import PostgreSQLApprovalLedger
 from .postgresql_fenced_run_store import PostgreSQLFencedRunStore
@@ -90,8 +88,12 @@ def run_one_postgresql_iteration(
 
         # Re-read both append-only journals after the atomic claim to close
         # the inspection/claim race before any provider call.
-        handoff_report = journal.verify()
-        provider_report = inspect_postgresql_task_resume_state(connection_factory)
+        try:
+            handoff_report = journal.verify()
+            provider_report = inspect_postgresql_task_resume_state(connection_factory)
+        except Exception:
+            handoff_report = {"ok": False}
+            provider_report = {"ok": False}
         if not handoff_report.get("ok") or not provider_report.get("ok"):
             try:
                 queue.block_claim(claim, reason="PostgreSQL recovery journal verification failed.")
@@ -102,7 +104,17 @@ def run_one_postgresql_iteration(
                 reason_code="PostgreSQLRecoveryIntegrityFailure",
             )
 
-        saved = store.load(claim.task_id)
+        try:
+            saved = store.load(claim.task_id)
+        except Exception:
+            try:
+                queue.block_claim(claim, reason="Saved workflow could not be inspected safely.")
+            except QueueError:
+                pass
+            return WorkerIteration(
+                claim.task_id, worker_id, "BLOCKED",
+                reason_code="SavedWorkflowInspectionFailure",
+            )
         if saved is None:
             try:
                 queue.block_claim(claim, reason="No saved workflow exists for the queued task.")
