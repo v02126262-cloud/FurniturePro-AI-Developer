@@ -78,7 +78,8 @@ class FakeFreeTierRegistry:
 
 
 class FakeProviderUsageStore:
-    def __init__(self):
+    def __init__(self, begin_error=None):
+        self.begin_error = begin_error
         self.attempts = []
         self.requests = []
 
@@ -87,6 +88,8 @@ class FakeProviderUsageStore:
         return len(self.attempts)
 
     def begin_request(self, **kwargs):
+        if self.begin_error:
+            raise self.begin_error
         self.requests.append(("started", kwargs))
         return f"attempt-{len(self.requests)}"
 
@@ -146,6 +149,25 @@ class ProviderGatewayTests(unittest.TestCase):
         with self.assertRaises(ProviderError):
             gateway.generate(GenerationRequest("qa", "task"))
         self.assertEqual(adapter.calls, 0)
+
+    def test_journal_start_failure_consumes_no_durable_quotas(self):
+        adapter = FakeAdapter()
+        quota = FakeRequestQuotaStore()
+        telemetry = FakeProviderUsageStore(RuntimeError("journal unavailable"))
+        tokens = FakeTokenBudgetStore()
+        gateway = ProviderGateway(
+            self.config(max_tokens_per_day=100, max_tokens_per_request=50),
+            adapter, usage_ledger=quota, telemetry_ledger=telemetry,
+            token_usage_ledger=tokens,
+        )
+
+        with self.assertRaises(ProviderError):
+            gateway.generate(GenerationRequest("qa", "task"))
+
+        self.assertEqual(adapter.calls, 0)
+        self.assertEqual(quota.reservations, 0)
+        self.assertEqual(tokens.reservations, 0)
+        self.assertEqual(tokens.settlements, [])
 
     def test_token_reservation_failure_is_journaled_as_not_sent(self):
         adapter = FakeAdapter()
