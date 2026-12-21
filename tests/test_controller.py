@@ -19,6 +19,36 @@ from orchestrator.handoff_anchor import SignedHandoffAnchor, VersionedAnchor
 from orchestrator.handoff_anchor_runtime import initialize_handoff_anchor
 
 
+
+
+class MemoryRequestQuotaStore:
+    def __init__(self):
+        self.reservations = 0
+
+    def reserve(self, provider_id, daily_limit, now=None):
+        self.reservations += 1
+        return self.reservations
+
+
+class MemoryProviderUsageStore:
+    def __init__(self):
+        self.attempts = []
+        self.events = []
+
+    def begin_request(self, **kwargs):
+        attempt_id = f"attempt-{len(self.events) + 1}"
+        self.events.append(("started", attempt_id, kwargs))
+        return attempt_id
+
+    def finish_request(self, attempt_id, event_type, **kwargs):
+        self.events.append((event_type, attempt_id, kwargs))
+        return len(self.events)
+
+    def record_attempt(self, **kwargs):
+        self.attempts.append(kwargs)
+        return len(self.attempts)
+
+
 class SequenceAdapter:
     provider_id = "offline"
     model_id = "fixture"
@@ -43,7 +73,9 @@ def make_gateway(outputs, fail_at=None):
         "offline", "fixture", max_requests_per_run=10,
         max_input_chars=20_000, max_output_chars=8_000,
         max_total_chars_per_run=60_000,
-     free_tier_only=False), adapter), adapter
+     free_tier_only=False), adapter,
+        usage_ledger=MemoryRequestQuotaStore(),
+        telemetry_ledger=MemoryProviderUsageStore()), adapter
 
 
 def coordinator_output():
@@ -327,7 +359,8 @@ class ResumableControllerTests(unittest.TestCase):
                 "offline", "fixture", max_requests_per_run=10,
                 max_input_chars=20_000, max_output_chars=8_000,
                 max_total_chars_per_run=60_000, free_tier_only=False,
-            ), adapter)
+            ), adapter, usage_ledger=MemoryRequestQuotaStore(),
+                telemetry_ledger=MemoryProviderUsageStore())
             with SQLiteApprovalLedger(Path(self.temp.name) / "same-worker-reclaim.sqlite") as approvals:
                 approvals.record_decision(
                     self.run.task_id, ApprovalStage.INTAKE, "human-reviewer",
@@ -450,6 +483,36 @@ class ResumableControllerTests(unittest.TestCase):
         self.assertEqual(adapter.calls, 1)
         self.assertEqual(saved.artifacts, ())
         self.assertEqual(guard_calls, 3)
+
+    def test_queued_task_requires_shared_quota_and_provider_journal(self):
+        queue = SQLiteTaskQueue(Path(self.store.db_path))
+        try:
+            self.store.save(self.run)
+            queue.enqueue(self.run.task_id, {
+                "task": self.run.spec.task,
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            claim = queue.claim_next_fenced("worker-1")
+            adapter = SequenceAdapter([coordinator_output()])
+            gateway = ProviderGateway(ProviderConfig(
+                "offline", "fixture", max_requests_per_run=10,
+                max_input_chars=20_000, max_output_chars=8_000,
+                max_total_chars_per_run=60_000, free_tier_only=False,
+            ), adapter)
+            with SQLiteApprovalLedger(Path(self.temp.name) / "shared-quota-approval.sqlite") as approvals:
+                approvals.record_decision(
+                    self.run.task_id, ApprovalStage.INTAKE, "human-reviewer",
+                    scope_fingerprint(self.run.spec), True,
+                )
+                with self.assertRaisesRegex(ControllerError, "shared daily request-quota"):
+                    resume_claimed_task(
+                        self.run.task_id, "worker-1", gateway, queue, self.store,
+                        approval_ledger=approvals, lease_claim=claim,
+                    )
+            self.assertEqual(adapter.calls, 0)
+        finally:
+            queue.close()
 
     def test_queued_task_requires_explicit_intake_approval_before_provider_call(self):
         queue = SQLiteTaskQueue(Path(self.store.db_path))
