@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Callable
 
 from .approvals import ApprovalError, ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
-from .storage_interfaces import ApprovalStore, FencedExecutionStore, FencedRunStore, FencedTaskQueueStore, RunStore, TaskQueueStore
+from .storage_interfaces import ApprovalStore, FencedExecutionStore, FencedRunStore, FencedTaskQueueStore, ProviderUsageStore, RequestQuotaStore, RunStore, TaskQueueStore
 from .agents import Phase
 from .dispatcher import TaskRun, current_assignments, artifacts_for_role
 from .engine import AgentExecution, execute_current_role
@@ -33,6 +33,18 @@ from .handoff_anchor_runtime import verify_and_advance_handoff_anchor
 
 class ControllerError(RuntimeError):
     """Raised when a persisted run cannot safely be resumed."""
+
+
+def _require_queued_gateway_controls(gateway: ProviderGateway) -> None:
+    """Require durable shared quota and request-journal stores for queued work."""
+    if not isinstance(getattr(gateway, "usage_ledger", None), RequestQuotaStore):
+        raise ControllerError(
+            "A shared daily request-quota store is required before queued provider work."
+        )
+    if not isinstance(getattr(gateway, "telemetry_ledger", None), ProviderUsageStore):
+        raise ControllerError(
+            "A durable provider request journal is required before queued provider work."
+        )
 
 
 def _ensure_role_handoff(journal: SQLiteHandoffJournal, run: TaskRun, role) -> None:
@@ -317,6 +329,7 @@ def resume_claimed_execution(
         raise ControllerError("A complete FencedExecutionStore implementation is required.")
     if not isinstance(approval_ledger, ApprovalStore):
         raise ControllerError("A durable approval store is required before queued provider work.")
+    _require_queued_gateway_controls(gateway)
     if not isinstance(task_id, str) or not task_id.strip():
         raise ControllerError("A non-empty task ID is required.")
     if not isinstance(worker_id, str) or not worker_id.strip():
@@ -425,6 +438,7 @@ def resume_claimed_task(
         raise ControllerError("Queued task scope does not match the saved workflow specification.")
     if not isinstance(approval_ledger, ApprovalStore):
         raise ControllerError("A durable approval store with explicit intake approval is required before queued provider work.")
+    _require_queued_gateway_controls(gateway)
     try:
         approval_ledger.require_approved(
             task_id, ApprovalStage.INTAKE, scope_fingerprint(saved.spec)
