@@ -203,7 +203,7 @@ def inspect_postgresql_task_resume_state(
                         break
                     if terminal == "response_received":
                         role = str(first[5]).casefold()
-                        if (role, current_phase.casefold()) not in saved_artifacts:
+                        if (role, str(first[7]).casefold()) not in saved_artifacts:
                             provider_safety = "manual_reconciliation_required"
                             break
                         provider_safety = "reuse_saved_artifacts"
