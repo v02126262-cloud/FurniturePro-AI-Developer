@@ -21,7 +21,7 @@ _CONTAINER_ID = re.compile(r"^[0-9a-f]{64}$")
 _EXIT_CODE = re.compile(r"^[0-9]{1,3}$")
 def _valid_docker_host(value: object) -> bool:
     if (not isinstance(value, str) or not value.startswith("unix:///")
-            or "," in value or "\\x00" in value):
+            or "," in value or chr(0) in value):
         return False
     path_parts = value[8:].split("/")
     return bool(path_parts) and all(part not in {"", ".", ".."} for part in path_parts)
@@ -184,7 +184,7 @@ class DockerCliBackend:
         if docker_executable is None:
             docker_executable = allowed[0] if len(allowed) == 1 else "docker"
         if (not isinstance(docker_executable, str) or not docker_executable
-                or "\\x00" in docker_executable):
+                or chr(0) in docker_executable):
             raise ValueError("A valid Docker executable path is required.")
         if allowed and docker_executable not in allowed:
             raise ValueError("Docker executable is not in the launcher's exact allowlist.")
