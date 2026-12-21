@@ -434,6 +434,11 @@ class SQLiteRemediationCycleStore:
             if len(matches) != 1 or _canonical_json(_request_to_dict(matches[0])) != attempt_row["request_json"]:
                 raise RemediationStoreError("Indexed remediation request conflicts with its parent cycle.")
             request = matches[0]
+            request_payload = _canonical_json(_request_to_dict(request))
+            request_digest = hashlib.sha256(request_payload.encode("utf-8")).hexdigest()
+            if (attempt_row["request_json"] != request_payload
+                    or attempt_row["request_digest"] != request_digest):
+                raise RemediationStoreError("Immutable remediation attempt index failed its digest check.")
             spec = remediation_task_spec(request)
             spec_json = _encode_spec(spec)
             task_digest = hashlib.sha256(spec_json.encode("utf-8")).hexdigest()
@@ -452,8 +457,7 @@ class SQLiteRemediationCycleStore:
                 digest = hashlib.sha256(_encode_spec(task.spec).encode("utf-8")).hexdigest()
                 if (dispatch["parent_task_id"] != request.parent_task_id
                         or dispatch["attempt"] != request.attempt
-                        or dispatch["task_digest"] != digest
-                        or dispatch["task_digest"] != attempt_row["request_digest"]):
+                        or dispatch["task_digest"] != digest):
                     raise RemediationStoreError("Queued remediation task differs from its immutable dispatch receipt.")
                 connection.commit()
                 return task
