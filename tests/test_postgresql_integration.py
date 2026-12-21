@@ -3453,6 +3453,25 @@ COMMIT;
             ],
         )
 
+    def test_recovery_keeps_legacy_unlinked_postgresql_reservations_fail_closed(self):
+        ledger = PostgreSQLDailyTokenUsageLedger(self.connect)
+        provider = "legacy-dispatch-" + uuid.uuid4().hex[:8]
+        reservation = ledger.reserve(provider, "model-a", 100, 30, now=self.now)
+
+        self.assertEqual(ledger.recover_not_dispatched(self.now + timedelta(minutes=5)), ())
+        self.assertFalse(ledger.release_not_dispatched(reservation, now=self.now))
+        with self.connect() as connection:
+            active = connection.execute(
+                "SELECT COUNT(*) FROM provider_token_reservations WHERE reservation_id=%s",
+                (reservation,),
+            ).fetchone()[0]
+            terminal = connection.execute(
+                """SELECT COUNT(*) FROM provider_token_reservation_events
+                   WHERE reservation_id=%s AND event_type='not_sent'""",
+                (reservation,),
+            ).fetchone()[0]
+        self.assertEqual((active,terminal),(1,0))
+
     def test_dispatch_marker_and_safe_release_serialize_on_reservation_row(self):
         ledger = PostgreSQLDailyTokenUsageLedger(self.connect)
         reservation = ledger.reserve(
