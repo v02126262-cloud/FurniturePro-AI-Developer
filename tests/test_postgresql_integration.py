@@ -689,6 +689,22 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         store.save_if_claim_owned(
             run, seed_claim, now=self.now + timedelta(seconds=1),
         )
+        # Seed the durable historical handoffs for the already-saved artifacts.
+        # The worker must pass artifact coverage before it can inspect the
+        # ambiguous provider attempt; otherwise the test exercises the wrong gate.
+        journal = PostgreSQLHandoffJournal(factory)
+        for role, phase in (
+            (Role.COORDINATOR, Phase.INTAKE),
+            (Role.TECHNICAL_LEAD, Phase.PLANNING),
+        ):
+            journal.record_handoff(
+                task_id=run.task_id, from_agent="orchestrator",
+                to_agent=role.value, phase=phase.value,
+                artifact_digests=role_artifact_digests(run, role, phase=phase),
+                idempotency_key=f"role:{run.task_id}:{phase.value}:{role.value}",
+                occurred_at=int(self.now.timestamp()),
+            )
+        journal.close()
         attempt_id = telemetry.begin_request(
             provider_id="offline-recovery", model_id="deterministic-v1",
             role="technical_lead", task_id=run.task_id,
