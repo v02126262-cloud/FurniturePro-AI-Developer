@@ -14,6 +14,8 @@ on:
     branches:
       - main
       - feature/queue-event-chain-audit
+      - feature/postgresql-worker-runtime
+      - feature/postgresql-remediation-cycles
       - feature/docker-daemon-preflight
       - feature/remediation-scope-invariant
       - feature/remote-anchor-reference-service
