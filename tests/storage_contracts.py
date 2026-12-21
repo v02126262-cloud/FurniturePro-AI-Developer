@@ -482,7 +482,7 @@ def assert_provider_request_journal_contract(testcase, ledger, *, now):
         provider_id="contract-provider",
         model_id="contract-model",
         role="TECHNICAL_LEAD",
-        now=now + timedelta(seconds=5),
+        now=now + timedelta(seconds=11),
     )
     crashed = [row for row in ledger.unresolved_requests()
                if row["attempt_id"] == crashed_id]
