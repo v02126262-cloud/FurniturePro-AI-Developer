@@ -115,6 +115,7 @@ def execute_current_phase(
     lease_claim=None,
     fenced_persist: Callable[[TaskRun], None] | None = None,
     fenced_store: FencedRunStore | None = None,
+    handoff_journal=None,
     handoff_anchor: SignedHandoffAnchor | None = None,
     anchor_journal_id: str | None = None,
 ) -> PhaseExecution:
@@ -131,6 +132,11 @@ def execute_current_phase(
         raise ControllerError("lease_owner must contain the queue database path and worker ID.")
     if (handoff_anchor is None) != (anchor_journal_id is None):
         raise ControllerError("handoff_anchor and anchor_journal_id must be supplied together.")
+    if handoff_journal is not None and any(
+        not callable(getattr(handoff_journal, name, None))
+        for name in ("events", "record_handoff", "verify", "close")
+    ):
+        raise ControllerError("handoff_journal must implement events, record_handoff, verify, and close.")
     if handoff_anchor is not None:
         if not isinstance(handoff_anchor, SignedHandoffAnchor):
             raise ControllerError("An explicit SignedHandoffAnchor is required.")
@@ -201,10 +207,15 @@ def execute_current_phase(
                     "The legacy queue lease could not be atomically verified with run persistence."
                 ) from exc
 
-    # SQLite-backed runs always get a journal in the same durable database.
+    # SQLite gets its same-file journal by default. Server-backed execution
+    # injects its journal adapter so handoff evidence shares the durable backend.
     # A crash after artifact persistence but before journal append is repaired
     # on resume by reconciling the already-saved role artifact below.
-    journal = SQLiteHandoffJournal(store.db_path) if isinstance(store, SQLiteRunStore) else None
+    owns_journal = False
+    journal = handoff_journal
+    if journal is None and isinstance(store, SQLiteRunStore):
+        journal = SQLiteHandoffJournal(store.db_path)
+        owns_journal = True
     try:
         # Verify local integrity and, when configured, reconcile the external
         # checkpoint before any provider call or workflow-state write.
@@ -215,7 +226,7 @@ def execute_current_phase(
                         handoff_anchor, store.db_path, anchor_journal_id,
                     )
                 else:
-                    verification = verify_handoff_journal(store.db_path)
+                    verification = journal.verify()
                     if not verification.get("ok", False):
                         raise ControllerError("The durable handoff journal failed integrity verification.")
             except Exception as exc:
@@ -270,7 +281,7 @@ def execute_current_phase(
 
         return PhaseExecution(current, tuple(completed), tuple(skipped))
     finally:
-        if journal is not None:
+        if owns_journal and journal is not None:
             journal.close()
 
 
@@ -322,6 +333,7 @@ def resume_claimed_execution(
     lease_seconds: int = 900,
     now: datetime | None = None,
     lease_claim=None,
+    handoff_journal=None,
 ) -> PhaseExecution:
     """Resume through one transactional queue/run boundary, independent of SQLite.
 
@@ -393,6 +405,7 @@ def resume_claimed_execution(
             approval_ledger, learning_ledger, learning_scope,
             lease_guard=require_live_claim,
             fenced_persist=lambda current: execution_store.persist_run(current, claim),
+            handoff_journal=handoff_journal,
         )
 
 
