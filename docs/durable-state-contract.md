@@ -2,7 +2,7 @@
 
 ## Status
 
-This document defines the storage contract and rollout gates for shared autonomous task execution state. SQLite remains the local reference backend. PostgreSQL queue, fenced run/artifact, approval, request-quota, token-budget, provider-journal, free-tier, and issue-intake adapters plus a ten-migration checksum-verified runner are implemented and covered by real-server integration tests on PostgreSQL 15–18. The current migration chain includes durable provider dispatch-intent evidence and fail-closed recovery of reservations proven not to have been dispatched; see the [PostgreSQL operations runbook](postgresql-operations-runbook.md) for backup and restore procedures.
+This document defines the storage contract and rollout gates for shared autonomous task execution state. SQLite remains the local reference backend. PostgreSQL queue, fenced run/artifact, approval, request-quota, token-budget, provider-journal, free-tier, and issue-intake adapters plus a eleven-migration checksum-verified runner are implemented and covered by real-server integration tests on PostgreSQL 15–18. The current migration chain includes durable provider dispatch-intent evidence and fail-closed recovery of reservations proven not to have been dispatched; see the [PostgreSQL operations runbook](postgresql-operations-runbook.md) for backup and restore procedures.
 
 The explicit `orchestrator.ingest_issues` CLI supports both SQLite and opt-in PostgreSQL intake. PostgreSQL mode requires a DSN supplied through a named environment variable; migrations are applied only when the operator passes `--apply-migrations`. Intake only validates and enqueues issues: it does not claim tasks, invoke providers, or execute code. The CLI has dedicated tests for PostgreSQL selection, migration invocation, safe output, and enqueue-only behavior.
 
@@ -37,6 +37,7 @@ The backend-neutral protocols and PostgreSQL adapters are implemented for the fo
 - `UsageStore`: atomic request/token reservation and settlement.
 - `ProviderRequestJournal`: append request lifecycle and operator reconciliation records.
 - `IntakeStore`: idempotent external-source identity and content-digest tracking, committed atomically with the queue task and enqueue event.
+- `HandoffJournal`: globally ordered, append-only, hash-chained role-handoff evidence, verified before PostgreSQL worker dispatch.
 
 SQLite implementations remain the local adapter. The remote adapter must implement the same observable semantics, not just the same method names. In particular, lease fencing and run persistence must share the same transaction/session; a pair of independent remote calls is not equivalent.
 
@@ -47,7 +48,7 @@ SQLite implementations remain the local adapter. The remote adapter must impleme
 3. [x] Add PostgreSQL schema migrations and a checksum-verified, serialized migration runner.
 4. [x] Implement transactional claim, lease-generation fencing, request/token budget reservations, and fenced run/artifact persistence.
 5. [x] Port approvals, provider journal/reconciliation, free-tier evidence, atomic PostgreSQL issue-intake idempotency, and the explicit opt-in PostgreSQL ingestion CLI.
-6. [x] Add PostgreSQL 15–18 integration coverage for concurrent claims, quota/token races, stale-worker fencing, crash recovery, ordered-prefix upgrades from every valid applied prefix (migrations 1–9), migration rollback, backup/restore rehearsal, and concurrent duplicate issue ingestion. Complete any remaining SQLite/PostgreSQL shared adapter-conformance gaps.
+6. [x] Add PostgreSQL 15–18 integration coverage for concurrent claims, quota/token races, stale-worker fencing, crash recovery, ordered-prefix upgrades from every valid applied prefix (migrations 1–10), including the PostgreSQL handoff journal, migration rollback, backup/restore rehearsal, and concurrent duplicate issue ingestion. Complete any remaining SQLite/PostgreSQL shared adapter-conformance gaps.
 7. [ ] Configure a hosted database only after the user explicitly selects a provider and supplies credentials through the platform's secret manager; no service or credentials are provisioned by this repository.
 8. [ ] Enable manual worker dispatch only after operational restore drills, budget enforcement, least-privilege credentials, end-to-end worker integration, and operator stop controls are integrated and reviewed. Keep scheduled provider calls disabled.
 
