@@ -67,7 +67,7 @@ class PersistenceConfigurationTests(unittest.TestCase):
                 "DATABASE_URL": "https://db.example.test/app?sslmode=require",
             })
 
-    def test_postgres_configuration_is_valid_but_adapter_is_not_ready(self):
+    def test_postgres_adapters_exist_but_worker_runtime_is_not_ready(self):
         secret_uri = "postgresql://operator:do-not-print@db.example.test:5432/app?sslmode=verify-full"
         config = load_persistence_configuration({
             "AI_DEV_PERSISTENCE_BACKEND": "postgresql",
@@ -77,7 +77,7 @@ class PersistenceConfigurationTests(unittest.TestCase):
             "DATABASE_URL": secret_uri,
         })
         self.assertEqual(config.database_host, "db.example.test")
-        self.assertFalse(config.adapter_implemented)
+        self.assertTrue(config.adapter_implemented)
         self.assertFalse(config.runtime_ready)
         rendered = repr(config) + str(config.public_summary())
         self.assertNotIn("do-not-print", rendered)
