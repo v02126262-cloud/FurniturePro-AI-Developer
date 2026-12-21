@@ -4,6 +4,7 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from orchestrator.agents import Phase, Role
 from orchestrator.dispatcher import advance_run, create_run, record_role_outputs
@@ -170,6 +171,46 @@ class SQLiteRunStoreTests(unittest.TestCase):
                 }
             self.assertEqual(version, 2)
             self.assertTrue({"task_runs", "artifacts"}.issubset(tables))
+
+    def test_fresh_schema_creation_rolls_back_every_object_when_a_later_step_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "partial-fresh.sqlite3"
+            # Simulate an unversioned/partially provisioned file where a later
+            # CREATE TABLE collides after task_runs would otherwise be created.
+            with sqlite3.connect(path) as connection:
+                connection.execute("CREATE TABLE artifacts (legacy_marker TEXT)")
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 0)
+
+            with self.assertRaises(RunStoreError):
+                SQLiteRunStore(path)
+
+            with sqlite3.connect(path) as connection:
+                names = {
+                    row[0] for row in connection.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    )
+                }
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 0)
+            self.assertNotIn("task_runs", names)
+            self.assertIn("artifacts", names)
+
+    def test_constructor_closes_connection_when_schema_initialization_fails(self):
+        class TrackingConnection(sqlite3.Connection):
+            was_closed = False
+
+            def close(self):
+                self.was_closed = True
+                super().close()
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "broken.sqlite3"
+            connection = sqlite3.connect(path, factory=TrackingConnection)
+            connection.execute("CREATE TABLE artifacts (legacy_marker TEXT)")
+            connection.commit()
+            with patch("orchestrator.storage.sqlite3.connect", return_value=connection):
+                with self.assertRaises(RunStoreError):
+                    SQLiteRunStore(path)
+            self.assertTrue(connection.was_closed)
 
     def test_schema_v1_is_migrated_to_database_enforced_artifact_immutability(self):
         with tempfile.TemporaryDirectory() as directory:
