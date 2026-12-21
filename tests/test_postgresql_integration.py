@@ -6,6 +6,7 @@ Local unit-test runs skip this module when no explicit test DSN is configured.
 from __future__ import annotations
 
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+import hashlib
 import multiprocessing
 import json
 from datetime import datetime, timedelta, timezone
