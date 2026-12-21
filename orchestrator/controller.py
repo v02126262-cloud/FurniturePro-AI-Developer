@@ -50,7 +50,7 @@ def _require_queued_gateway_controls(gateway: ProviderGateway, run: TaskRun) -> 
         )
 
 
-def _ensure_role_handoff(journal: SQLiteHandoffJournal, run: TaskRun, role) -> None:
+def _ensure_role_handoff(journal, run: TaskRun, role) -> None:
     """Reconcile a durable role artifact with its idempotent journal event."""
     artifacts = artifacts_for_role(run, role)
     if not artifacts:
@@ -118,6 +118,7 @@ def execute_current_phase(
     handoff_journal=None,
     handoff_anchor: SignedHandoffAnchor | None = None,
     anchor_journal_id: str | None = None,
+    handoff_journal=None,
 ) -> PhaseExecution:
     """Execute missing role outputs in this phase and persist after every role.
 
@@ -359,6 +360,7 @@ def resume_claimed_execution(
         raise ControllerError("No saved workflow exists for this queued task; refusing to create or replay provider work.")
     if saved.spec != queued.spec:
         raise ControllerError("Queued task scope does not match the saved workflow specification.")
+    _require_queued_gateway_controls(gateway, saved)
     try:
         approval_ledger.require_approved(
             task_id, ApprovalStage.INTAKE, scope_fingerprint(saved.spec)
@@ -501,6 +503,7 @@ def resume_claimed_task(
             lease_guard=require_live_claim, lease_claim=claim,
             fenced_store=fenced_store,
             handoff_anchor=handoff_anchor, anchor_journal_id=anchor_journal_id,
+            handoff_journal=handoff_journal,
         )
 
 
