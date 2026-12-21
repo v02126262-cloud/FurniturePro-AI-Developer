@@ -14,6 +14,7 @@ on:
       - feature/sqlite-read-snapshot
       - feature/queue-journal-integrity
       - feature/fenced-heartbeat-identity
+      - feature/utc-lease-expiry-comparison
   pull_request:
     branches:
       - main
@@ -24,6 +25,7 @@ on:
       - feature/sqlite-migration-atomicity
       - feature/sqlite-read-snapshot
       - feature/queue-journal-integrity
+      - feature/fenced-heartbeat-identity
   workflow_dispatch:
 
 permissions:
