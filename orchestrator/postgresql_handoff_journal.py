@@ -92,7 +92,7 @@ class PostgreSQLHandoffJournal:
             previous = cursor.fetchone()
             previous_hash = previous[0] if previous is not None else _ZERO_HASH
             cursor.execute(
-                "SELECT nextval(pg_get_serial_sequence('agent_handoff_events','sequence'))"
+                "SELECT COALESCE(MAX(sequence),0) + 1 FROM agent_handoff_events"
             )
             sequence_row = cursor.fetchone()
             if sequence_row is None or not isinstance(sequence_row[0], int):
