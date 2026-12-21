@@ -86,6 +86,8 @@ class TaskQueueRecoveryTests(unittest.TestCase):
             queue.enqueue("broken-chain", TASK, now=self.now)
             queue.claim_next("worker-a", now=self.now, lease_seconds=300)
         with sqlite3.connect(self.path) as connection:
+            # Deliberately disable the append-only guard only in this corruption fixture.
+            connection.execute("DROP TRIGGER queue_events_no_update")
             connection.execute(
                 "UPDATE queue_events SET previous_status='blocked' "
                 "WHERE task_id='broken-chain' AND event_type='claimed'"
@@ -102,6 +104,8 @@ class TaskQueueRecoveryTests(unittest.TestCase):
             queue.enqueue("counter-chain", TASK, now=self.now)
             queue.claim_next("worker-a", now=self.now, lease_seconds=300)
         with sqlite3.connect(self.path) as connection:
+            # Deliberately disable the append-only guard only in this corruption fixture.
+            connection.execute("DROP TRIGGER queue_events_no_update")
             connection.execute(
                 "UPDATE queue_events SET attempt=99 "
                 "WHERE task_id='counter-chain' AND event_type='claimed'"
@@ -117,6 +121,8 @@ class TaskQueueRecoveryTests(unittest.TestCase):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("malformed-counter", TASK, now=self.now)
         with sqlite3.connect(self.path) as connection:
+            # Deliberately disable the append-only guard only in this corruption fixture.
+            connection.execute("DROP TRIGGER queue_events_no_update")
             connection.execute(
                 "UPDATE queue_events SET attempt='not-an-integer' "
                 "WHERE task_id='malformed-counter'"
