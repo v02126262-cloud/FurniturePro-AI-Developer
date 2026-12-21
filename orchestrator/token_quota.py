@@ -224,7 +224,8 @@ class DailyTokenUsageLedger:
                     END;
                     SELECT CASE
                         WHEN NEW.event_type = 'not_sent' AND (
-                            NEW.token_count <> 0 OR NEW.usage_event_id IS NOT NULL OR EXISTS (
+                            NEW.attempt_id IS NULL OR NEW.token_count <> 0
+                            OR NEW.usage_event_id IS NOT NULL OR EXISTS (
                                 SELECT 1 FROM provider_token_reservation_events sent
                                 WHERE sent.reservation_id = NEW.reservation_id
                                   AND sent.event_type = 'dispatch_intent'
@@ -410,7 +411,8 @@ class DailyTokenUsageLedger:
                 "SELECT 1 FROM provider_token_reservation_events WHERE reservation_id=? AND event_type='dispatch_intent'",
                 (reservation_id,),
             ).fetchone()
-            if dispatched is not None:
+            if dispatched is not None or reservation["attempt_id"] is None:
+                # Legacy/unlinked reservations predate the durable dispatch protocol.
                 self._connection.rollback()
                 return False
             recorded_at = self._identity(reservation["provider_id"], reservation["model_id"], now)[1]
@@ -442,6 +444,7 @@ class DailyTokenUsageLedger:
         rows = self._connection.execute(
             """SELECT reservation_id FROM provider_token_reservations
                WHERE created_at <= ?
+                 AND attempt_id IS NOT NULL
                  AND NOT EXISTS (
                      SELECT 1 FROM provider_token_reservation_events e
                      WHERE e.reservation_id=provider_token_reservations.reservation_id
