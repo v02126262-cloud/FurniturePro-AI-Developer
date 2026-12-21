@@ -61,7 +61,7 @@ def verify_docker_host(
     if expected_docker_host is not None:
         if (not isinstance(expected_docker_host, str)
                 or not expected_docker_host.startswith("unix:///")
-                or "," in expected_docker_host or "\\x00" in expected_docker_host
+                or "," in expected_docker_host or chr(0) in expected_docker_host
                 or any(part in {"", ".", ".."} for part in expected_docker_host[8:].split("/"))
                 or getattr(probe, "docker_host", None) != expected_docker_host):
             raise DockerPreflightError(
