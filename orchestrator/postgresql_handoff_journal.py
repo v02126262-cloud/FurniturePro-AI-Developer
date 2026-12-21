@@ -6,7 +6,7 @@ from typing import Any, Callable
 
 from .handoff_journal import (
     HandoffJournalError, SQLiteHandoffJournal, _MAX_ROWS, _ZERO_HASH,
-    _event_hash,
+    _event_hash, _ID,
 )
 
 
@@ -133,11 +133,8 @@ class PostgreSQLHandoffJournal:
             connection.close()
 
     def events(self, task_id: str) -> tuple[dict[str, object], ...]:
-        # Reuse the same bounded identifier contract as the SQLite adapter.
-        SQLiteHandoffJournal._validate(
-            task_id, "orchestrator", "worker", "phase",
-            ("0" * 64,), "event-read", 0,
-        )
+        if not isinstance(task_id, str) or not _ID.fullmatch(task_id):
+            raise HandoffJournalError("Invalid task_id.")
         connection = self._connect()
         cursor = None
         try:
