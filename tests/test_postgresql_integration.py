@@ -566,6 +566,70 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         self.assertEqual(events[0]["phase"], run.workflow.phase.value)
         self.assertEqual(len(events[0]["artifact_digests"]), 2)
 
+    def test_postgresql_worker_blocks_ambiguous_provider_attempt_without_replay(self):
+        factory = self.connect
+        queue = PostgreSQLTaskQueue(factory)
+        store = PostgreSQLFencedRunStore(factory)
+        approvals = PostgreSQLApprovalLedger(factory)
+        quota = PostgreSQLDailyUsageLedger(factory)
+        telemetry = PostgreSQLProviderUsageLedger(factory)
+
+        class NeverReplayAdapter:
+            provider_id = "offline-recovery"
+            model_id = "deterministic-v1"
+
+            def __init__(self):
+                self.calls = 0
+
+            def generate(self, request):
+                self.calls += 1
+                raise AssertionError("An ambiguous provider attempt must never be replayed.")
+
+        adapter = NeverReplayAdapter()
+        gateway = ProviderGateway(
+            ProviderConfig(
+                "offline-recovery", "deterministic-v1",
+                free_tier_only=False, max_requests_per_day=10,
+            ),
+            adapter, usage_ledger=quota, telemetry_ledger=telemetry,
+        )
+        run = make_run("pg-worker-ambiguous")
+        queue.enqueue(run.task_id, {
+            "task": run.spec.task,
+            "project": run.spec.project,
+            "allowed_paths": list(run.spec.allowed_paths),
+        }, now=self.now)
+        seed_claim = queue.claim_next_fenced(
+            "pg-ambiguous-seed", lease_seconds=60, now=self.now,
+        )
+        store.save_if_claim_owned(
+            run, seed_claim, now=self.now + timedelta(seconds=1),
+        )
+        attempt_id = telemetry.begin_request(
+            provider_id="offline-recovery", model_id="deterministic-v1",
+            role="technical_lead", task_id=run.task_id,
+            phase=run.workflow.phase.value, now=self.now + timedelta(seconds=2),
+        )
+        telemetry.finish_request(
+            attempt_id, "transport_error_unknown",
+            now=self.now + timedelta(seconds=3),
+        )
+        queue.block_claim(seed_claim, reason="prepare ambiguous attempt", now=self.now + timedelta(seconds=4))
+        queue.requeue(
+            run.task_id, "pg-ambiguous-operator",
+            reason="recovery inspection must decide replay safety", now=self.now + timedelta(seconds=5),
+        )
+
+        result = run_one_postgresql_iteration(
+            "pg-ambiguous-worker", gateway, queue, store, approvals,
+            connection_factory=factory, lease_seconds=60,
+            now=self.now + timedelta(seconds=6),
+        )
+        self.assertEqual(result.outcome, "BLOCKED")
+        self.assertEqual(result.reason_code, "ProviderReconciliationRequired")
+        self.assertEqual(adapter.calls, 0)
+        self.assertEqual(queue.get(run.task_id).status.value, "blocked")
+
     def test_postgresql_issue_intake_is_atomic_idempotent_and_conflict_safe(self):
         intake = PostgreSQLIssueIntake(self.connect)
         spec = TaskSpec(
