@@ -5,7 +5,7 @@ from functools import partial
 from datetime import datetime
 from typing import Any, Callable
 
-from .controller import PhaseExecution, resume_claimed_task
+from .controller import PhaseExecution, resume_claimed_task, verify_task_handoff_coverage
 from .handoff_journal import HandoffJournalError
 from .postgresql_approvals import PostgreSQLApprovalLedger
 from .postgresql_fenced_run_store import PostgreSQLFencedRunStore
@@ -148,6 +148,20 @@ def run_one_postgresql_iteration(
                 claim.task_id, worker_id, "BLOCKED",
                 reason_code="SavedWorkflowMissing",
             )
+        handoff_coverage = verify_task_handoff_coverage(saved, journal)
+        if not handoff_coverage.get("ok"):
+            try:
+                queue.block_claim(
+                    claim,
+                    reason="Historical saved artifacts do not have matching durable handoff evidence.",
+                )
+            except QueueError:
+                pass
+            return WorkerIteration(
+                claim.task_id, worker_id, "BLOCKED",
+                reason_code="HandoffJournalCoverageFailure",
+            )
+
         task_report = inspect_postgresql_task_resume_state(
             connection_factory, task_id=claim.task_id, run=saved,
         )
