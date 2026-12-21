@@ -113,6 +113,21 @@ class TaskQueueRecoveryTests(unittest.TestCase):
             {item["code"] for item in report["issues"]},
         )
 
+    def test_malformed_journal_counter_fails_closed_without_crashing(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("malformed-counter", TASK, now=self.now)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                "UPDATE queue_events SET attempt='not-an-integer' "
+                "WHERE task_id='malformed-counter'"
+            )
+        report = inspect_task_queue_recovery(self.path, now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "invalid_event_counters",
+            {item["code"] for item in report["issues"]},
+        )
+
     def test_task_state_without_matching_journal_fails_closed(self):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("state-mismatch", TASK, now=self.now)
