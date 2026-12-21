@@ -114,7 +114,10 @@ def inspect_postgresql_task_resume_state(
             reconciliations[attempt].append(resolution)
 
         task_ids = {row[0] for row in rows if isinstance(row[6], str)}
-        cursor.execute("SELECT task_id FROM queued_tasks")
+        cursor.execute(
+            "SELECT task_id FROM queued_tasks WHERE task_id = ANY(%s)",
+            (list(task_ids),),
+        )
         known_tasks = {row[0] for row in cursor.fetchall()}
         groups: dict[str, list[tuple]] = defaultdict(list)
         for row in rows:
@@ -183,7 +186,7 @@ def inspect_postgresql_task_resume_state(
                 }
                 for attempt, events in groups.items():
                     first = events[0]
-                    if first[6] != task_id or first[7] != current_phase:
+                    if first[6] != task_id or str(first[7]).casefold() != current_phase.casefold():
                         continue
                     matching_attempts.append(attempt)
                     types = [row[8] for row in events]
