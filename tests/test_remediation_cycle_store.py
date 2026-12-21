@@ -39,7 +39,7 @@ class SQLiteRemediationCycleStoreTests(unittest.TestCase):
             Artifact("2", base.task_id, Role.SPECIALIST_ENGINEER, "implementation_proposal",
                      "Implement strict parser.", Phase.SPECIALIST_WORK),
             Artifact("3", base.task_id, Role.SPECIALIST_ENGINEER, "changed_file_list",
-                     "- src/parser.py\\n- tests/test_parser.py", Phase.SPECIALIST_WORK),
+                     "- src/parser.py\n- tests/test_parser.py", Phase.SPECIALIST_WORK),
             Artifact("4", base.task_id, Role.QA_ENGINEER, "test_evidence",
                      "Initial tests executed.", Phase.QA),
         )
@@ -189,11 +189,13 @@ class SQLiteRemediationCycleStoreTests(unittest.TestCase):
                 "UPDATE remediation_dispatches SET task_digest='tampered' WHERE remediation_id=?",
                 (request.remediation_id,),
             )
+        self.store._connection.rollback()
         with self.assertRaises(sqlite3.IntegrityError):
             self.store._connection.execute(
                 "UPDATE remediation_attempt_index SET request_digest='tampered' WHERE remediation_id=?",
                 (request.remediation_id,),
             )
+        self.store._connection.rollback()
 
         replay = self.store.dispatch_attempt(
             request.remediation_id, queue=self.queue,
