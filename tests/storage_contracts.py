@@ -167,6 +167,53 @@ def assert_fenced_queue_contract(testcase, queue, *, now):
         [0, 1, 1, 2, 2],
     )
 
+    # Blocking and audited requeue are part of the portable queue contract.
+    blocked_id = "contract-block-" + uuid.uuid4().hex[:20]
+    queue.enqueue(blocked_id, TASK, now=now + timedelta(seconds=100))
+    blocked_claim = queue.claim_next_fenced(
+        "contract-worker-block", lease_seconds=30,
+        now=now + timedelta(seconds=101),
+    )
+    testcase.assertIsNotNone(blocked_claim)
+    blocked = queue.block_claim(
+        blocked_claim, reason="operator review required",
+        now=now + timedelta(seconds=102),
+    )
+    testcase.assertEqual(blocked.status.value, "blocked")
+    testcase.assertIsNone(blocked.worker_id)
+    testcase.assertIsNone(blocked.lease_until)
+
+    requeued = queue.requeue(
+        blocked_id, "contract-operator",
+        reason="review completed", now=now + timedelta(seconds=103),
+    )
+    testcase.assertEqual(requeued.status.value, "pending")
+    testcase.assertEqual(requeued.lease_generation, blocked_claim.lease_generation)
+
+    final_claim = queue.claim_next_fenced(
+        "contract-worker-final", lease_seconds=30,
+        now=now + timedelta(seconds=104),
+    )
+    testcase.assertIsNotNone(final_claim)
+    testcase.assertEqual(final_claim.task_id, blocked_id)
+    testcase.assertEqual(
+        final_claim.lease_generation, blocked_claim.lease_generation + 1,
+    )
+    queue.complete_claim(final_claim, now=now + timedelta(seconds=105))
+
+    lifecycle = queue.events_for(blocked_id)
+    testcase.assertEqual(
+        [event.event_type for event in lifecycle],
+        ["enqueued", "claimed", "blocked", "requeued", "claimed", "completed"],
+    )
+    testcase.assertEqual(
+        [event.lease_generation for event in lifecycle],
+        [0, 1, 1, 1, 2, 2],
+    )
+    testcase.assertEqual(lifecycle[2].reason, "operator review required")
+    testcase.assertEqual(lifecycle[3].actor_id, "contract-operator")
+    testcase.assertEqual(lifecycle[3].reason, "review completed")
+
 
 def assert_request_quota_contract(testcase, ledger, *, now):
     """Exercise daily request quota semantics against any RequestQuotaStore."""
