@@ -43,10 +43,12 @@ class WorkerIterationTests(unittest.TestCase):
         self.store = SQLiteRunStore(self.db)
         self.approvals = SQLiteApprovalLedger(self.db)
         self.quota = DailyUsageLedger(self.db)
+        self.provider_usage = SQLiteProviderUsageLedger(self.db)
 
     def tearDown(self):
         self.approvals.close()
         self.quota.close()
+        self.provider_usage.close()
         self.store.close()
         self.queue.close()
         self.temp.cleanup()
@@ -73,7 +75,7 @@ class WorkerIterationTests(unittest.TestCase):
         gateway = ProviderGateway(
             ProviderConfig("offline", "fixture", free_tier_only=False),
             RateLimitedAdapter(failure), usage_ledger=self.quota,
-            telemetry_ledger=SQLiteProviderUsageLedger(self.db),
+            telemetry_ledger=self.provider_usage,
         )
         now = datetime.now(timezone.utc)
         result = run_one_iteration(
