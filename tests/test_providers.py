@@ -40,7 +40,8 @@ class FakeRequestQuotaStore:
 
 
 class FakeTokenBudgetStore:
-    def __init__(self):
+    def __init__(self, error=None):
+        self.error = error
         self.configured = []
         self.reservations = 0
         self.settlements = []
@@ -49,6 +50,8 @@ class FakeTokenBudgetStore:
         self.configured.append((provider_id, model_id, daily_limit))
 
     def reserve(self, provider_id, model_id, daily_limit, max_tokens_per_request, now=None):
+        if self.error:
+            raise self.error
         self.reservations += 1
         return f"reservation-{self.reservations}"
 
@@ -143,6 +146,44 @@ class ProviderGatewayTests(unittest.TestCase):
         with self.assertRaises(ProviderError):
             gateway.generate(GenerationRequest("qa", "task"))
         self.assertEqual(adapter.calls, 0)
+
+    def test_token_reservation_failure_is_journaled_as_not_sent(self):
+        adapter = FakeAdapter()
+        quota = FakeRequestQuotaStore()
+        telemetry = FakeProviderUsageStore()
+        tokens = FakeTokenBudgetStore(RuntimeError("token ledger unavailable"))
+        gateway = ProviderGateway(
+            self.config(max_tokens_per_day=100, max_tokens_per_request=50),
+            adapter, usage_ledger=quota, telemetry_ledger=telemetry,
+            token_usage_ledger=tokens,
+        )
+
+        with self.assertRaises(ProviderError):
+            gateway.generate(GenerationRequest("qa", "task"))
+
+        self.assertEqual(adapter.calls, 0)
+        self.assertEqual(quota.reservations, 1)
+        self.assertEqual(tokens.settlements, [])
+        self.assertEqual([event[0] for event in telemetry.requests],
+                         ["started", "not_sent"])
+
+    def test_request_quota_failure_is_journaled_as_not_sent_before_token_reservation(self):
+        adapter = FakeAdapter()
+        telemetry = FakeProviderUsageStore()
+        tokens = FakeTokenBudgetStore()
+        gateway = ProviderGateway(
+            self.config(max_tokens_per_day=100, max_tokens_per_request=50),
+            adapter, usage_ledger=FakeRequestQuotaStore(RuntimeError("quota unavailable")),
+            telemetry_ledger=telemetry, token_usage_ledger=tokens,
+        )
+
+        with self.assertRaises(ProviderError):
+            gateway.generate(GenerationRequest("qa", "task"))
+
+        self.assertEqual(adapter.calls, 0)
+        self.assertEqual(tokens.reservations, 0)
+        self.assertEqual([event[0] for event in telemetry.requests],
+                         ["started", "not_sent"])
 
     def test_explicit_adapter_identity_and_result_metadata(self):
         adapter = FakeAdapter()
