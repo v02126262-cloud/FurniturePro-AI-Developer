@@ -13,7 +13,7 @@ from .postgresql_handoff_journal import PostgreSQLHandoffJournal
 from .postgresql_task_queue import PostgreSQLTaskQueue
 from .postgresql_task_resume import inspect_postgresql_task_resume_state
 from .providers import ProviderFailure, ProviderGateway
-from .storage_interfaces import ProviderUsageStore, RequestQuotaStore
+from .storage_interfaces import FreeTierRegistry, ProviderUsageStore, RequestQuotaStore, TokenBudgetStore
 from .task_queue import QueueError
 from .worker import WorkerError, WorkerIteration, WorkerLoopReport, run_worker_loop
 from .worker_capabilities import WorkerCapabilityProfile
@@ -65,6 +65,26 @@ def run_one_postgresql_iteration(
         raise WorkerError("A shared PostgreSQL daily request-quota store is required before task claim.")
     if not isinstance(getattr(gateway, "telemetry_ledger", None), ProviderUsageStore):
         raise WorkerError("A durable PostgreSQL provider request journal is required before task claim.")
+
+    required_ledgers = (
+        gateway.usage_ledger, gateway.telemetry_ledger,
+    )
+    if any(
+        getattr(ledger, "_connection_factory", None) is not connection_factory
+        for ledger in required_ledgers
+    ):
+        raise WorkerError("Provider quota and telemetry must share the worker PostgreSQL database.")
+    if gateway.config.max_tokens_per_day is not None:
+        token_ledger = getattr(gateway, "token_usage_ledger", None)
+        if (not isinstance(token_ledger, TokenBudgetStore)
+                or getattr(token_ledger, "_connection_factory", None) is not connection_factory):
+            raise WorkerError("Configured token budgets require the same PostgreSQL database as the worker.")
+    free_tier_registry = getattr(gateway, "free_tier_registry", None)
+    if free_tier_registry is not None and (
+        not isinstance(free_tier_registry, FreeTierRegistry)
+        or getattr(free_tier_registry, "_connection_factory", None) is not connection_factory
+    ):
+        raise WorkerError("Free-tier verification must use the same PostgreSQL database as the worker.")
 
     journal = PostgreSQLHandoffJournal(connection_factory)
     try:
