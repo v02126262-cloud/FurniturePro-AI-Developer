@@ -19,6 +19,7 @@ from .subprocess_adapter import PosixSubprocessLauncher
 
 _CONTAINER_ID = re.compile(r"^[0-9a-f]{64}$")
 _EXIT_CODE = re.compile(r"^[0-9]{1,3}$")
+_DOCKER_HOST = re.compile(r"^unix:///[^,\\x00]+$")
 
 
 class DockerLifecycleError(RuntimeError):
@@ -166,22 +167,57 @@ class DockerCliBackend:
         self,
         launcher: PosixSubprocessLauncher,
         *,
+        docker_executable: str | None = None,
+        docker_host: str | None = None,
         cleanup_timeout_seconds: float = 10.0,
         cleanup_output_limit_bytes: int = 4096,
     ) -> None:
         if not callable(launcher):
             raise TypeError("A trusted POSIX subprocess launcher is required.")
+        allowed = getattr(launcher, "allowed_executables", ())
+        if docker_executable is None:
+            docker_executable = allowed[0] if len(allowed) == 1 else "docker"
+        if (not isinstance(docker_executable, str) or not docker_executable
+                or "\\x00" in docker_executable):
+            raise ValueError("A valid Docker executable path is required.")
+        if allowed and docker_executable not in allowed:
+            raise ValueError("Docker executable is not in the launcher's exact allowlist.")
+        configured_host = getattr(launcher, "configured_docker_host", None)
+        if docker_host is None:
+            docker_host = configured_host
+        if isinstance(launcher, PosixSubprocessLauncher) and not docker_host:
+            raise ValueError("A pinned local Docker Unix socket is required for the POSIX launcher.")
+        if docker_host is not None and (
+            not isinstance(docker_host, str) or not _DOCKER_HOST.fullmatch(docker_host)
+            or ".." in docker_host.split("/")
+        ):
+            raise ValueError("Docker host must be an explicit local Unix socket endpoint.")
+        if configured_host is not None and docker_host != configured_host:
+            raise ValueError("Docker host must match the launcher's configured DOCKER_HOST.")
         if not 0.1 <= cleanup_timeout_seconds <= 30:
             raise ValueError("Cleanup timeout must be between 0.1 and 30 seconds.")
         if not 1 <= cleanup_output_limit_bytes <= 65536:
             raise ValueError("Cleanup output limit is outside the permitted range.")
         self._launcher = launcher
+        self._docker_executable = docker_executable
+        self._docker_host = docker_host
         self._cleanup_timeout = float(cleanup_timeout_seconds)
         self._cleanup_output_limit = int(cleanup_output_limit_bytes)
 
+    @property
+    def docker_executable(self) -> str:
+        return self._docker_executable
+
+    @property
+    def docker_host(self) -> str | None:
+        return self._docker_host
+
     def _run_result(self, argv: tuple[str, ...], timeout: float, output_limit: int) -> ProcessResult:
+        command = (self._docker_executable, *argv[1:])
+        if self._docker_host is not None:
+            command = (self._docker_executable, "--host", self._docker_host, *argv[1:])
         result = supervise_process(
-            argv, self._launcher,
+            command, self._launcher,
             timeout_seconds=min(float(timeout), 600.0),
             output_limit_bytes=output_limit,
         )
