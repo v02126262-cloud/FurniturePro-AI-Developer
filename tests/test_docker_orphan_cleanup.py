@@ -23,10 +23,16 @@ class FakeCleanupBackend:
         self.calls = []
         self.fail_remove = False
         self.keep_after_remove = False
+        self.inspect_count = 0
+        self.change_daemon_on_second_inspect = False
 
     def inspect(self, container_id):
         self.calls.append(("inspect", container_id))
-        return self.items.get(container_id)
+        self.inspect_count += 1
+        item = self.items.get(container_id)
+        if self.change_daemon_on_second_inspect and self.inspect_count == 2:
+            self.daemon_id = "other-daemon"
+        return item
 
     def remove(self, container_id, timeout_seconds):
         self.calls.append(("remove", container_id, timeout_seconds))
@@ -162,6 +168,14 @@ class DockerOrphanCleanupTests(unittest.TestCase):
         self.assertEqual(report.skipped_ids, (self.container_id,))
         self.assertEqual(report.reason, "exact_approval_not_confirmed")
         self.assertEqual([call[0] for call in self.backend.calls], ["inspect"])
+
+    def test_daemon_identity_is_rechecked_after_final_inventory_inspection(self):
+        self.backend.change_daemon_on_second_inspect = True
+        report = self.execute()
+        self.assertEqual(report.removed_ids, ())
+        self.assertEqual(report.failed_id, self.container_id)
+        self.assertEqual(report.reason, "daemon_identity_changed_immediately_before_remove")
+        self.assertEqual([call[0] for call in self.backend.calls], ["inspect", "inspect"])
 
     def test_running_container_is_not_removed_even_if_previously_approved(self):
         self.backend.items[self.container_id] = ContainerInventoryItem(
