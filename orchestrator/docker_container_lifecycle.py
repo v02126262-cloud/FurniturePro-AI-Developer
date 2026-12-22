@@ -7,13 +7,13 @@ preflight immediately before calling execute_docker_container().
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 import re
 import time
 from typing import Callable, Protocol
 
 from .docker_sandbox import DockerSandboxInvocation
 from .process_supervisor import ProcessCancelled, ProcessResult, supervise_process
-from .process_supervisor import ProcessHandle
 from .subprocess_adapter import PosixSubprocessLauncher
 
 
@@ -201,10 +201,19 @@ class DockerCliBackend:
         allowed = getattr(launcher, "allowed_executables", None)
         if not isinstance(allowed, (tuple, list)) or docker_executable not in allowed:
             raise TypeError("docker_executable must be present in the trusted launcher's allowlist.")
-        if not 0.1 <= cleanup_timeout_seconds <= 30:
-            raise ValueError("Cleanup timeout must be between 0.1 and 30 seconds.")
-        if not 1 <= cleanup_output_limit_bytes <= 65536:
-            raise ValueError("Cleanup output limit is outside the permitted range.")
+        if (
+            isinstance(cleanup_timeout_seconds, bool)
+            or not isinstance(cleanup_timeout_seconds, (int, float))
+            or not math.isfinite(cleanup_timeout_seconds)
+            or not 0.1 <= cleanup_timeout_seconds <= 30
+        ):
+            raise ValueError("Cleanup timeout must be a finite number between 0.1 and 30 seconds.")
+        if (
+            isinstance(cleanup_output_limit_bytes, bool)
+            or not isinstance(cleanup_output_limit_bytes, int)
+            or not 1 <= cleanup_output_limit_bytes <= 65536
+        ):
+            raise ValueError("Cleanup output limit must be an integer from 1 to 65536 bytes.")
         if cancel_check is not None and not callable(cancel_check):
             raise TypeError("cancel_check must be callable when supplied.")
         self._launcher = launcher
