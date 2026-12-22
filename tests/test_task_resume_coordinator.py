@@ -5,6 +5,7 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
+import orchestrator.task_resume_coordinator as resume_module
 from orchestrator.task_resume_coordinator import inspect_task_resume_state
 
 
@@ -200,6 +201,33 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
         report = self.report(max_items=1)
         self.assertEqual(report["returned_count"], 1)
         self.assertTrue(report["truncated"])
+
+    def test_dataset_digest_detects_same_count_content_mutation(self):
+        self.add_task()
+        with resume_module._open_readonly(self.queue) as db:
+            rows_before = db.execute(
+                "SELECT * FROM queued_tasks ORDER BY rowid"
+            ).fetchall()
+            empty_events = db.execute(
+                "SELECT * FROM queue_events ORDER BY rowid"
+            ).fetchall()
+            before = resume_module._dataset_digest(
+                "queue", "queued_tasks", rows_before, "queue_events", empty_events,
+            )
+        with sqlite3.connect(self.queue) as db:
+            db.execute("UPDATE queued_tasks SET attempts=attempts+1 WHERE task_id='task-1'")
+        with resume_module._open_readonly(self.queue) as db:
+            rows_after = db.execute(
+                "SELECT * FROM queued_tasks ORDER BY rowid"
+            ).fetchall()
+            empty_events_after = db.execute(
+                "SELECT * FROM queue_events ORDER BY rowid"
+            ).fetchall()
+            after = resume_module._dataset_digest(
+                "queue", "queued_tasks", rows_after, "queue_events", empty_events_after,
+            )
+        self.assertNotEqual(before, after)
+        self.assertEqual(len(rows_before), len(rows_after))
 
     def test_inspection_does_not_mutate_any_store(self):
         self.add_task()

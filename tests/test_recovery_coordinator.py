@@ -2,6 +2,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from orchestrator.execution_recovery_journal import SQLiteDockerRecoveryJournal
 from orchestrator.recovery_coordinator import inspect_recovery_state
@@ -50,6 +51,26 @@ class RecoveryCoordinatorTests(unittest.TestCase):
         self.assertFalse(report["automatic_resume"])
         self.assertEqual(report["items"], [])
         self.assertEqual(report["reason"], "journal_integrity_failed")
+
+    def test_same_count_content_mutation_during_inspection_fails_closed(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
+        initial = {
+            "ok": True, "execution_count": 1, "event_count": 1,
+            "snapshot_digest": "a" * 64,
+        }
+        changed = {
+            "ok": True, "execution_count": 1, "event_count": 1,
+            "snapshot_digest": "b" * 64,
+        }
+        with patch(
+            "orchestrator.recovery_coordinator.verify_recovery_journal",
+            side_effect=(initial, changed),
+        ):
+            report = inspect_recovery_state(self.path, now_epoch=101)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["reason"], "journal_changed_during_inspection")
+        self.assertEqual(report["items"], [])
 
     def test_output_is_bounded_and_reports_truncation(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
