@@ -23,6 +23,7 @@ from .remediation_cycle import (
     RemediationRequest,
     _validate_cycle,
     authorize_remediation_request,
+    record_remediation_result,
 )
 from .task_contract import TaskContractError, TaskSpec, parse_task
 from .task_queue import QueueError, SQLiteTaskQueue, _decode, _encode_spec
@@ -338,7 +339,7 @@ class SQLiteRemediationCycleStore:
     def save_cycle(
         self, cycle: RemediationCycle, *, expected_revision: int,
         event_type: str, actor_id: str, idempotency_key: str,
-        now: datetime | None = None,
+        handoff=None, now: datetime | None = None,
     ) -> tuple[RemediationCycle, int]:
         actor = self._actor(actor_id)
         if (isinstance(expected_revision, bool) or not isinstance(expected_revision, int)
@@ -377,6 +378,34 @@ class SQLiteRemediationCycleStore:
             if current is None or int(current["revision"]) != expected_revision:
                 raise RemediationStoreError("Remediation cycle revision changed; reload before retrying.")
             previous_cycle = _cycle_from_json(current["cycle_json"])
+            if previous_cycle.status in {CycleStatus.PASSED, CycleStatus.EXHAUSTED}:
+                raise RemediationStoreError("A terminal remediation cycle cannot be changed.")
+            if event_type == "attempt_authorized":
+                if cycle != previous_cycle:
+                    raise RemediationStoreError("Authorization events cannot alter remediation cycle state.")
+                request = authorize_remediation_request(
+                    previous_cycle, previous_cycle.attempts[-1].remediation_id,
+                )
+                approval = self._connection.execute(
+                    """SELECT scope_digest,approved FROM approval_events
+                       WHERE task_id=? AND stage='intake'
+                       ORDER BY approval_id DESC LIMIT 1""",
+                    (request.remediation_id,),
+                ).fetchone()
+                if (approval is None or approval["approved"] != 1
+                        or approval["scope_digest"] != scope_fingerprint(remediation_task_spec(request))):
+                    raise RemediationStoreError("Latest exact-scope human approval is required before authorization is recorded.")
+            else:
+                if handoff is None:
+                    raise RemediationStoreError("A fresh audit handoff is required to record an audit result.")
+                original = previous_cycle.attempts[0]
+                expected_cycle = record_remediation_result(
+                    previous_cycle,
+                    spec=TaskSpec(original.task, original.project, original.allowed_paths),
+                    handoff=handoff,
+                )
+                if cycle != expected_cycle:
+                    raise RemediationStoreError("Remediation cycle state does not match the supplied fresh audit handoff.")
             if (len(cycle.attempts) < len(previous_cycle.attempts)
                     or cycle.attempts[:len(previous_cycle.attempts)] != previous_cycle.attempts):
                 raise RemediationStoreError("Persisted remediation attempts are immutable and append-only.")
