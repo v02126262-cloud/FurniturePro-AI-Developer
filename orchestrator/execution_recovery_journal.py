@@ -175,10 +175,26 @@ class SQLiteDockerRecoveryJournal:
                 if row["status"] in ("completed", "blocked"):
                     self._db.execute("COMMIT")
                     return None
-                if row["lease_until"] > now_epoch:
+                if row["status"] != "reserved":
+                    raise RecoveryJournalError("Persisted recovery execution has an invalid status.")
+                persisted_generation = row["generation"]
+                persisted_lease = row["lease_until"]
+                persisted_worker = row["worker_id"]
+                if (isinstance(persisted_generation, bool)
+                        or not isinstance(persisted_generation, int)
+                        or persisted_generation < 1
+                        or isinstance(persisted_lease, bool)
+                        or not isinstance(persisted_lease, int)
+                        or persisted_lease < 0
+                        or not isinstance(persisted_worker, str)
+                        or not _WORKER_ID.fullmatch(persisted_worker)):
+                    raise RecoveryJournalError(
+                        "Persisted recovery lease is malformed; operator review is required."
+                    )
+                if persisted_lease > now_epoch:
                     self._db.execute("COMMIT")
                     return None
-                generation = row["generation"] + 1
+                generation = persisted_generation + 1
                 if row["worker_id"]:
                     self._append_event(
                         key=self._event_key(execution_id, row["generation"], "lease_expired"),
