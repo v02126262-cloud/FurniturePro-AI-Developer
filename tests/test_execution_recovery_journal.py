@@ -69,6 +69,27 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
                 journal.record(claim, "candidate_recorded", payload={"reason": "different"}, now_epoch=102)
             self.assertEqual(len(journal.events(self.execution)), 2)
 
+    def test_forged_claim_with_boolean_generation_is_rejected(self):
+        from orchestrator.execution_recovery_journal import RecoveryClaim
+
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            forged = RecoveryClaim(
+                claim.execution_id, claim.container_id, claim.worker_id,
+                True, claim.lease_until,
+            )
+            with self.assertRaises(RecoveryJournalError):
+                journal.record(
+                    forged, "candidate_recorded", payload={"candidate": True}, now_epoch=101,
+                )
+            with self.assertRaises(RecoveryJournalError):
+                journal.finish(forged, outcome="completed", now_epoch=101)
+
+    def test_non_claim_is_rejected_with_domain_error(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            with self.assertRaises(RecoveryJournalError):
+                journal.finish(None, outcome="completed", now_epoch=100)
+
     def test_execution_id_cannot_be_rebound_to_another_container(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
