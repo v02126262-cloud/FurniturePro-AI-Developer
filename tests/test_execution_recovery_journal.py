@@ -85,6 +85,31 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
             with self.assertRaises(RecoveryJournalError):
                 journal.finish(forged, outcome="completed", now_epoch=101)
 
+    def test_claim_with_forged_lease_deadline_is_rejected(self):
+        from orchestrator.execution_recovery_journal import RecoveryClaim
+
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim(
+                self.execution, self.container, "worker-a",
+                now_epoch=100, lease_seconds=60,
+            )
+            forged = RecoveryClaim(
+                claim.execution_id, claim.container_id, claim.worker_id,
+                claim.generation, claim.lease_until + 1,
+            )
+            with self.assertRaises(RecoveryJournalError):
+                journal.record(
+                    forged, "candidate_recorded", payload={"candidate": "x"},
+                    now_epoch=101,
+                )
+            with self.assertRaises(RecoveryJournalError):
+                journal.finish(forged, outcome="completed", now_epoch=101)
+            # The genuine lease remains usable after forged attempts.
+            self.assertTrue(journal.record(
+                claim, "candidate_recorded", payload={"candidate": "x"},
+                now_epoch=102,
+            ))
+
     def test_non_claim_is_rejected_with_domain_error(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             with self.assertRaises(RecoveryJournalError):
