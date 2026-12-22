@@ -6,10 +6,12 @@ from pathlib import Path
 import sys
 import unittest
 
-# Executing this file directly puts tests/ at sys.path[0], not the repository
-# root. The integration module imports orchestrator.* and storage_contracts,
-# so make the repository root explicit for every invocation.
+# Direct script execution places tests/ at sys.path[0]. Add the repository
+# root for orchestrator.* and storage_contracts imports. Use tests/ as both
+# unittest's start and top-level directory: this repository intentionally
+# does not require tests/ to be a Python package with __init__.py.
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+TESTS_DIRECTORY = REPOSITORY_ROOT / "tests"
 sys.path.insert(0, str(REPOSITORY_ROOT))
 
 faulthandler.enable()
@@ -17,9 +19,9 @@ faulthandler.dump_traceback_later(180, repeat=True)
 
 try:
     suite = unittest.defaultTestLoader.discover(
-        str(REPOSITORY_ROOT / "tests"),
+        str(TESTS_DIRECTORY),
         pattern="test_postgresql_integration.py",
-        top_level_dir=str(REPOSITORY_ROOT),
+        top_level_dir=str(TESTS_DIRECTORY),
     )
     result = unittest.TextTestRunner(verbosity=2).run(suite)
 finally:
