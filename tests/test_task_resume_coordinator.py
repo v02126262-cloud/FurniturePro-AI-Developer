@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 import orchestrator.task_resume_coordinator as resume_module
 from orchestrator.task_resume_coordinator import inspect_task_resume_state
@@ -201,6 +202,35 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
         report = self.report(max_items=1)
         self.assertEqual(report["returned_count"], 1)
         self.assertTrue(report["truncated"])
+
+    def test_concurrent_same_count_queue_mutation_fails_closed(self):
+        self.add_task()
+        self.add_run()
+        with sqlite3.connect(self.queue) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+
+        original_open = resume_module._open_readonly
+        queue_open_count = 0
+
+        def mutate_before_queue_recheck(path):
+            nonlocal queue_open_count
+            if Path(path) == self.queue:
+                queue_open_count += 1
+                if queue_open_count == 2:
+                    with sqlite3.connect(self.queue) as writer:
+                        writer.execute(
+                            "UPDATE queued_tasks SET attempts=attempts+1 WHERE task_id='task-1'"
+                        )
+            return original_open(path)
+
+        with patch.object(
+            resume_module, "_open_readonly", side_effect=mutate_before_queue_recheck,
+        ):
+            report = self.report()
+
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["reason"], "store_changed_during_inspection")
+        self.assertEqual(report["items"], [])
 
     def test_dataset_digest_detects_same_count_content_mutation(self):
         self.add_task()
