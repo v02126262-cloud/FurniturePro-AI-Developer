@@ -112,6 +112,14 @@ def run_worker_fleet_dispatch(
                  or not 1 <= max_active_workers <= 10_000)):
         raise DispatcherError("max_active_workers must be between 1 and 10000.")
 
+    def cancellation_requested() -> bool:
+        if should_stop is None:
+            return False
+        value = should_stop()
+        if not isinstance(value, bool):
+            raise DispatcherError("should_stop must return a boolean.")
+        return value
+
     # Runtime factories may initialize schemas on the same SQLite file.
     # Serialize only construction; worker loops still execute concurrently.
     runtime_factory_lock = Lock()
@@ -139,7 +147,7 @@ def run_worker_fleet_dispatch(
                 heartbeat_interval_seconds=heartbeat_interval_seconds,
                 idle_sleep_seconds=idle_sleep_seconds,
                 max_idle_sleep_seconds=max_idle_sleep_seconds,
-                should_stop=should_stop,
+                should_stop=cancellation_requested if should_stop is not None else None,
                 capability_profile=worker_profiles.get(worker_id) if worker_profiles else None,
             )
             return WorkerDispatchResult(worker_id, report)
