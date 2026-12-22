@@ -54,7 +54,8 @@ def validate_docker_socket_path(
                 raise DockerSocketSecurityError("Every Docker socket parent component must be a directory.")
             if item.st_uid not in (0, expected_uid):
                 raise DockerSocketSecurityError("Docker socket parent directory has an untrusted owner.")
-            if item.st_mode & 0o022:
+            sticky_root_directory = item.st_uid == 0 and bool(item.st_mode & stat.S_ISVTX)
+            if item.st_mode & 0o022 and not sticky_root_directory:
                 raise DockerSocketSecurityError("Docker socket parent directory is writable by group or others.")
 
     return (item.st_dev, item.st_ino, item.st_uid, item.st_gid, stat.S_IMODE(item.st_mode))
