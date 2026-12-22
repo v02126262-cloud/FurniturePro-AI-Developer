@@ -38,7 +38,15 @@ def main() -> int:
             last_error = exc
             time.sleep(1)
     else:
-        raise SystemExit(f"Rootless Docker did not become ready: {last_error}")
+        cause = last_error
+        cause_chain: list[str] = []
+        while cause is not None:
+            cause_chain.append(f"{type(cause).__name__}: {cause}")
+            cause = cause.__cause__
+        detail = " <- ".join(cause_chain) if cause_chain else "no chained cause"
+        raise SystemExit(
+            f"Rootless Docker did not become ready: {last_error}; diagnostics: {detail}"
+        )
 
     version = probe.daemon_version()
     info = probe.daemon_info()
