@@ -126,6 +126,9 @@ def execute_docker_container(
         )
         if not isinstance(log_result, ProcessResult):
             raise DockerLifecycleError("Docker logs returned an invalid bounded result.")
+    except ProcessCancelled as exc:
+        primary_error = exc
+        should_stop = bool(container_id)
     except DockerContainerTimeout as exc:
         primary_error = exc
         timed_out = True
@@ -150,6 +153,8 @@ def execute_docker_container(
             "Docker container stop/removal could not be confirmed; execution is blocked."
         ) from cleanup_error
     if primary_error is not None:
+        if isinstance(primary_error, ProcessCancelled):
+            raise primary_error
         if isinstance(primary_error, DockerContainerTimeout):
             raise primary_error
         if isinstance(primary_error, DockerLifecycleError):
