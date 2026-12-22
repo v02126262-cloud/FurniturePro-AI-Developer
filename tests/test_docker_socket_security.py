@@ -37,6 +37,11 @@ class DockerSocketSecurityTests(unittest.TestCase):
         with self.assertRaises(DockerSocketSecurityError):
             validate_docker_socket_path(link)
 
+    def test_rejects_nul_and_parent_traversal_paths(self):
+        for invalid in (self.path + "\\x00suffix", self.temp.name + "/../docker.sock"):
+            with self.subTest(path=invalid), self.assertRaises(DockerSocketSecurityError):
+                validate_docker_socket_path(invalid)
+
     def test_rejects_regular_file_instead_of_socket(self):
         regular = os.path.join(self.temp.name, "regular")
         with open(regular, "w", encoding="utf-8") as handle:
