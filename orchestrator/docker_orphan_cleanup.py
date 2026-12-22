@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
-from typing import Callable, Protocol
+from typing import Callable, Mapping, Protocol
 
 from .docker_orphan_reconciliation import (
     APP_LABEL,
@@ -126,7 +126,7 @@ def execute_approved_orphan_cleanup(
         if (
             fresh.container_id != container_id
             or fresh.daemon_id != daemon_id
-            or not isinstance(labels, dict)
+            or not isinstance(labels, Mapping)
             or labels.get(APP_LABEL) != "true"
             or labels.get("com.furniturepro.ai-developer.namespace") != APP_NAMESPACE
             or labels.get(EXECUTION_LABEL) != candidate.execution_id
