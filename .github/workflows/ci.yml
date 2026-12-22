@@ -12,6 +12,7 @@ on:
       - feature/self-learning-engine-hardening
       - feature/postgres-persistence-contract
       - feature/versioned-learning-playbooks
+      - feature/sqlite-recovery-recovery-tests
   pull_request:
     branches:
       - main
