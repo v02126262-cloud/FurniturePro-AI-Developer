@@ -125,20 +125,24 @@ def execute_approved_orphan_cleanup(
             return DockerOrphanCleanupReport(
                 daemon_id, tuple(removed), tuple(skipped), None, "container_missing_or_uninspectable",
             )
-        labels = fresh.labels
-        if (
-            fresh.container_id != container_id
-            or fresh.daemon_id != daemon_id
-            or not isinstance(labels, Mapping)
-            or labels.get(APP_LABEL) != "true"
-            or labels.get("com.furniturepro.ai-developer.namespace") != APP_NAMESPACE
-            or labels.get(EXECUTION_LABEL) != candidate.execution_id
-            or fresh.state not in {"exited", "dead"}
-            or isinstance(fresh.created_at, bool)
-            or not isinstance(fresh.created_at, int)
-            or fresh.created_at < 0
-            or fresh.created_at > now_epoch - stale_after_seconds
-        ):
+        def still_matches(item: ContainerInventoryItem | None) -> bool:
+            if not isinstance(item, ContainerInventoryItem):
+                return False
+            labels = item.labels
+            return (
+                item.container_id == container_id
+                and item.daemon_id == daemon_id
+                and isinstance(labels, Mapping)
+                and labels.get(APP_LABEL) == "true"
+                and labels.get("com.furniturepro.ai-developer.namespace") == APP_NAMESPACE
+                and labels.get(EXECUTION_LABEL) == candidate.execution_id
+                and item.state in {"exited", "dead"}
+                and not isinstance(item.created_at, bool)
+                and isinstance(item.created_at, int)
+                and 0 <= item.created_at <= now_epoch - stale_after_seconds
+            )
+
+        if not still_matches(fresh):
             skipped.append(container_id)
             return DockerOrphanCleanupReport(
                 daemon_id, tuple(removed), tuple(skipped), None, "fresh_inventory_no_longer_matches_plan",
@@ -155,7 +159,19 @@ def execute_approved_orphan_cleanup(
             return DockerOrphanCleanupReport(
                 daemon_id, tuple(removed), tuple(skipped), None, "exact_approval_not_confirmed",
             )
+        if getattr(backend, "daemon_id", None) != daemon_id:
+            return DockerOrphanCleanupReport(
+                daemon_id, tuple(removed), tuple(skipped), container_id, "daemon_identity_changed_before_remove",
+            )
         try:
+            # Approval/journal verification may take time. Re-inspect after it,
+            # immediately before mutation, to reject state or label changes.
+            latest = backend.inspect(container_id)
+            if not still_matches(latest):
+                skipped.append(container_id)
+                return DockerOrphanCleanupReport(
+                    daemon_id, tuple(removed), tuple(skipped), None, "inventory_changed_before_remove",
+                )
             backend.remove(container_id, float(timeout_seconds))
             remaining = backend.inspect(container_id)
         except Exception as exc:
