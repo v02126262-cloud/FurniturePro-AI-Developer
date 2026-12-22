@@ -15,6 +15,7 @@ on:
       - feature/supervisor-worker-cancellation
   pull_request:
     branches:
+      - feature/supervisor-worker-cancellation
       - main
       - feature/supervisor-cancellation
       - feature/queue-event-chain-audit
