@@ -69,6 +69,33 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
                 journal.record(claim, "candidate_recorded", payload={"reason": "different"}, now_epoch=102)
             self.assertEqual(len(journal.events(self.execution)), 2)
 
+    def test_replay_rejects_idempotency_key_bound_to_another_execution(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim(
+                self.execution, self.container, "worker-a", now_epoch=100,
+            )
+            journal.record(
+                claim, "candidate_recorded", payload={"candidate": "x"},
+                now_epoch=101,
+            )
+            # Simulate persisted journal corruption while preserving the unique key
+            # and all other event fields. A replay must not accept another execution.
+            journal._db.execute(
+                "DROP TRIGGER docker_recovery_events_no_update"
+            )
+            journal._db.execute(
+                "UPDATE docker_recovery_events SET execution_id=? "
+                "WHERE idempotency_key=?",
+                ("exec-other", journal._event_key(
+                    claim.execution_id, claim.generation, "candidate_recorded",
+                )),
+            )
+            with self.assertRaises(RecoveryJournalError):
+                journal.record(
+                    claim, "candidate_recorded", payload={"candidate": "x"},
+                    now_epoch=102,
+                )
+
     def test_forged_claim_with_boolean_generation_is_rejected(self):
         from orchestrator.execution_recovery_journal import RecoveryClaim
 
