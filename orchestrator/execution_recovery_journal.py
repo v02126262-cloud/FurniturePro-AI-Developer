@@ -277,6 +277,7 @@ class SQLiteDockerRecoveryJournal:
                 or row["worker_id"] != claim.worker_id
                 or row["generation"] != claim.generation
                 or row["status"] != "reserved"
+                or row["lease_until"] != claim.lease_until
                 or row["lease_until"] <= now_epoch
             ):
                 raise RecoveryJournalError("Recovery claim is stale, expired, or no longer owned.")
