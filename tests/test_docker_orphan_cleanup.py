@@ -62,6 +62,7 @@ class FakeEngineProbe(DockerEngineAPIProbe):
 
 class FakeDockerLauncher:
     docker_endpoint = "unix:///run/user/1000/docker.sock"
+    allowed_executables = ("/usr/bin/docker",)
 
     def __call__(self, argv):
         return None
@@ -112,10 +113,16 @@ class DockerEngineOrphanCleanupBackendTests(unittest.TestCase):
         supervise.return_value = ProcessResult(0, b"", b"", 0, False, False, False)
         self.backend.remove(self.container_id, 5)
         argv = supervise.call_args.args[0]
-        self.assertEqual(argv, ("docker", "rm", self.container_id))
+        self.assertEqual(argv, ("/usr/bin/docker", "rm", self.container_id))
         self.assertNotIn("--force", argv)
 
-    @unittest.mock.patch("orchestrator.docker_orphan_cleanup.supervise_process")
+    def test_backend_rejects_docker_executable_outside_allowlist(self):
+        with self.assertRaises(DockerOrphanCleanupError):
+            DockerEngineOrphanCleanupBackend(
+                self.probe, self.launcher, docker_executable="/usr/local/bin/docker",
+            )
+
+    @patch("orchestrator.docker_orphan_cleanup.supervise_process")
     def test_backend_fails_closed_when_non_force_rm_fails(self, supervise):
         supervise.return_value = ProcessResult(1, b"", b"busy", 4, False, False, False)
         with self.assertRaises(DockerOrphanCleanupError):
