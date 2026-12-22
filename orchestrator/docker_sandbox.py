@@ -6,7 +6,7 @@ output/file-count limits, and invoke Docker in a controlled environment.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 import re
@@ -18,6 +18,7 @@ from .task_contract import TaskSpec
 _IMAGE_DIGEST = re.compile(r"^[A-Za-z0-9._/-]+@sha256:[0-9a-f]{64}$")
 _SAFE_HOST_PATH = re.compile(r"^/[A-Za-z0-9_./ -]+$")
 _SAFE_RELATIVE_PATH = re.compile(r"^[A-Za-z0-9_./ -]+$")
+_BUILDER_SEAL = object()
 
 
 class DockerSandboxError(ValueError):
@@ -33,6 +34,43 @@ class DockerSandboxInvocation:
     workspace_root: str
     cpu_count: int
     pids_limit: int
+    _builder_seal: object = field(default=None, init=False, repr=False, compare=False)
+    _plan_binding: str = field(default="", init=False, repr=False, compare=False)
+    _timeout_seconds: int = field(default=0, init=False, repr=False, compare=False)
+    _output_limit_bytes: int = field(default=0, init=False, repr=False, compare=False)
+
+
+def require_builder_issued_invocation(
+    invocation: DockerSandboxInvocation, *, plan: SandboxPlan | None = None,
+    timeout_seconds: int | float | None = None,
+    output_limit_bytes: int | None = None,
+) -> None:
+    """Reject hand-built records and plans different from the one used by the builder.
+
+    The seal and plan binding prevent accidental or untrusted data construction
+    from being mistaken for a canonical command. They are not approval tokens
+    or protection against arbitrary malicious code already running in-process.
+    """
+    if not isinstance(invocation, DockerSandboxInvocation) or invocation._builder_seal is not _BUILDER_SEAL:
+        raise DockerSandboxError("A Docker invocation produced by the canonical builder is required.")
+    if plan is not None:
+        if not isinstance(plan, SandboxPlan):
+            raise DockerSandboxError("A validated SandboxPlan is required.")
+        from .docker_execution import _plan_binding
+        if invocation._plan_binding != _plan_binding(plan):
+            raise DockerSandboxError("SandboxPlan differs from the plan used to build this Docker invocation.")
+    if timeout_seconds is not None and (
+        isinstance(timeout_seconds, bool)
+        or not isinstance(timeout_seconds, (int, float))
+        or timeout_seconds != invocation._timeout_seconds
+    ):
+        raise DockerSandboxError("Execution timeout differs from the timeout bound to this Docker invocation.")
+    if output_limit_bytes is not None and (
+        isinstance(output_limit_bytes, bool)
+        or not isinstance(output_limit_bytes, int)
+        or output_limit_bytes != invocation._output_limit_bytes
+    ):
+        raise DockerSandboxError("Output limit differs from the limit bound to this Docker invocation.")
 
 
 def _container_path(relative: str) -> str:
@@ -120,11 +158,17 @@ def build_docker_invocation(
         args.extend(("--mount", mount))
     args.append(image_digest)
     args.extend(plan.argv[1:])
-    return DockerSandboxInvocation(
+    invocation = DockerSandboxInvocation(
         argv=tuple(args), image=image_digest, workspace_mount=workspace_mount,
         writable_mounts=tuple(writable_mounts), workspace_root=root,
         cpu_count=cpu_count, pids_limit=pids_limit,
     )
+    from .docker_execution import _plan_binding
+    object.__setattr__(invocation, "_plan_binding", _plan_binding(plan))
+    object.__setattr__(invocation, "_timeout_seconds", plan.timeout_seconds)
+    object.__setattr__(invocation, "_output_limit_bytes", plan.output_limit_bytes)
+    object.__setattr__(invocation, "_builder_seal", _BUILDER_SEAL)
+    return invocation
 
 
 def docker_sandbox_fingerprint(
@@ -132,8 +176,7 @@ def docker_sandbox_fingerprint(
     workspace_content_digest: str,
 ) -> str:
     """Hash the task, command, image digest, workspace, and generated security args."""
-    if not isinstance(invocation, DockerSandboxInvocation):
-        raise DockerSandboxError("A DockerSandboxInvocation is required.")
+    require_builder_issued_invocation(invocation, plan=plan)
     if not isinstance(workspace_content_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", workspace_content_digest):
         raise DockerSandboxError("A workspace content SHA-256 digest is required.")
     expected = build_docker_invocation(

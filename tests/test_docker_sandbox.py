@@ -1,7 +1,9 @@
 import unittest
+from dataclasses import replace
 
 from orchestrator.docker_sandbox import (
     DockerSandboxError, build_docker_invocation, docker_sandbox_fingerprint,
+    require_builder_issued_invocation,
 )
 from orchestrator.sandbox import build_sandbox_plan
 from orchestrator.task_contract import TaskSpec
@@ -39,6 +41,15 @@ class DockerSandboxBuilderTests(unittest.TestCase):
         self.assertEqual(result.argv[-3:], ("-m", "unittest", "tests.test_feature"))
         self.assertEqual(len(result.writable_mounts), 1)
         self.assertIn("dst=/workspace/src/feature.py,rw", result.writable_mounts[0])
+
+    def test_execution_boundary_rejects_hand_built_or_replaced_invocations(self):
+        invocation = build_docker_invocation(
+            self.spec, self.plan, "/srv/work", self.image,
+        )
+        require_builder_issued_invocation(invocation)
+        copied = replace(invocation)
+        with self.assertRaises(DockerSandboxError):
+            require_builder_issued_invocation(copied)
 
     def test_requires_digest_pinned_image(self):
         with self.assertRaises(DockerSandboxError):

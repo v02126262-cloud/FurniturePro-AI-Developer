@@ -59,6 +59,18 @@ from storage_contracts import (assert_fenced_queue_contract, assert_request_quot
 
 
 DSN = os.environ.get("TEST_POSTGRES_DSN")
+if DSN and make_conninfo is not None:
+    # Bound database waits so a lock/query regression fails with a useful error
+    # instead of leaving the integration job apparently alive indefinitely.
+    DSN = make_conninfo(
+        DSN,
+        connect_timeout=10,
+        options=(
+            "-c statement_timeout=90000 "
+            "-c lock_timeout=30000 "
+            "-c idle_in_transaction_session_timeout=120000"
+        ),
+    )
 SKIP_REASON = "Set TEST_POSTGRES_DSN and install psycopg[binary] to run real PostgreSQL integration tests."
 POSTGRES_VERSION = os.environ.get("TEST_POSTGRES_VERSION")
 
@@ -2932,6 +2944,40 @@ COMMIT;
                 process.join(timeout=10)
                 self.fail("Worker did not terminate while artifact persistence was paused.")
             self.assertIsNotNone(process.exitcode)
+
+            # Killing the client process closes its socket, but PostgreSQL may
+            # not observe that disconnect until the deliberately sleeping
+            # trigger returns. Terminate the exact named backend so its open
+            # transaction is rolled back before touching the queue row again.
+            with self.connect() as conn:
+                backend_terminated = conn.execute(
+                    """SELECT pg_terminate_backend(pid)
+                       FROM pg_stat_activity
+                       WHERE application_name=%s AND pid <> pg_backend_pid()""",
+                    (application_name,),
+                ).fetchone()
+            self.assertIsNotNone(
+                backend_terminated,
+                "The artifact worker PostgreSQL backend disappeared before cleanup.",
+            )
+            self.assertTrue(
+                backend_terminated[0],
+                "PostgreSQL did not terminate the worker backend holding the transaction.",
+            )
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                with self.connect() as conn:
+                    backend_exists = conn.execute(
+                        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name=%s)",
+                        (application_name,),
+                    ).fetchone()[0]
+                if not backend_exists:
+                    break
+                time.sleep(0.05)
+            self.assertFalse(
+                backend_exists,
+                "The terminated worker backend still holds its transaction.",
+            )
 
             # The run row and any earlier artifact inserts shared one transaction.
             with self.connect() as conn:

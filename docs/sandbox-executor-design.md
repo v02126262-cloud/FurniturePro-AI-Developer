@@ -23,7 +23,7 @@ The lifecycle controller is an execution primitive, not an authorization engine.
 
 ## Runtime hardening
 
-The invocation builder enforces network disabled, read-only root filesystem, dropped capabilities, no-new-privileges, non-root UID, CPU/memory/PID/file-size/file-descriptor limits, no image pulls, and individually approved writable file mounts. Host process launch uses argument arrays, `shell=False`, minimal environment, `stdin=DEVNULL`, closed descriptors, and a new process session. The Docker daemon remains in the trusted computing base; never mount its socket into the workload.
+The invocation builder enforces network disabled, read-only root filesystem, dropped capabilities, no-new-privileges, non-root UID, CPU/memory/PID/file-size/file-descriptor limits, no image pulls, and individually approved writable file mounts. Execution entry points also reject hand-constructed invocation records: only objects returned by the canonical builder carry the in-process builder seal. This seal is a construction-integrity check, not an approval token or a defense against arbitrary code already executing inside the trusted orchestrator process; exact human approval, staged-content verification, and daemon preflight remain mandatory. Host process launch uses argument arrays, `shell=False`, minimal environment, `stdin=DEVNULL`, closed descriptors, and a new process session. The Docker daemon remains in the trusted computing base; never mount its socket into the workload.
 
 ## Authorized execution composition
 
