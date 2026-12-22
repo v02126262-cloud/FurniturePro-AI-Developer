@@ -1,4 +1,4 @@
-"""Explicit Docker container lifecycle with bounded CLI calls and guaranteed removal.
+"""Explicit Docker lifecycle with bounded calls and fail-closed cleanup.
 
 This module is an execution primitive, not an authorization decision. The caller
 must verify the exact approval, staged workspace fingerprint, and rootless daemon
@@ -72,7 +72,11 @@ def execute_docker_container(
     clock=time.monotonic,
     before_create: Callable[[], None] | None = None,
 ) -> DockerContainerReport:
-    """Create, start, wait, collect bounded logs, and always remove one container."""
+    """Create, run, collect bounded logs, then safely stop/remove the exact container.
+
+    If a required stop cannot be confirmed, removal is deliberately skipped and
+    the container is left for explicit, audited reconciliation.
+    """
     if not isinstance(invocation, DockerSandboxInvocation):
         raise TypeError("A canonical DockerSandboxInvocation is required.")
     for name, value, low, high in (
