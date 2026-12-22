@@ -7,6 +7,7 @@ It never scans Docker itself, selects arbitrary containers, or force-removes.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 import hashlib
 import json
 import re
@@ -14,6 +15,8 @@ from typing import Callable, Mapping, Protocol
 
 from .execution_recovery_journal import SQLiteDockerRecoveryJournal
 from .recovery_coordinator import inspect_recovery_state
+from .docker_engine_probe import DockerEngineAPIProbe, DockerEngineProbeError
+from .process_supervisor import ProcessResult, supervise_process
 from .docker_orphan_reconciliation import (
     APP_LABEL,
     APP_NAMESPACE,
@@ -40,6 +43,117 @@ class DockerOrphanCleanupBackend(Protocol):
     def remove(self, container_id: str, timeout_seconds: float) -> None:
         """Remove this exact stopped container without force-removal semantics."""
         ...
+
+
+class DockerEngineOrphanCleanupBackend:
+    """Concrete pinned-socket backend for read-only inspection and non-force rm."""
+
+    def __init__(
+        self,
+        probe: DockerEngineAPIProbe,
+        launcher,
+        *,
+        timeout_seconds: float = 5.0,
+        output_limit_bytes: int = 4096,
+    ) -> None:
+        if not isinstance(probe, DockerEngineAPIProbe):
+            raise DockerOrphanCleanupError("A trusted Docker Engine API probe is required.")
+        if not callable(launcher):
+            raise DockerOrphanCleanupError("A trusted Docker CLI launcher is required.")
+        probe_endpoint = probe.docker_endpoint
+        launcher_endpoint = getattr(launcher, "docker_endpoint", None)
+        if not isinstance(launcher_endpoint, str) or launcher_endpoint != probe_endpoint:
+            raise DockerOrphanCleanupError("Docker Engine probe and CLI launcher must use the same pinned socket.")
+        if (isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float))
+                or not 0.1 <= timeout_seconds <= 30.0):
+            raise DockerOrphanCleanupError("Docker CLI timeout is outside its permitted range.")
+        if (isinstance(output_limit_bytes, bool) or not isinstance(output_limit_bytes, int)
+                or not 1 <= output_limit_bytes <= 65536):
+            raise DockerOrphanCleanupError("Docker CLI output limit is outside its permitted range.")
+        self._probe = probe
+        self._launcher = launcher
+        self._timeout = float(timeout_seconds)
+        self._output_limit = output_limit_bytes
+        self._pinned_daemon_id = self._read_daemon_id()
+
+    def _read_daemon_id(self) -> str:
+        try:
+            info = self._probe.daemon_info()
+        except DockerEngineProbeError as exc:
+            raise DockerOrphanCleanupError("Could not verify the pinned Docker daemon.") from exc
+        daemon_id = info.get("ID") if isinstance(info, Mapping) else None
+        if not isinstance(daemon_id, str) or not daemon_id.strip():
+            raise DockerOrphanCleanupError("Docker daemon info did not contain a valid ID.")
+        return daemon_id
+
+    @property
+    def daemon_id(self) -> str:
+        current = self._read_daemon_id()
+        if current != self._pinned_daemon_id:
+            raise DockerOrphanCleanupError("Docker daemon identity changed after backend initialization.")
+        return current
+
+    def inspect(self, container_id: str) -> ContainerInventoryItem | None:
+        if not isinstance(container_id, str) or not _CONTAINER_ID.fullmatch(container_id):
+            raise DockerOrphanCleanupError("A canonical full container ID is required.")
+        try:
+            payload = self._probe.inspect_container_if_present(container_id)
+            daemon_id = self.daemon_id
+        except DockerEngineProbeError as exc:
+            raise DockerOrphanCleanupError("Fresh Docker container inspection failed.") from exc
+        if payload is None:
+            return None
+        if not isinstance(payload, Mapping):
+            raise DockerOrphanCleanupError("Docker inspect returned an invalid object.")
+        actual_id = payload.get("Id")
+        config = payload.get("Config")
+        state = payload.get("State")
+        labels = config.get("Labels") if isinstance(config, Mapping) else None
+        state_name = state.get("Status") if isinstance(state, Mapping) else None
+        created_text = payload.get("Created")
+        if actual_id != container_id or not isinstance(labels, Mapping) or not isinstance(state_name, str):
+            raise DockerOrphanCleanupError("Docker inspect identity, labels, or state are invalid.")
+        if any(not isinstance(key, str) or not isinstance(value, str) for key, value in labels.items()):
+            raise DockerOrphanCleanupError("Docker inspect labels must contain only strings.")
+        if not isinstance(created_text, str):
+            raise DockerOrphanCleanupError("Docker inspect creation timestamp is missing.")
+        try:
+            created = datetime.fromisoformat(created_text.replace("Z", "+00:00"))
+            if created.tzinfo is None:
+                raise ValueError("timezone missing")
+            created_epoch = int(created.timestamp())
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise DockerOrphanCleanupError("Docker inspect creation timestamp is invalid.") from exc
+        return ContainerInventoryItem(
+            container_id=actual_id,
+            labels=dict(labels),
+            state=state_name,
+            created_at=created_epoch,
+            daemon_id=daemon_id,
+        )
+
+    def remove(self, container_id: str, timeout_seconds: float) -> None:
+        """Remove one stopped container with docker rm (never --force)."""
+        if not isinstance(container_id, str) or not _CONTAINER_ID.fullmatch(container_id):
+            raise DockerOrphanCleanupError("A canonical full container ID is required.")
+        if (isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float))
+                or not 0.1 <= timeout_seconds <= 30.0):
+            raise DockerOrphanCleanupError("Docker removal timeout is outside its permitted range.")
+        # Re-read daemon identity at the mutation boundary. The launcher and
+        # probe were bound to one exact Unix socket at construction.
+        self.daemon_id
+        try:
+            result = supervise_process(
+                ("docker", "rm", container_id),
+                self._launcher,
+                timeout_seconds=min(float(timeout_seconds), self._timeout),
+                output_limit_bytes=self._output_limit,
+                cancel_check=None,
+            )
+        except Exception as exc:
+            raise DockerOrphanCleanupError("Non-force Docker container removal failed.") from exc
+        if not isinstance(result, ProcessResult) or result.timed_out or result.output_limited or result.exit_code != 0:
+            raise DockerOrphanCleanupError("Docker rm did not confirm successful non-force removal.")
 
 
 @dataclass(frozen=True)
