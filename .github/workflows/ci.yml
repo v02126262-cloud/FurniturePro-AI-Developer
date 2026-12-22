@@ -99,3 +99,91 @@ jobs:
       - name: Run real PostgreSQL integration tests
         timeout-minutes: 27
         run: timeout --signal=TERM --kill-after=15s 25m python tests/run_postgresql_integration.py
+
+  rootless-docker-integration:
+    # A fresh GitHub-hosted VM is provisioned for this job and discarded afterwards.
+    # No Docker service container, shared daemon, or container lifecycle operation is used.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Install rootless Docker prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ca-certificates curl uidmap slirp4netns
+          sudo install -m 0755 -d /etc/apt/keyrings
+          sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+          sudo chmod a+r /etc/apt/keyrings/docker.asc
+          . /etc/os-release
+          codename="${UBUNTU_CODENAME:-$VERSION_CODENAME}"
+          printf '%s\n' \
+            "Types: deb" \
+            "URIs: https://download.docker.com/linux/ubuntu" \
+            "Suites: $codename" \
+            "Components: stable" \
+            "Architectures: $(dpkg --print-architecture)" \
+            "Signed-By: /etc/apt/keyrings/docker.asc" \
+            | sudo tee /etc/apt/sources.list.d/docker.sources >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-ce-rootless-extras
+          # Never use the runner's rootful Docker service for this test.
+          sudo systemctl disable --now docker.service docker.socket || true
+
+      - name: Start isolated rootless daemon and run read-only integration checks
+        shell: bash
+        env:
+          DOCKERD_ROOTLESS_ROOTLESSKIT_NET: slirp4netns
+        run: |
+          set -euo pipefail
+          runner_user="$(id -un)"
+          runner_uid="$(id -u)"
+          runner_gid="$(id -g)"
+          if [ "$runner_uid" -eq 0 ]; then
+            echo "Refusing to start rootless Docker as UID 0."
+            exit 1
+          fi
+
+          if ! awk -F: -v u="$runner_user" '$1 == u && $3 >= 65536 { found=1 } END { exit !found }' /etc/subuid; then
+            sudo usermod --add-subuids 100000-165535 "$runner_user"
+          fi
+          if ! awk -F: -v u="$runner_user" '$1 == u && $3 >= 65536 { found=1 } END { exit !found }' /etc/subgid; then
+            sudo usermod --add-subgids 100000-165535 "$runner_user"
+          fi
+
+          export XDG_RUNTIME_DIR="/run/user/$runner_uid"
+          sudo install -d -m 0700 -o "$runner_uid" -g "$runner_gid" "$XDG_RUNTIME_DIR"
+          export DOCKER_HOST="unix://$XDG_RUNTIME_DIR/docker.sock"
+          daemon_log="$RUNNER_TEMP/rootless-dockerd.log"
+
+          dockerd-rootless.sh \
+            --experimental \
+            --storage-driver=vfs \
+            --iptables=false \
+            --bridge=none \
+            --ip-forward=false \
+            --ip-masq=false >"$daemon_log" 2>&1 &
+          daemon_pid=$!
+          cleanup() {
+            kill -TERM "$daemon_pid" 2>/dev/null || true
+            wait "$daemon_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          if ! timeout --signal=TERM --kill-after=5s 75s python tests/run_rootless_docker_integration.py; then
+            echo "Rootless Docker daemon log:"
+            cat "$daemon_log"
+            exit 1
+          fi
