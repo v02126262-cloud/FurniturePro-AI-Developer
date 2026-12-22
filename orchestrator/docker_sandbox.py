@@ -6,7 +6,7 @@ output/file-count limits, and invoke Docker in a controlled environment.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 import re
@@ -18,6 +18,7 @@ from .task_contract import TaskSpec
 _IMAGE_DIGEST = re.compile(r"^[A-Za-z0-9._/-]+@sha256:[0-9a-f]{64}$")
 _SAFE_HOST_PATH = re.compile(r"^/[A-Za-z0-9_./ -]+$")
 _SAFE_RELATIVE_PATH = re.compile(r"^[A-Za-z0-9_./ -]+$")
+_BUILDER_SEAL = object()
 
 
 class DockerSandboxError(ValueError):
@@ -33,6 +34,19 @@ class DockerSandboxInvocation:
     workspace_root: str
     cpu_count: int
     pids_limit: int
+    _builder_seal: object = field(default=None, init=False, repr=False, compare=False)
+
+
+def require_builder_issued_invocation(invocation: DockerSandboxInvocation) -> None:
+    """Reject hand-constructed invocation records at execution boundaries.
+
+    This seal prevents accidental or untrusted data construction from being
+    mistaken for a command produced by the canonical policy builder. It is not
+    an approval token: the approved-session gate remains responsible for
+    human approval, workspace integrity, and daemon identity.
+    """
+    if not isinstance(invocation, DockerSandboxInvocation) or invocation._builder_seal is not _BUILDER_SEAL:
+        raise DockerSandboxError("A Docker invocation produced by the canonical builder is required.")
 
 
 def _container_path(relative: str) -> str:
@@ -120,11 +134,13 @@ def build_docker_invocation(
         args.extend(("--mount", mount))
     args.append(image_digest)
     args.extend(plan.argv[1:])
-    return DockerSandboxInvocation(
+    invocation = DockerSandboxInvocation(
         argv=tuple(args), image=image_digest, workspace_mount=workspace_mount,
         writable_mounts=tuple(writable_mounts), workspace_root=root,
         cpu_count=cpu_count, pids_limit=pids_limit,
     )
+    object.__setattr__(invocation, "_builder_seal", _BUILDER_SEAL)
+    return invocation
 
 
 def docker_sandbox_fingerprint(
@@ -132,8 +148,7 @@ def docker_sandbox_fingerprint(
     workspace_content_digest: str,
 ) -> str:
     """Hash the task, command, image digest, workspace, and generated security args."""
-    if not isinstance(invocation, DockerSandboxInvocation):
-        raise DockerSandboxError("A DockerSandboxInvocation is required.")
+    require_builder_issued_invocation(invocation)
     if not isinstance(workspace_content_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", workspace_content_digest):
         raise DockerSandboxError("A workspace content SHA-256 digest is required.")
     expected = build_docker_invocation(
