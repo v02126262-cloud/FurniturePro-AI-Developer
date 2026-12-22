@@ -15,6 +15,7 @@ on:
       - main
       - feature/queue-event-chain-audit
       - feature/postgresql-docker-recovery-journal
+      - feature/authorized-sandbox-runtime
       - feature/postgresql-recovery-inspector
       - feature/docker-daemon-preflight
       - feature/remediation-scope-invariant
