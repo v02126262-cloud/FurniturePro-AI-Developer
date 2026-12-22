@@ -68,8 +68,8 @@ class DockerEngineOrphanCleanupBackend:
         if not isinstance(docker_executable, str) or not docker_executable.startswith("/") or "\x00" in docker_executable:
             raise DockerOrphanCleanupError("docker_executable must be an explicit absolute path.")
         allowed = getattr(launcher, "allowed_executables", None)
-        if allowed is not None and docker_executable not in allowed:
-            raise DockerOrphanCleanupError("docker_executable is not in the trusted launcher's allowlist.")
+        if not isinstance(allowed, (tuple, list)) or docker_executable not in allowed:
+            raise DockerOrphanCleanupError("docker_executable must be present in the trusted launcher's allowlist.")
         if (isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float))
                 or not 0.1 <= timeout_seconds <= 30.0):
             raise DockerOrphanCleanupError("Docker CLI timeout is outside its permitted range.")
