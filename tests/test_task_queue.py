@@ -185,7 +185,7 @@ class SQLiteTaskQueueTests(unittest.TestCase):
                 QueueStatus.COMPLETED,
             )
 
-    def test_claimed_task_with_missing_lease_can_be_reclaimed(self):
+    def test_claimed_task_with_missing_lease_is_not_automatically_reclaimed(self):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("task-missing-lease", TASK, now=self.now)
             queue.claim_next("worker-a", lease_seconds=30, now=self.now)
@@ -194,18 +194,16 @@ class SQLiteTaskQueueTests(unittest.TestCase):
                 ("task-missing-lease",),
             )
             queue._connection.commit()
-            reclaimed = queue.claim_next(
+            self.assertIsNone(queue.claim_next(
                 "worker-b", now=self.now + timedelta(seconds=1)
-            )
-            self.assertEqual(reclaimed.worker_id, "worker-b")
-            self.assertEqual(reclaimed.attempts, 2)
+            ))
             events = queue.events_for("task-missing-lease")
             self.assertEqual(
                 [event.event_type for event in events],
-                ["enqueued", "claimed", "reclaimed"],
+                ["enqueued", "claimed"],
             )
 
-    def test_claimed_task_with_malformed_lease_can_be_reclaimed(self):
+    def test_claimed_task_with_malformed_lease_is_not_automatically_reclaimed(self):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("task-bad-lease", TASK, now=self.now)
             queue.claim_next("worker-a", lease_seconds=30, now=self.now)
@@ -214,16 +212,43 @@ class SQLiteTaskQueueTests(unittest.TestCase):
                 ("task-bad-lease",),
             )
             queue._connection.commit()
-            reclaimed = queue.claim_next(
+            self.assertIsNone(queue.claim_next(
                 "worker-b", now=self.now + timedelta(seconds=1)
+            ))
+            self.assertEqual(
+                [event.event_type for event in queue.events_for("task-bad-lease")],
+                ["enqueued", "claimed"],
+            )
+
+    def test_expired_lease_with_timezone_offset_is_reclaimed_by_instant(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("offset-expired", TASK, now=self.now)
+            queue.claim_next("worker-a", lease_seconds=300, now=self.now)
+            # 13:00 +02:00 is 11:00 UTC, so it expired before 12:00 UTC.
+            queue._connection.execute(
+                "UPDATE queued_tasks SET lease_until=? WHERE task_id=?",
+                ("2026-12-19T13:00:00+02:00", "offset-expired"),
+            )
+            queue._connection.commit()
+            reclaimed = queue.claim_next(
+                "worker-b", now=self.now, lease_seconds=30
             )
             self.assertEqual(reclaimed.worker_id, "worker-b")
             self.assertEqual(reclaimed.attempts, 2)
-            self.assertEqual(
-                [event.event_type for event in queue.events_for("task-bad-lease")],
-                ["enqueued", "claimed", "reclaimed"],
-            )
 
+    def test_future_lease_with_timezone_offset_is_not_reclaimed_early(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("offset-live", TASK, now=self.now)
+            queue.claim_next("worker-a", lease_seconds=300, now=self.now)
+            # 11:00 -02:00 is 13:00 UTC, so it remains live at 12:00 UTC.
+            queue._connection.execute(
+                "UPDATE queued_tasks SET lease_until=? WHERE task_id=?",
+                ("2026-12-19T11:00:00-02:00", "offset-live"),
+            )
+            queue._connection.commit()
+            self.assertIsNone(queue.claim_next(
+                "worker-b", now=self.now, lease_seconds=30
+            ))
     def test_expired_worker_cannot_finish_without_reclaim(self):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("task-004", TASK, now=self.now)
