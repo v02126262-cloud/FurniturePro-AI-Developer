@@ -69,6 +69,26 @@ class DockerCliBackendTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             DockerCliBackend(lambda argv: None)
 
+    def test_cli_backend_rejects_boolean_cleanup_timeout(self):
+        with self.assertRaises(ValueError):
+            DockerCliBackend(
+                FakeDockerCliLauncher(), cleanup_timeout_seconds=True,
+            )
+
+    def test_cli_backend_rejects_non_finite_cleanup_timeout(self):
+        for value in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                DockerCliBackend(
+                    FakeDockerCliLauncher(), cleanup_timeout_seconds=value,
+                )
+
+    def test_cli_backend_requires_integer_output_limit(self):
+        for value in (True, 1.5, "1024"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                DockerCliBackend(
+                    FakeDockerCliLauncher(), cleanup_output_limit_bytes=value,
+                )
+
     @patch("orchestrator.docker_container_lifecycle.supervise_process")
     def test_create_converts_run_to_create_and_removes_auto_remove(self, supervise):
         supervise.return_value = ProcessResult(0, b"a" * 64, b"", 64, False, False, False)
