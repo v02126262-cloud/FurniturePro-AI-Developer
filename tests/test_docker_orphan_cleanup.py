@@ -68,7 +68,7 @@ class DockerOrphanCleanupTests(unittest.TestCase):
         self.assertEqual(report.reason, "approved_cleanup_confirmed")
         self.assertEqual(
             [call[0] for call in self.backend.calls],
-            ["inspect", "remove", "inspect"],
+            ["inspect", "inspect", "remove", "inspect"],
         )
 
     def test_mapping_proxy_labels_are_supported(self):
@@ -121,6 +121,24 @@ class DockerOrphanCleanupTests(unittest.TestCase):
         report = self.execute()
         self.assertEqual(report.removed_ids, ())
         self.assertEqual(report.reason, "fresh_inventory_no_longer_matches_plan")
+
+    def test_inventory_is_rechecked_after_approval_callback(self):
+        def approve_then_change_state(candidate):
+            self.backend.items[self.container_id] = ContainerInventoryItem(
+                self.container_id, dict(self.item.labels), "running",
+                self.item.created_at, self.item.daemon_id,
+            )
+            return True
+        report = execute_approved_orphan_cleanup(
+            self.plan, self.backend,
+            approved_container_ids=[self.container_id],
+            before_remove=approve_then_change_state,
+            now_epoch=self.now,
+        )
+        self.assertEqual(report.removed_ids, ())
+        self.assertEqual(report.skipped_ids, (self.container_id,))
+        self.assertEqual(report.reason, "inventory_changed_before_remove")
+        self.assertEqual([call[0] for call in self.backend.calls], ["inspect", "inspect"])
 
     def test_approval_callback_exception_fails_without_removal(self):
         report = execute_approved_orphan_cleanup(
