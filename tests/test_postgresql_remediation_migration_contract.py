@@ -23,6 +23,8 @@ class PostgreSQLRemediationMigrationContractTests(unittest.TestCase):
         self.assertIn("pg_advisory_xact_lock(731904221, 0)", self.normalized)
         self.assertIn("version = 10", self.normalized)
         self.assertIn("0010_token_reservation_dispatch_recovery", self.normalized)
+        self.assertIn("approval_events_remediation_intake_lock", self.normalized)
+        self.assertIn("hashtextextended('remediation-intake:' || new.task_id, 731904221)", self.normalized)
 
     def test_cycle_revision_and_snapshot_events_are_database_guarded(self):
         self.assertIn("new.revision <> old.revision + 1", self.normalized)
