@@ -111,7 +111,7 @@ class DockerContainerLifecycleTests(unittest.TestCase):
 
     def test_preexisting_cancellation_prevents_container_creation(self):
         self.backend.cancel_requested = True
-        with self.assertRaises(DockerLifecycleError):
+        with self.assertRaises(ProcessCancelled):
             self.run_lifecycle()
         self.assertEqual(self.backend.calls, [])
 
@@ -147,7 +147,7 @@ class DockerContainerLifecycleTests(unittest.TestCase):
         self.backend.wait = lambda container_id, timeout: (_ for _ in ()).throw(
             ProcessCancelled("cancelled")
         )
-        with self.assertRaises(DockerLifecycleError):
+        with self.assertRaises(ProcessCancelled):
             self.run_lifecycle()
         self.assertEqual([x[0] for x in self.backend.calls],
                          ["create", "start", "stop", "remove"])
