@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from orchestrator.execution_recovery_journal import SQLiteDockerRecoveryJournal
@@ -59,6 +60,36 @@ class RecoveryCoordinatorTests(unittest.TestCase):
         self.assertTrue(report["ok"])
         self.assertEqual(report["returned_count"], 2)
         self.assertTrue(report["truncated"])
+
+    def test_same_count_journal_mutation_during_inspection_is_detected(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim("exec-race", "e" * 64, "worker-a", now_epoch=100)
+
+        from orchestrator import recovery_coordinator
+        original_verify = recovery_coordinator.verify_recovery_journal
+        calls = 0
+
+        def mutate_before_final_verification(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                with sqlite3.connect(self.path) as connection:
+                    connection.execute("DROP TRIGGER docker_recovery_events_no_update")
+                    connection.execute(
+                        "UPDATE docker_recovery_events SET occurred_at=occurred_at+1 "
+                        "WHERE event_type='reserved'"
+                    )
+            return original_verify(*args, **kwargs)
+
+        with patch(
+            "orchestrator.recovery_coordinator.verify_recovery_journal",
+            side_effect=mutate_before_final_verification,
+        ):
+            report = inspect_recovery_state(self.path, now_epoch=101)
+
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["reason"], "journal_changed_during_inspection")
+        self.assertEqual(report["items"], [])
 
     def test_invalid_limits_and_clock_are_rejected(self):
         with SQLiteDockerRecoveryJournal(self.path):
