@@ -125,7 +125,7 @@ class SQLiteRemediationCycleStoreTests(unittest.TestCase):
         saved, revision = self.store.save_cycle(
             updated, expected_revision=1, event_type="audit_recorded",
             actor_id="auditor", idempotency_key="audit:remediate-store-001:1",
-            now=self.now,
+            handoff=self.passed_handoff(), now=self.now,
         )
         self.assertEqual(revision, 2)
         replay, replay_revision = self.store.save_cycle(
@@ -147,7 +147,7 @@ class SQLiteRemediationCycleStoreTests(unittest.TestCase):
         saved, revision = self.store.save_cycle(
             second, expected_revision=1, event_type="audit_recorded",
             actor_id="auditor", idempotency_key="audit:second-attempt",
-            now=self.now,
+            handoff=self.failed_handoff(security=True), now=self.now,
         )
         altered_first = replace(saved.attempts[0], prompt="changed approved prompt")
         forged = replace(saved, attempts=(altered_first,) + saved.attempts[1:])
@@ -155,6 +155,42 @@ class SQLiteRemediationCycleStoreTests(unittest.TestCase):
             self.store.save_cycle(
                 forged, expected_revision=revision, event_type="audit_recorded",
                 actor_id="auditor", idempotency_key="audit:tamper",
+                handoff=self.failed_handoff(security=True), now=self.now,
+            )
+
+    def test_terminal_cycle_cannot_be_reopened(self):
+        cycle = self.new_cycle()
+        self.store.create_cycle(cycle, actor_id="reviewer", now=self.now)
+        passed_handoff = self.passed_handoff()
+        passed = record_remediation_result(
+            cycle, spec=self.spec, handoff=passed_handoff,
+        )
+        saved, revision = self.store.save_cycle(
+            passed, expected_revision=1, event_type="audit_recorded",
+            actor_id="auditor", idempotency_key="audit:terminal",
+            handoff=passed_handoff, now=self.now,
+        )
+        reopened = replace(
+            saved, status=CycleStatus.NEEDS_AUTHORIZATION,
+            latest_audit_passed=False,
+        )
+        with self.assertRaises(RemediationStoreError):
+            self.store.save_cycle(
+                reopened, expected_revision=revision, event_type="audit_recorded",
+                actor_id="auditor", idempotency_key="audit:reopen",
+                handoff=self.failed_handoff(), now=self.now,
+            )
+
+    def test_audit_record_requires_matching_fresh_handoff(self):
+        cycle = self.new_cycle()
+        self.store.create_cycle(cycle, actor_id="reviewer", now=self.now)
+        fabricated_pass = replace(
+            cycle, status=CycleStatus.PASSED, latest_audit_passed=True,
+        )
+        with self.assertRaises(RemediationStoreError):
+            self.store.save_cycle(
+                fabricated_pass, expected_revision=1, event_type="audit_recorded",
+                actor_id="auditor", idempotency_key="audit:forged",
                 now=self.now,
             )
 
