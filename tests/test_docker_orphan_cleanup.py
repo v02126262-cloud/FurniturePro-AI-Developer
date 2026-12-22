@@ -10,6 +10,7 @@ from orchestrator.docker_orphan_cleanup import (
     build_recovery_journal_approval_gate,
     execute_approved_orphan_cleanup,
 )
+from orchestrator.docker_engine_probe import DockerEngineAPIProbe
 from orchestrator.execution_recovery_journal import SQLiteDockerRecoveryJournal
 from orchestrator.reconciliation_journal_sync import journal_reconciliation_plan
 from orchestrator.process_supervisor import ProcessResult
@@ -45,7 +46,7 @@ class FakeCleanupBackend:
             self.items.pop(container_id, None)
 
 
-class FakeEngineProbe:
+class FakeEngineProbe(DockerEngineAPIProbe):
     docker_endpoint = "unix:///run/user/1000/docker.sock"
 
     def __init__(self):
