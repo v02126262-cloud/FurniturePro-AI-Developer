@@ -76,7 +76,7 @@ class DockerCliBackendTests(unittest.TestCase):
             )
 
     def test_cli_backend_rejects_non_finite_cleanup_timeout(self):
-        for value in (float("nan"), float("inf"), float("-inf")):
+        for value in (float("nan"), float("inf"), float("-inf"), 10 ** 1000):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 DockerCliBackend(
                     FakeDockerCliLauncher(), cleanup_timeout_seconds=value,
