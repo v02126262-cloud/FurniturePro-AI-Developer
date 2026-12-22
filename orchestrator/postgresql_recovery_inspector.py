@@ -46,6 +46,18 @@ def _connect(connection_factory: Callable[[], Any]):
     return connection
 
 
+def _snapshot_fingerprint(executions: list[tuple], events: list[tuple]) -> str:
+    """Fingerprint every recovery row in one database snapshot."""
+    payload = {
+        "executions": [list(row) for row in executions],
+        "events": [list(row) for row in events],
+    }
+    encoded = json.dumps(
+        payload, ensure_ascii=True, sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def verify_postgresql_recovery_journal(
     connection_factory: Callable[[], Any], *, max_rows: int = 10_000,
 ) -> dict[str, object]:
@@ -105,6 +117,7 @@ def verify_postgresql_recovery_journal(
                FROM docker_recovery_events ORDER BY event_id"""
         )
         rows = cursor.fetchall()
+        snapshot_fingerprint = _snapshot_fingerprint(executions, rows)
         grouped: dict[str, list[dict[str, object]]] = {}
         last_event_id = 0
         for row in rows:
@@ -214,6 +227,7 @@ def verify_postgresql_recovery_journal(
         return {
             "ok": not issues, "read_only": True, "database": "postgresql",
             "execution_count": execution_count, "event_count": event_count,
+            "snapshot_fingerprint": snapshot_fingerprint,
             "issues": issues, "truncated": False,
         }
     except PostgreSQLRecoveryInspectionError:
@@ -251,11 +265,16 @@ def inspect_postgresql_recovery_state(
         cursor.execute(
             """SELECT execution_id,container_id,status,worker_id,lease_until,
                       generation,updated_at
-               FROM docker_recovery_executions
-               ORDER BY execution_id LIMIT %s""",
-            (max_items + 1,),
+               FROM docker_recovery_executions ORDER BY execution_id"""
         )
         rows = cursor.fetchall()
+        cursor.execute(
+            """SELECT event_id,idempotency_key,execution_id,container_id,worker_id,
+                      generation,event_type,payload_json,occurred_at
+               FROM docker_recovery_events ORDER BY event_id"""
+        )
+        event_rows = cursor.fetchall()
+        inspected_fingerprint = _snapshot_fingerprint(rows, event_rows)
         truncated = len(rows) > max_items
         items = []
         for row in rows[:max_items]:
@@ -289,8 +308,8 @@ def inspect_postgresql_recovery_state(
         connection.close()
     final_verification = verify_postgresql_recovery_journal(connection_factory, max_rows=10_000)
     if (not final_verification["ok"]
-            or final_verification["execution_count"] != verification["execution_count"]
-            or final_verification["event_count"] != verification["event_count"]):
+            or final_verification.get("snapshot_fingerprint") != verification.get("snapshot_fingerprint")
+            or inspected_fingerprint != verification.get("snapshot_fingerprint")):
         return {
             "ok": False, "read_only": True, "automatic_resume": False,
             "reason": "journal_changed_during_inspection",
@@ -305,6 +324,7 @@ def inspect_postgresql_recovery_state(
         "reason": "inspection_only", "verified": True,
         "execution_count": verification["execution_count"],
         "event_count": verification["event_count"],
+        "snapshot_fingerprint": verification["snapshot_fingerprint"],
         "returned_count": len(items), "counts": counts,
         "items": items, "truncated": truncated,
     }
