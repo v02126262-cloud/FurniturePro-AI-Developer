@@ -6,25 +6,33 @@ from pathlib import Path
 import sys
 import unittest
 
-# Direct script execution places tests/ at sys.path[0]. Add the repository
-# root for orchestrator.* and storage_contracts imports. Use tests/ as both
-# unittest's start and top-level directory: this repository intentionally
-# does not require tests/ to be a Python package with __init__.py.
-REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
-TESTS_DIRECTORY = REPOSITORY_ROOT / "tests"
-sys.path.insert(0, str(REPOSITORY_ROOT))
 
-faulthandler.enable()
-faulthandler.dump_traceback_later(180, repeat=True)
+def main() -> int:
+    # Direct script execution places tests/ at sys.path[0]. Add the repository
+    # root for orchestrator.* and storage_contracts imports. Use tests/ as both
+    # unittest's start and top-level directory: this repository intentionally
+    # does not require tests/ to be a package with __init__.py.
+    repository_root = Path(__file__).resolve().parents[1]
+    tests_directory = repository_root / "tests"
+    sys.path.insert(0, str(repository_root))
 
-try:
-    suite = unittest.defaultTestLoader.discover(
-        str(TESTS_DIRECTORY),
-        pattern="test_postgresql_integration.py",
-        top_level_dir=str(TESTS_DIRECTORY),
-    )
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
-finally:
-    faulthandler.cancel_dump_traceback_later()
+    faulthandler.enable()
+    faulthandler.dump_traceback_later(180, repeat=True)
+    try:
+        suite = unittest.defaultTestLoader.discover(
+            str(tests_directory),
+            pattern="test_postgresql_integration.py",
+            top_level_dir=str(tests_directory),
+        )
+        result = unittest.TextTestRunner(verbosity=2).run(suite)
+    finally:
+        faulthandler.cancel_dump_traceback_later()
 
-raise SystemExit(0 if result.wasSuccessful() else 1)
+    return 0 if result.wasSuccessful() else 1
+
+
+if __name__ == "__main__":
+    # Multiprocessing uses the spawn start method in CI. Keep test discovery
+    # behind this guard so spawned children can import __main__ safely instead
+    # of recursively launching the integration suite during bootstrapping.
+    raise SystemExit(main())
