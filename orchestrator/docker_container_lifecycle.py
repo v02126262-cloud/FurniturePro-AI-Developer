@@ -191,7 +191,7 @@ class DockerCliBackend:
     ) -> None:
         if not callable(launcher):
             raise TypeError("A trusted POSIX subprocess launcher is required.")
-        if not isinstance(docker_executable, str) or not docker_executable.startswith("/") or "\\x00" in docker_executable:
+        if not isinstance(docker_executable, str) or not docker_executable.startswith("/") or "\x00" in docker_executable:
             raise TypeError("docker_executable must be an explicit absolute path.")
         allowed = getattr(launcher, "allowed_executables", None)
         if allowed is not None and docker_executable not in allowed:
