@@ -38,6 +38,7 @@ class WorkerDispatchResult:
     worker_id: str
     report: WorkerLoopReport | None
     error_code: str | None = None
+    cleanup_error_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -126,6 +127,7 @@ def run_worker_fleet_dispatch(
 
     def run_one(worker_id: str) -> WorkerDispatchResult:
         runtime = None
+        result = None
         try:
             with runtime_factory_lock:
                 runtime = runtime_factory(worker_id)
@@ -150,17 +152,21 @@ def run_worker_fleet_dispatch(
                 should_stop=cancellation_requested if should_stop is not None else None,
                 capability_profile=worker_profiles.get(worker_id) if worker_profiles else None,
             )
-            return WorkerDispatchResult(worker_id, report)
+            result = WorkerDispatchResult(worker_id, report)
         except Exception as exc:
-            return WorkerDispatchResult(worker_id, None, type(exc).__name__)
+            result = WorkerDispatchResult(worker_id, None, type(exc).__name__)
         finally:
             if runtime is not None and callable(getattr(runtime, "close", None)):
                 try:
                     runtime.close()
-                except Exception:
-                    # Preserve the primary worker outcome; cleanup failures are
-                    # surfaced by the runtime's own logging/monitoring layer.
-                    pass
+                except Exception as exc:
+                    result = WorkerDispatchResult(
+                        worker_id,
+                        result.report if result is not None else None,
+                        result.error_code if result is not None else None,
+                        type(exc).__name__,
+                    )
+        return result or WorkerDispatchResult(worker_id, None, "WorkerResultMissing")
 
     results: dict[str, WorkerDispatchResult] = {}
     with ThreadPoolExecutor(
@@ -181,8 +187,14 @@ def run_worker_fleet_dispatch(
     return FleetDispatchReport(
         workers_requested=len(ids),
         workers_started=len(reports),
-        workers_succeeded=sum(item.report is not None and item.error_code is None for item in ordered),
-        workers_failed=sum(item.error_code is not None for item in ordered),
+        workers_succeeded=sum(
+            item.report is not None and item.error_code is None and item.cleanup_error_code is None
+            for item in ordered
+        ),
+        workers_failed=sum(
+            item.error_code is not None or item.cleanup_error_code is not None
+            for item in ordered
+        ),
         iterations=sum(report.iterations for report in reports),
         executed=sum(report.executed for report in reports),
         idle=sum(report.idle for report in reports),
