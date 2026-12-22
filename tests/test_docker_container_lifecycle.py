@@ -12,6 +12,14 @@ from orchestrator.docker_sandbox import DockerSandboxInvocation
 from orchestrator.process_supervisor import ProcessCancelled, ProcessResult
 
 
+class FakeDockerCliLauncher:
+    allowed_executables = ("/usr/bin/docker",)
+    docker_endpoint = "unix:///run/user/1000/docker.sock"
+
+    def __call__(self, argv):
+        return None
+
+
 class FakeBackend:
     def __init__(self):
         self.calls = []
@@ -55,7 +63,11 @@ class DockerCliBackendTests(unittest.TestCase):
             image="image@sha256:" + "a" * 64, workspace_mount="ro",
             writable_mounts=(), workspace_root="/srv/work", cpu_count=1, pids_limit=64,
         )
-        self.backend = DockerCliBackend(lambda argv: None)
+        self.backend = DockerCliBackend(FakeDockerCliLauncher())
+
+    def test_cli_backend_requires_allowlisted_executable(self):
+        with self.assertRaises(TypeError):
+            DockerCliBackend(lambda argv: None)
 
     @patch("orchestrator.docker_container_lifecycle.supervise_process")
     def test_create_converts_run_to_create_and_removes_auto_remove(self, supervise):
