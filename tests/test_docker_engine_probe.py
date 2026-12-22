@@ -1,8 +1,13 @@
+import os
+import socket
+import tempfile
 import unittest
+from unittest.mock import patch
 
 from orchestrator.docker_engine_probe import (
     DockerEngineAPIProbe,
     DockerEngineProbeError,
+    _UnixHTTPConnection,
 )
 
 
@@ -141,6 +146,43 @@ class DockerEngineAPIProbeTests(unittest.TestCase):
             probe.inspect_image("")
         self.assertIsNone(connection.request_args)
         self.assertFalse(connection.closed)
+
+
+class UnixHTTPConnectionSecurityTests(unittest.TestCase):
+    def test_connect_checks_real_socket_and_peer_uid(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "docker.sock")
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.bind(path)
+            server.listen(1)
+            connection = _UnixHTTPConnection(path, 1.0)
+            try:
+                connection.connect()
+                self.assertIsNotNone(connection.sock)
+                accepted, _ = server.accept()
+                accepted.close()
+            finally:
+                connection.close()
+                server.close()
+
+    def test_connect_rejects_socket_identity_change_during_connect(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "docker.sock")
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.bind(path)
+            server.listen(1)
+            connection = _UnixHTTPConnection(path, 1.0)
+            identities = [(1, 2, os.getuid(), os.getgid(), 0o600),
+                          (1, 3, os.getuid(), os.getgid(), 0o600)]
+            try:
+                with patch(
+                    "orchestrator.docker_engine_probe.validate_docker_socket_path",
+                    side_effect=identities,
+                ), self.assertRaises(DockerEngineProbeError):
+                    connection.connect()
+            finally:
+                connection.close()
+                server.close()
 
 
 if __name__ == "__main__":
