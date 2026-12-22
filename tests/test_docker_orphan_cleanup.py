@@ -232,6 +232,18 @@ class DockerOrphanCleanupTests(unittest.TestCase):
         self.assertEqual(report.reason, "remove_or_confirmation_failed:RuntimeError")
         self.assertEqual(report.removed_ids, ())
 
+    def test_confirmed_removal_requires_durable_audit_confirmation(self):
+        report = execute_approved_orphan_cleanup(
+            self.plan, self.backend,
+            approved_container_ids=[self.container_id],
+            before_remove=lambda candidate: True,
+            after_remove=lambda candidate: False,
+            now_epoch=self.now,
+        )
+        self.assertEqual(report.removed_ids, (self.container_id,))
+        self.assertEqual(report.failed_id, self.container_id)
+        self.assertEqual(report.reason, "removal_confirmed_but_audit_not_confirmed")
+
     def test_removal_must_be_confirmed_by_a_second_inspection(self):
         self.backend.keep_after_remove = True
         report = self.execute()
