@@ -14,6 +14,10 @@ class ProcessSupervisorError(RuntimeError):
     """Raised when a supervised process cannot be stopped or cleaned up."""
 
 
+class ProcessCancelled(ProcessSupervisorError):
+    """Raised after cancellation is requested and the complete process group stops."""
+
+
 class ProcessHandle(Protocol):
     def poll(self) -> int | None: ...
     def read_available(self, wait_seconds: float, max_bytes: int) -> tuple[bytes, bytes, bool]: ...
@@ -58,6 +62,7 @@ def supervise_process(
     termination_grace_seconds: float = 1.0,
     poll_interval_seconds: float = 0.05,
     clock: Callable[[], float] = time.monotonic,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> ProcessResult:
     """Launch through an injected trusted adapter and enforce hard wall/output limits.
 
@@ -79,6 +84,9 @@ def supervise_process(
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not minimum <= value <= maximum:
             raise ValueError(f"{name} is outside the permitted range.")
 
+    if cancel_check is not None and not callable(cancel_check):
+        raise ValueError("cancel_check must be callable when supplied.")
+
     handle = launcher(tuple(argv))
     started = clock()
     deadline = started + float(timeout_seconds)
@@ -93,6 +101,14 @@ def supervise_process(
     exited_at: float | None = None
     try:
         while not eof or handle.poll() is None:
+            if cancel_check is not None:
+                cancelled = cancel_check()
+                if not isinstance(cancelled, bool):
+                    raise ProcessSupervisorError("Cancellation check returned an invalid result.")
+                if cancelled:
+                    terminated = True
+                    _stop_process(handle, float(termination_grace_seconds))
+                    raise ProcessCancelled("Process execution was cancelled by the supervisor.")
             now = clock()
             if now >= deadline:
                 timed_out = True
