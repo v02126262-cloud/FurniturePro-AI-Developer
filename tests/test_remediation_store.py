@@ -7,7 +7,7 @@ from orchestrator.approvals import ApprovalError, ApprovalStage, SQLiteApprovalL
 from orchestrator.audit_handoff import coordinate_independent_audit
 from orchestrator.dispatcher import Artifact, TaskRun, create_run
 from orchestrator.agents import Phase, Role, WorkflowState
-from orchestrator.remediation_cycle import create_remediation_cycle
+from orchestrator.remediation_cycle import CycleStatus, create_remediation_cycle
 from orchestrator.remediation_store import RemediationStoreError, SQLiteRemediationStore
 from orchestrator.task_contract import TaskSpec
 from orchestrator.task_queue import SQLiteTaskQueue
@@ -76,6 +76,22 @@ class DurableRemediationStoreTests(unittest.TestCase):
         changed = replace(self.cycle, attempts=(request,))
         with self.assertRaises(RemediationStoreError):
             self.store.save_cycle(changed, expected_revision=0)
+
+    def test_saved_attempt_payload_cannot_be_rewritten_at_current_revision(self):
+        self.store.save_cycle(self.cycle)
+        request = replace(self.cycle.attempts[-1], prompt="rewritten approved task")
+        changed = replace(self.cycle, attempts=(request,))
+        with self.assertRaises(RemediationStoreError):
+            self.store.save_cycle(changed, expected_revision=1)
+
+    def test_terminal_cycle_cannot_be_reopened(self):
+        self.store.save_cycle(self.cycle)
+        terminal = replace(
+            self.cycle, status=CycleStatus.PASSED, latest_audit_passed=True,
+        )
+        self.assertEqual(2, self.store.save_cycle(terminal, expected_revision=1))
+        with self.assertRaises(RemediationStoreError):
+            self.store.save_cycle(self.cycle, expected_revision=2)
 
     def test_dispatch_requires_exact_human_approval(self):
         request = self.cycle.attempts[-1]
