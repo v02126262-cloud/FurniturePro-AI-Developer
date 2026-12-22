@@ -62,7 +62,7 @@ class DockerCliBackendTests(unittest.TestCase):
         supervise.return_value = ProcessResult(0, b"a" * 64, b"", 64, False, False, False)
         self.assertEqual(self.backend.create(self.invocation, 5), "a" * 64)
         self.assertEqual(supervise.call_args.args[0], (
-            "docker", "create", "--pull=never", "image@sha256:" + "a" * 64, "python",
+            "/usr/bin/docker", "create", "--pull=never", "image@sha256:" + "a" * 64, "python",
         ))
 
     @patch("orchestrator.docker_container_lifecycle.supervise_process")
@@ -77,7 +77,7 @@ class DockerCliBackendTests(unittest.TestCase):
         self.assertEqual(self.backend.create(invocation, 5), "a" * 64)
         self.assertEqual(
             supervise.call_args.args[0],
-            ("docker", "create", "--pull=never", image, "python", "--rm", "script.py"),
+            ("/usr/bin/docker", "create", "--pull=never", image, "python", "--rm", "script.py"),
         )
 
     @patch("orchestrator.docker_container_lifecycle.supervise_process")
