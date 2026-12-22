@@ -222,13 +222,23 @@ class SQLiteDockerRecoveryJournal:
             raise RecoveryJournalError("Only candidate/rejection evidence can be recorded through this method.")
         if not isinstance(payload, Mapping):
             raise RecoveryJournalError("Event payload must be a mapping.")
+        event_payload = dict(payload)
+        for reserved_field, expected_value in (
+            ("generation", claim.generation),
+            ("worker_id", claim.worker_id),
+        ):
+            if reserved_field in event_payload and event_payload[reserved_field] != expected_value:
+                raise RecoveryJournalError(
+                    f"Event payload cannot override journal-owned {reserved_field}."
+                )
+            event_payload[reserved_field] = expected_value
         key = self._event_key(claim.execution_id, claim.generation, event_type)
         try:
             self._db.execute("BEGIN IMMEDIATE")
             self._assert_live_claim(claim, now_epoch)
             inserted = self._append_event(
                 key=key, execution_id=claim.execution_id, container_id=claim.container_id,
-                event_type=event_type, payload=payload, now_epoch=now_epoch,
+                event_type=event_type, payload=event_payload, now_epoch=now_epoch,
             )
             self._db.execute("COMMIT")
             return inserted
