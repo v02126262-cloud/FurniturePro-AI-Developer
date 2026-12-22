@@ -10,6 +10,12 @@ import json
 import re
 import socket
 from typing import Callable, Mapping
+
+from .docker_socket_security import (
+    DockerSocketSecurityError,
+    validate_docker_socket_path,
+    verify_unix_socket_peer,
+)
 from urllib.parse import quote
 
 _API_VERSION = re.compile(r"^v[0-9]+[.][0-9]+$")
@@ -30,10 +36,23 @@ class _UnixHTTPConnection(http.client.HTTPConnection):
         connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         connection.settimeout(self.timeout)
         try:
+            # Protect against cross-UID socket replacement and bind this actual
+            # connection to the expected rootless daemon user.
+            before = validate_docker_socket_path(self._socket_path)
             connection.connect(self._socket_path)
-        except Exception:
+            verify_unix_socket_peer(connection)
+            after = validate_docker_socket_path(self._socket_path)
+            if before != after:
+                raise DockerSocketSecurityError(
+                    "Docker socket identity changed while the connection was established."
+                )
+        except Exception as exc:
             connection.close()
-            raise
+            if isinstance(exc, DockerEngineProbeError):
+                raise
+            raise DockerEngineProbeError(
+                "Docker Unix socket path or peer identity could not be verified."
+            ) from exc
         self.sock = connection
 
 
