@@ -7,6 +7,7 @@ post-run file auditing. It never grants approval or enables Docker itself.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from .approvals import ApprovalRecord
 from .docker_container_lifecycle import (
@@ -39,6 +40,22 @@ class ApprovedSandboxExecution:
         )
 
 
+def _require_same_docker_endpoint(probe, backend, expected_endpoint: str) -> str:
+    if not isinstance(expected_endpoint, str) or not expected_endpoint.startswith("unix:///"):
+        raise RuntimeError("An operator-pinned local Docker socket endpoint is required.")
+    parsed = urlsplit(expected_endpoint)
+    if (parsed.scheme != "unix" or parsed.netloc or not parsed.path.startswith("/")
+            or parsed.query or parsed.fragment or "\\x00" in expected_endpoint
+            or ".." in parsed.path.split("/")):
+        raise RuntimeError("The pinned Docker endpoint is not a canonical local Unix socket.")
+    probe_endpoint = getattr(probe, "docker_endpoint", None)
+    backend_endpoint = getattr(backend, "docker_endpoint", None)
+    if (not isinstance(probe_endpoint, str) or not isinstance(backend_endpoint, str)
+            or probe_endpoint != expected_endpoint or backend_endpoint != expected_endpoint):
+        raise RuntimeError("Docker preflight probe and CLI lifecycle do not share the pinned socket.")
+    return expected_endpoint
+
+
 def execute_approved_sandbox_session(
     session: PreparedSandboxSession,
     approval_ledger: ApprovalStore,
@@ -46,6 +63,7 @@ def execute_approved_sandbox_session(
     backend: DockerContainerBackend,
     *,
     expected_daemon_id: str,
+    expected_docker_endpoint: str,
 ) -> ApprovedSandboxExecution:
     """Consume a prepared session and run it only after repeated exact-scope gates.
 
@@ -61,6 +79,7 @@ def execute_approved_sandbox_session(
     if not isinstance(expected_daemon_id, str) or not expected_daemon_id.strip():
         raise ValueError("An operator-pinned Docker daemon ID is required.")
 
+    _require_same_docker_endpoint(probe, backend, expected_docker_endpoint)
     spec = session.spec
     plan = session.manifest.plan
     workspace_root = session.workspace_root
@@ -96,6 +115,9 @@ def execute_approved_sandbox_session(
         before = snapshot_workspace(spec, plan, workspace_root)
 
         def final_gate() -> None:
+            # The probe and CLI adapter must still address the exact operator-pinned
+            # local socket; do not combine trust evidence from different daemons.
+            _require_same_docker_endpoint(probe, backend, expected_docker_endpoint)
             # Recheck daemon identity and immutable image at the last controlled
             # point before create, then re-hash staged content and require the
             # latest human decision for that exact fingerprint.
