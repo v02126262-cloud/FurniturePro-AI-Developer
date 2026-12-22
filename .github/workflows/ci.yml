@@ -12,8 +12,10 @@ on:
       - feature/postgres-persistence-contract
       - feature/docker-endpoint-binding
       - feature/supervisor-cancellation
+      - feature/supervisor-worker-cancellation
   pull_request:
     branches:
+      - feature/supervisor-worker-cancellation
       - main
       - feature/supervisor-cancellation
       - feature/queue-event-chain-audit

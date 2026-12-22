@@ -29,3 +29,20 @@ capped before jitter; jitter only changes the individual sleep around that
 base delay. Tests and deterministic deployments can inject a `jitter_source`
 that returns a value from 0 to 1. This is a polling-load control, not a fairness
 guarantee or a replacement for the global active-worker ceiling.
+
+## Cooperative dispatcher cancellation
+
+`run_worker_fleet_dispatch` accepts an optional `should_stop` callback and
+passes it to each registered worker loop. A shared thread-safe cancellation
+source (for example, an event's `is_set` method) lets the supervisor request
+that every worker stop before its next queue iteration. The callback must
+return an actual boolean; invalid values fail closed. Each worker stops its
+heartbeat and durable fleet registration in its existing `finally` path, and
+the dispatcher closes each worker's independently owned runtime.
+
+This is a cooperative boundary, not forced interruption of an in-flight
+provider call. A process-level supervisor remains responsible for enforcing
+the hard wall-clock deadline and terminating the complete worker process group.
+A task interrupted mid-call retains its lease until normal expiry/reclaim; the
+provider request journal and recovery inspection must be checked before any
+subsequent dispatch. Cancellation never requeues an ambiguous provider request.

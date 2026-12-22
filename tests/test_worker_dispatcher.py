@@ -98,5 +98,67 @@ class WorkerDispatcherTests(unittest.TestCase):
                 worker_profiles={"worker-a": WorkerCapabilityProfile("other", frozenset())},
             )
 
+
+    def test_cooperative_cancellation_stops_workers_before_claiming(self):
+        report = run_worker_fleet_dispatch(
+            ["worker-a", "worker-b"], self.factory,
+            max_iterations_per_worker=5, max_parallel_workers=2,
+            heartbeat_interval_seconds=1, idle_sleep_seconds=0.01,
+            max_idle_sleep_seconds=0.02,
+            should_stop=lambda: True,
+        )
+        self.assertEqual(report.workers_requested, 2)
+        self.assertEqual(report.workers_succeeded, 2)
+        self.assertEqual(report.workers_failed, 0)
+        self.assertEqual(report.iterations, 0)
+        self.assertTrue(all(closed for _, closed in self.created))
+
+    def test_non_boolean_cancellation_signal_fails_closed(self):
+        report = run_worker_fleet_dispatch(
+            ["worker-a"], self.factory,
+            max_iterations_per_worker=1, max_parallel_workers=1,
+            heartbeat_interval_seconds=1, idle_sleep_seconds=0.01,
+            max_idle_sleep_seconds=0.02,
+            should_stop=lambda: "yes",
+        )
+        self.assertEqual(report.workers_succeeded, 0)
+        self.assertEqual(report.workers_failed, 1)
+        self.assertEqual(report.results[0].error_code, "DispatcherError")
+        self.assertTrue(all(closed for _, closed in self.created))
+
+    def test_non_callable_cancellation_signal_is_rejected_before_start(self):
+        with self.assertRaises(DispatcherError):
+            run_worker_fleet_dispatch(
+                ["worker-a"], self.factory,
+                max_iterations_per_worker=1, max_parallel_workers=1,
+                should_stop=True,
+            )
+        self.assertEqual(self.created, [])
+
+
+    def test_runtime_close_failure_is_reported_not_silently_swallowed(self):
+        def factory(worker_id):
+            runtime = self.factory(worker_id)
+            def close_then_fail():
+                runtime.close()
+                raise RuntimeError("cleanup failed")
+            return WorkerRuntime(
+                runtime.gateway, runtime.queue, runtime.store,
+                runtime.approvals, runtime.fleet, close_then_fail,
+            )
+        report = run_worker_fleet_dispatch(
+            ["worker-a"], factory,
+            max_iterations_per_worker=1, max_parallel_workers=1,
+            heartbeat_interval_seconds=1, idle_sleep_seconds=0.01,
+            max_idle_sleep_seconds=0.02,
+        )
+        self.assertEqual(report.workers_started, 1)
+        self.assertEqual(report.workers_succeeded, 0)
+        self.assertEqual(report.workers_failed, 1)
+        self.assertIsNotNone(report.results[0].report)
+        self.assertIsNone(report.results[0].error_code)
+        self.assertEqual(report.results[0].cleanup_error_code, "RuntimeError")
+        self.assertTrue(all(closed for _, closed in self.created))
+
 if __name__ == "__main__":
     unittest.main()

@@ -38,6 +38,7 @@ class WorkerDispatchResult:
     worker_id: str
     report: WorkerLoopReport | None
     error_code: str | None = None
+    cleanup_error_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -79,6 +80,7 @@ def run_worker_fleet_dispatch(
     idle_sleep_seconds: float = 2.0,
     max_idle_sleep_seconds: float = 30.0,
     worker_profiles: dict[str, WorkerCapabilityProfile] | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> FleetDispatchReport:
     """Run one bounded polling loop per worker, with a hard concurrency cap.
 
@@ -88,6 +90,8 @@ def run_worker_fleet_dispatch(
     No worker auto-approves, completes, advances, merges, or deploys work.
     """
     ids = _validate_worker_ids(worker_ids)
+    if should_stop is not None and not callable(should_stop):
+        raise DispatcherError("should_stop must be callable when supplied.")
     if not callable(runtime_factory):
         raise DispatcherError("runtime_factory must be callable.")
     if worker_profiles is not None:
@@ -109,12 +113,21 @@ def run_worker_fleet_dispatch(
                  or not 1 <= max_active_workers <= 10_000)):
         raise DispatcherError("max_active_workers must be between 1 and 10000.")
 
+    def cancellation_requested() -> bool:
+        if should_stop is None:
+            return False
+        value = should_stop()
+        if not isinstance(value, bool):
+            raise DispatcherError("should_stop must return a boolean.")
+        return value
+
     # Runtime factories may initialize schemas on the same SQLite file.
     # Serialize only construction; worker loops still execute concurrently.
     runtime_factory_lock = Lock()
 
     def run_one(worker_id: str) -> WorkerDispatchResult:
         runtime = None
+        result = None
         try:
             with runtime_factory_lock:
                 runtime = runtime_factory(worker_id)
@@ -136,19 +149,24 @@ def run_worker_fleet_dispatch(
                 heartbeat_interval_seconds=heartbeat_interval_seconds,
                 idle_sleep_seconds=idle_sleep_seconds,
                 max_idle_sleep_seconds=max_idle_sleep_seconds,
+                should_stop=cancellation_requested if should_stop is not None else None,
                 capability_profile=worker_profiles.get(worker_id) if worker_profiles else None,
             )
-            return WorkerDispatchResult(worker_id, report)
+            result = WorkerDispatchResult(worker_id, report)
         except Exception as exc:
-            return WorkerDispatchResult(worker_id, None, type(exc).__name__)
+            result = WorkerDispatchResult(worker_id, None, type(exc).__name__)
         finally:
             if runtime is not None and callable(getattr(runtime, "close", None)):
                 try:
                     runtime.close()
-                except Exception:
-                    # Preserve the primary worker outcome; cleanup failures are
-                    # surfaced by the runtime's own logging/monitoring layer.
-                    pass
+                except Exception as exc:
+                    result = WorkerDispatchResult(
+                        worker_id,
+                        result.report if result is not None else None,
+                        result.error_code if result is not None else None,
+                        type(exc).__name__,
+                    )
+        return result or WorkerDispatchResult(worker_id, None, "WorkerResultMissing")
 
     results: dict[str, WorkerDispatchResult] = {}
     with ThreadPoolExecutor(
@@ -169,8 +187,14 @@ def run_worker_fleet_dispatch(
     return FleetDispatchReport(
         workers_requested=len(ids),
         workers_started=len(reports),
-        workers_succeeded=sum(item.report is not None and item.error_code is None for item in ordered),
-        workers_failed=sum(item.error_code is not None for item in ordered),
+        workers_succeeded=sum(
+            item.report is not None and item.error_code is None and item.cleanup_error_code is None
+            for item in ordered
+        ),
+        workers_failed=sum(
+            item.error_code is not None or item.cleanup_error_code is not None
+            for item in ordered
+        ),
         iterations=sum(report.iterations for report in reports),
         executed=sum(report.executed for report in reports),
         idle=sum(report.idle for report in reports),
