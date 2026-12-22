@@ -17,7 +17,7 @@ The lifecycle controller is an execution primitive, not an authorization engine.
 7. **START / WAIT** — start the exact ID and wait only within the remaining approved wall-clock budget. No retries.
 8. **TIMEOUT / FAILURE** — stop the container when it may still be running. A timeout is a failed run, never a successful partial result.
 9. **LOGS** — collect logs only after wait has confirmed container exit, with a strict output ceiling.
-10. **REMOVE** — force-remove the exact captured container ID in every post-create path. Failure to confirm removal raises a hard cleanup error and blocks acceptance.
+10. **REMOVE** — remove only the exact captured container ID without force semantics. If a required stop is not confirmed, skip removal and retain the container for later explicit audited reconciliation. Failure to confirm non-force removal raises a hard cleanup error and blocks acceptance.
 11. **AUDIT** — verify the original file set, reject symlinks/hard links/special files and oversized files, and accept only approved writable file changes.
 12. **CLEANUP** — remove the private staging directory on every success, failure, timeout, cancellation, and exception path.
 
