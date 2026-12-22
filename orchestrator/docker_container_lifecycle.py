@@ -12,7 +12,7 @@ import time
 from typing import Callable, Protocol
 
 from .docker_sandbox import DockerSandboxInvocation
-from .process_supervisor import ProcessResult, supervise_process
+from .process_supervisor import ProcessCancelled, ProcessResult, supervise_process
 from .process_supervisor import ProcessHandle
 from .subprocess_adapter import PosixSubprocessLauncher
 
@@ -102,12 +102,18 @@ def execute_docker_container(
         # point before any Docker mutation. A failure means no container exists.
         if before_create is not None:
             before_create()
+        # Never interrupt `docker create` after it may have mutated the daemon:
+        # finish it to capture the exact ID, then cancellation is honored by start.
+        if bool(getattr(backend, "cancel_requested", False)):
+            raise ProcessCancelled("Docker execution was cancelled before container creation.")
         container_id = backend.create(invocation, _remaining(deadline, clock))
         if not isinstance(container_id, str) or not _CONTAINER_ID.fullmatch(container_id):
             raise DockerLifecycleError("Docker create did not return a canonical container ID.")
         # A failed start may still have partially started the container.
         # From this point onward, always attempt stop before removal.
         started = True
+        if bool(getattr(backend, "cancel_requested", False)):
+            raise ProcessCancelled("Docker execution was cancelled before container start.")
         backend.start(container_id, _remaining(deadline, clock))
         try:
             exit_code = backend.wait(container_id, _remaining(deadline, clock))
@@ -122,6 +128,9 @@ def execute_docker_container(
         )
         if not isinstance(log_result, ProcessResult):
             raise DockerLifecycleError("Docker logs returned an invalid bounded result.")
+    except ProcessCancelled as exc:
+        primary_error = exc
+        should_stop = bool(container_id)
     except DockerContainerTimeout as exc:
         primary_error = exc
         timed_out = True
@@ -146,6 +155,8 @@ def execute_docker_container(
             "Docker container stop/removal could not be confirmed; execution is blocked."
         ) from cleanup_error
     if primary_error is not None:
+        if isinstance(primary_error, ProcessCancelled):
+            raise primary_error
         if isinstance(primary_error, DockerContainerTimeout):
             raise primary_error
         if isinstance(primary_error, DockerLifecycleError):
@@ -175,6 +186,7 @@ class DockerCliBackend:
         *,
         cleanup_timeout_seconds: float = 10.0,
         cleanup_output_limit_bytes: int = 4096,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> None:
         if not callable(launcher):
             raise TypeError("A trusted POSIX subprocess launcher is required.")
@@ -182,9 +194,22 @@ class DockerCliBackend:
             raise ValueError("Cleanup timeout must be between 0.1 and 30 seconds.")
         if not 1 <= cleanup_output_limit_bytes <= 65536:
             raise ValueError("Cleanup output limit is outside the permitted range.")
+        if cancel_check is not None and not callable(cancel_check):
+            raise TypeError("cancel_check must be callable when supplied.")
         self._launcher = launcher
+        self._cancel_check = cancel_check
         self._cleanup_timeout = float(cleanup_timeout_seconds)
         self._cleanup_output_limit = int(cleanup_output_limit_bytes)
+
+    @property
+    def cancel_requested(self) -> bool:
+        """Whether the configured cooperative cancellation source is active."""
+        if self._cancel_check is None:
+            return False
+        value = self._cancel_check()
+        if not isinstance(value, bool):
+            raise DockerLifecycleError("Cancellation check returned an invalid result.")
+        return value
 
     @property
     def docker_endpoint(self) -> str:
@@ -196,18 +221,25 @@ class DockerCliBackend:
             )
         return endpoint
 
-    def _run_result(self, argv: tuple[str, ...], timeout: float, output_limit: int) -> ProcessResult:
+    def _run_result(
+        self, argv: tuple[str, ...], timeout: float, output_limit: int,
+        *, allow_cancel: bool = True,
+    ) -> ProcessResult:
         result = supervise_process(
             argv, self._launcher,
             timeout_seconds=min(float(timeout), 600.0),
             output_limit_bytes=output_limit,
+            cancel_check=self._cancel_check if allow_cancel else None,
         )
         if not isinstance(result, ProcessResult):
             raise DockerLifecycleError("Docker CLI supervisor returned an invalid result.")
         return result
 
-    def _run(self, argv: tuple[str, ...], timeout: float, output_limit: int) -> ProcessResult:
-        result = self._run_result(argv, timeout, output_limit)
+    def _run(
+        self, argv: tuple[str, ...], timeout: float, output_limit: int,
+        *, allow_cancel: bool = True,
+    ) -> ProcessResult:
+        result = self._run_result(argv, timeout, output_limit, allow_cancel=allow_cancel)
         if result.timed_out:
             raise DockerContainerTimeout("A Docker CLI lifecycle operation timed out.")
         if result.exit_code != 0:
@@ -220,7 +252,7 @@ class DockerCliBackend:
         args = invocation.argv[2:]
         if args and args[0] == "--rm":
             args = args[1:]
-        result = self._run(("docker", "create", *args), timeout_seconds, 256)
+        result = self._run(("docker", "create", *args), timeout_seconds, 256, allow_cancel=False)
         container_id = result.stdout.decode("ascii", errors="strict").strip()
         if not _CONTAINER_ID.fullmatch(container_id):
             raise DockerLifecycleError("Docker create returned an invalid container identifier.")
@@ -252,7 +284,7 @@ class DockerCliBackend:
         return result
 
     def stop(self, container_id: str, timeout_seconds: float) -> None:
-        self._run(("docker", "stop", "--time", "1", container_id), timeout_seconds, self._cleanup_output_limit)
+        self._run(("docker", "stop", "--time", "1", container_id), timeout_seconds, self._cleanup_output_limit, allow_cancel=False)
 
     def remove(self, container_id: str, timeout_seconds: float) -> None:
-        self._run(("docker", "rm", "--force", container_id), timeout_seconds, self._cleanup_output_limit)
+        self._run(("docker", "rm", "--force", container_id), timeout_seconds, self._cleanup_output_limit, allow_cancel=False)

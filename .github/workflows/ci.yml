@@ -11,15 +11,18 @@ on:
       - feature/remote-anchor-reference-service
       - feature/postgres-persistence-contract
       - feature/docker-endpoint-binding
+      - feature/supervisor-cancellation
   pull_request:
     branches:
       - main
+      - feature/supervisor-cancellation
       - feature/queue-event-chain-audit
       - feature/postgresql-worker-runtime
       - feature/docker-daemon-preflight
       - feature/remediation-scope-invariant
       - feature/remote-anchor-reference-service
       - feature/approved-sandbox-execution
+      - feature/docker-endpoint-binding
   workflow_dispatch:
 
 permissions:

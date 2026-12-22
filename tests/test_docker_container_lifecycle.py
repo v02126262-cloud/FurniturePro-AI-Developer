@@ -9,7 +9,7 @@ from orchestrator.docker_container_lifecycle import (
     execute_docker_container,
 )
 from orchestrator.docker_sandbox import DockerSandboxInvocation
-from orchestrator.process_supervisor import ProcessResult
+from orchestrator.process_supervisor import ProcessCancelled, ProcessResult
 
 
 class FakeBackend:
@@ -109,6 +109,12 @@ class DockerContainerLifecycleTests(unittest.TestCase):
             timeout_seconds=30, output_limit_bytes=1024,
         )
 
+    def test_preexisting_cancellation_prevents_container_creation(self):
+        self.backend.cancel_requested = True
+        with self.assertRaises(ProcessCancelled):
+            self.run_lifecycle()
+        self.assertEqual(self.backend.calls, [])
+
     def test_successful_lifecycle_removes_container(self):
         report = self.run_lifecycle()
         self.assertEqual(report.container_id, "a" * 64)
@@ -136,6 +142,27 @@ class DockerContainerLifecycleTests(unittest.TestCase):
         with self.assertRaises(DockerLifecycleError):
             self.run_lifecycle()
         self.assertEqual([x[0] for x in self.backend.calls], ["create", "start", "stop", "remove"])
+
+    def test_cancellation_after_create_prevents_start_and_cleans_container(self):
+        original_create = self.backend.create
+        def create_then_cancel(invocation, timeout):
+            container_id = original_create(invocation, timeout)
+            self.backend.cancel_requested = True
+            return container_id
+        self.backend.create = create_then_cancel
+        with self.assertRaises(ProcessCancelled):
+            self.run_lifecycle()
+        self.assertEqual([x[0] for x in self.backend.calls],
+                         ["create", "stop", "remove"])
+
+    def test_supervisor_cancellation_stops_then_removes_container(self):
+        self.backend.wait = lambda container_id, timeout: (_ for _ in ()).throw(
+            ProcessCancelled("cancelled")
+        )
+        with self.assertRaises(ProcessCancelled):
+            self.run_lifecycle()
+        self.assertEqual([x[0] for x in self.backend.calls],
+                         ["create", "start", "stop", "remove"])
 
     def test_wait_failure_still_stops_and_removes(self):
         self.backend.fail = "wait"
