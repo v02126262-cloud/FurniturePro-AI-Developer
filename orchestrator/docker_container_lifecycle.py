@@ -12,7 +12,7 @@ import re
 import time
 from typing import Callable, Protocol
 
-from .docker_sandbox import DockerSandboxInvocation
+from .docker_sandbox import DockerSandboxInvocation, require_builder_issued_invocation
 from .process_supervisor import ProcessCancelled, ProcessResult, supervise_process
 from .subprocess_adapter import PosixSubprocessLauncher
 
@@ -84,8 +84,7 @@ def execute_docker_container(
     If a required stop cannot be confirmed, removal is deliberately skipped and
     the container is left for explicit, audited reconciliation.
     """
-    if not isinstance(invocation, DockerSandboxInvocation):
-        raise TypeError("A canonical DockerSandboxInvocation is required.")
+    require_builder_issued_invocation(invocation)
     for name, value, low, high in (
         ("timeout_seconds", timeout_seconds, 0.01, 600.0),
         ("output_limit_bytes", output_limit_bytes, 1, 10_000_000),
@@ -279,6 +278,7 @@ class DockerCliBackend:
         return result
 
     def create(self, invocation: DockerSandboxInvocation, timeout_seconds: float) -> str:
+        require_builder_issued_invocation(invocation)
         if not invocation.argv or invocation.argv[:2] != ("docker", "run"):
             raise DockerLifecycleError("Only a canonical docker run invocation can be converted to create.")
         args = invocation.argv[2:]
