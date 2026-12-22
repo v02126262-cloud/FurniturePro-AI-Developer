@@ -65,7 +65,7 @@ class DockerEngineOrphanCleanupBackend:
         launcher_endpoint = getattr(launcher, "docker_endpoint", None)
         if not isinstance(launcher_endpoint, str) or launcher_endpoint != probe_endpoint:
             raise DockerOrphanCleanupError("Docker Engine probe and CLI launcher must use the same pinned socket.")
-        if not isinstance(docker_executable, str) or not docker_executable.startswith("/") or "\\x00" in docker_executable:
+        if not isinstance(docker_executable, str) or not docker_executable.startswith("/") or "\x00" in docker_executable:
             raise DockerOrphanCleanupError("docker_executable must be an explicit absolute path.")
         allowed = getattr(launcher, "allowed_executables", None)
         if allowed is not None and docker_executable not in allowed:
