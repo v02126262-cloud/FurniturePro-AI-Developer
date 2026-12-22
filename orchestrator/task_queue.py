@@ -91,6 +91,19 @@ def _utc(value: datetime | None = None) -> datetime:
     return moment.astimezone(timezone.utc)
 
 
+def _lease_is_live(value: object, moment: datetime) -> bool:
+    """Compare lease instants, rejecting missing, malformed, or naive values."""
+    if not isinstance(value, str):
+        return False
+    try:
+        expiry = datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    if expiry.tzinfo is None:
+        return False
+    return expiry.astimezone(timezone.utc) > _utc(moment)
+
+
 def _encode_spec(spec: TaskSpec) -> str:
     return json.dumps(
         {"task": spec.task, "project": spec.project, "allowed_paths": list(spec.allowed_paths), "required_capabilities": list(spec.required_capabilities), "required_roles": list(spec.required_roles), "priority": spec.priority},
@@ -411,7 +424,7 @@ class SQLiteTaskQueue:
                 """SELECT * FROM queued_tasks
                    WHERE (status='pending' AND (next_attempt_at IS NULL OR
                           (julianday(next_attempt_at) IS NOT NULL AND julianday(next_attempt_at) <= julianday(?))))
-                      OR (status='claimed' AND (lease_until IS NULL OR julianday(lease_until) IS NULL OR lease_until <= ?))
+                      OR (status='claimed' AND julianday(lease_until) IS NOT NULL AND julianday(lease_until) <= julianday(?))
                    ORDER BY created_at, task_id""", (stamp, stamp),
             ).fetchall()
             # Higher-priority work is claimed first; FIFO and task ID make ties
@@ -474,7 +487,7 @@ class SQLiteTaskQueue:
                 or row["worker_id"] != claim.worker_id
                 or row["lease_generation"] != claim.lease_generation):
             raise QueueError("The lease claim was superseded; this worker must stop.")
-        if row["lease_until"] is None or row["lease_until"] <= stamp:
+        if not _lease_is_live(row["lease_until"], datetime.fromisoformat(stamp)):
             raise QueueError("The task lease expired; this worker must stop.")
         return row
 
