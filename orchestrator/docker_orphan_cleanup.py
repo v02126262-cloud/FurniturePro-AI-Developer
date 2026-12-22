@@ -142,6 +142,7 @@ def execute_approved_orphan_cleanup(
     *,
     approved_container_ids: tuple[str, ...] | list[str],
     before_remove: Callable[[ReconciliationCandidate], bool],
+    after_remove: Callable[[ReconciliationCandidate], bool],
     now_epoch: int,
     stale_after_seconds: int = 3600,
     timeout_seconds: float = 10.0,
@@ -164,6 +165,8 @@ def execute_approved_orphan_cleanup(
         raise DockerOrphanCleanupError("A complete inspect/remove cleanup backend is required.")
     if not callable(before_remove):
         raise DockerOrphanCleanupError("An exact-scope approval and recovery recheck is required.")
+    if not callable(after_remove):
+        raise DockerOrphanCleanupError("A durable post-removal audit callback is required.")
     if isinstance(now_epoch, bool) or not isinstance(now_epoch, int) or now_epoch < 0:
         raise DockerOrphanCleanupError("now_epoch must be a non-negative integer.")
     if (isinstance(stale_after_seconds, bool) or not isinstance(stale_after_seconds, int)
@@ -280,6 +283,18 @@ def execute_approved_orphan_cleanup(
                 "removal_not_confirmed",
             )
         removed.append(container_id)
+        try:
+            audit_recorded = after_remove(candidate)
+        except Exception as exc:
+            return DockerOrphanCleanupReport(
+                daemon_id, tuple(removed), tuple(skipped), container_id,
+                "removal_confirmed_but_audit_failed:" + type(exc).__name__,
+            )
+        if audit_recorded is not True:
+            return DockerOrphanCleanupReport(
+                daemon_id, tuple(removed), tuple(skipped), container_id,
+                "removal_confirmed_but_audit_not_confirmed",
+            )
 
     return DockerOrphanCleanupReport(
         daemon_id, tuple(removed), tuple(skipped), None, "approved_cleanup_confirmed",
