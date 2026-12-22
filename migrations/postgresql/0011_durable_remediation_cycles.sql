@@ -90,20 +90,64 @@ CREATE TABLE remediation_attempt_index (
     attempt integer NOT NULL CHECK (attempt >= 1),
     request_json text NOT NULL,
     request_digest char(64) NOT NULL CHECK (request_digest ~ '^[0-9a-f]{64}$'),
-    UNIQUE(parent_task_id, attempt)
+    UNIQUE(parent_task_id, attempt),
+    UNIQUE(remediation_id, parent_task_id, attempt)
 );
 CREATE TRIGGER remediation_attempt_index_no_update_or_delete
     BEFORE UPDATE OR DELETE ON remediation_attempt_index
     FOR EACH ROW EXECUTE FUNCTION reject_append_only_mutation();
 
 CREATE TABLE remediation_dispatches (
-    remediation_id varchar(64) PRIMARY KEY REFERENCES remediation_attempt_index(remediation_id) ON DELETE RESTRICT,
+    remediation_id varchar(64) PRIMARY KEY,
     parent_task_id varchar(64) NOT NULL REFERENCES remediation_cycles(parent_task_id) ON DELETE RESTRICT,
     attempt integer NOT NULL CHECK (attempt >= 1),
+    task_digest char(64) NOT NULL CHECK (task_digest ~ '^[0-9a-f]{64}
+CREATE TRIGGER remediation_dispatches_no_update_or_delete
+    BEFORE UPDATE OR DELETE ON remediation_dispatches
+    FOR EACH ROW EXECUTE FUNCTION reject_append_only_mutation();
+
+CREATE TABLE remediation_dispatch_events (
+    event_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    remediation_id varchar(64) NOT NULL REFERENCES remediation_dispatches(remediation_id) ON DELETE RESTRICT,
+    parent_task_id varchar(64) NOT NULL REFERENCES remediation_cycles(parent_task_id) ON DELETE RESTRICT,
+    actor_id varchar(100) NOT NULL,
+    occurred_at timestamptz NOT NULL,
     task_digest char(64) NOT NULL CHECK (task_digest ~ '^[0-9a-f]{64}$'),
-    approval_id bigint NOT NULL,
+    approval_id bigint NOT NULL REFERENCES approval_events(approval_id) ON DELETE RESTRICT,
+    idempotency_key varchar(200) NOT NULL UNIQUE
+);
+CREATE INDEX remediation_dispatch_events_lookup_idx
+    ON remediation_dispatch_events(remediation_id, event_id);
+
+CREATE OR REPLACE FUNCTION guard_remediation_dispatch_event()
+RETURNS trigger LANGUAGE plpgsql AS $function$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM remediation_dispatches
+        WHERE remediation_id = NEW.remediation_id
+          AND parent_task_id = NEW.parent_task_id
+          AND task_digest = NEW.task_digest
+          AND approval_id = NEW.approval_id
+    ) THEN
+        RAISE EXCEPTION 'dispatch event must match immutable dispatch receipt'
+            USING ERRCODE = '55000';
+    END IF;
+    RETURN NEW;
+END
+$function$;
+CREATE TRIGGER remediation_dispatch_event_receipt_guard
+    BEFORE INSERT ON remediation_dispatch_events
+    FOR EACH ROW EXECUTE FUNCTION guard_remediation_dispatch_event();
+CREATE TRIGGER remediation_dispatch_events_no_update_or_delete
+    BEFORE UPDATE OR DELETE ON remediation_dispatch_events
+    FOR EACH ROW EXECUTE FUNCTION reject_append_only_mutation();
+
+COMMIT;
+),
+    approval_id bigint NOT NULL REFERENCES approval_events(approval_id) ON DELETE RESTRICT,
     queued_at timestamptz NOT NULL,
-    UNIQUE(remediation_id, parent_task_id, attempt)
+    FOREIGN KEY (remediation_id, parent_task_id, attempt)
+        REFERENCES remediation_attempt_index(remediation_id, parent_task_id, attempt) ON DELETE RESTRICT
 );
 CREATE TRIGGER remediation_dispatches_no_update_or_delete
     BEFORE UPDATE OR DELETE ON remediation_dispatches
