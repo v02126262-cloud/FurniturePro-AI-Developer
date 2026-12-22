@@ -84,16 +84,17 @@ def execute_approved_orphan_cleanup(
     if not isinstance(approved_container_ids, (tuple, list)) or not approved_container_ids:
         raise DockerOrphanCleanupError("At least one exact container ID must be approved.")
     approved = tuple(approved_container_ids)
-    if len(approved) != len(set(approved)) or any(
-        not isinstance(value, str) or not _CONTAINER_ID.fullmatch(value) for value in approved
-    ):
-        raise DockerOrphanCleanupError("Approved container IDs must be unique canonical IDs.")
+    if any(not isinstance(value, str) or not _CONTAINER_ID.fullmatch(value) for value in approved):
+        raise DockerOrphanCleanupError("Approved container IDs must be canonical IDs.")
+    if len(approved) != len(set(approved)):
+        raise DockerOrphanCleanupError("Approved container IDs must be unique.")
 
     candidates = {}
     for candidate in plan.candidates:
         if not isinstance(candidate, ReconciliationCandidate):
             raise DockerOrphanCleanupError("Plan contains an unsupported candidate record.")
-        if (not _CONTAINER_ID.fullmatch(candidate.container_id)
+        if (not isinstance(candidate.container_id, str)
+                or not _CONTAINER_ID.fullmatch(candidate.container_id)
                 or not isinstance(candidate.execution_id, str)
                 or not _EXECUTION_ID.fullmatch(candidate.execution_id)
                 or isinstance(candidate.age_seconds, bool)
@@ -133,6 +134,7 @@ def execute_approved_orphan_cleanup(
             or fresh.state not in {"exited", "dead"}
             or isinstance(fresh.created_at, bool)
             or not isinstance(fresh.created_at, int)
+            or fresh.created_at < 0
             or fresh.created_at > now_epoch - stale_after_seconds
         ):
             skipped.append(container_id)
