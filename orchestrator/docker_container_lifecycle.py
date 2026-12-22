@@ -112,6 +112,8 @@ def execute_docker_container(
         # A failed start may still have partially started the container.
         # From this point onward, always attempt stop before removal.
         started = True
+        if bool(getattr(backend, "cancel_requested", False)):
+            raise ProcessCancelled("Docker execution was cancelled before container start.")
         backend.start(container_id, _remaining(deadline, clock))
         try:
             exit_code = backend.wait(container_id, _remaining(deadline, clock))
