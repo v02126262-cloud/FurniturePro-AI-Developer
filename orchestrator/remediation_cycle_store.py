@@ -399,11 +399,14 @@ class SQLiteRemediationCycleStore:
                 if handoff is None:
                     raise RemediationStoreError("A fresh audit handoff is required to record an audit result.")
                 original = previous_cycle.attempts[0]
-                expected_cycle = record_remediation_result(
-                    previous_cycle,
-                    spec=TaskSpec(original.task, original.project, original.allowed_paths),
-                    handoff=handoff,
-                )
+                try:
+                    expected_cycle = record_remediation_result(
+                        previous_cycle,
+                        spec=TaskSpec(original.task, original.project, original.allowed_paths),
+                        handoff=handoff,
+                    )
+                except RemediationError as exc:
+                    raise RemediationStoreError("Fresh audit handoff failed remediation validation.") from exc
                 if cycle != expected_cycle:
                     raise RemediationStoreError("Remediation cycle state does not match the supplied fresh audit handoff.")
             if (len(cycle.attempts) < len(previous_cycle.attempts)
