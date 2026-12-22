@@ -152,7 +152,9 @@ def execute_approved_orphan_cleanup(
     The caller's before_remove callback must revalidate the human approval and
     the durable execution/recovery journal for this exact candidate. It is
     called after fresh inspection and immediately before the single remove.
-    A callback result other than literal True prevents mutation.
+    after_remove must persist the confirmed result to a durable audit sink.
+    A callback result other than literal True prevents mutation or leaves the
+    confirmed physical removal explicitly marked as an audit failure.
     """
     if not isinstance(plan, DockerReconciliationPlan) or plan.dry_run is not True:
         raise DockerOrphanCleanupError("A read-only orphan reconciliation plan is required.")
