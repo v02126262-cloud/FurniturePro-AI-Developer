@@ -55,6 +55,7 @@ class DockerEngineOrphanCleanupBackend:
         *,
         timeout_seconds: float = 5.0,
         output_limit_bytes: int = 4096,
+        docker_executable: str = "/usr/bin/docker",
     ) -> None:
         if not isinstance(probe, DockerEngineAPIProbe):
             raise DockerOrphanCleanupError("A trusted Docker Engine API probe is required.")
@@ -64,6 +65,11 @@ class DockerEngineOrphanCleanupBackend:
         launcher_endpoint = getattr(launcher, "docker_endpoint", None)
         if not isinstance(launcher_endpoint, str) or launcher_endpoint != probe_endpoint:
             raise DockerOrphanCleanupError("Docker Engine probe and CLI launcher must use the same pinned socket.")
+        if not isinstance(docker_executable, str) or not docker_executable.startswith("/") or "\\x00" in docker_executable:
+            raise DockerOrphanCleanupError("docker_executable must be an explicit absolute path.")
+        allowed = getattr(launcher, "allowed_executables", None)
+        if allowed is not None and docker_executable not in allowed:
+            raise DockerOrphanCleanupError("docker_executable is not in the trusted launcher's allowlist.")
         if (isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float))
                 or not 0.1 <= timeout_seconds <= 30.0):
             raise DockerOrphanCleanupError("Docker CLI timeout is outside its permitted range.")
@@ -72,6 +78,7 @@ class DockerEngineOrphanCleanupBackend:
             raise DockerOrphanCleanupError("Docker CLI output limit is outside its permitted range.")
         self._probe = probe
         self._launcher = launcher
+        self._docker_executable = docker_executable
         self._timeout = float(timeout_seconds)
         self._output_limit = output_limit_bytes
         self._pinned_daemon_id = self._read_daemon_id()
@@ -144,7 +151,7 @@ class DockerEngineOrphanCleanupBackend:
         self.daemon_id
         try:
             result = supervise_process(
-                ("docker", "rm", container_id),
+                (self._docker_executable, "rm", container_id),
                 self._launcher,
                 timeout_seconds=min(float(timeout_seconds), self._timeout),
                 output_limit_bytes=self._output_limit,
