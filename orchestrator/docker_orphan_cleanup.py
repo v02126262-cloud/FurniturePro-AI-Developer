@@ -33,7 +33,9 @@ class DockerOrphanCleanupBackend(Protocol):
 
     def inspect(self, container_id: str) -> ContainerInventoryItem | None: ...
 
-    def remove(self, container_id: str, timeout_seconds: float) -> None: ...
+    def remove(self, container_id: str, timeout_seconds: float) -> None:
+        """Remove this exact stopped container without force-removal semantics."""
+        ...
 
 
 @dataclass(frozen=True)
