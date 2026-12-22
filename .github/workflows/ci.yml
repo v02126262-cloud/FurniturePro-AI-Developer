@@ -16,6 +16,7 @@ on:
   pull_request:
     branches:
       - main
+      - feature/supervisor-cancellation
       - feature/queue-event-chain-audit
       - feature/postgresql-worker-runtime
       - feature/docker-daemon-preflight
