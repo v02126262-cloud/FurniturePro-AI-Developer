@@ -301,6 +301,10 @@ class SQLiteLearningPlaybookStore:
                     "SELECT * FROM learning_playbook_versions WHERE version_id=?",
                     (replay["to_version_id"],),
                 ).fetchone())
+                if version.source_version_id != proposal.source_version_id:
+                    raise PlaybookError(
+                        "Idempotency key was reused for a different rollback source."
+                    )
                 connection.commit()
                 return version
 
