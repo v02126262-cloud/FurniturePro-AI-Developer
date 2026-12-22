@@ -137,6 +137,44 @@ class ProcessSupervisorTests(unittest.TestCase):
         self.assertTrue(process.killed)
         self.assertTrue(process.closed)
 
+    def test_callback_exception_stops_process_group_before_close(self):
+        process = FakeProcess(never_exit=True)
+        def broken_check():
+            raise RuntimeError("cancel source unavailable")
+        with self.assertRaisesRegex(RuntimeError, "cancel source unavailable"):
+            supervise_process(
+                ("trusted-tool",), lambda argv: process,
+                timeout_seconds=2, output_limit_bytes=20,
+                cancel_check=broken_check,
+            )
+        self.assertTrue(process.terminated)
+        self.assertTrue(process.closed)
+
+    def test_invalid_callback_result_stops_process_group_before_close(self):
+        process = FakeProcess(never_exit=True)
+        with self.assertRaisesRegex(ProcessSupervisorError, "invalid result"):
+            supervise_process(
+                ("trusted-tool",), lambda argv: process,
+                timeout_seconds=2, output_limit_bytes=20,
+                cancel_check=lambda: "yes",
+            )
+        self.assertTrue(process.terminated)
+        self.assertTrue(process.closed)
+
+    def test_callback_exception_fails_closed_if_group_cannot_be_stopped(self):
+        class Unstoppable(FakeProcess):
+            def wait_group(self, timeout_seconds):
+                return False
+        process = Unstoppable(never_exit=True, stubborn=True)
+        with self.assertRaisesRegex(ProcessSupervisorError, "termination could not be confirmed"):
+            supervise_process(
+                ("trusted-tool",), lambda argv: process,
+                timeout_seconds=2, output_limit_bytes=20,
+                cancel_check=lambda: (_ for _ in ()).throw(RuntimeError("callback failed")),
+            )
+        self.assertTrue(process.killed)
+        self.assertTrue(process.closed)
+
     def test_rejects_invalid_cancellation_check_before_launch(self):
         called = []
         with self.assertRaises(ValueError):
