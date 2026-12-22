@@ -194,8 +194,8 @@ class DockerCliBackend:
         if not isinstance(docker_executable, str) or not docker_executable.startswith("/") or "\x00" in docker_executable:
             raise TypeError("docker_executable must be an explicit absolute path.")
         allowed = getattr(launcher, "allowed_executables", None)
-        if allowed is not None and docker_executable not in allowed:
-            raise TypeError("docker_executable is not in the trusted launcher's allowlist.")
+        if not isinstance(allowed, (tuple, list)) or docker_executable not in allowed:
+            raise TypeError("docker_executable must be present in the trusted launcher's allowlist.")
         if not 0.1 <= cleanup_timeout_seconds <= 30:
             raise ValueError("Cleanup timeout must be between 0.1 and 30 seconds.")
         if not 1 <= cleanup_output_limit_bytes <= 65536:
