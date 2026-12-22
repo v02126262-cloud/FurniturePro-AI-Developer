@@ -282,6 +282,7 @@ class DockerOrphanCleanupTests(unittest.TestCase):
                 self.plan, self.backend,
                 approved_container_ids=[self.container_id, self.container_id],
                 before_remove=lambda candidate: True,
+                after_remove=lambda candidate: True,
                 now_epoch=self.now,
             )
         self.assertEqual(self.backend.calls, [])
