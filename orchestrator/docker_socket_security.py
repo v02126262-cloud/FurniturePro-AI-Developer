@@ -23,7 +23,7 @@ def validate_docker_socket_path(
     """Validate path components and return the final socket's stable stat identity."""
     if expected_uid is None:
         expected_uid = os.getuid()
-    if (not isinstance(socket_path, str) or not socket_path.startswith("/")
+    if (not isinstance(socket_path, str) or not socket_path.startswith("/") or socket_path.startswith("//")
             or "\x00" in socket_path or ".." in socket_path.split("/")
             or os.path.normpath(socket_path) != socket_path):
         raise DockerSocketSecurityError("Docker socket path must be canonical and absolute.")
