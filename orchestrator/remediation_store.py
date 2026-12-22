@@ -38,6 +38,32 @@ def _cycle_payload(cycle: RemediationCycle) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+def _require_forward_transition(previous: RemediationCycle, current: RemediationCycle) -> None:
+    """Reject snapshot rewrites, attempt-history edits, and terminal-state rollback."""
+    _validate_cycle(previous)
+    _validate_cycle(current)
+    if (previous.parent_task_id != current.parent_task_id
+            or previous.max_attempts != current.max_attempts):
+        raise RemediationStoreError("Remediation cycle identity and attempt limit are immutable.")
+    if previous == current:
+        return
+    if previous.status in {CycleStatus.PASSED, CycleStatus.EXHAUSTED}:
+        raise RemediationStoreError("A terminal remediation cycle cannot be reopened or changed.")
+    old_count, new_count = len(previous.attempts), len(current.attempts)
+    if new_count == old_count:
+        if current.attempts != previous.attempts:
+            raise RemediationStoreError("Persisted remediation attempts are immutable.")
+        if current.status not in {CycleStatus.PASSED, CycleStatus.EXHAUSTED}:
+            raise RemediationStoreError("A cycle without a new attempt may only become terminal.")
+        return
+    if new_count != old_count + 1:
+        raise RemediationStoreError("A remediation cycle may append exactly one attempt per transition.")
+    if (current.status != CycleStatus.NEEDS_AUTHORIZATION
+            or current.latest_audit_passed is not False
+            or current.attempts[:-1] != previous.attempts):
+        raise RemediationStoreError("A new remediation attempt must extend the exact prior history.")
+
+
 def _decode_cycle(payload: str) -> RemediationCycle:
     try:
         value = json.loads(payload)
@@ -157,6 +183,8 @@ class SQLiteRemediationStore:
                 return current
             if current != expected_revision:
                 raise RemediationStoreError("Remediation cycle revision changed; reload before saving.")
+            if row is not None:
+                _require_forward_transition(_decode_cycle(row["payload_json"]), cycle)
             revision = current + 1
             self._connection.execute(
                 """INSERT INTO remediation_cycle_events(
