@@ -172,3 +172,21 @@ The per-request maximum is an operator-declared bound, not a universal API guara
 ## Paired behavioral learning evaluation
 
 The data-only `orchestrator.learning_effectiveness` evaluator compares human rubric scores for the same benchmark task, exact task digest, provider/model identity, and identical reviewer panel before and after a candidate lesson is introduced. It requires at least two distinct reviewers by default, one review per reviewer in each group, different output digests, and a configurable minimum score improvement. The result is a measurable comparison signal, not proof of causation or statistical significance. It does not approve lessons, change prompts, or promote candidates automatically; a human still decides whether the evidence is sufficient.
+
+
+## Versioned learning playbooks and rollback
+
+`orchestrator.learning_playbook_versions.SQLiteLearningPlaybookStore` snapshots
+the safe approved lesson view into immutable, digest-verified playbook versions.
+A release proposal is prepared from the current approved lessons, then requires
+a separate explicit human approval for that exact snapshot digest before it
+can be published. Publishing uses an expected-revision check and an
+idempotency key; a stale proposal or a newer rejection fails closed.
+
+Rollback never edits or deletes a prior version. An operator selects a
+previous version, prepares a rollback proposal, records a separate human
+approval for that exact target snapshot, and publishes it as a new version
+whose `source_version_id` identifies the historical version being restored.
+The append-only event ledger records both publication and rollback. This
+provides a reversible knowledge release history without automatically
+changing model behavior or bypassing lesson-level approval.
