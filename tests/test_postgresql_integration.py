@@ -18,6 +18,7 @@ import subprocess
 import tempfile
 import uuid
 import unittest
+from unittest.mock import patch
 
 try:
     import psycopg
@@ -1104,6 +1105,31 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         self.assertEqual(
             len(journal.events("pg-inspector-terminal")), 2,
         )
+
+    def test_postgresql_recovery_inspector_detects_same_count_snapshot_mutation(self):
+        journal = PostgreSQLDockerRecoveryJournal(self.connect)
+        journal.claim(
+            "pg-inspector-mutating", "d" * 64, "worker-mutating",
+            now_epoch=100, lease_seconds=300,
+        )
+        initial = {
+            "ok": True, "execution_count": 1, "event_count": 1,
+            "snapshot_digest": "a" * 64,
+        }
+        changed = {
+            "ok": True, "execution_count": 1, "event_count": 1,
+            "snapshot_digest": "b" * 64,
+        }
+        with patch(
+            "orchestrator.postgresql_recovery_inspector.verify_postgresql_recovery_journal",
+            side_effect=(initial, changed),
+        ):
+            report = inspect_postgresql_recovery_state(
+                self.connect, now_epoch=200, max_items=10,
+            )
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["reason"], "journal_changed_during_inspection")
+        self.assertEqual(report["items"], [])
 
     def test_postgresql_reconciliation_plan_sync_uses_portable_recovery_journal(self):
         journal = PostgreSQLDockerRecoveryJournal(self.connect)
