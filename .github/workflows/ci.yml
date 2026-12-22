@@ -15,6 +15,7 @@ on:
       - main
       - feature/queue-event-chain-audit
       - feature/authorized-sandbox-runtime
+      - feature/postgresql-remediation-cycles
       - feature/docker-daemon-preflight
       - feature/remediation-scope-invariant
       - feature/remote-anchor-reference-service
