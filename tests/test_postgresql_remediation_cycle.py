@@ -70,7 +70,7 @@ class PostgreSQLRemediationCycleTests(unittest.TestCase):
         artifacts = (
             Artifact("1", base.task_id, Role.TECHNICAL_LEAD, "acceptance_criteria", "Reject malformed input.", Phase.PLANNING),
             Artifact("2", base.task_id, Role.SPECIALIST_ENGINEER, "implementation_proposal", "Implement strict parser.", Phase.SPECIALIST_WORK),
-            Artifact("3", base.task_id, Role.SPECIALIST_ENGINEER, "changed_file_list", "- src/parser.py\\n- tests/test_parser.py", Phase.SPECIALIST_WORK),
+            Artifact("3", base.task_id, Role.SPECIALIST_ENGINEER, "changed_file_list", "- src/parser.py\n- tests/test_parser.py", Phase.SPECIALIST_WORK),
             Artifact("4", base.task_id, Role.QA_ENGINEER, "test_evidence", "Initial tests executed.", Phase.QA),
         )
         self.run = TaskRun(
