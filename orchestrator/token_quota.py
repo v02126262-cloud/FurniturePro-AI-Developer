@@ -159,6 +159,8 @@ class DailyTokenUsageLedger:
                     self._connection.rollback()
                     raise
             self._connection.executescript("""
+                -- Serialize trigger replacement across concurrent ledger constructors.
+                BEGIN IMMEDIATE;
                 CREATE UNIQUE INDEX IF NOT EXISTS provider_token_reservation_reserved_once
                 ON provider_token_reservation_events(reservation_id)
                 WHERE event_type = 'reserved';
@@ -267,8 +269,14 @@ class DailyTokenUsageLedger:
                       AND terminal.event_type IN ('settled', 'unknown', 'not_sent')
                 )
                 BEGIN SELECT RAISE(ABORT, 'reservation cannot be released without terminal event'); END;
+                COMMIT;
             """)
         except (sqlite3.Error, OSError) as exc:
+            try:
+                if self._connection.in_transaction:
+                    self._connection.rollback()
+            except sqlite3.Error:
+                pass
             raise RuntimeError(f"Could not initialize daily token ledger: {type(exc).__name__}") from exc
 
     @staticmethod

@@ -96,7 +96,7 @@
 - [x] Add deterministic independent audit of task evidence, scope, QA status, workspace audit result, and supplied security findings.
 - [x] Route audit outcomes to remediation or human-acceptance review without automatic workflow advancement.
 - [x] Add a parent-linked remediation planner with unchanged file scope, explicit authorization lookup, fresh re-audit outcomes, and a bounded retry ceiling.
-- [x] Persist remediation-cycle snapshots and append-only events with revision fencing; require latest exact-scope human intake approval and atomically enqueue each remediation attempt once in the same SQLite database. See [Durable remediation-cycle storage](remediation-cycle-storage.md). PostgreSQL parity remains open.
+- [x] Persist remediation-cycle snapshots and append-only events with revision fencing; require latest exact-scope human intake approval and atomically enqueue each remediation attempt once in SQLite and PostgreSQL. See [Durable remediation-cycle storage](remediation-cycle-storage.md) and [PostgreSQL remediation-cycle persistence](postgresql-remediation-cycles.md). Real PostgreSQL 15-18 CI validation is required before production enablement.
 - [ ] Measure task completion quality and cost with verified token/pricing data and independently reviewed benchmark outcomes.
 - [ ] Require independent review before a task is marked complete.
 
