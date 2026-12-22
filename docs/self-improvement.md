@@ -31,7 +31,7 @@ Use three separate stores:
 - **Candidate lessons:** quarantined suggestions that have not been accepted.
 - **Approved playbook:** human-approved, versioned lessons and evaluation cases.
 
-The model may read approved lessons within the task's scope. It may propose changes to the playbook, but cannot approve or publish them.
+The model may read approved lessons within the task's scope. Retrieval also fails closed for lessons whose deterministic review flags possible sensitive data or instruction-injection patterns, even if a human decision was mistakenly recorded as ACCEPT. This filter is a defense-in-depth safeguard, not a substitute for trusted evidence ingestion or human review. It may propose changes to the playbook, but cannot approve or publish them.
 
 ## Autonomy levels
 
