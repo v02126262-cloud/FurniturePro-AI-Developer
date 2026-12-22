@@ -1,5 +1,6 @@
 import os
 import socket
+import stat
 import tempfile
 import unittest
 
@@ -30,6 +31,20 @@ class DockerSocketSecurityTests(unittest.TestCase):
             os.lstat(self.path).st_dev,
             os.lstat(self.path).st_ino,
         ))
+
+    def test_accepts_group_writable_socket_inside_private_runtime_directory(self):
+        os.chmod(self.path, 0o660)
+        identity = validate_docker_socket_path(self.path)
+        self.assertEqual(identity[4], 0o660)
+
+    def test_rejects_group_writable_socket_when_parent_is_not_private(self):
+        os.chmod(self.path, 0o660)
+        os.chmod(self.temp.name, 0o750)
+        try:
+            with self.assertRaisesRegex(DockerSocketSecurityError, "untrusted group"):
+                validate_docker_socket_path(self.path)
+        finally:
+            os.chmod(self.temp.name, 0o700)
 
     def test_rejects_symlink_socket_path(self):
         link = os.path.join(self.temp.name, "linked.sock")
