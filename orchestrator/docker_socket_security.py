@@ -1,9 +1,11 @@
 """Filesystem and peer checks for a trusted local Docker Unix socket.
 
 The path check requires every directory component to be non-symlinked and not
-writable by group/other users. This prevents a different unprivileged UID from
-replacing the socket after validation. Same-UID processes are inside the host
-user's trust boundary; SO_PEERCRED additionally verifies the connected daemon UID.
+writable by group/other users. A group-writable socket is accepted only when
+its immediate parent is owned by the expected user and has no group/other
+permissions, making the socket inaccessible to those groups through the path.
+Same-UID processes remain inside the host user's trust boundary; SO_PEERCRED
+additionally verifies the connected daemon UID.
 """
 from __future__ import annotations
 
@@ -32,6 +34,7 @@ def validate_docker_socket_path(
     if not components:
         raise DockerSocketSecurityError("Docker socket path is empty.")
     current = ""
+    parent_stat = None
     for index, component in enumerate(components):
         current += "/" + component
         try:
@@ -48,8 +51,18 @@ def validate_docker_socket_path(
                 raise DockerSocketSecurityError("Docker socket owner does not match the expected user.")
             if item.st_mode & stat.S_IWOTH:
                 raise DockerSocketSecurityError("World-writable Docker sockets are forbidden.")
-            if item.st_mode & stat.S_IWGRP and item.st_gid not in os.getgroups() and item.st_gid != os.getgid():
-                raise DockerSocketSecurityError("Docker socket is writable by an untrusted group.")
+            if item.st_mode & stat.S_IWGRP:
+                # Rootless Docker may create a 0660 socket with a system group
+                # (often GID 0). That is safe only when the containing runtime
+                # directory is private to the expected UID (typically 0700).
+                private_parent = (
+                    parent_stat is not None
+                    and parent_stat.st_uid == expected_uid
+                    and stat.S_IMODE(parent_stat.st_mode) & 0o077 == 0
+                )
+                trusted_group = item.st_gid in os.getgroups() or item.st_gid == os.getgid()
+                if not trusted_group and not private_parent:
+                    raise DockerSocketSecurityError("Docker socket is writable by an untrusted group.")
         else:
             if not stat.S_ISDIR(item.st_mode):
                 raise DockerSocketSecurityError("Every Docker socket parent component must be a directory.")
@@ -58,6 +71,7 @@ def validate_docker_socket_path(
             sticky_root_directory = item.st_uid == 0 and bool(item.st_mode & stat.S_ISVTX)
             if item.st_mode & 0o022 and not sticky_root_directory:
                 raise DockerSocketSecurityError("Docker socket parent directory is writable by group or others.")
+            parent_stat = item
 
     return (item.st_dev, item.st_ino, item.st_uid, item.st_gid, stat.S_IMODE(item.st_mode))
 
