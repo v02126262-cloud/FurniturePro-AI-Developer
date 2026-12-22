@@ -10,6 +10,7 @@ on:
       - feature/remediation-scope-invariant
       - feature/remote-anchor-reference-service
       - feature/postgres-persistence-contract
+      - feature/postgresql-docker-recovery-journal
   pull_request:
     branches:
       - main
