@@ -281,6 +281,17 @@ class DockerOrphanCleanupTests(unittest.TestCase):
         self.assertEqual(report.reason, "fresh_inventory_no_longer_matches_plan")
         self.assertEqual([call[0] for call in self.backend.calls], ["inspect"])
 
+    def test_malformed_unhashable_fresh_state_is_skipped_without_removal(self):
+        self.backend.items[self.container_id] = ContainerInventoryItem(
+            self.container_id, dict(self.item.labels), ["exited"],
+            self.item.created_at, self.item.daemon_id,
+        )
+        report = self.execute()
+        self.assertEqual(report.removed_ids, ())
+        self.assertEqual(report.skipped_ids, (self.container_id,))
+        self.assertEqual(report.reason, "fresh_inventory_no_longer_matches_plan")
+        self.assertEqual([call[0] for call in self.backend.calls], ["inspect"])
+
     def test_changed_execution_label_is_not_removed(self):
         labels = dict(self.item.labels)
         labels[EXECUTION_LABEL] = "different-task"
