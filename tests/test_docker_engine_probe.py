@@ -55,6 +55,25 @@ class DockerEngineAPIProbeTests(unittest.TestCase):
         self.assertEqual(connection.request_args[2], {"Accept": "application/json"})
         self.assertTrue(connection.closed)
 
+    def test_ping_uses_read_only_endpoint_and_validates_response(self):
+        probe, connection = self.make_probe(FakeResponse(body=b"OK"))
+        self.assertEqual(probe.ping(), "OK")
+        self.assertEqual(connection.request_args[0], "GET")
+        self.assertEqual(connection.request_args[1], "/_ping")
+        self.assertEqual(connection.request_args[2], {"Accept": "text/plain"})
+        self.assertTrue(connection.closed)
+
+        probe, _ = self.make_probe(FakeResponse(body=b"NOT OK"))
+        with self.assertRaises(DockerEngineProbeError):
+            probe.ping()
+
+    def test_daemon_version_uses_read_only_unversioned_endpoint(self):
+        probe, connection = self.make_probe(FakeResponse(body=b'{"Version":"29.0"}'))
+        self.assertEqual(probe.daemon_version(), {"Version": "29.0"})
+        self.assertEqual(connection.request_args[0], "GET")
+        self.assertEqual(connection.request_args[1], "/version")
+        self.assertTrue(connection.closed)
+
     def test_image_reference_is_encoded_as_one_path_segment(self):
         probe, connection = self.make_probe(FakeResponse(body=b'{"RepoDigests":[]}'))
         probe.inspect_image("registry.example/team/image@sha256:" + "a" * 64)
