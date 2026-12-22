@@ -17,6 +17,7 @@ on:
       - feature/docker-daemon-preflight
       - feature/remediation-scope-invariant
       - feature/remote-anchor-reference-service
+      - feature/postgresql-docker-recovery-journal
   workflow_dispatch:
 
 permissions:
