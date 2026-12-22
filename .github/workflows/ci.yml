@@ -9,7 +9,9 @@ on:
       - feature/docker-daemon-preflight
       - feature/remediation-scope-invariant
       - feature/remote-anchor-reference-service
+      - feature/self-learning-engine-hardening
       - feature/postgres-persistence-contract
+      - feature/versioned-learning-playbooks
   pull_request:
     branches:
       - main
