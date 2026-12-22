@@ -115,7 +115,8 @@ def plan_orphan_reconciliation(
         if not isinstance(item.state, str) or item.state not in _ALLOWED_STATES:
             rejected.append(ReconciliationRejection(cid, "unknown_container_state"))
             continue
-        if isinstance(item.created_at, bool) or not isinstance(item.created_at, int) or item.created_at > now_epoch:
+        if (isinstance(item.created_at, bool) or not isinstance(item.created_at, int)
+                or item.created_at < 0 or item.created_at > now_epoch):
             rejected.append(ReconciliationRejection(cid, "invalid_creation_time"))
             continue
         age = now_epoch - item.created_at
