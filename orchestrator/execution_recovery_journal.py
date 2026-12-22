@@ -113,6 +113,16 @@ class SQLiteDockerRecoveryJournal:
         if not isinstance(worker_id, str) or not _WORKER_ID.fullmatch(worker_id):
             raise RecoveryJournalError("Invalid recovery worker ID.")
 
+    @classmethod
+    def _validate_claim(cls, claim: RecoveryClaim) -> None:
+        if not isinstance(claim, RecoveryClaim):
+            raise RecoveryJournalError("A valid recovery claim is required.")
+        cls._validate(claim.execution_id, claim.container_id, claim.worker_id)
+        if isinstance(claim.generation, bool) or not isinstance(claim.generation, int) or claim.generation < 1:
+            raise RecoveryJournalError("Recovery claim generation must be a positive integer.")
+        if isinstance(claim.lease_until, bool) or not isinstance(claim.lease_until, int) or claim.lease_until < 0:
+            raise RecoveryJournalError("Recovery claim lease deadline must be a non-negative integer.")
+
     @staticmethod
     def _event_key(execution_id: str, generation: int, event_type: str) -> str:
         raw = f"{execution_id}:{generation}:{event_type}".encode("utf-8")
@@ -215,9 +225,7 @@ class SQLiteDockerRecoveryJournal:
         self, claim: RecoveryClaim, event_type: str, *,
         payload: Mapping[str, object], now_epoch: int,
     ) -> bool:
-        if not isinstance(claim, RecoveryClaim):
-            raise RecoveryJournalError("A valid recovery claim is required.")
-        self._validate(claim.execution_id, claim.container_id, claim.worker_id)
+        self._validate_claim(claim)
         if event_type not in ("candidate_recorded", "rejected_recorded"):
             raise RecoveryJournalError("Only candidate/rejection evidence can be recorded through this method.")
         if not isinstance(payload, Mapping):
@@ -251,11 +259,11 @@ class SQLiteDockerRecoveryJournal:
         self, claim: RecoveryClaim, *, outcome: str, now_epoch: int,
         reason: str = "",
     ) -> bool:
-        if outcome not in ("completed", "blocked"):
+        if not isinstance(outcome, str) or outcome not in ("completed", "blocked"):
             raise RecoveryJournalError("Outcome must be completed or blocked.")
         if isinstance(now_epoch, bool) or not isinstance(now_epoch, int) or now_epoch < 0:
             raise RecoveryJournalError("now_epoch must be a non-negative integer.")
-        self._validate(claim.execution_id, claim.container_id, claim.worker_id)
+        self._validate_claim(claim)
         if not isinstance(reason, str) or len(reason) > 500:
             raise RecoveryJournalError("Reason must be a string of at most 500 characters.")
         try:
