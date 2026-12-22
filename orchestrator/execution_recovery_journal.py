@@ -141,8 +141,8 @@ class SQLiteDockerRecoveryJournal:
             (key,),
         ).fetchone()
         if row is not None:
-            if (row["container_id"], row["event_type"], row["payload_json"]) != (
-                container_id, event_type, encoded
+            if (row["execution_id"], row["container_id"], row["event_type"], row["payload_json"]) != (
+                execution_id, container_id, event_type, encoded
             ):
                 raise RecoveryJournalError("Idempotency key already exists with different event data.")
             return False
