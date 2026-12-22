@@ -121,6 +121,7 @@ def supervise_process(
             if exited_at is not None and now - exited_at > float(termination_grace_seconds):
                 terminated = True
                 exit_code = _stop_process(handle, float(termination_grace_seconds))
+                process_group_stopped = True
                 break
 
             remaining = output_limit_bytes - output_bytes
