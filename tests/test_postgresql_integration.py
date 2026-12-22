@@ -59,6 +59,18 @@ from storage_contracts import (assert_fenced_queue_contract, assert_request_quot
 
 
 DSN = os.environ.get("TEST_POSTGRES_DSN")
+if DSN and make_conninfo is not None:
+    # Bound database waits so a lock/query regression fails with a useful error
+    # instead of leaving the integration job apparently alive indefinitely.
+    DSN = make_conninfo(
+        DSN,
+        connect_timeout=10,
+        options=(
+            "-c statement_timeout=90000 "
+            "-c lock_timeout=30000 "
+            "-c idle_in_transaction_session_timeout=120000"
+        ),
+    )
 SKIP_REASON = "Set TEST_POSTGRES_DSN and install psycopg[binary] to run real PostgreSQL integration tests."
 POSTGRES_VERSION = os.environ.get("TEST_POSTGRES_VERSION")
 
