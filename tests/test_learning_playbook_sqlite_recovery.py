@@ -153,7 +153,8 @@ class SQLitePlaybookRecoveryTests(unittest.TestCase):
         self.assertIsNone(self.store.active("sqlite-recovery"))
 
     def test_uncommitted_partial_release_is_discarded_after_process_crash(self):
-        script = r'''\nimport hashlib
+        script = r'''
+import hashlib
 import os
 import sqlite3
 import sys
@@ -180,7 +181,8 @@ connection.execute(
      "2026-12-22T06:00:00+00:00", digest, "crash-before-commit"),
 )
 os._exit(23)
-'''\n        crashed = subprocess.run(
+'''
+        crashed = subprocess.run(
             [sys.executable, "-c", script, self.db_path],
             check=False, capture_output=True, text=True, timeout=20,
         )
