@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from orchestrator.docker_execution import execute_prepared_docker_command
-from orchestrator.docker_sandbox import build_docker_invocation
+from orchestrator.docker_sandbox import DockerSandboxInvocation, build_docker_invocation
 from orchestrator.sandbox import build_sandbox_plan
 from orchestrator.task_contract import TaskSpec
 from orchestrator.process_supervisor import ProcessResult
@@ -33,7 +33,7 @@ class DockerExecutionTests(unittest.TestCase):
         self.assertEqual(report.result, expected)
         self.assertEqual(len(report.command_fingerprint), 64)
 
-    def test_rejects_non_docker_or_unpinned_invocation_before_launch(self):
+    def test_rejects_hand_constructed_invocation_before_launch(self):
         bad = DockerSandboxInvocation(
             argv=("sh", "-c", "echo unsafe"), image=self.image,
             workspace_mount="readonly", writable_mounts=(),
