@@ -208,7 +208,23 @@ class SQLiteLearningPlaybookStore:
         raw = row["entries_json"]
         if self._digest(raw) != row["snapshot_digest"]:
             raise PlaybookError("Rollback target snapshot failed its digest check.")
+        self._assert_entries_still_approved(scope, raw)
         return PlaybookProposal(scope, "rollback", row["snapshot_digest"], raw, target_version_id)
+
+    def _assert_entries_still_approved(self, scope: str, entries_json: str) -> None:
+        try:
+            entries = json.loads(entries_json)
+            current = {
+                item.lesson_id: item.lesson_digest
+                for item in self.ledger.approved_lessons(scope)
+            }
+        except (LearningError, ValueError, TypeError) as exc:
+            raise PlaybookError("Could not verify the current safe approved lesson set.") from exc
+        for entry in entries:
+            if not isinstance(entry, dict) or current.get(entry.get("lesson_id")) != entry.get("lesson_digest"):
+                raise PlaybookError(
+                    "A lesson in this snapshot is no longer approved or safe; release it again instead."
+                )
 
     def record_decision(
         self, proposal: PlaybookProposal, actor_id: str, decision: ReleaseDecision,
@@ -384,7 +400,11 @@ class SQLiteLearningPlaybookStore:
                WHERE h.scope=?""",
             (scope,),
         ).fetchone()
-        return self._version_row(row) if row is not None else None
+        if row is None:
+            return None
+        version = self._version_row(row)
+        self._assert_entries_still_approved(scope, _canonical(list(version.entries)))
+        return version
 
     def version(self, version_id: int) -> PlaybookVersion:
         if isinstance(version_id, bool) or not isinstance(version_id, int) or version_id < 1:
