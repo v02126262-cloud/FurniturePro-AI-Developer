@@ -109,6 +109,12 @@ class DockerContainerLifecycleTests(unittest.TestCase):
             timeout_seconds=30, output_limit_bytes=1024,
         )
 
+    def test_preexisting_cancellation_prevents_container_creation(self):
+        self.backend.cancel_requested = True
+        with self.assertRaises(DockerLifecycleError):
+            self.run_lifecycle()
+        self.assertEqual(self.backend.calls, [])
+
     def test_successful_lifecycle_removes_container(self):
         report = self.run_lifecycle()
         self.assertEqual(report.container_id, "a" * 64)
