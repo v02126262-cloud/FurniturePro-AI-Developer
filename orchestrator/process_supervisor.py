@@ -99,6 +99,7 @@ def supervise_process(
     exit_code: int | None = None
     eof = False
     exited_at: float | None = None
+    process_group_stopped = False
     try:
         while not eof or handle.poll() is None:
             if cancel_check is not None:
@@ -108,12 +109,14 @@ def supervise_process(
                 if cancelled:
                     terminated = True
                     _stop_process(handle, float(termination_grace_seconds))
+                    process_group_stopped = True
                     raise ProcessCancelled("Process execution was cancelled by the supervisor.")
             now = clock()
             if now >= deadline:
                 timed_out = True
                 terminated = True
                 exit_code = _stop_process(handle, float(termination_grace_seconds))
+                process_group_stopped = True
                 break
             if exited_at is not None and now - exited_at > float(termination_grace_seconds):
                 terminated = True
@@ -140,6 +143,7 @@ def supervise_process(
                     output_limited = True
                     terminated = True
                     exit_code = _stop_process(handle, float(termination_grace_seconds))
+                    process_group_stopped = True
                     break
 
             code = handle.poll()
@@ -159,5 +163,17 @@ def supervise_process(
             output_bytes=output_bytes, timed_out=timed_out,
             output_limited=output_limited, terminated=terminated,
         )
+    except BaseException as primary_error:
+        # Once the launcher exists, every exceptional exit must first prove that
+        # its entire process group is gone. Closing the handle alone is not cleanup.
+        if not process_group_stopped:
+            try:
+                _stop_process(handle, float(termination_grace_seconds))
+                process_group_stopped = True
+            except BaseException as cleanup_error:
+                raise ProcessSupervisorError(
+                    "Process supervision failed and process-group termination could not be confirmed."
+                ) from cleanup_error
+        raise primary_error
     finally:
         handle.close()
