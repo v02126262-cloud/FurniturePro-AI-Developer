@@ -380,6 +380,25 @@ class DockerOrphanCleanupTests(unittest.TestCase):
             )
         self.assertEqual(self.backend.calls, [])
 
+    def test_duplicate_execution_ids_in_plan_are_rejected(self):
+        original = self.plan.candidates[0]
+        duplicate = type(original)(
+            "b" * 64, original.execution_id, original.age_seconds, original.reason,
+        )
+        duplicated_plan = type(self.plan)(
+            self.plan.daemon_id, True, (original, duplicate),
+            self.plan.rejected, (),
+        )
+        with self.assertRaises(DockerOrphanCleanupError):
+            execute_approved_orphan_cleanup(
+                duplicated_plan, self.backend,
+                approved_container_ids=[self.container_id, duplicate.container_id],
+                before_remove=lambda candidate: True,
+                after_remove=lambda candidate: True,
+                now_epoch=self.now,
+            )
+        self.assertEqual(self.backend.calls, [])
+
     def test_wrong_daemon_identity_is_rejected_before_inspection(self):
         self.backend.daemon_id = "other-daemon"
         with self.assertRaises(DockerOrphanCleanupError):
