@@ -1,6 +1,6 @@
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from dataclasses import replace
 from pathlib import Path
 
 from orchestrator.approvals import ApprovalError, ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
@@ -66,10 +66,16 @@ class DurableRemediationStoreTests(unittest.TestCase):
         self.assertEqual(1, loaded_revision)
         self.assertLessEqual(len(self.cycle.attempts[-1].prompt), 4_000)
 
-    def test_revision_compare_and_swap_rejects_stale_writer(self):
+    def test_exact_snapshot_retry_is_idempotent_after_lost_response(self):
+        self.assertEqual(1, self.store.save_cycle(self.cycle, expected_revision=0))
+        self.assertEqual(1, self.store.save_cycle(self.cycle, expected_revision=0))
+
+    def test_revision_compare_and_swap_rejects_stale_changed_snapshot(self):
         self.store.save_cycle(self.cycle)
+        request = replace(self.cycle.attempts[-1], prompt="changed approved task")
+        changed = replace(self.cycle, attempts=(request,))
         with self.assertRaises(RemediationStoreError):
-            self.store.save_cycle(self.cycle, expected_revision=0)
+            self.store.save_cycle(changed, expected_revision=0)
 
     def test_dispatch_requires_exact_human_approval(self):
         request = self.cycle.attempts[-1]
