@@ -79,7 +79,6 @@ def execute_approved_sandbox_session(
     if not isinstance(expected_daemon_id, str) or not expected_daemon_id.strip():
         raise ValueError("An operator-pinned Docker daemon ID is required.")
 
-    _require_same_docker_endpoint(probe, backend, expected_docker_endpoint)
     spec = session.spec
     plan = session.manifest.plan
     workspace_root = session.workspace_root
@@ -88,6 +87,7 @@ def execute_approved_sandbox_session(
     pids_limit = session.manifest.invocation.pids_limit
 
     try:
+        _require_same_docker_endpoint(probe, backend, expected_docker_endpoint)
         # Validate the approval and exact staged content before preparing execution.
         authorized = require_docker_execution_approval(
             approval_ledger, spec, plan, workspace_root, image_digest,
