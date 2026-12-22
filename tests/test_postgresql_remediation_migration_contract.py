@@ -26,7 +26,7 @@ class PostgreSQLRemediationMigrationContractTests(unittest.TestCase):
 
     def test_cycle_revision_and_snapshot_events_are_database_guarded(self):
         self.assertIn("new.revision <> old.revision + 1", self.normalized)
-        self.assertIn("new.cycle_json", self.normalized)
+        self.assertIn("cycle_json = new.payload_json", self.normalized)
         self.assertIn("new.payload_json", self.normalized)
         self.assertIn("unique(parent_task_id, revision)", self.normalized)
         self.assertIn("remediation_cycle_event_snapshot_guard", self.normalized)
