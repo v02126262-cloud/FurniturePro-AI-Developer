@@ -8,8 +8,19 @@ from orchestrator.docker_container_lifecycle import (
     DockerLifecycleError,
     execute_docker_container,
 )
-from orchestrator.docker_sandbox import DockerSandboxInvocation
+from orchestrator.docker_sandbox import DockerSandboxInvocation, build_docker_invocation
+from orchestrator.sandbox import build_sandbox_plan
+from orchestrator.task_contract import TaskSpec
 from orchestrator.process_supervisor import ProcessCancelled, ProcessResult
+
+
+def make_invocation(command=("python", "-m", "unittest")):
+    image = "registry.example/sandbox@sha256:" + "a" * 64
+    spec = TaskSpec("Run isolated tests", "AI Developer", ("tests/test_app.py",))
+    plan = build_sandbox_plan(
+        spec, "docker-test", command, (), timeout_seconds=30, memory_mb=128,
+    )
+    return build_docker_invocation(spec, plan, "/srv/work", image)
 
 
 class FakeDockerCliLauncher:
@@ -58,11 +69,7 @@ class FakeBackend:
 
 class DockerCliBackendTests(unittest.TestCase):
     def setUp(self):
-        self.invocation = DockerSandboxInvocation(
-            argv=("docker", "run", "--rm", "--pull=never", "image@sha256:" + "a" * 64, "python"),
-            image="image@sha256:" + "a" * 64, workspace_mount="ro",
-            writable_mounts=(), workspace_root="/srv/work", cpu_count=1, pids_limit=64,
-        )
+        self.invocation = make_invocation()
         self.backend = DockerCliBackend(FakeDockerCliLauncher())
 
     def test_cli_backend_requires_allowlisted_executable(self):
@@ -104,26 +111,33 @@ class DockerCliBackendTests(unittest.TestCase):
         supervise.assert_not_called()
 
     @patch("orchestrator.docker_container_lifecycle.supervise_process")
+    def test_create_rejects_hand_constructed_invocation_before_subprocess(self, supervise):
+        forged = DockerSandboxInvocation(
+            argv=("docker", "run", "--privileged", "image", "sh"),
+            image="image", workspace_mount="rw", writable_mounts=(),
+            workspace_root="/srv/work", cpu_count=1, pids_limit=64,
+        )
+        with self.assertRaises(ValueError):
+            self.backend.create(forged, 5)
+        supervise.assert_not_called()
+
+    @patch("orchestrator.docker_container_lifecycle.supervise_process")
     def test_create_converts_run_to_create_and_removes_auto_remove(self, supervise):
         supervise.return_value = ProcessResult(0, b"a" * 64, b"", 64, False, False, False)
         self.assertEqual(self.backend.create(self.invocation, 5), "a" * 64)
-        self.assertEqual(supervise.call_args.args[0], (
-            "/usr/bin/docker", "create", "--pull=never", "image@sha256:" + "a" * 64, "python",
-        ))
+        self.assertEqual(
+            supervise.call_args.args[0],
+            ("/usr/bin/docker", "create", *self.invocation.argv[3:]),
+        )
 
     @patch("orchestrator.docker_container_lifecycle.supervise_process")
     def test_create_preserves_rm_argument_after_image(self, supervise):
-        image = "image@sha256:" + "a" * 64
-        invocation = DockerSandboxInvocation(
-            argv=("docker", "run", "--rm", "--pull=never", image, "python", "--rm", "script.py"),
-            image=image, workspace_mount="ro", writable_mounts=(),
-            workspace_root="/srv/work", cpu_count=1, pids_limit=64,
-        )
+        invocation = make_invocation(("python", "-m", "unittest", "--rm", "script.py"))
         supervise.return_value = ProcessResult(0, b"a" * 64, b"", 64, False, False, False)
         self.assertEqual(self.backend.create(invocation, 5), "a" * 64)
         self.assertEqual(
             supervise.call_args.args[0],
-            ("/usr/bin/docker", "create", "--pull=never", image, "python", "--rm", "script.py"),
+            ("/usr/bin/docker", "create", *invocation.argv[3:]),
         )
 
     @patch("orchestrator.docker_container_lifecycle.supervise_process")
@@ -151,12 +165,7 @@ class DockerCliBackendTests(unittest.TestCase):
 
 class DockerContainerLifecycleTests(unittest.TestCase):
     def setUp(self):
-        image = "registry.example/sandbox@sha256:" + "a" * 64
-        self.invocation = DockerSandboxInvocation(
-            argv=("docker", "run", "--rm", "--pull=never", image, "python", "-m", "unittest"),
-            image=image, workspace_mount="readonly", writable_mounts=(),
-            workspace_root="/srv/work", cpu_count=1, pids_limit=64,
-        )
+        self.invocation = make_invocation()
         self.backend = FakeBackend()
 
     def run_lifecycle(self):
@@ -164,6 +173,18 @@ class DockerContainerLifecycleTests(unittest.TestCase):
             self.invocation, self.backend,
             timeout_seconds=30, output_limit_bytes=1024,
         )
+
+    def test_lifecycle_rejects_hand_constructed_invocation_before_backend(self):
+        forged = DockerSandboxInvocation(
+            argv=("docker", "run", "--privileged", "image", "sh"),
+            image="image", workspace_mount="rw", writable_mounts=(),
+            workspace_root="/srv/work", cpu_count=1, pids_limit=64,
+        )
+        with self.assertRaises(ValueError):
+            execute_docker_container(
+                forged, self.backend, timeout_seconds=30, output_limit_bytes=1024,
+            )
+        self.assertEqual(self.backend.calls, [])
 
     def test_preexisting_cancellation_prevents_container_creation(self):
         self.backend.cancel_requested = True
