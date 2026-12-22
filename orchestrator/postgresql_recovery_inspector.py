@@ -105,6 +105,14 @@ def verify_postgresql_recovery_journal(
                FROM docker_recovery_events ORDER BY event_id"""
         )
         rows = cursor.fetchall()
+        snapshot_material = {
+            "executions": [list(row) for row in executions],
+            "events": [list(row) for row in rows],
+        }
+        snapshot_digest = hashlib.sha256(json.dumps(
+            snapshot_material, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")).hexdigest()
         grouped: dict[str, list[dict[str, object]]] = {}
         last_event_id = 0
         for row in rows:
@@ -214,6 +222,7 @@ def verify_postgresql_recovery_journal(
         return {
             "ok": not issues, "read_only": True, "database": "postgresql",
             "execution_count": execution_count, "event_count": event_count,
+            "snapshot_digest": snapshot_digest,
             "issues": issues, "truncated": False,
         }
     except PostgreSQLRecoveryInspectionError:
@@ -290,7 +299,8 @@ def inspect_postgresql_recovery_state(
     final_verification = verify_postgresql_recovery_journal(connection_factory, max_rows=10_000)
     if (not final_verification["ok"]
             or final_verification["execution_count"] != verification["execution_count"]
-            or final_verification["event_count"] != verification["event_count"]):
+            or final_verification["event_count"] != verification["event_count"]
+            or final_verification.get("snapshot_digest") != verification.get("snapshot_digest")):
         return {
             "ok": False, "read_only": True, "automatic_resume": False,
             "reason": "journal_changed_during_inspection",
