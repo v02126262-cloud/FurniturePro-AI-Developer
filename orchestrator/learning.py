@@ -326,10 +326,19 @@ class SQLiteLearningLedger:
                 params = (scope,)
             query += " ORDER BY l.created_at, l.lesson_id"
             rows = self._connection.execute(query, params).fetchall()
-            return tuple(CandidateLesson(
+            lessons = tuple(CandidateLesson(
                 row["lesson_id"], row["lesson_digest"], row["scope"], row["lesson"],
                 row["confidence"], tuple(json.loads(row["evidence_ids_json"])), row["created_at"]
             ) for row in rows)
+            # Human approval is necessary but not sufficient for prompt retrieval:
+            # never expose lessons containing detected secrets/PII or injection patterns.
+            unsafe_flags = {"possible_sensitive_data", "instruction_injection_pattern"}
+            safe_lessons = []
+            for lesson in lessons:
+                review = self.review_candidate(lesson.lesson_id)
+                if not unsafe_flags.intersection(review.flags):
+                    safe_lessons.append(lesson)
+            return tuple(safe_lessons)
         except (sqlite3.Error, ValueError, TypeError) as exc:
             raise LearningError(f"Could not read approved lessons: {type(exc).__name__}") from exc
 
