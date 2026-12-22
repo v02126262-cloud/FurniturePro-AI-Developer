@@ -59,6 +59,36 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
             self.assertEqual([e.event_type for e in journal.events(self.execution)],
                              ["reserved", "lease_expired", "reserved", "blocked"])
 
+    def test_claim_fails_closed_on_malformed_persisted_lease(self):
+        for column, value in (("lease_until", None), ("worker_id", None), ("generation", 0)):
+            with self.subTest(column=column):
+                with tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "recovery.sqlite"
+                    with SQLiteDockerRecoveryJournal(path) as journal:
+                        journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+                        journal._db.execute(
+                            f"UPDATE docker_recovery_executions SET {column}=? WHERE execution_id=?",
+                            (value, self.execution),
+                        )
+                        journal._db.commit()
+                        before = journal._db.execute(
+                            "SELECT status,worker_id,lease_until,generation FROM docker_recovery_executions WHERE execution_id=?",
+                            (self.execution,),
+                        ).fetchone()
+                        with self.assertRaises(RecoveryJournalError):
+                            journal.claim(
+                                self.execution, self.container, "worker-b", now_epoch=10_000,
+                            )
+                        after = journal._db.execute(
+                            "SELECT status,worker_id,lease_until,generation FROM docker_recovery_executions WHERE execution_id=?",
+                            (self.execution,),
+                        ).fetchone()
+                        self.assertEqual(tuple(after), tuple(before))
+                        self.assertEqual(
+                            [event.event_type for event in journal.events(self.execution)],
+                            ["reserved"],
+                        )
+
     def test_repeated_event_is_idempotent_and_payload_conflict_fails(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             claim = journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
