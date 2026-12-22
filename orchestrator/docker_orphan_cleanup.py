@@ -167,11 +167,17 @@ def execute_approved_orphan_cleanup(
             # Approval/journal verification may take time. Re-inspect after it,
             # immediately before mutation, to reject state or label changes.
             latest = backend.inspect(container_id)
-            if not still_matches(latest):
-                skipped.append(container_id)
-                return DockerOrphanCleanupReport(
-                    daemon_id, tuple(removed), tuple(skipped), None, "inventory_changed_before_remove",
-                )
+        except Exception as exc:
+            return DockerOrphanCleanupReport(
+                daemon_id, tuple(removed), tuple(skipped), container_id,
+                "pre_remove_recheck_failed:" + type(exc).__name__,
+            )
+        if not still_matches(latest):
+            skipped.append(container_id)
+            return DockerOrphanCleanupReport(
+                daemon_id, tuple(removed), tuple(skipped), None, "inventory_changed_before_remove",
+            )
+        try:
             backend.remove(container_id, float(timeout_seconds))
             remaining = backend.inspect(container_id)
         except Exception as exc:
