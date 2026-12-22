@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from orchestrator.approvals import ApprovalStage, SQLiteApprovalLedger
+from orchestrator.approvals import ApprovalError, ApprovalStage, SQLiteApprovalLedger
 from orchestrator.docker_container_lifecycle import DockerLifecycleError
 from orchestrator.process_supervisor import ProcessResult
 from orchestrator.sandbox import build_sandbox_plan
@@ -112,7 +112,7 @@ class ApprovedSandboxExecutionTests(unittest.TestCase):
             )
             staged = Path(session.workspace_root)
             backend = FakeBackend()
-            with self.assertRaises(DockerLifecycleError):
+            with self.assertRaises(ApprovalError):
                 execute_approved_sandbox_session(
                     session, ledger, FakeProbe(self.image), backend,
                     expected_daemon_id="PINNED-ROOTLESS-DAEMON",
@@ -126,7 +126,7 @@ class ApprovedSandboxExecutionTests(unittest.TestCase):
             staged = Path(session.workspace_root)
             (staged / "tests" / "test_app.py").write_text("# tampered\\n", encoding="utf-8")
             backend = FakeBackend()
-            with self.assertRaises(DockerLifecycleError):
+            with self.assertRaises(ApprovalError):
                 execute_approved_sandbox_session(
                     session, ledger, FakeProbe(self.image), backend,
                     expected_daemon_id="PINNED-ROOTLESS-DAEMON",
