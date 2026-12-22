@@ -1,0 +1,78 @@
+"""Filesystem and peer checks for a trusted local Docker Unix socket.
+
+The path check requires every directory component to be non-symlinked and not
+writable by group/other users. This prevents a different unprivileged UID from
+replacing the socket after validation. Same-UID processes are inside the host
+user's trust boundary; SO_PEERCRED additionally verifies the connected daemon UID.
+"""
+from __future__ import annotations
+
+import os
+import socket
+import stat
+import struct
+
+
+class DockerSocketSecurityError(RuntimeError):
+    """Raised when a Docker Unix socket cannot be bound to the expected host peer."""
+
+
+def validate_docker_socket_path(
+    socket_path: str, *, expected_uid: int | None = None,
+) -> tuple[int, int, int, int, int]:
+    """Validate path components and return the final socket's stable stat identity."""
+    if expected_uid is None:
+        expected_uid = os.getuid()
+    if (not isinstance(socket_path, str) or not socket_path.startswith("/")
+            or "\\x00" in socket_path or ".." in socket_path.split("/")):
+        raise DockerSocketSecurityError("Docker socket path must be canonical and absolute.")
+
+    components = [part for part in socket_path.split("/") if part]
+    if not components:
+        raise DockerSocketSecurityError("Docker socket path is empty.")
+    current = ""
+    for index, component in enumerate(components):
+        current += "/" + component
+        try:
+            item = os.lstat(current)
+        except OSError as exc:
+            raise DockerSocketSecurityError("Docker socket path is unavailable.") from exc
+        if stat.S_ISLNK(item.st_mode):
+            raise DockerSocketSecurityError("Symlink components are forbidden in the Docker socket path.")
+        final = index == len(components) - 1
+        if final:
+            if not stat.S_ISSOCK(item.st_mode):
+                raise DockerSocketSecurityError("The configured Docker endpoint is not a Unix socket.")
+            if item.st_uid != expected_uid:
+                raise DockerSocketSecurityError("Docker socket owner does not match the expected user.")
+            if item.st_mode & stat.S_IWOTH:
+                raise DockerSocketSecurityError("World-writable Docker sockets are forbidden.")
+            if item.st_mode & stat.S_IWGRP and item.st_gid not in os.getgroups() and item.st_gid != os.getgid():
+                raise DockerSocketSecurityError("Docker socket is writable by an untrusted group.")
+        else:
+            if not stat.S_ISDIR(item.st_mode):
+                raise DockerSocketSecurityError("Every Docker socket parent component must be a directory.")
+            if item.st_uid not in (0, expected_uid):
+                raise DockerSocketSecurityError("Docker socket parent directory has an untrusted owner.")
+            if item.st_mode & 0o022:
+                raise DockerSocketSecurityError("Docker socket parent directory is writable by group or others.")
+
+    return (item.st_dev, item.st_ino, item.st_uid, item.st_gid, stat.S_IMODE(item.st_mode))
+
+
+def verify_unix_socket_peer(connection: socket.socket, *, expected_uid: int | None = None) -> None:
+    """Require Linux SO_PEERCRED to identify the expected rootless daemon user."""
+    if expected_uid is None:
+        expected_uid = os.getuid()
+    option = getattr(socket, "SO_PEERCRED", None)
+    if option is None:
+        raise DockerSocketSecurityError("This platform cannot verify Unix socket peer credentials.")
+    try:
+        credentials = connection.getsockopt(
+            socket.SOL_SOCKET, option, struct.calcsize("3i")
+        )
+        _pid, peer_uid, _peer_gid = struct.unpack("3i", credentials)
+    except (OSError, struct.error) as exc:
+        raise DockerSocketSecurityError("Docker Unix socket peer credentials are unavailable.") from exc
+    if peer_uid != expected_uid:
+        raise DockerSocketSecurityError("Connected Docker daemon UID does not match the expected user.")
