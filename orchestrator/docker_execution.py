@@ -65,6 +65,5 @@ def execute_prepared_docker_command(
     )
     # Bind the execution report to the exact argv to make later audit correlation
     # deterministic. This is not an approval signature.
-    import hashlib
     fingerprint = hashlib.sha256("\0".join(invocation.argv).encode("utf-8")).hexdigest()
     return DockerExecutionReport(result=result, command_fingerprint=fingerprint)

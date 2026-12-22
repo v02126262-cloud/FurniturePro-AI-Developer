@@ -171,7 +171,7 @@ class DockerContainerLifecycleTests(unittest.TestCase):
     def run_lifecycle(self):
         return execute_docker_container(
             self.invocation, self.backend,
-            timeout_seconds=30, output_limit_bytes=1024,
+            timeout_seconds=30, output_limit_bytes=1_000_000,
         )
 
     def test_lifecycle_rejects_hand_constructed_invocation_before_backend(self):
@@ -182,7 +182,23 @@ class DockerContainerLifecycleTests(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             execute_docker_container(
-                forged, self.backend, timeout_seconds=30, output_limit_bytes=1024,
+                forged, self.backend, timeout_seconds=30, output_limit_bytes=1_000_000,
+            )
+        self.assertEqual(self.backend.calls, [])
+
+    def test_rejects_increased_timeout_before_backend(self):
+        with self.assertRaises(ValueError):
+            execute_docker_container(
+                self.invocation, self.backend,
+                timeout_seconds=600, output_limit_bytes=1_000_000,
+            )
+        self.assertEqual(self.backend.calls, [])
+
+    def test_rejects_increased_output_limit_before_backend(self):
+        with self.assertRaises(ValueError):
+            execute_docker_container(
+                self.invocation, self.backend,
+                timeout_seconds=30, output_limit_bytes=10_000_000,
             )
         self.assertEqual(self.backend.calls, [])
 

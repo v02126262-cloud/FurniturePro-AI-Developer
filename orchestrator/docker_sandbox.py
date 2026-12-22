@@ -36,10 +36,14 @@ class DockerSandboxInvocation:
     pids_limit: int
     _builder_seal: object = field(default=None, init=False, repr=False, compare=False)
     _plan_binding: str = field(default="", init=False, repr=False, compare=False)
+    _timeout_seconds: int = field(default=0, init=False, repr=False, compare=False)
+    _output_limit_bytes: int = field(default=0, init=False, repr=False, compare=False)
 
 
 def require_builder_issued_invocation(
     invocation: DockerSandboxInvocation, *, plan: SandboxPlan | None = None,
+    timeout_seconds: int | float | None = None,
+    output_limit_bytes: int | None = None,
 ) -> None:
     """Reject hand-built records and plans different from the one used by the builder.
 
@@ -55,6 +59,18 @@ def require_builder_issued_invocation(
         from .docker_execution import _plan_binding
         if invocation._plan_binding != _plan_binding(plan):
             raise DockerSandboxError("SandboxPlan differs from the plan used to build this Docker invocation.")
+    if timeout_seconds is not None and (
+        isinstance(timeout_seconds, bool)
+        or not isinstance(timeout_seconds, (int, float))
+        or timeout_seconds != invocation._timeout_seconds
+    ):
+        raise DockerSandboxError("Execution timeout differs from the timeout bound to this Docker invocation.")
+    if output_limit_bytes is not None and (
+        isinstance(output_limit_bytes, bool)
+        or not isinstance(output_limit_bytes, int)
+        or output_limit_bytes != invocation._output_limit_bytes
+    ):
+        raise DockerSandboxError("Output limit differs from the limit bound to this Docker invocation.")
 
 
 def _container_path(relative: str) -> str:
@@ -149,6 +165,8 @@ def build_docker_invocation(
     )
     from .docker_execution import _plan_binding
     object.__setattr__(invocation, "_plan_binding", _plan_binding(plan))
+    object.__setattr__(invocation, "_timeout_seconds", plan.timeout_seconds)
+    object.__setattr__(invocation, "_output_limit_bytes", plan.output_limit_bytes)
     object.__setattr__(invocation, "_builder_seal", _BUILDER_SEAL)
     return invocation
 

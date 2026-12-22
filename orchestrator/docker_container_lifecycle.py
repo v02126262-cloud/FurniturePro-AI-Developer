@@ -84,7 +84,6 @@ def execute_docker_container(
     If a required stop cannot be confirmed, removal is deliberately skipped and
     the container is left for explicit, audited reconciliation.
     """
-    require_builder_issued_invocation(invocation)
     for name, value, low, high in (
         ("timeout_seconds", timeout_seconds, 0.01, 600.0),
         ("output_limit_bytes", output_limit_bytes, 1, 10_000_000),
@@ -92,6 +91,11 @@ def execute_docker_container(
     ):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
             raise ValueError(f"{name} is outside the permitted range.")
+    require_builder_issued_invocation(
+        invocation,
+        timeout_seconds=timeout_seconds,
+        output_limit_bytes=output_limit_bytes,
+    )
     for method in ("create", "start", "wait", "logs", "stop", "remove"):
         if not callable(getattr(backend, method, None)):
             raise TypeError("A complete Docker container lifecycle backend is required.")
