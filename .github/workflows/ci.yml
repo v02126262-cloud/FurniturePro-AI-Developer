@@ -19,6 +19,7 @@ on:
       - feature/remediation-scope-invariant
       - feature/remote-anchor-reference-service
       - feature/postgresql-docker-recovery-journal
+      - feature/postgresql-recovery-inspector
   workflow_dispatch:
 
 permissions:
