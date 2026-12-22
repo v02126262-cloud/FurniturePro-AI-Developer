@@ -23,6 +23,25 @@ BEGIN
 END
 $migration$;
 
+-- Serialize intake-decision appends with remediation dispatch. The dispatch
+-- adapter takes the same transaction-scoped lock before reading the latest
+-- approval, so a concurrent rejection cannot slip between approval check and
+-- queue commit.
+CREATE OR REPLACE FUNCTION serialize_remediation_intake_approval()
+RETURNS trigger LANGUAGE plpgsql AS $function$
+BEGIN
+    IF NEW.stage = 'intake' THEN
+        PERFORM pg_advisory_xact_lock(
+            hashtextextended('remediation-intake:' || NEW.task_id, 731904221)
+        );
+    END IF;
+    RETURN NEW;
+END
+$function$;
+CREATE TRIGGER approval_events_remediation_intake_lock
+    BEFORE INSERT ON approval_events
+    FOR EACH ROW EXECUTE FUNCTION serialize_remediation_intake_approval();
+
 CREATE TABLE remediation_cycles (
     parent_task_id varchar(64) PRIMARY KEY,
     cycle_json text NOT NULL,
