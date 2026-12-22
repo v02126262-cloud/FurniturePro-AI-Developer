@@ -61,7 +61,7 @@ class PosixSubprocessAdapterTests(unittest.TestCase):
             (self.executable, "-c", code), self.launcher,
             timeout_seconds=5, output_limit_bytes=1024,
         )
-        self.assertEqual(result.exit_code, 0)
+        self.assertEqual(result.exit_code, 0, result.stderr.decode('utf-8', errors='replace'))
         import time
         time.sleep(0.7)
         self.assertFalse(os.path.exists(marker))
