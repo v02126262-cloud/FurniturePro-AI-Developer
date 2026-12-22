@@ -10,6 +10,7 @@ on:
       - feature/remediation-scope-invariant
       - feature/remote-anchor-reference-service
       - feature/postgres-persistence-contract
+      - feature/recovery-snapshot-fingerprint
   pull_request:
     branches:
       - main
@@ -17,6 +18,7 @@ on:
       - feature/docker-daemon-preflight
       - feature/remediation-scope-invariant
       - feature/remote-anchor-reference-service
+      - feature/postgresql-docker-recovery-journal
   workflow_dispatch:
 
 permissions:
