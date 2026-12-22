@@ -93,6 +93,16 @@ class DockerCliBackendTests(unittest.TestCase):
         )
 
     @patch("orchestrator.docker_container_lifecycle.supervise_process")
+    def test_remove_uses_non_force_exact_container_id(self, supervise):
+        supervise.return_value = ProcessResult(0, b"", b"", 0, False, False, False)
+        self.backend.remove("a" * 64, 5)
+        self.assertEqual(
+            supervise.call_args.args[0],
+            ("/usr/bin/docker", "rm", "a" * 64),
+        )
+        self.assertNotIn("--force", supervise.call_args.args[0])
+
+    @patch("orchestrator.docker_container_lifecycle.supervise_process")
     def test_logs_preserves_bounded_partial_output_after_output_limit(self, supervise):
         expected = ProcessResult(-15, b"partial", b"", 7, False, True, True)
         supervise.return_value = expected
@@ -183,12 +193,13 @@ class DockerContainerLifecycleTests(unittest.TestCase):
         self.assertEqual([x[0] for x in self.backend.calls],
                          ["create", "start", "wait", "stop", "remove"])
 
-    def test_stop_failure_is_a_hard_cleanup_error_and_remove_is_still_attempted(self):
+    def test_stop_failure_is_a_hard_cleanup_error_and_container_is_left_for_reconciliation(self):
         self.backend.wait_timeout = True
         self.backend.fail = "stop"
         with self.assertRaises(DockerCleanupError):
             self.run_lifecycle()
-        self.assertEqual(self.backend.calls[-1][0], "remove")
+        self.assertEqual([x[0] for x in self.backend.calls],
+                         ["create", "start", "wait", "stop"])
 
     def test_remove_failure_is_a_hard_cleanup_error(self):
         self.backend.fail = "remove"
