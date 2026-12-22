@@ -194,5 +194,51 @@ class LearningPlaybookVersionTests(unittest.TestCase):
             )
 
 
+    def test_rollback_idempotency_key_is_bound_to_exact_source_version(self):
+        self.add_approved_lesson("lesson-one", "Validate input before parsing.")
+        first_proposal = self.store.prepare_release("python")
+        self.store.record_decision(
+            first_proposal, "reviewer", ReleaseDecision.APPROVE, "Approve v1.",
+            decided_at=self.now,
+        )
+        first = self.store.publish(
+            first_proposal, expected_revision=0, actor_id="publisher",
+            idempotency_key="publish:rollback-source:v1", now=self.now,
+        )
+
+        self.add_approved_lesson("lesson-two", "Use explicit bounded timeouts.")
+        second_proposal = self.store.prepare_release("python")
+        self.store.record_decision(
+            second_proposal, "reviewer", ReleaseDecision.APPROVE, "Approve v2.",
+            decided_at=self.now,
+        )
+        self.store.publish(
+            second_proposal, expected_revision=1, actor_id="publisher",
+            idempotency_key="publish:rollback-source:v2", now=self.now,
+        )
+
+        rollback_first = self.store.prepare_rollback("python", first.version_id)
+        self.store.record_decision(
+            rollback_first, "reviewer", ReleaseDecision.APPROVE, "Restore v1.",
+            decided_at=self.now,
+        )
+        restored = self.store.publish(
+            rollback_first, expected_revision=2, actor_id="operator",
+            idempotency_key="rollback:reused-key", now=self.now,
+        )
+        self.assertEqual(restored.source_version_id, first.version_id)
+
+        rollback_restored = self.store.prepare_rollback("python", restored.version_id)
+        self.store.record_decision(
+            rollback_restored, "reviewer", ReleaseDecision.APPROVE,
+            "Restore the equivalent snapshot from its new version.", decided_at=self.now,
+        )
+        with self.assertRaisesRegex(PlaybookError, "different rollback source"):
+            self.store.publish(
+                rollback_restored, expected_revision=3, actor_id="operator",
+                idempotency_key="rollback:reused-key", now=self.now,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
