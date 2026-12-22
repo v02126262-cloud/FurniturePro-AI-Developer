@@ -123,7 +123,7 @@ class WorkerDispatcherTests(unittest.TestCase):
         )
         self.assertEqual(report.workers_succeeded, 0)
         self.assertEqual(report.workers_failed, 1)
-        self.assertEqual(report.results[0].error_code, "WorkerError")
+        self.assertEqual(report.results[0].error_code, "DispatcherError")
         self.assertTrue(all(closed for _, closed in self.created))
 
     def test_non_callable_cancellation_signal_is_rejected_before_start(self):
