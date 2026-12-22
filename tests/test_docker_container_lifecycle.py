@@ -12,6 +12,14 @@ from orchestrator.docker_sandbox import DockerSandboxInvocation
 from orchestrator.process_supervisor import ProcessCancelled, ProcessResult
 
 
+class FakeDockerCliLauncher:
+    allowed_executables = ("/usr/bin/docker",)
+    docker_endpoint = "unix:///run/user/1000/docker.sock"
+
+    def __call__(self, argv):
+        return None
+
+
 class FakeBackend:
     def __init__(self):
         self.calls = []
@@ -55,14 +63,38 @@ class DockerCliBackendTests(unittest.TestCase):
             image="image@sha256:" + "a" * 64, workspace_mount="ro",
             writable_mounts=(), workspace_root="/srv/work", cpu_count=1, pids_limit=64,
         )
-        self.backend = DockerCliBackend(lambda argv: None)
+        self.backend = DockerCliBackend(FakeDockerCliLauncher())
+
+    def test_cli_backend_requires_allowlisted_executable(self):
+        with self.assertRaises(TypeError):
+            DockerCliBackend(lambda argv: None)
+
+    def test_cli_backend_rejects_boolean_cleanup_timeout(self):
+        with self.assertRaises(ValueError):
+            DockerCliBackend(
+                FakeDockerCliLauncher(), cleanup_timeout_seconds=True,
+            )
+
+    def test_cli_backend_rejects_non_finite_cleanup_timeout(self):
+        for value in (float("nan"), float("inf"), float("-inf"), 10 ** 1000):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                DockerCliBackend(
+                    FakeDockerCliLauncher(), cleanup_timeout_seconds=value,
+                )
+
+    def test_cli_backend_requires_integer_output_limit(self):
+        for value in (True, 1.5, "1024"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                DockerCliBackend(
+                    FakeDockerCliLauncher(), cleanup_output_limit_bytes=value,
+                )
 
     @patch("orchestrator.docker_container_lifecycle.supervise_process")
     def test_create_converts_run_to_create_and_removes_auto_remove(self, supervise):
         supervise.return_value = ProcessResult(0, b"a" * 64, b"", 64, False, False, False)
         self.assertEqual(self.backend.create(self.invocation, 5), "a" * 64)
         self.assertEqual(supervise.call_args.args[0], (
-            "docker", "create", "--pull=never", "image@sha256:" + "a" * 64, "python",
+            "/usr/bin/docker", "create", "--pull=never", "image@sha256:" + "a" * 64, "python",
         ))
 
     @patch("orchestrator.docker_container_lifecycle.supervise_process")
@@ -77,8 +109,18 @@ class DockerCliBackendTests(unittest.TestCase):
         self.assertEqual(self.backend.create(invocation, 5), "a" * 64)
         self.assertEqual(
             supervise.call_args.args[0],
-            ("docker", "create", "--pull=never", image, "python", "--rm", "script.py"),
+            ("/usr/bin/docker", "create", "--pull=never", image, "python", "--rm", "script.py"),
         )
+
+    @patch("orchestrator.docker_container_lifecycle.supervise_process")
+    def test_remove_uses_non_force_exact_container_id(self, supervise):
+        supervise.return_value = ProcessResult(0, b"", b"", 0, False, False, False)
+        self.backend.remove("a" * 64, 5)
+        self.assertEqual(
+            supervise.call_args.args[0],
+            ("/usr/bin/docker", "rm", "a" * 64),
+        )
+        self.assertNotIn("--force", supervise.call_args.args[0])
 
     @patch("orchestrator.docker_container_lifecycle.supervise_process")
     def test_logs_preserves_bounded_partial_output_after_output_limit(self, supervise):
@@ -171,23 +213,25 @@ class DockerContainerLifecycleTests(unittest.TestCase):
         self.assertEqual([x[0] for x in self.backend.calls],
                          ["create", "start", "wait", "stop", "remove"])
 
-    def test_stop_failure_is_a_hard_cleanup_error_and_remove_is_still_attempted(self):
+    def test_stop_failure_is_a_hard_cleanup_error_and_container_is_left_for_reconciliation(self):
         self.backend.wait_timeout = True
         self.backend.fail = "stop"
         with self.assertRaises(DockerCleanupError):
             self.run_lifecycle()
-        self.assertEqual(self.backend.calls[-1][0], "remove")
+        self.assertEqual([x[0] for x in self.backend.calls],
+                         ["create", "start", "wait", "stop"])
 
     def test_remove_failure_is_a_hard_cleanup_error(self):
         self.backend.fail = "remove"
         with self.assertRaises(DockerCleanupError):
             self.run_lifecycle()
 
-    def test_invalid_container_id_fails_closed(self):
+    def test_invalid_container_id_fails_closed_without_cleanup_of_untrusted_id(self):
         self.backend.create = lambda invocation, timeout: "not-an-id"
         with self.assertRaises(DockerLifecycleError):
             self.run_lifecycle()
-        self.assertEqual(len(self.backend.calls), 1)
+        # The returned ID is untrusted, so no stop/remove command may use it.
+        self.assertEqual(self.backend.calls, [])
 
     def test_invalid_backend_result_is_rejected(self):
         self.backend.exit_code = True

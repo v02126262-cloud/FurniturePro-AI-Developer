@@ -13,6 +13,7 @@ from urllib.parse import quote
 
 _EXECUTION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _CONTAINER_ID = re.compile(r"^[0-9a-f]{64}$")
+_WORKER_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _EVENT_TYPES = {
     "reserved", "candidate_recorded", "rejected_recorded",
     "completed", "blocked", "lease_expired",
@@ -86,6 +87,14 @@ def verify_recovery_journal(
         events = connection.execute(
             "SELECT * FROM docker_recovery_events ORDER BY event_id"
         ).fetchall()
+        # Detect same-count edits between coordinator verification passes.
+        digest = hashlib.sha256()
+        for table_name, rows in (("executions", executions), ("events", events)):
+            digest.update(table_name.encode("ascii") + b"\\0")
+            for row in rows:
+                digest.update(repr(tuple(row)).encode("utf-8") + b"\\n")
+        content_digest = digest.hexdigest()
+
         grouped: dict[str, list[dict[str, object]]] = {}
         last_event_id = 0
 
@@ -146,20 +155,14 @@ def verify_recovery_journal(
                 if not isinstance(payload, dict):
                     continue
                 event_generation = payload.get("generation")
-                if event_type in ("reserved", "lease_expired", "completed", "blocked"):
-                    if isinstance(event_generation, int) and not isinstance(event_generation, bool):
-                        by_generation.setdefault(event_generation, []).append(event_type)
-                    else:
-                        issues.append({"code": "missing_event_generation", "detail": f"{execution_id}:{item['event_id']}"})
-                if event_type in _EVENT_TYPES:
-                    expected_key = None
+                if isinstance(event_generation, int) and not isinstance(event_generation, bool):
                     if event_type in ("reserved", "lease_expired", "completed", "blocked"):
-                        if isinstance(event_generation, int) and not isinstance(event_generation, bool):
-                            expected_key = _event_key(execution_id, event_generation, event_type)
-                    elif isinstance(event_generation, int) and not isinstance(event_generation, bool):
-                        expected_key = _event_key(execution_id, event_generation, event_type)
-                    if expected_key is not None and item["idempotency_key"] != expected_key:
+                        by_generation.setdefault(event_generation, []).append(event_type)
+                    expected_key = _event_key(execution_id, event_generation, event_type)
+                    if item["idempotency_key"] != expected_key:
                         issues.append({"code": "idempotency_key_mismatch", "detail": f"{execution_id}:{item['event_id']}"})
+                elif event_type in _EVENT_TYPES:
+                    issues.append({"code": "missing_event_generation", "detail": f"{execution_id}:{item['event_id']}"})
 
             prior_generations = {
                 value for value in by_generation
@@ -177,7 +180,15 @@ def verify_recovery_journal(
             if status == "reserved":
                 if current.count("completed") or current.count("blocked"):
                     issues.append({"code": "terminal_event_for_active_execution", "detail": execution_id})
-                if not execution["worker_id"] or not isinstance(execution["lease_until"], int):
+                worker_id = execution["worker_id"]
+                lease_until = execution["lease_until"]
+                if (
+                    not isinstance(worker_id, str)
+                    or not _WORKER_ID.fullmatch(worker_id)
+                    or isinstance(lease_until, bool)
+                    or not isinstance(lease_until, int)
+                    or lease_until < 0
+                ):
                     issues.append({"code": "invalid_active_lease", "detail": execution_id})
             else:
                 if current.count(status) != 1:
@@ -192,7 +203,8 @@ def verify_recovery_journal(
         return {
             "ok": not issues, "read_only": True, "database": path.name,
             "integrity_check": integrity, "execution_count": execution_count,
-            "event_count": event_count, "issues": issues, "truncated": False,
+            "event_count": event_count, "issues": issues,
+            "content_digest": content_digest, "truncated": False,
         }
     except sqlite3.Error as exc:
         raise RuntimeError(

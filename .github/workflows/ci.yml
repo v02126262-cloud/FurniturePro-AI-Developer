@@ -3,6 +3,7 @@ name: AI Developer Foundation CI
 on:
   push:
     branches:
+      - feature/approved-orphan-cleanup
       - main
       - feature/ai-developer-3-foundation
       - feature/ai-developer-autonomous-core
@@ -17,6 +18,7 @@ on:
     branches:
       - feature/supervisor-worker-cancellation
       - main
+      - feature/supervisor-worker-cancellation
       - feature/supervisor-cancellation
       - feature/queue-event-chain-audit
       - feature/postgresql-worker-runtime

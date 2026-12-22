@@ -84,6 +84,13 @@ def plan_orphan_reconciliation(
 
     rejected: list[ReconciliationRejection] = []
     eligible: list[tuple[ContainerInventoryItem, str, int]] = []
+    container_id_counts: dict[str, int] = {}
+    for record in inventory:
+        if isinstance(record, ContainerInventoryItem) and isinstance(record.container_id, str):
+            if _CONTAINER_ID.fullmatch(record.container_id):
+                container_id_counts[record.container_id] = (
+                    container_id_counts.get(record.container_id, 0) + 1
+                )
     for item in inventory:
         if not isinstance(item, ContainerInventoryItem):
             raise DockerReconciliationError("Inventory contains an unsupported record.")
@@ -92,7 +99,10 @@ def plan_orphan_reconciliation(
         if not _CONTAINER_ID.fullmatch(cid):
             rejected.append(ReconciliationRejection(cid, "invalid_container_id"))
             continue
-        if item.daemon_id != expected_daemon_id:
+        if container_id_counts.get(cid, 0) != 1:
+            rejected.append(ReconciliationRejection(cid, "duplicate_container_id"))
+            continue
+        if not isinstance(item.daemon_id, str) or item.daemon_id != expected_daemon_id:
             rejected.append(ReconciliationRejection(cid, "daemon_identity_mismatch"))
             continue
         if labels.get(APP_LABEL) != "true" or labels.get(NAMESPACE_LABEL) != APP_NAMESPACE:
@@ -102,10 +112,11 @@ def plan_orphan_reconciliation(
         if not isinstance(execution_id, str) or not _EXECUTION_ID.fullmatch(execution_id):
             rejected.append(ReconciliationRejection(cid, "missing_or_invalid_execution_id"))
             continue
-        if item.state not in _ALLOWED_STATES:
+        if not isinstance(item.state, str) or item.state not in _ALLOWED_STATES:
             rejected.append(ReconciliationRejection(cid, "unknown_container_state"))
             continue
-        if isinstance(item.created_at, bool) or not isinstance(item.created_at, int) or item.created_at > now_epoch:
+        if (isinstance(item.created_at, bool) or not isinstance(item.created_at, int)
+                or item.created_at < 0 or item.created_at > now_epoch):
             rejected.append(ReconciliationRejection(cid, "invalid_creation_time"))
             continue
         age = now_epoch - item.created_at

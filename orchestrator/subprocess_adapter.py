@@ -158,6 +158,11 @@ class PosixSubprocessLauncher:
         self._environment = safe_env
 
     @property
+    def allowed_executables(self) -> tuple[str, ...]:
+        """Immutable absolute executable allowlist for trusted callers."""
+        return tuple(sorted(self._allowed))
+
+    @property
     def docker_endpoint(self) -> str:
         """Explicit local Docker socket used by every launched Docker CLI call."""
         endpoint = self._environment.get("DOCKER_HOST")

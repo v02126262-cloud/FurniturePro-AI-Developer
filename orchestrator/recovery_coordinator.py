@@ -90,6 +90,7 @@ def inspect_recovery_state(
     if not final_verification["ok"] or (
         final_verification["execution_count"] != verification["execution_count"]
         or final_verification["event_count"] != verification["event_count"]
+        or final_verification.get("content_digest") != verification.get("content_digest")
     ):
         return {
             "ok": False, "read_only": True, "automatic_resume": False,

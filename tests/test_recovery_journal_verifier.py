@@ -3,7 +3,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from orchestrator.execution_recovery_journal import SQLiteDockerRecoveryJournal
+from orchestrator.execution_recovery_journal import (
+    RecoveryJournalError, SQLiteDockerRecoveryJournal,
+)
 from orchestrator.recovery_journal_verifier import verify_recovery_journal
 
 
@@ -65,6 +67,32 @@ class RecoveryJournalVerifierTests(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertIn("invalid_payload_json", {x["code"] for x in report["issues"]})
 
+    def test_candidate_event_idempotency_key_is_verified(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
+            journal.record(
+                claim, "candidate_recorded", payload={"candidate": True}, now_epoch=101,
+            )
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER docker_recovery_events_no_update")
+            connection.execute(
+                "UPDATE docker_recovery_events SET idempotency_key=? "
+                "WHERE event_type='candidate_recorded'",
+                ("f" * 64,),
+            )
+        report = verify_recovery_journal(self.path)
+        self.assertFalse(report["ok"])
+        self.assertIn("idempotency_key_mismatch", {x["code"] for x in report["issues"]})
+
+    def test_candidate_event_generation_cannot_be_overridden(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
+            with self.assertRaises(RecoveryJournalError):
+                journal.record(
+                    claim, "candidate_recorded",
+                    payload={"generation": claim.generation + 1}, now_epoch=101,
+                )
+
     def test_identity_mismatch_is_reported(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
@@ -77,6 +105,25 @@ class RecoveryJournalVerifierTests(unittest.TestCase):
         report = verify_recovery_journal(self.path)
         self.assertFalse(report["ok"])
         self.assertIn("container_identity_mismatch", {x["code"] for x in report["issues"]})
+
+    def test_malformed_active_worker_and_lease_are_reported(self):
+        for column, value in (("worker_id", "bad/worker"), ("worker_id", sqlite3.Binary(b"17")), ("lease_until", -1)):
+            with self.subTest(column=column, value=value):
+                with tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "journal.sqlite"
+                    with SQLiteDockerRecoveryJournal(path) as journal:
+                        journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
+                    with sqlite3.connect(path) as connection:
+                        connection.execute(
+                            f"UPDATE docker_recovery_executions SET {column}=? WHERE execution_id=?",
+                            (value, "exec-a"),
+                        )
+                    report = verify_recovery_journal(path)
+                    self.assertFalse(report["ok"])
+                    self.assertIn(
+                        "invalid_active_lease",
+                        {issue["code"] for issue in report["issues"]},
+                    )
 
     def test_row_limit_fails_closed_without_materializing_history(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:

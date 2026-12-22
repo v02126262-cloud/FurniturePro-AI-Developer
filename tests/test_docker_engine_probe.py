@@ -86,6 +86,21 @@ class DockerEngineAPIProbeTests(unittest.TestCase):
             probe.inspect_container("short-id")
         self.assertIsNone(connection.request_args)
 
+    def test_docker_endpoint_exposes_exact_unix_socket(self):
+        probe, _ = self.make_probe(FakeResponse())
+        self.assertEqual(probe.docker_endpoint, "unix:///run/user/1000/docker.sock")
+
+    def test_inspect_container_if_present_returns_none_only_for_404(self):
+        container_id = "a" * 64
+        probe, connection = self.make_probe(FakeResponse(status=404, body=b""))
+        self.assertIsNone(probe.inspect_container_if_present(container_id))
+        self.assertEqual(connection.request_args[0], "GET")
+        self.assertTrue(connection.closed)
+
+        probe, _ = self.make_probe(FakeResponse(status=500, body=b""))
+        with self.assertRaises(DockerEngineProbeError):
+            probe.inspect_container_if_present(container_id)
+
     def test_container_inventory_limit_validation(self):
         probe, connection = self.make_probe(FakeResponse(body=b'[]'))
         for limit in (0, 101, True, 1.5):

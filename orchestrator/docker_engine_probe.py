@@ -62,6 +62,11 @@ class DockerEngineAPIProbe:
         self._timeout = float(timeout)
         self._connection_factory = connection_factory
 
+    @property
+    def docker_endpoint(self) -> str:
+        """The exact local Unix socket endpoint used by this read-only probe."""
+        return "unix://" + self._socket_path
+
     def daemon_info(self) -> Mapping[str, object]:
         return self._get_object(f"/{self._api_version}/info")
 
@@ -93,17 +98,33 @@ class DockerEngineAPIProbe:
             f"/{self._api_version}/containers/{quote(container_id, safe='')}/json"
         )
 
+    def inspect_container_if_present(self, container_id: str) -> Mapping[str, object] | None:
+        """Inspect one exact full ID and return None only for an Engine 404."""
+        if not isinstance(container_id, str) or not _CONTAINER_ID.fullmatch(container_id):
+            raise DockerEngineProbeError("A canonical full container ID is required.")
+        payload = self._get_payload(
+            f"/{self._api_version}/containers/{quote(container_id, safe='')}/json",
+            allow_not_found=True,
+        )
+        if payload is None:
+            return None
+        if not isinstance(payload, dict):
+            raise DockerEngineProbeError("Docker Engine JSON response must be an object.")
+        return payload
+
     def _get_object(self, path: str) -> Mapping[str, object]:
         payload = self._get_payload(path)
         if not isinstance(payload, dict):
             raise DockerEngineProbeError("Docker Engine JSON response must be an object.")
         return payload
 
-    def _get_payload(self, path: str) -> object:
+    def _get_payload(self, path: str, *, allow_not_found: bool = False) -> object | None:
         connection = self._connection_factory(self._socket_path, self._timeout)
         try:
             connection.request("GET", path, headers={"Accept": "application/json"})
             response = connection.getresponse()
+            if response.status == 404 and allow_not_found:
+                return None
             if response.status != 200:
                 raise DockerEngineProbeError(
                     f"Docker Engine returned unexpected HTTP status {response.status}."

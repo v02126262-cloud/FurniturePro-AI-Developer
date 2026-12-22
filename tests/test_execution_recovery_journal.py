@@ -59,6 +59,39 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
             self.assertEqual([e.event_type for e in journal.events(self.execution)],
                              ["reserved", "lease_expired", "reserved", "blocked"])
 
+    def test_claim_fails_closed_on_malformed_persisted_lease(self):
+        for column, value in (("lease_until", None), ("worker_id", None), ("generation", 0)):
+            with self.subTest(column=column):
+                with tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "recovery.sqlite"
+                    with SQLiteDockerRecoveryJournal(path) as journal:
+                        journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+                        if column == "generation":
+                            # Bypass the schema CHECK only to simulate on-disk corruption.
+                            journal._db.execute("PRAGMA ignore_check_constraints=ON")
+                        journal._db.execute(
+                            f"UPDATE docker_recovery_executions SET {column}=? WHERE execution_id=?",
+                            (value, self.execution),
+                        )
+                        journal._db.commit()
+                        before = journal._db.execute(
+                            "SELECT status,worker_id,lease_until,generation FROM docker_recovery_executions WHERE execution_id=?",
+                            (self.execution,),
+                        ).fetchone()
+                        with self.assertRaises(RecoveryJournalError):
+                            journal.claim(
+                                self.execution, self.container, "worker-b", now_epoch=10_000,
+                            )
+                        after = journal._db.execute(
+                            "SELECT status,worker_id,lease_until,generation FROM docker_recovery_executions WHERE execution_id=?",
+                            (self.execution,),
+                        ).fetchone()
+                        self.assertEqual(tuple(after), tuple(before))
+                        self.assertEqual(
+                            [event.event_type for event in journal.events(self.execution)],
+                            ["reserved"],
+                        )
+
     def test_repeated_event_is_idempotent_and_payload_conflict_fails(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             claim = journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
@@ -68,6 +101,110 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
             with self.assertRaises(RecoveryJournalError):
                 journal.record(claim, "candidate_recorded", payload={"reason": "different"}, now_epoch=102)
             self.assertEqual(len(journal.events(self.execution)), 2)
+
+    def test_replay_rejects_idempotency_key_bound_to_another_execution(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim(
+                self.execution, self.container, "worker-a", now_epoch=100,
+            )
+            journal.record(
+                claim, "candidate_recorded", payload={"candidate": "x"},
+                now_epoch=101,
+            )
+            # Simulate persisted journal corruption while preserving the unique key
+            # and all other event fields. A replay must not accept another execution.
+            journal._db.execute(
+                "DROP TRIGGER docker_recovery_events_no_update"
+            )
+            journal._db.execute(
+                "UPDATE docker_recovery_events SET execution_id=? "
+                "WHERE idempotency_key=?",
+                ("exec-other", journal._event_key(
+                    claim.execution_id, claim.generation, "candidate_recorded",
+                )),
+            )
+            with self.assertRaises(RecoveryJournalError):
+                journal.record(
+                    claim, "candidate_recorded", payload={"candidate": "x"},
+                    now_epoch=102,
+                )
+
+    def test_forged_claim_with_boolean_generation_is_rejected(self):
+        from orchestrator.execution_recovery_journal import RecoveryClaim
+
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            forged = RecoveryClaim(
+                claim.execution_id, claim.container_id, claim.worker_id,
+                True, claim.lease_until,
+            )
+            with self.assertRaises(RecoveryJournalError):
+                journal.record(
+                    forged, "candidate_recorded", payload={"candidate": True}, now_epoch=101,
+                )
+            with self.assertRaises(RecoveryJournalError):
+                journal.finish(forged, outcome="completed", now_epoch=101)
+
+    def test_claim_with_forged_lease_deadline_is_rejected(self):
+        from orchestrator.execution_recovery_journal import RecoveryClaim
+
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim(
+                self.execution, self.container, "worker-a",
+                now_epoch=100, lease_seconds=60,
+            )
+            forged = RecoveryClaim(
+                claim.execution_id, claim.container_id, claim.worker_id,
+                claim.generation, claim.lease_until + 1,
+            )
+            with self.assertRaises(RecoveryJournalError):
+                journal.record(
+                    forged, "candidate_recorded", payload={"candidate": "x"},
+                    now_epoch=101,
+                )
+            with self.assertRaises(RecoveryJournalError):
+                journal.finish(forged, outcome="completed", now_epoch=101)
+            # The genuine lease remains usable after forged attempts.
+            self.assertTrue(journal.record(
+                claim, "candidate_recorded", payload={"candidate": "x"},
+                now_epoch=102,
+            ))
+
+    def test_record_and_finish_fail_closed_on_malformed_persisted_claim(self):
+        for column, value in (("lease_until", None), ("worker_id", None)):
+            for operation in ("record", "finish"):
+                with self.subTest(column=column, operation=operation):
+                    with tempfile.TemporaryDirectory() as directory:
+                        path = Path(directory) / "recovery.sqlite"
+                        with SQLiteDockerRecoveryJournal(path) as journal:
+                            claim = journal.claim(
+                                self.execution, self.container, "worker-a", now_epoch=100,
+                            )
+                            journal._db.execute(
+                                f"UPDATE docker_recovery_executions SET {column}=? WHERE execution_id=?",
+                                (value, self.execution),
+                            )
+                            journal._db.commit()
+                            with self.assertRaises(RecoveryJournalError):
+                                if operation == "record":
+                                    journal.record(
+                                        claim, "candidate_recorded", payload={"candidate": True},
+                                        now_epoch=101,
+                                    )
+                                else:
+                                    journal.finish(
+                                        claim, outcome="completed", now_epoch=101,
+                                    )
+                            self.assertFalse(journal._db.in_transaction)
+                            self.assertEqual(
+                                [event.event_type for event in journal.events(self.execution)],
+                                ["reserved"],
+                            )
+
+    def test_non_claim_is_rejected_with_domain_error(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            with self.assertRaises(RecoveryJournalError):
+                journal.finish(None, outcome="completed", now_epoch=100)
 
     def test_execution_id_cannot_be_rebound_to_another_container(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:

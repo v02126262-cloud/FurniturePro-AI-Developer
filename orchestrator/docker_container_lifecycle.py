@@ -1,4 +1,4 @@
-"""Explicit Docker container lifecycle with bounded CLI calls and guaranteed removal.
+"""Explicit Docker lifecycle with bounded calls and fail-closed cleanup.
 
 This module is an execution primitive, not an authorization decision. The caller
 must verify the exact approval, staged workspace fingerprint, and rootless daemon
@@ -7,13 +7,13 @@ preflight immediately before calling execute_docker_container().
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 import re
 import time
 from typing import Callable, Protocol
 
 from .docker_sandbox import DockerSandboxInvocation
 from .process_supervisor import ProcessCancelled, ProcessResult, supervise_process
-from .process_supervisor import ProcessHandle
 from .subprocess_adapter import PosixSubprocessLauncher
 
 
@@ -72,7 +72,11 @@ def execute_docker_container(
     clock=time.monotonic,
     before_create: Callable[[], None] | None = None,
 ) -> DockerContainerReport:
-    """Create, start, wait, collect bounded logs, and always remove one container."""
+    """Create, run, collect bounded logs, then safely stop/remove the exact container.
+
+    If a required stop cannot be confirmed, removal is deliberately skipped and
+    the container is left for explicit, audited reconciliation.
+    """
     if not isinstance(invocation, DockerSandboxInvocation):
         raise TypeError("A canonical DockerSandboxInvocation is required.")
     for name, value, low, high in (
@@ -140,15 +144,20 @@ def execute_docker_container(
         should_stop = bool(container_id)
     finally:
         if container_id:
+            safe_to_remove = not should_stop
             if should_stop and started:
                 try:
                     backend.stop(container_id, float(cleanup_timeout_seconds))
+                    safe_to_remove = True
                 except Exception as exc:
+                    # Never force-remove a container whose stop was not
+                    # confirmed. Leave it for explicit, audited reconciliation.
                     cleanup_error = exc
-            try:
-                backend.remove(container_id, float(cleanup_timeout_seconds))
-            except Exception as exc:
-                cleanup_error = cleanup_error or exc
+            if safe_to_remove:
+                try:
+                    backend.remove(container_id, float(cleanup_timeout_seconds))
+                except Exception as exc:
+                    cleanup_error = cleanup_error or exc
 
     if cleanup_error is not None:
         raise DockerCleanupError(
@@ -186,17 +195,33 @@ class DockerCliBackend:
         *,
         cleanup_timeout_seconds: float = 10.0,
         cleanup_output_limit_bytes: int = 4096,
+        docker_executable: str = "/usr/bin/docker",
         cancel_check: Callable[[], bool] | None = None,
     ) -> None:
         if not callable(launcher):
             raise TypeError("A trusted POSIX subprocess launcher is required.")
-        if not 0.1 <= cleanup_timeout_seconds <= 30:
-            raise ValueError("Cleanup timeout must be between 0.1 and 30 seconds.")
-        if not 1 <= cleanup_output_limit_bytes <= 65536:
-            raise ValueError("Cleanup output limit is outside the permitted range.")
+        if not isinstance(docker_executable, str) or not docker_executable.startswith("/") or "\x00" in docker_executable:
+            raise TypeError("docker_executable must be an explicit absolute path.")
+        allowed = getattr(launcher, "allowed_executables", None)
+        if not isinstance(allowed, (tuple, list)) or docker_executable not in allowed:
+            raise TypeError("docker_executable must be present in the trusted launcher's allowlist.")
+        if (
+            isinstance(cleanup_timeout_seconds, bool)
+            or not isinstance(cleanup_timeout_seconds, (int, float))
+            or not 0.1 <= cleanup_timeout_seconds <= 30
+            or not math.isfinite(cleanup_timeout_seconds)
+        ):
+            raise ValueError("Cleanup timeout must be a finite number between 0.1 and 30 seconds.")
+        if (
+            isinstance(cleanup_output_limit_bytes, bool)
+            or not isinstance(cleanup_output_limit_bytes, int)
+            or not 1 <= cleanup_output_limit_bytes <= 65536
+        ):
+            raise ValueError("Cleanup output limit must be an integer from 1 to 65536 bytes.")
         if cancel_check is not None and not callable(cancel_check):
             raise TypeError("cancel_check must be callable when supplied.")
         self._launcher = launcher
+        self._docker_executable = docker_executable
         self._cancel_check = cancel_check
         self._cleanup_timeout = float(cleanup_timeout_seconds)
         self._cleanup_output_limit = int(cleanup_output_limit_bytes)
@@ -252,17 +277,17 @@ class DockerCliBackend:
         args = invocation.argv[2:]
         if args and args[0] == "--rm":
             args = args[1:]
-        result = self._run(("docker", "create", *args), timeout_seconds, 256, allow_cancel=False)
+        result = self._run((self._docker_executable, "create", *args), timeout_seconds, 256, allow_cancel=False)
         container_id = result.stdout.decode("ascii", errors="strict").strip()
         if not _CONTAINER_ID.fullmatch(container_id):
             raise DockerLifecycleError("Docker create returned an invalid container identifier.")
         return container_id
 
     def start(self, container_id: str, timeout_seconds: float) -> None:
-        self._run(("docker", "start", container_id), timeout_seconds, 256)
+        self._run((self._docker_executable, "start", container_id), timeout_seconds, 256)
 
     def wait(self, container_id: str, timeout_seconds: float) -> int:
-        result = self._run(("docker", "wait", container_id), timeout_seconds, 64)
+        result = self._run((self._docker_executable, "wait", container_id), timeout_seconds, 64)
         value = result.stdout.decode("ascii", errors="strict").strip()
         if not _EXIT_CODE.fullmatch(value):
             raise DockerLifecycleError("Docker wait returned an invalid exit code.")
@@ -273,7 +298,7 @@ class DockerCliBackend:
 
     def logs(self, container_id: str, timeout_seconds: float, output_limit_bytes: int) -> ProcessResult:
         result = self._run_result(
-            ("docker", "logs", container_id), timeout_seconds, output_limit_bytes,
+            (self._docker_executable, "logs", container_id), timeout_seconds, output_limit_bytes,
         )
         if result.timed_out:
             raise DockerContainerTimeout("Docker log collection exceeded its bounded deadline.")
@@ -284,7 +309,7 @@ class DockerCliBackend:
         return result
 
     def stop(self, container_id: str, timeout_seconds: float) -> None:
-        self._run(("docker", "stop", "--time", "1", container_id), timeout_seconds, self._cleanup_output_limit, allow_cancel=False)
+        self._run((self._docker_executable, "stop", "--time", "1", container_id), timeout_seconds, self._cleanup_output_limit, allow_cancel=False)
 
     def remove(self, container_id: str, timeout_seconds: float) -> None:
-        self._run(("docker", "rm", "--force", container_id), timeout_seconds, self._cleanup_output_limit, allow_cancel=False)
+        self._run((self._docker_executable, "rm", container_id), timeout_seconds, self._cleanup_output_limit, allow_cancel=False)
