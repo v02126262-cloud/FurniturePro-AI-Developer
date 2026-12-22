@@ -204,8 +204,8 @@ class DockerCliBackend:
         if (
             isinstance(cleanup_timeout_seconds, bool)
             or not isinstance(cleanup_timeout_seconds, (int, float))
-            or not math.isfinite(cleanup_timeout_seconds)
             or not 0.1 <= cleanup_timeout_seconds <= 30
+            or not math.isfinite(cleanup_timeout_seconds)
         ):
             raise ValueError("Cleanup timeout must be a finite number between 0.1 and 30 seconds.")
         if (
