@@ -124,6 +124,37 @@ class SQLiteDockerRecoveryJournal:
             raise RecoveryJournalError("Recovery claim lease deadline must be a non-negative integer.")
 
     @staticmethod
+    def _assert_persisted_claim_matches(row, claim: RecoveryClaim, now_epoch: int) -> None:
+        """Reject malformed persisted lease fields before comparing or mutating them."""
+        if row is None:
+            raise RecoveryJournalError("Recovery claim is stale, expired, or no longer owned.")
+        worker_id = row["worker_id"]
+        generation = row["generation"]
+        lease_until = row["lease_until"]
+        if (
+            row["status"] != "reserved"
+            or row["container_id"] != claim.container_id
+            or not isinstance(worker_id, str)
+            or not _WORKER_ID.fullmatch(worker_id)
+            or isinstance(generation, bool)
+            or not isinstance(generation, int)
+            or generation < 1
+            or isinstance(lease_until, bool)
+            or not isinstance(lease_until, int)
+            or lease_until < 0
+        ):
+            raise RecoveryJournalError(
+                "Persisted recovery lease is malformed; operator review is required."
+            )
+        if (
+            worker_id != claim.worker_id
+            or generation != claim.generation
+            or lease_until != claim.lease_until
+            or lease_until <= now_epoch
+        ):
+            raise RecoveryJournalError("Recovery claim is stale, expired, or no longer owned.")
+
+    @staticmethod
     def _event_key(execution_id: str, generation: int, event_type: str) -> str:
         raw = f"{execution_id}:{generation}:{event_type}".encode("utf-8")
         return hashlib.sha256(raw).hexdigest()
@@ -288,15 +319,7 @@ class SQLiteDockerRecoveryJournal:
                 "SELECT * FROM docker_recovery_executions WHERE execution_id=?",
                 (claim.execution_id,),
             ).fetchone()
-            if row is None or (
-                row["container_id"] != claim.container_id
-                or row["worker_id"] != claim.worker_id
-                or row["generation"] != claim.generation
-                or row["status"] != "reserved"
-                or row["lease_until"] != claim.lease_until
-                or row["lease_until"] <= now_epoch
-            ):
-                raise RecoveryJournalError("Recovery claim is stale, expired, or no longer owned.")
+            self._assert_persisted_claim_matches(row, claim, now_epoch)
             self._append_event(
                 key=self._event_key(claim.execution_id, claim.generation, outcome),
                 execution_id=claim.execution_id, container_id=claim.container_id,
@@ -328,8 +351,7 @@ class SQLiteDockerRecoveryJournal:
             "SELECT worker_id,lease_until,generation,status,container_id FROM docker_recovery_executions WHERE execution_id=?",
             (claim.execution_id,),
         ).fetchone()
-        if row is None or row["worker_id"] != claim.worker_id or row["generation"] != claim.generation or row["container_id"] != claim.container_id or row["status"] != "reserved" or row["lease_until"] != claim.lease_until or row["lease_until"] <= now_epoch:
-            raise RecoveryJournalError("Recovery claim is stale, expired, or no longer owned.")
+        self._assert_persisted_claim_matches(row, claim, now_epoch)
 
     def events(self, execution_id: str) -> tuple[RecoveryEvent, ...]:
         if not isinstance(execution_id, str) or not _EXECUTION_ID.fullmatch(execution_id):
