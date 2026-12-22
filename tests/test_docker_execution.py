@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
 
 from orchestrator.docker_execution import execute_prepared_docker_command
@@ -42,6 +43,21 @@ class DockerExecutionTests(unittest.TestCase):
         with patch("orchestrator.docker_execution.supervise_process") as run:
             with self.assertRaises(ValueError):
                 execute_prepared_docker_command(bad, self.plan, lambda argv: None)
+        run.assert_not_called()
+
+
+    def test_rejects_plan_with_increased_timeout_before_launch(self):
+        forged_plan = replace(self.plan, timeout_seconds=600)
+        with patch("orchestrator.docker_execution.supervise_process") as run:
+            with self.assertRaises(ValueError):
+                execute_prepared_docker_command(self.invocation, forged_plan, lambda argv: None)
+        run.assert_not_called()
+
+    def test_rejects_plan_with_increased_output_limit_before_launch(self):
+        forged_plan = replace(self.plan, output_limit_bytes=10_000_000)
+        with patch("orchestrator.docker_execution.supervise_process") as run:
+            with self.assertRaises(ValueError):
+                execute_prepared_docker_command(self.invocation, forged_plan, lambda argv: None)
         run.assert_not_called()
 
 

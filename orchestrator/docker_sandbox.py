@@ -35,18 +35,26 @@ class DockerSandboxInvocation:
     cpu_count: int
     pids_limit: int
     _builder_seal: object = field(default=None, init=False, repr=False, compare=False)
+    _plan_binding: str = field(default="", init=False, repr=False, compare=False)
 
 
-def require_builder_issued_invocation(invocation: DockerSandboxInvocation) -> None:
-    """Reject hand-constructed invocation records at execution boundaries.
+def require_builder_issued_invocation(
+    invocation: DockerSandboxInvocation, *, plan: SandboxPlan | None = None,
+) -> None:
+    """Reject hand-built records and plans different from the one used by the builder.
 
-    This seal prevents accidental or untrusted data construction from being
-    mistaken for a command produced by the canonical policy builder. It is not
-    an approval token: the approved-session gate remains responsible for
-    human approval, workspace integrity, and daemon identity.
+    The seal and plan binding prevent accidental or untrusted data construction
+    from being mistaken for a canonical command. They are not approval tokens
+    or protection against arbitrary malicious code already running in-process.
     """
     if not isinstance(invocation, DockerSandboxInvocation) or invocation._builder_seal is not _BUILDER_SEAL:
         raise DockerSandboxError("A Docker invocation produced by the canonical builder is required.")
+    if plan is not None:
+        if not isinstance(plan, SandboxPlan):
+            raise DockerSandboxError("A validated SandboxPlan is required.")
+        from .docker_execution import _plan_binding
+        if invocation._plan_binding != _plan_binding(plan):
+            raise DockerSandboxError("SandboxPlan differs from the plan used to build this Docker invocation.")
 
 
 def _container_path(relative: str) -> str:
@@ -139,6 +147,8 @@ def build_docker_invocation(
         writable_mounts=tuple(writable_mounts), workspace_root=root,
         cpu_count=cpu_count, pids_limit=pids_limit,
     )
+    from .docker_execution import _plan_binding
+    object.__setattr__(invocation, "_plan_binding", _plan_binding(plan))
     object.__setattr__(invocation, "_builder_seal", _BUILDER_SEAL)
     return invocation
 
@@ -148,7 +158,7 @@ def docker_sandbox_fingerprint(
     workspace_content_digest: str,
 ) -> str:
     """Hash the task, command, image digest, workspace, and generated security args."""
-    require_builder_issued_invocation(invocation)
+    require_builder_issued_invocation(invocation, plan=plan)
     if not isinstance(workspace_content_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", workspace_content_digest):
         raise DockerSandboxError("A workspace content SHA-256 digest is required.")
     expected = build_docker_invocation(
