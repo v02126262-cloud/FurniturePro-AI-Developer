@@ -79,8 +79,6 @@ class PostgreSQLRemediationCycleTests(unittest.TestCase):
         )
 
     def tearDown(self):
-        self.approvals.close()
-        self.queue.close()
         self.store.close()
         cls = type(self)
         cls.admin.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(cls.schema)))
@@ -188,8 +186,6 @@ class PostgreSQLRemediationCycleTests(unittest.TestCase):
                     approval_ledger=approvals, actor_id=actor, now=self.now,
                 ).task_id
             finally:
-                approvals.close()
-                queue.close()
                 store.close()
 
         with ThreadPoolExecutor(max_workers=2) as pool:
