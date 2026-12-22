@@ -98,6 +98,11 @@ class DockerEngineOrphanCleanupBackendTests(unittest.TestCase):
         self.probe.payload = None
         self.assertIsNone(self.backend.inspect(self.container_id))
 
+    def test_backend_rechecks_socket_identity_after_initialization(self):
+        self.launcher.docker_endpoint = "unix:///tmp/replaced.sock"
+        with self.assertRaises(DockerOrphanCleanupError):
+            _ = self.backend.daemon_id
+
     def test_backend_rejects_daemon_identity_change(self):
         self.probe.info = {"ID": "other-daemon"}
         with self.assertRaises(DockerOrphanCleanupError):
