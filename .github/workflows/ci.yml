@@ -17,6 +17,7 @@ on:
       - feature/docker-daemon-preflight
       - feature/remediation-scope-invariant
       - feature/remote-anchor-reference-service
+      - feature/self-learning-engine-hardening
   workflow_dispatch:
 
 permissions:
