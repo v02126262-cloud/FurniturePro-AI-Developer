@@ -77,6 +77,15 @@ class PostgreSQLRemediationCycleStore:
         if queue._connection_factory is not factory or approval_ledger._connection_factory is not factory:
             raise RemediationStoreError("Cycle store, queue, and approvals must share the exact connection factory.")
 
+    @staticmethod
+    def _lock_intake_approval(cursor, task_id: str) -> None:
+        # Match the database trigger on approval_events so a concurrent newer
+        # rejection cannot race the approval read and queue transaction.
+        cursor.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 731904221))",
+            (f"remediation-intake:{task_id}",),
+        )
+
     def create_cycle(self, cycle: RemediationCycle, *, actor_id: str,
                      now: datetime | None = None) -> RemediationCycle:
         actor, stamp = _actor(actor_id), _stamp(now)
@@ -200,6 +209,7 @@ class PostgreSQLRemediationCycleStore:
                     raise RemediationStoreError("Authorization events cannot alter remediation cycle state.")
                 request = authorize_remediation_request(previous_cycle, previous_cycle.attempts[-1].remediation_id)
                 spec = remediation_task_spec(request)
+                self._lock_intake_approval(cursor, request.remediation_id)
                 cursor.execute(
                     """SELECT scope_digest,approved FROM approval_events
                        WHERE task_id=%s AND stage='intake'
@@ -358,6 +368,7 @@ class PostgreSQLRemediationCycleStore:
             except RemediationError as exc:
                 raise RemediationStoreError("Only the current pending remediation attempt may be dispatched.") from exc
 
+            self._lock_intake_approval(cursor, remediation_id)
             cursor.execute(
                 """SELECT approval_id,scope_digest,approved FROM approval_events
                    WHERE task_id=%s AND stage='intake'
