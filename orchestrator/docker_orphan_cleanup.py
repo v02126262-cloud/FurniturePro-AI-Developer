@@ -95,6 +95,8 @@ class DockerEngineOrphanCleanupBackend:
 
     @property
     def daemon_id(self) -> str:
+        if getattr(self._launcher, "docker_endpoint", None) != self._probe.docker_endpoint:
+            raise DockerOrphanCleanupError("Docker Engine and CLI socket endpoints no longer match.")
         current = self._read_daemon_id()
         if current != self._pinned_daemon_id:
             raise DockerOrphanCleanupError("Docker daemon identity changed after backend initialization.")
