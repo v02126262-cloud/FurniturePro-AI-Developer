@@ -88,6 +88,22 @@ class DockerOrphanCleanupTests(unittest.TestCase):
                 )
                 self.assertFalse(denied(self.plan.candidates[0]))
 
+                original = self.plan.candidates[0]
+                changed_candidate = type(original)(
+                    original.container_id, original.execution_id,
+                    original.age_seconds, "different-plan-reason",
+                )
+                changed_plan_fingerprint = type(self.plan)(
+                    self.plan.daemon_id, True, (changed_candidate,),
+                    self.plan.rejected, (),
+                )
+                changed_gate = build_recovery_journal_approval_gate(
+                    journal, changed_plan_fingerprint,
+                    approval_check=lambda candidate: True,
+                    now_epoch=lambda: self.now + 1,
+                )
+                self.assertFalse(changed_gate(changed_candidate))
+
                 changed_plan = type(self.plan)(
                     self.plan.daemon_id, True, self.plan.candidates,
                     self.plan.rejected + (), ("unexpected",),
