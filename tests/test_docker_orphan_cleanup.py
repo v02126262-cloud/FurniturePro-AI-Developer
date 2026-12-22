@@ -61,6 +61,7 @@ class DockerOrphanCleanupTests(unittest.TestCase):
             self.plan, self.backend,
             approved_container_ids=[self.container_id],
             before_remove=lambda candidate: True,
+            after_remove=lambda candidate: True,
             now_epoch=self.now,
             **kwargs,
         )
@@ -154,6 +155,7 @@ class DockerOrphanCleanupTests(unittest.TestCase):
             self.plan, self.backend,
             approved_container_ids=[self.container_id],
             before_remove=lambda candidate: False,
+            after_remove=lambda candidate: True,
             now_epoch=self.now,
         )
         self.assertEqual(report.removed_ids, ())
@@ -203,6 +205,7 @@ class DockerOrphanCleanupTests(unittest.TestCase):
             self.plan, self.backend,
             approved_container_ids=[self.container_id],
             before_remove=approve_then_change_state,
+            after_remove=lambda candidate: True,
             now_epoch=self.now,
         )
         self.assertEqual(report.removed_ids, ())
@@ -215,6 +218,7 @@ class DockerOrphanCleanupTests(unittest.TestCase):
             self.plan, self.backend,
             approved_container_ids=[self.container_id],
             before_remove=lambda candidate: (_ for _ in ()).throw(RuntimeError("approval unavailable")),
+            after_remove=lambda candidate: True,
             now_epoch=self.now,
         )
         self.assertEqual(report.failed_id, self.container_id)
@@ -241,6 +245,7 @@ class DockerOrphanCleanupTests(unittest.TestCase):
                 self.plan, self.backend,
                 approved_container_ids=["b" * 64],
                 before_remove=lambda candidate: True,
+                after_remove=lambda candidate: True,
                 now_epoch=self.now,
             )
         self.assertEqual(self.backend.calls, [])
@@ -267,6 +272,7 @@ class DockerOrphanCleanupTests(unittest.TestCase):
                 self.plan, self.backend,
                 approved_container_ids=[self.container_id],
                 before_remove=None,
+                after_remove=lambda candidate: True,
                 now_epoch=self.now,
             )
         self.assertEqual(self.backend.calls, [])
