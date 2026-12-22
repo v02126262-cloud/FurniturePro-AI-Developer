@@ -107,7 +107,7 @@ class RecoveryJournalVerifierTests(unittest.TestCase):
         self.assertIn("container_identity_mismatch", {x["code"] for x in report["issues"]})
 
     def test_malformed_active_worker_and_lease_are_reported(self):
-        for column, value in (("worker_id", "bad/worker"), ("worker_id", 17), ("lease_until", -1)):
+        for column, value in (("worker_id", "bad/worker"), ("worker_id", sqlite3.Binary(b"17")), ("lease_until", -1)):
             with self.subTest(column=column, value=value):
                 with tempfile.TemporaryDirectory() as directory:
                     path = Path(directory) / "journal.sqlite"
