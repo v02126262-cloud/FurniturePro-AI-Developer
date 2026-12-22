@@ -48,14 +48,15 @@ class PosixSubprocessAdapterTests(unittest.TestCase):
     def test_close_kills_descendant_that_closed_both_output_pipes(self):
         marker = os.path.join(self.temp.name, "descendant-survived")
         code = (
-            "import os, subprocess, sys\n"
-            "child = " + repr(
-                "import time; time.sleep(0.5); open(" + repr(marker) + ", 'w').write('alive')"
-            ) + "\n"
-            "subprocess.Popen([sys.executable, '-c', child], "
-            "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, "
-            "stderr=subprocess.DEVNULL, close_fds=True)\n"
-            "os._exit(0)\n"
+            "import os, time\\n"
+            "pid = os.fork()\\n"
+            "if pid == 0:\\n"
+            "    os.close(1)\\n"
+            "    os.close(2)\\n"
+            "    time.sleep(0.5)\\n"
+            "    open(" + repr(marker) + ", 'w').write('alive')\\n"
+            "    os._exit(0)\\n"
+            "os._exit(0)\\n"
         )
         result = supervise_process(
             (self.executable, "-c", code), self.launcher,
