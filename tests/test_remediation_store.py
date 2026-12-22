@@ -59,9 +59,12 @@ class DurableRemediationStoreTests(unittest.TestCase):
     def test_cycle_survives_reopen_with_digest_verified_snapshot(self):
         revision = self.store.save_cycle(self.cycle)
         self.assertEqual(1, revision)
+        self.store.close()
+        self.store = SQLiteRemediationStore(self.db)
         loaded, loaded_revision = self.store.load_cycle(self.cycle.parent_task_id)
         self.assertEqual(self.cycle, loaded)
         self.assertEqual(1, loaded_revision)
+        self.assertLessEqual(len(self.cycle.attempts[-1].prompt), 4_000)
 
     def test_revision_compare_and_swap_rejects_stale_writer(self):
         self.store.save_cycle(self.cycle)
