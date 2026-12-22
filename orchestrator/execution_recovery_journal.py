@@ -311,7 +311,7 @@ class SQLiteDockerRecoveryJournal:
             "SELECT worker_id,lease_until,generation,status,container_id FROM docker_recovery_executions WHERE execution_id=?",
             (claim.execution_id,),
         ).fetchone()
-        if row is None or row["worker_id"] != claim.worker_id or row["generation"] != claim.generation or row["container_id"] != claim.container_id or row["status"] != "reserved" or row["lease_until"] <= now_epoch:
+        if row is None or row["worker_id"] != claim.worker_id or row["generation"] != claim.generation or row["container_id"] != claim.container_id or row["status"] != "reserved" or row["lease_until"] != claim.lease_until or row["lease_until"] <= now_epoch:
             raise RecoveryJournalError("Recovery claim is stale, expired, or no longer owned.")
 
     def events(self, execution_id: str) -> tuple[RecoveryEvent, ...]:
