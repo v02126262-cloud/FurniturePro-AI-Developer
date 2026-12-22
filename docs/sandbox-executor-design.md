@@ -38,15 +38,23 @@ staging directory on success and failure. A successful zero exit plus complete
 logs and confirmed container removal is only an execution result; it is not
 human final acceptance of the task.
 
+The probe and CLI lifecycle now must expose the same explicit operator-pinned
+local Unix socket endpoint. The launcher passes that exact DOCKER_HOST value
+to every Docker CLI process; the high-level gate compares the probe, backend,
+and operator pin before preflight and again immediately before create. Missing,
+remote, malformed, or mismatched endpoints fail closed. This binds the two
+adapters to one configured socket path; production still requires a trusted
+probe implementation that actually connects to that path and host-level
+protection against socket-path replacement.
+
 This composition is covered by fake-backend tests, including missing approval,
-staged-content tampering before execution, and tampering during the final
-pre-create gate. CI does not start a real Docker daemon. Real rootless Docker
-integration, host-specific daemon/socket identity binding, cancellation from
-the worker supervisor, and operator-controlled production enablement remain
-required before production use.
+staged-content tampering, final-gate tampering, and mismatched socket identity.
+CI does not start a real Docker daemon. Real rootless Docker integration,
+worker-supervisor cancellation, and operator-controlled production enablement
+remain required before production use.
 
 ## Remaining production gates
 
-The high-level approval/session/audit orchestration and immediate pre-create daemon/approval rechecks are implemented and covered by fake-backend tests; they are not yet production-validated. Remaining gates are integration testing against a real, operator-controlled rootless Docker daemon, binding the preflight identity to the exact daemon/socket used by the CLI lifecycle adapter, a separately approved cleanup workflow built on the dry-run reconciliation plan, worker-supervisor cancellation handling, and cleanup confirmation under host failure. Recovery journal data must be included in the future shared transactional persistence boundary before multi-runner deployment. CI does not launch Docker or execute model-generated code.
+The high-level approval/session/audit orchestration and immediate pre-create daemon/approval rechecks are implemented and covered by fake-backend tests; they are not yet production-validated. Remaining gates are integration testing against a real, operator-controlled rootless Docker daemon, a trusted Engine API probe bound to the pinned socket path, host-level protection against socket-path replacement, a separately approved cleanup workflow built on the dry-run reconciliation plan, worker-supervisor cancellation handling, and cleanup confirmation under host failure. Recovery journal data must be included in the future shared transactional persistence boundary before multi-runner deployment. CI does not launch Docker or execute model-generated code.
 
 No automatic Git commit, push, pull request, merge, or deployment is permitted. Real Docker execution remains disabled by default until the operator explicitly enables it on a trusted host.
