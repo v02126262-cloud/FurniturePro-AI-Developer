@@ -1,10 +1,15 @@
+import tempfile
 import unittest
+from pathlib import Path
 from types import MappingProxyType
 
 from orchestrator.docker_orphan_cleanup import (
     DockerOrphanCleanupError,
+    build_recovery_journal_approval_gate,
     execute_approved_orphan_cleanup,
 )
+from orchestrator.execution_recovery_journal import SQLiteDockerRecoveryJournal
+from orchestrator.reconciliation_journal_sync import journal_reconciliation_plan
 from orchestrator.docker_orphan_reconciliation import (
     APP_LABEL, APP_NAMESPACE, EXECUTION_LABEL, NAMESPACE_LABEL,
     ContainerInventoryItem, plan_orphan_reconciliation,
@@ -59,6 +64,55 @@ class DockerOrphanCleanupTests(unittest.TestCase):
             now_epoch=self.now,
             **kwargs,
         )
+
+    def test_recovery_journal_gate_requires_exact_plan_and_human_approval(self):
+        with tempfile.TemporaryDirectory() as directory:
+            journal = SQLiteDockerRecoveryJournal(Path(directory) / "recovery.sqlite")
+            try:
+                journal_reconciliation_plan(
+                    journal, self.plan, worker_id="planner-1", now_epoch=self.now,
+                )
+                approval_calls = []
+                gate = build_recovery_journal_approval_gate(
+                    journal, self.plan,
+                    approval_check=lambda candidate: approval_calls.append(candidate) or True,
+                    now_epoch=lambda: self.now + 1,
+                )
+                self.assertTrue(gate(self.plan.candidates[0]))
+                self.assertEqual(approval_calls, [self.plan.candidates[0]])
+
+                denied = build_recovery_journal_approval_gate(
+                    journal, self.plan,
+                    approval_check=lambda candidate: False,
+                    now_epoch=lambda: self.now + 1,
+                )
+                self.assertFalse(denied(self.plan.candidates[0]))
+
+                changed_plan = type(self.plan)(
+                    self.plan.daemon_id, True, self.plan.candidates,
+                    self.plan.rejected + (), ("unexpected",),
+                )
+                with self.assertRaises(DockerOrphanCleanupError):
+                    build_recovery_journal_approval_gate(
+                        journal, changed_plan,
+                        approval_check=lambda candidate: True,
+                        now_epoch=lambda: self.now + 1,
+                    )
+            finally:
+                journal.close()
+
+    def test_recovery_journal_gate_fails_closed_without_audit_record(self):
+        with tempfile.TemporaryDirectory() as directory:
+            journal = SQLiteDockerRecoveryJournal(Path(directory) / "recovery.sqlite")
+            try:
+                gate = build_recovery_journal_approval_gate(
+                    journal, self.plan,
+                    approval_check=lambda candidate: True,
+                    now_epoch=lambda: self.now + 1,
+                )
+                self.assertFalse(gate(self.plan.candidates[0]))
+            finally:
+                journal.close()
 
     def test_exact_approved_candidate_is_reinspected_and_removed(self):
         report = self.execute()
