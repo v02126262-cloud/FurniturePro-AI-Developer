@@ -3,7 +3,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from orchestrator.execution_recovery_journal import SQLiteDockerRecoveryJournal
+from orchestrator.execution_recovery_journal import (
+    RecoveryJournalError, SQLiteDockerRecoveryJournal,
+)
 from orchestrator.recovery_journal_verifier import verify_recovery_journal
 
 
@@ -85,7 +87,7 @@ class RecoveryJournalVerifierTests(unittest.TestCase):
     def test_candidate_event_generation_cannot_be_overridden(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             claim = journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
-            with self.assertRaises(Exception):
+            with self.assertRaises(RecoveryJournalError):
                 journal.record(
                     claim, "candidate_recorded",
                     payload={"generation": claim.generation + 1}, now_epoch=101,
