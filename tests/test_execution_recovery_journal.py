@@ -170,6 +170,37 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
                 now_epoch=102,
             ))
 
+    def test_record_and_finish_fail_closed_on_malformed_persisted_claim(self):
+        for column, value in (("lease_until", None), ("worker_id", None)):
+            for operation in ("record", "finish"):
+                with self.subTest(column=column, operation=operation):
+                    with tempfile.TemporaryDirectory() as directory:
+                        path = Path(directory) / "recovery.sqlite"
+                        with SQLiteDockerRecoveryJournal(path) as journal:
+                            claim = journal.claim(
+                                self.execution, self.container, "worker-a", now_epoch=100,
+                            )
+                            journal._db.execute(
+                                f"UPDATE docker_recovery_executions SET {column}=? WHERE execution_id=?",
+                                (value, self.execution),
+                            )
+                            journal._db.commit()
+                            with self.assertRaises(RecoveryJournalError):
+                                if operation == "record":
+                                    journal.record(
+                                        claim, "candidate_recorded", payload={"candidate": True},
+                                        now_epoch=101,
+                                    )
+                                else:
+                                    journal.finish(
+                                        claim, outcome="completed", now_epoch=101,
+                                    )
+                            self.assertFalse(journal._db.in_transaction)
+                            self.assertEqual(
+                                [event.event_type for event in journal.events(self.execution)],
+                                ["reserved"],
+                            )
+
     def test_non_claim_is_rejected_with_domain_error(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             with self.assertRaises(RecoveryJournalError):
