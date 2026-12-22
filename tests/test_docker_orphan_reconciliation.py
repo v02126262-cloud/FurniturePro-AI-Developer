@@ -61,6 +61,29 @@ class DockerOrphanReconciliationTests(unittest.TestCase):
         self.assertEqual([x.reason for x in plan.rejected],
                          ["duplicate_execution_id", "duplicate_execution_id"])
 
+    def test_duplicate_container_ids_reject_all_duplicate_inventory_rows(self):
+        plan = self.plan([
+            self.item("a", execution="task-a"),
+            self.item("a", execution="task-b"),
+        ])
+        self.assertEqual(plan.candidates, ())
+        self.assertEqual([x.reason for x in plan.rejected],
+                         ["duplicate_container_id", "duplicate_container_id"])
+
+    def test_untrusted_unhashable_container_state_is_rejected(self):
+        item = ContainerInventoryItem(
+            "a" * 64,
+            {
+                APP_LABEL: "true",
+                NAMESPACE_LABEL: APP_NAMESPACE,
+                EXECUTION_LABEL: "task-1",
+            },
+            ["exited"], 1_000_000 - 7200, "daemon-A",
+        )
+        plan = self.plan([item])
+        self.assertEqual(plan.candidates, ())
+        self.assertEqual(plan.rejected[0].reason, "unknown_container_state")
+
     def test_invalid_container_id_and_execution_id_fail_closed(self):
         bad_id = ContainerInventoryItem("not-an-id", {}, "exited", 1, "daemon-A")
         bad_exec = self.item("b", execution="../bad")
