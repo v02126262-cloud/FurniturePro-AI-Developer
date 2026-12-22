@@ -186,6 +186,16 @@ class DockerCliBackend:
         self._cleanup_timeout = float(cleanup_timeout_seconds)
         self._cleanup_output_limit = int(cleanup_output_limit_bytes)
 
+    @property
+    def docker_endpoint(self) -> str:
+        """The explicit socket inherited by every Docker CLI subprocess."""
+        endpoint = getattr(self._launcher, "docker_endpoint", None)
+        if not isinstance(endpoint, str) or not endpoint.startswith("unix:///"):
+            raise DockerLifecycleError(
+                "Docker CLI launcher does not expose an explicit local socket identity."
+            )
+        return endpoint
+
     def _run_result(self, argv: tuple[str, ...], timeout: float, output_limit: int) -> ProcessResult:
         result = supervise_process(
             argv, self._launcher,
