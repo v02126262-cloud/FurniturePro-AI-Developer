@@ -7,9 +7,13 @@ It never scans Docker itself, selects arbitrary containers, or force-removes.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
+import json
 import re
 from typing import Callable, Mapping, Protocol
 
+from .execution_recovery_journal import SQLiteDockerRecoveryJournal
+from .recovery_coordinator import inspect_recovery_state
 from .docker_orphan_reconciliation import (
     APP_LABEL,
     APP_NAMESPACE,
@@ -45,6 +49,91 @@ class DockerOrphanCleanupReport:
     skipped_ids: tuple[str, ...]
     failed_id: str | None
     reason: str
+
+
+def build_recovery_journal_approval_gate(
+    journal: SQLiteDockerRecoveryJournal,
+    plan: DockerReconciliationPlan,
+    *,
+    approval_check: Callable[[ReconciliationCandidate], bool],
+    now_epoch: Callable[[], int],
+) -> Callable[[ReconciliationCandidate], bool]:
+    """Build a fail-closed gate for the exact audited plan plus human approval.
+
+    The gate verifies the recovery journal before each removal, binds the
+    candidate to the exact plan fingerprint and daemon, requires a completed
+    audit reservation, and finally delegates exact human approval validation.
+    A completed audit reservation means plan evidence was persisted; it does
+    not itself authorize cleanup.
+    """
+    if not isinstance(journal, SQLiteDockerRecoveryJournal):
+        raise DockerOrphanCleanupError("A durable Docker recovery journal is required.")
+    if not isinstance(plan, DockerReconciliationPlan) or plan.dry_run is not True or plan.actions:
+        raise DockerOrphanCleanupError("An action-free dry-run plan is required.")
+    if not callable(approval_check) or not callable(now_epoch):
+        raise DockerOrphanCleanupError("Approval and clock callbacks are required.")
+
+    canonical = {
+        "daemon_id": plan.daemon_id,
+        "candidates": [
+            {"container_id": item.container_id, "execution_id": item.execution_id,
+             "age_seconds": item.age_seconds, "reason": item.reason}
+            for item in plan.candidates
+        ],
+        "rejected": [
+            {"container_id": item.container_id, "reason": item.reason}
+            for item in plan.rejected
+        ],
+    }
+    fingerprint = hashlib.sha256(json.dumps(
+        canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+    ).encode("utf-8")).hexdigest()
+    exact_candidates = {item.execution_id: item for item in plan.candidates}
+
+    def gate(candidate: ReconciliationCandidate) -> bool:
+        try:
+            if exact_candidates.get(candidate.execution_id) != candidate:
+                return False
+            moment = now_epoch()
+            if isinstance(moment, bool) or not isinstance(moment, int) or moment < 0:
+                return False
+            report = inspect_recovery_state(journal.db_path, now_epoch=moment)
+            if report.get("ok") is not True:
+                return False
+            rows = report.get("items")
+            if not isinstance(rows, list):
+                return False
+            record = next((
+                item for item in rows
+                if item.get("execution_id") == candidate.execution_id
+            ), None)
+            if (
+                record is None
+                or record.get("container_id") != candidate.container_id
+                or record.get("status") != "completed"
+                or record.get("classification") != "terminal"
+            ):
+                return False
+            events = journal.events(candidate.execution_id)
+            has_exact_candidate_event = any(
+                event.event_type == "candidate_recorded"
+                and event.container_id == candidate.container_id
+                and event.payload.get("daemon_id") == plan.daemon_id
+                and event.payload.get("plan_fingerprint") == fingerprint
+                for event in events
+            )
+            has_completed_event = any(
+                event.event_type == "completed"
+                and event.container_id == candidate.container_id
+                for event in events
+            )
+            if not has_exact_candidate_event or not has_completed_event:
+                return False
+            return approval_check(candidate) is True
+        except Exception:
+            return False
+
+    return gate
 
 
 def execute_approved_orphan_cleanup(
