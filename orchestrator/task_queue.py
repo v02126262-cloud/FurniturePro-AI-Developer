@@ -652,7 +652,7 @@ class SQLiteTaskQueue:
                 raise QueueError("Unknown task ID.")
             if row["status"] != QueueStatus.CLAIMED.value or row["worker_id"] != worker_id:
                 raise QueueError("The worker no longer owns this task claim.")
-            if row["lease_until"] is None or row["lease_until"] <= stamp:
+            if not _lease_is_live(row["lease_until"], datetime.fromisoformat(stamp)):
                 raise QueueError("The task lease expired; the worker may not persist results.")
             return _decode(row)
         except QueueError:
@@ -682,7 +682,7 @@ class SQLiteTaskQueue:
                 raise QueueError("Unknown task ID.")
             if row["status"] != QueueStatus.CLAIMED.value or row["worker_id"] != worker_id:
                 raise QueueError("Only the current lease owner may renew a claim.")
-            if row["lease_until"] is None or row["lease_until"] <= stamp:
+            if not _lease_is_live(row["lease_until"], datetime.fromisoformat(stamp)):
                 raise QueueError("The task lease expired; reclaim it before renewing.")
             self._connection.execute(
                 "UPDATE queued_tasks SET lease_until=?,updated_at=? WHERE task_id=?",
@@ -718,7 +718,7 @@ class SQLiteTaskQueue:
                 raise QueueError("Unknown task ID.")
             if row["status"] != QueueStatus.CLAIMED.value or row["worker_id"] != worker_id:
                 raise QueueError("Only the current lease owner may finish a claimed task.")
-            if row["lease_until"] is None or row["lease_until"] <= stamp:
+            if not _lease_is_live(row["lease_until"], datetime.fromisoformat(stamp)):
                 raise QueueError("The task lease expired; reclaim it before finishing.")
             self._connection.execute(
                 "UPDATE queued_tasks SET status=?,updated_at=?,worker_id=NULL,lease_until=NULL WHERE task_id=?",
