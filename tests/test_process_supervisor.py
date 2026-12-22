@@ -1,7 +1,7 @@
 import unittest
 
 from orchestrator.process_supervisor import (
-    ProcessSupervisorError, supervise_process,
+    ProcessCancelled, ProcessSupervisorError, supervise_process,
 )
 
 
@@ -113,6 +113,38 @@ class ProcessSupervisorTests(unittest.TestCase):
                 clock=FakeClock(),
             )
         self.assertTrue(process.closed)
+
+    def test_cancellation_stops_process_group_and_raises(self):
+        process = FakeProcess(never_exit=True)
+        with self.assertRaises(ProcessCancelled):
+            supervise_process(
+                ("trusted-tool",), lambda argv: process,
+                timeout_seconds=2, output_limit_bytes=20,
+                cancel_check=lambda: True,
+            )
+        self.assertTrue(process.terminated)
+        self.assertFalse(process.killed)
+        self.assertTrue(process.closed)
+
+    def test_cancellation_escalates_when_process_ignores_termination(self):
+        process = FakeProcess(never_exit=True, stubborn=True)
+        with self.assertRaises(ProcessCancelled):
+            supervise_process(
+                ("trusted-tool",), lambda argv: process,
+                timeout_seconds=2, output_limit_bytes=20,
+                cancel_check=lambda: True,
+            )
+        self.assertTrue(process.killed)
+        self.assertTrue(process.closed)
+
+    def test_rejects_invalid_cancellation_check_before_launch(self):
+        called = []
+        with self.assertRaises(ValueError):
+            supervise_process(
+                ("trusted-tool",), lambda argv: called.append(argv),
+                timeout_seconds=1, output_limit_bytes=20, cancel_check=True,
+            )
+        self.assertEqual(called, [])
 
     def test_rejects_invalid_command_and_limits_before_launch(self):
         called = []
