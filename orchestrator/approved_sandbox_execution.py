@@ -45,7 +45,7 @@ def _require_same_docker_endpoint(probe, backend, expected_endpoint: str) -> str
         raise RuntimeError("An operator-pinned local Docker socket endpoint is required.")
     parsed = urlsplit(expected_endpoint)
     if (parsed.scheme != "unix" or parsed.netloc or not parsed.path.startswith("/")
-            or parsed.query or parsed.fragment or "\\x00" in expected_endpoint
+            or parsed.query or parsed.fragment or "\x00" in expected_endpoint
             or ".." in parsed.path.split("/")):
         raise RuntimeError("The pinned Docker endpoint is not a canonical local Unix socket.")
     probe_endpoint = getattr(probe, "docker_endpoint", None)
