@@ -90,6 +90,7 @@ class PostgreSQLRemediationCycleStore:
                    VALUES(%s,%s,1,%s) ON CONFLICT(parent_task_id) DO NOTHING""",
                 (cycle.parent_task_id, payload, stamp),
             )
+            inserted = cursor.rowcount == 1
             cursor.execute(
                 "SELECT cycle_json,revision FROM remediation_cycles WHERE parent_task_id=%s FOR UPDATE",
                 (cycle.parent_task_id,),
@@ -99,7 +100,7 @@ class PostgreSQLRemediationCycleStore:
                 raise RemediationStoreError("Cycle insert did not produce a durable snapshot.")
             if row[0] != payload:
                 raise RemediationStoreError("A different remediation cycle already exists for this parent task.")
-            if cursor.rowcount == 1:
+            if inserted:
                 for request in cycle.attempts:
                     raw = _canonical_json(_request_to_dict(request))
                     digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
