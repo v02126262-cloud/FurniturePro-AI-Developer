@@ -29,6 +29,22 @@ class RecoveryJournalVerifierTests(unittest.TestCase):
         self.assertEqual(report["event_count"], 3)
         self.assertEqual(report["issues"], [])
 
+    def test_snapshot_digest_changes_when_content_changes_without_count_change(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
+        before = verify_recovery_journal(self.path)
+        self.assertTrue(before["ok"], before["issues"])
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER docker_recovery_events_no_update")
+            connection.execute(
+                "UPDATE docker_recovery_events SET occurred_at=occurred_at || '-changed'"
+            )
+        after = verify_recovery_journal(self.path)
+        self.assertTrue(after["ok"], after["issues"])
+        self.assertEqual(before["execution_count"], after["execution_count"])
+        self.assertEqual(before["event_count"], after["event_count"])
+        self.assertNotEqual(before["snapshot_digest"], after["snapshot_digest"])
+
     def test_expired_generation_history_passes(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100, lease_seconds=30)

@@ -11,6 +11,7 @@ on:
       - feature/remote-anchor-reference-service
       - feature/postgres-persistence-contract
       - feature/recovery-snapshot-fingerprint
+      - fix/sqlite-recovery-content-digest
   pull_request:
     branches:
       - main
@@ -19,6 +20,7 @@ on:
       - feature/remediation-scope-invariant
       - feature/remote-anchor-reference-service
       - feature/postgresql-docker-recovery-journal
+      - feature/recovery-snapshot-fingerprint
   workflow_dispatch:
 
 permissions:

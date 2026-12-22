@@ -25,6 +25,21 @@ def _event_key(execution_id: str, generation: int, event_type: str) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def _snapshot_json_default(value: object) -> object:
+    if isinstance(value, bytes):
+        return {"$sqlite_blob_hex": value.hex()}
+    raise TypeError(f"Unsupported SQLite snapshot value: {type(value).__name__}")
+
+
+def _snapshot_digest(executions: list[sqlite3.Row], events: list[sqlite3.Row]) -> str:
+    material = {"executions": [list(row) for row in executions],
+                "events": [list(row) for row in events]}
+    encoded = json.dumps(material, ensure_ascii=False, sort_keys=True,
+                         separators=(",", ":"), allow_nan=False,
+                         default=_snapshot_json_default).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def verify_recovery_journal(
     db_path: str | Path, *, max_rows: int = 10_000,
 ) -> dict[str, object]:
@@ -43,6 +58,7 @@ def verify_recovery_journal(
     issues: list[dict[str, str]] = []
     try:
         connection.execute("PRAGMA query_only=ON")
+        connection.execute("BEGIN")
         integrity_rows = connection.execute("PRAGMA integrity_check").fetchall()
         integrity = [str(row[0]) for row in integrity_rows]
         if integrity != ["ok"]:
@@ -86,6 +102,7 @@ def verify_recovery_journal(
         events = connection.execute(
             "SELECT * FROM docker_recovery_events ORDER BY event_id"
         ).fetchall()
+        snapshot_digest = _snapshot_digest(executions, events)
         grouped: dict[str, list[dict[str, object]]] = {}
         last_event_id = 0
 
@@ -192,7 +209,8 @@ def verify_recovery_journal(
         return {
             "ok": not issues, "read_only": True, "database": path.name,
             "integrity_check": integrity, "execution_count": execution_count,
-            "event_count": event_count, "issues": issues, "truncated": False,
+            "event_count": event_count, "snapshot_digest": snapshot_digest,
+            "issues": issues, "truncated": False,
         }
     except sqlite3.Error as exc:
         raise RuntimeError(
