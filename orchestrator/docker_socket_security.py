@@ -24,7 +24,8 @@ def validate_docker_socket_path(
     if expected_uid is None:
         expected_uid = os.getuid()
     if (not isinstance(socket_path, str) or not socket_path.startswith("/")
-            or "\x00" in socket_path or ".." in socket_path.split("/")):
+            or "\x00" in socket_path or ".." in socket_path.split("/")
+            or os.path.normpath(socket_path) != socket_path):
         raise DockerSocketSecurityError("Docker socket path must be canonical and absolute.")
 
     components = [part for part in socket_path.split("/") if part]
