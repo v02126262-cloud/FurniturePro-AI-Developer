@@ -90,6 +90,20 @@ class DockerCliBackendTests(unittest.TestCase):
                 )
 
     @patch("orchestrator.docker_container_lifecycle.supervise_process")
+    def test_backend_lifecycle_methods_reject_option_like_container_ids(self, supervise):
+        calls = (
+            lambda: self.backend.start("--force", 5),
+            lambda: self.backend.wait("--force", 5),
+            lambda: self.backend.logs("--force", 5, 1024),
+            lambda: self.backend.stop("--force", 5),
+            lambda: self.backend.remove("--force", 5),
+        )
+        for call in calls:
+            with self.subTest(call=call), self.assertRaises(DockerLifecycleError):
+                call()
+        supervise.assert_not_called()
+
+    @patch("orchestrator.docker_container_lifecycle.supervise_process")
     def test_create_converts_run_to_create_and_removes_auto_remove(self, supervise):
         supervise.return_value = ProcessResult(0, b"a" * 64, b"", 64, False, False, False)
         self.assertEqual(self.backend.create(self.invocation, 5), "a" * 64)
