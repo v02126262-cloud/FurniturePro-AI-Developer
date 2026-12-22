@@ -1,0 +1,171 @@
+"""Explicitly approved, revalidated cleanup of stale application-owned containers.
+
+The planner remains read-only. This executor requires a fresh daemon-pinned
+inventory check and an exact per-container approval callback before removal.
+It never scans Docker itself, selects arbitrary containers, or force-removes.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+from typing import Callable, Protocol
+
+from .docker_orphan_reconciliation import (
+    APP_LABEL,
+    APP_NAMESPACE,
+    EXECUTION_LABEL,
+    ContainerInventoryItem,
+    DockerReconciliationPlan,
+    ReconciliationCandidate,
+)
+
+_CONTAINER_ID = re.compile(r"^[0-9a-f]{64}$")
+_EXECUTION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+class DockerOrphanCleanupError(RuntimeError):
+    """Raised when an explicitly approved orphan cleanup cannot be verified."""
+
+
+class DockerOrphanCleanupBackend(Protocol):
+    @property
+    def daemon_id(self) -> str: ...
+
+    def inspect(self, container_id: str) -> ContainerInventoryItem | None: ...
+
+    def remove(self, container_id: str, timeout_seconds: float) -> None: ...
+
+
+@dataclass(frozen=True)
+class DockerOrphanCleanupReport:
+    daemon_id: str
+    removed_ids: tuple[str, ...]
+    skipped_ids: tuple[str, ...]
+    failed_id: str | None
+    reason: str
+
+
+def execute_approved_orphan_cleanup(
+    plan: DockerReconciliationPlan,
+    backend: DockerOrphanCleanupBackend,
+    *,
+    approved_container_ids: tuple[str, ...] | list[str],
+    before_remove: Callable[[ReconciliationCandidate], bool],
+    now_epoch: int,
+    stale_after_seconds: int = 3600,
+    timeout_seconds: float = 10.0,
+) -> DockerOrphanCleanupReport:
+    """Remove only exact, approved, still-stale containers from a verified plan.
+
+    The caller's before_remove callback must revalidate the human approval and
+    the durable execution/recovery journal for this exact candidate. It is
+    called after fresh inspection and immediately before the single remove.
+    A callback result other than literal True prevents mutation.
+    """
+    if not isinstance(plan, DockerReconciliationPlan) or plan.dry_run is not True:
+        raise DockerOrphanCleanupError("A read-only orphan reconciliation plan is required.")
+    if plan.actions:
+        raise DockerOrphanCleanupError("The supplied plan contains unexpected pre-authorized actions.")
+    daemon_id = getattr(backend, "daemon_id", None)
+    if not isinstance(daemon_id, str) or not daemon_id.strip() or daemon_id != plan.daemon_id:
+        raise DockerOrphanCleanupError("Pinned Docker daemon identity does not match the plan.")
+    if not callable(getattr(backend, "inspect", None)) or not callable(getattr(backend, "remove", None)):
+        raise DockerOrphanCleanupError("A complete inspect/remove cleanup backend is required.")
+    if not callable(before_remove):
+        raise DockerOrphanCleanupError("An exact-scope approval and recovery recheck is required.")
+    if isinstance(now_epoch, bool) or not isinstance(now_epoch, int) or now_epoch < 0:
+        raise DockerOrphanCleanupError("now_epoch must be a non-negative integer.")
+    if (isinstance(stale_after_seconds, bool) or not isinstance(stale_after_seconds, int)
+            or not 60 <= stale_after_seconds <= 30 * 24 * 3600):
+        raise DockerOrphanCleanupError("stale_after_seconds is outside its permitted range.")
+    if (isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float))
+            or not 0.1 <= timeout_seconds <= 30.0):
+        raise DockerOrphanCleanupError("timeout_seconds is outside its permitted range.")
+    if not isinstance(approved_container_ids, (tuple, list)) or not approved_container_ids:
+        raise DockerOrphanCleanupError("At least one exact container ID must be approved.")
+    approved = tuple(approved_container_ids)
+    if len(approved) != len(set(approved)) or any(
+        not isinstance(value, str) or not _CONTAINER_ID.fullmatch(value) for value in approved
+    ):
+        raise DockerOrphanCleanupError("Approved container IDs must be unique canonical IDs.")
+
+    candidates = {}
+    for candidate in plan.candidates:
+        if not isinstance(candidate, ReconciliationCandidate):
+            raise DockerOrphanCleanupError("Plan contains an unsupported candidate record.")
+        if (not _CONTAINER_ID.fullmatch(candidate.container_id)
+                or not isinstance(candidate.execution_id, str)
+                or not _EXECUTION_ID.fullmatch(candidate.execution_id)
+                or isinstance(candidate.age_seconds, bool)
+                or not isinstance(candidate.age_seconds, int)
+                or candidate.age_seconds < stale_after_seconds):
+            raise DockerOrphanCleanupError("Plan contains a malformed or non-stale candidate.")
+        if candidate.container_id in candidates:
+            raise DockerOrphanCleanupError("Plan contains duplicate container IDs.")
+        candidates[candidate.container_id] = candidate
+    if not set(approved).issubset(candidates):
+        raise DockerOrphanCleanupError("Approval includes a container outside the reviewed plan.")
+
+    removed: list[str] = []
+    skipped: list[str] = []
+    for container_id in approved:
+        candidate = candidates[container_id]
+        try:
+            fresh = backend.inspect(container_id)
+        except Exception as exc:
+            return DockerOrphanCleanupReport(
+                daemon_id, tuple(removed), tuple(skipped), container_id,
+                "fresh_inventory_failed:" + type(exc).__name__,
+            )
+        if not isinstance(fresh, ContainerInventoryItem):
+            skipped.append(container_id)
+            return DockerOrphanCleanupReport(
+                daemon_id, tuple(removed), tuple(skipped), None, "container_missing_or_uninspectable",
+            )
+        labels = fresh.labels
+        if (
+            fresh.container_id != container_id
+            or fresh.daemon_id != daemon_id
+            or not isinstance(labels, dict)
+            or labels.get(APP_LABEL) != "true"
+            or labels.get("com.furniturepro.ai-developer.namespace") != APP_NAMESPACE
+            or labels.get(EXECUTION_LABEL) != candidate.execution_id
+            or fresh.state not in {"exited", "dead"}
+            or isinstance(fresh.created_at, bool)
+            or not isinstance(fresh.created_at, int)
+            or fresh.created_at > now_epoch - stale_after_seconds
+        ):
+            skipped.append(container_id)
+            return DockerOrphanCleanupReport(
+                daemon_id, tuple(removed), tuple(skipped), None, "fresh_inventory_no_longer_matches_plan",
+            )
+        try:
+            approved_now = before_remove(candidate)
+        except Exception as exc:
+            return DockerOrphanCleanupReport(
+                daemon_id, tuple(removed), tuple(skipped), container_id,
+                "approval_recheck_failed:" + type(exc).__name__,
+            )
+        if approved_now is not True:
+            skipped.append(container_id)
+            return DockerOrphanCleanupReport(
+                daemon_id, tuple(removed), tuple(skipped), None, "exact_approval_not_confirmed",
+            )
+        try:
+            backend.remove(container_id, float(timeout_seconds))
+            remaining = backend.inspect(container_id)
+        except Exception as exc:
+            return DockerOrphanCleanupReport(
+                daemon_id, tuple(removed), tuple(skipped), container_id,
+                "remove_or_confirmation_failed:" + type(exc).__name__,
+            )
+        if remaining is not None:
+            return DockerOrphanCleanupReport(
+                daemon_id, tuple(removed), tuple(skipped), container_id,
+                "removal_not_confirmed",
+            )
+        removed.append(container_id)
+
+    return DockerOrphanCleanupReport(
+        daemon_id, tuple(removed), tuple(skipped), None, "approved_cleanup_confirmed",
+    )
