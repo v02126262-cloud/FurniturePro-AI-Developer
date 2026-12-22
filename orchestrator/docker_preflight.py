@@ -20,6 +20,9 @@ class DockerPreflightError(RuntimeError):
 class DockerReadOnlyProbe(Protocol):
     """Minimal read-only Docker Engine adapter; implementations must not mutate state."""
 
+    @property
+    def docker_endpoint(self) -> str: ...
+
     def daemon_info(self) -> Mapping[str, object]: ...
     def inspect_image(self, immutable_reference: str) -> Mapping[str, object]: ...
 
