@@ -135,5 +135,30 @@ class WorkerDispatcherTests(unittest.TestCase):
             )
         self.assertEqual(self.created, [])
 
+
+    def test_runtime_close_failure_is_reported_not_silently_swallowed(self):
+        def factory(worker_id):
+            runtime = self.factory(worker_id)
+            def close_then_fail():
+                runtime.close()
+                raise RuntimeError("cleanup failed")
+            return WorkerRuntime(
+                runtime.gateway, runtime.queue, runtime.store,
+                runtime.approvals, runtime.fleet, close_then_fail,
+            )
+        report = run_worker_fleet_dispatch(
+            ["worker-a"], factory,
+            max_iterations_per_worker=1, max_parallel_workers=1,
+            heartbeat_interval_seconds=1, idle_sleep_seconds=0.01,
+            max_idle_sleep_seconds=0.02,
+        )
+        self.assertEqual(report.workers_started, 1)
+        self.assertEqual(report.workers_succeeded, 0)
+        self.assertEqual(report.workers_failed, 1)
+        self.assertIsNotNone(report.results[0].report)
+        self.assertIsNone(report.results[0].error_code)
+        self.assertEqual(report.results[0].cleanup_error_code, "RuntimeError")
+        self.assertTrue(all(closed for _, closed in self.created))
+
 if __name__ == "__main__":
     unittest.main()
