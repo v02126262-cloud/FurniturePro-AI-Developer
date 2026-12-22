@@ -25,7 +25,7 @@ from orchestrator.postgresql_migrations import PostgreSQLMigrationRunner
 from orchestrator.postgresql_remediation_cycle_store import PostgreSQLRemediationCycleStore
 from orchestrator.postgresql_task_queue import PostgreSQLTaskQueue
 from orchestrator.remediation_cycle import CycleStatus, create_remediation_cycle, record_remediation_result
-from orchestrator.remediation_cycle_store import remediation_task_spec
+from orchestrator.remediation_cycle_store import RemediationStoreError, remediation_task_spec
 from orchestrator.task_contract import TaskSpec
 
 
@@ -118,7 +118,7 @@ class PostgreSQLRemediationCycleTests(unittest.TestCase):
         self.assertEqual(revision, 1)
         self.assertEqual([event["event_type"] for event in self.store.events(cycle.parent_task_id)], ["created"])
         with self.connect() as conn:
-            with self.assertRaises(Exception):
+            with self.assertRaises(psycopg.errors.ObjectNotInPrerequisiteState):
                 conn.execute(
                     "UPDATE remediation_cycle_events SET actor_id='tampered' WHERE parent_task_id=%s",
                     (cycle.parent_task_id,),
@@ -136,7 +136,7 @@ class PostgreSQLRemediationCycleTests(unittest.TestCase):
         )
         self.assertEqual(saved.status, CycleStatus.PASSED)
         self.assertEqual(revision, 2)
-        with self.assertRaises(Exception):
+        with self.assertRaises(RemediationStoreError):
             self.store.save_cycle(
                 cycle, expected_revision=2, event_type="audit_recorded",
                 actor_id="auditor", idempotency_key="audit:reopen:" + cycle.parent_task_id,
@@ -209,7 +209,7 @@ class PostgreSQLRemediationCycleTests(unittest.TestCase):
         request = cycle.attempts[0]
         self.approve(request, True)
         self.approve(request, False)
-        with self.assertRaises(Exception):
+        with self.assertRaises(RemediationStoreError):
             self.store.dispatch_attempt(
                 request.remediation_id, queue=self.queue,
                 approval_ledger=self.approvals, actor_id="dispatcher", now=self.now,
