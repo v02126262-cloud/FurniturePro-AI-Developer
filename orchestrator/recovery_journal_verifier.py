@@ -146,20 +146,14 @@ def verify_recovery_journal(
                 if not isinstance(payload, dict):
                     continue
                 event_generation = payload.get("generation")
-                if event_type in ("reserved", "lease_expired", "completed", "blocked"):
-                    if isinstance(event_generation, int) and not isinstance(event_generation, bool):
-                        by_generation.setdefault(event_generation, []).append(event_type)
-                    else:
-                        issues.append({"code": "missing_event_generation", "detail": f"{execution_id}:{item['event_id']}"})
-                if event_type in _EVENT_TYPES:
-                    expected_key = None
+                if isinstance(event_generation, int) and not isinstance(event_generation, bool):
                     if event_type in ("reserved", "lease_expired", "completed", "blocked"):
-                        if isinstance(event_generation, int) and not isinstance(event_generation, bool):
-                            expected_key = _event_key(execution_id, event_generation, event_type)
-                    elif isinstance(event_generation, int) and not isinstance(event_generation, bool):
-                        expected_key = _event_key(execution_id, event_generation, event_type)
-                    if expected_key is not None and item["idempotency_key"] != expected_key:
+                        by_generation.setdefault(event_generation, []).append(event_type)
+                    expected_key = _event_key(execution_id, event_generation, event_type)
+                    if item["idempotency_key"] != expected_key:
                         issues.append({"code": "idempotency_key_mismatch", "detail": f"{execution_id}:{item['event_id']}"})
+                elif event_type in _EVENT_TYPES:
+                    issues.append({"code": "missing_event_generation", "detail": f"{execution_id}:{item['event_id']}"})
 
             prior_generations = {
                 value for value in by_generation
