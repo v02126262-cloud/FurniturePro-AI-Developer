@@ -86,6 +86,31 @@ class DockerEngineAPIProbe:
         """The exact local Unix socket endpoint used by this read-only probe."""
         return "unix://" + self._socket_path
 
+    def ping(self) -> str:
+        """Verify the Engine API is responsive using the read-only GET /_ping endpoint."""
+        connection = self._connection_factory(self._socket_path, self._timeout)
+        try:
+            connection.request("GET", "/_ping", headers={"Accept": "text/plain"})
+            response = connection.getresponse()
+            if response.status != 200:
+                raise DockerEngineProbeError(
+                    f"Docker Engine ping returned unexpected HTTP status {response.status}."
+                )
+            raw = response.read(64)
+            if raw.strip() != b"OK":
+                raise DockerEngineProbeError("Docker Engine returned an invalid ping response.")
+            return "OK"
+        except DockerEngineProbeError:
+            raise
+        except (OSError, http.client.HTTPException, TimeoutError) as exc:
+            raise DockerEngineProbeError("Docker Engine ping failed.") from exc
+        finally:
+            connection.close()
+
+    def daemon_version(self) -> Mapping[str, object]:
+        """Return Docker Engine version metadata through the read-only GET /version endpoint."""
+        return self._get_object("/version")
+
     def daemon_info(self) -> Mapping[str, object]:
         return self._get_object(f"/{self._api_version}/info")
 
