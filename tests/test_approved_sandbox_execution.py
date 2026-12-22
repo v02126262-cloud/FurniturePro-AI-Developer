@@ -12,6 +12,8 @@ from orchestrator.task_contract import TaskSpec
 
 
 class FakeProbe:
+    docker_endpoint = "unix:///run/user/1000/docker.sock"
+
     def __init__(self, image):
         self.image = image
         self.info_calls = 0
@@ -35,6 +37,8 @@ class FakeProbe:
 
 
 class FakeBackend:
+    docker_endpoint = "unix:///run/user/1000/docker.sock"
+
     def __init__(self):
         self.calls = []
 
@@ -97,12 +101,28 @@ class ApprovedSandboxExecutionTests(unittest.TestCase):
             result = execute_approved_sandbox_session(
                 session, ledger, probe, backend,
                 expected_daemon_id="PINNED-ROOTLESS-DAEMON",
+                expected_docker_endpoint="unix:///run/user/1000/docker.sock",
             )
             self.assertTrue(result.accepted)
             self.assertEqual(result.audit.changed_files, ())
             self.assertTrue(result.container.removed)
             self.assertEqual(backend.calls, ["create", "start", "wait", "logs", "remove"])
             self.assertGreaterEqual(probe.info_calls, 4)
+            self.assertFalse(staged.exists())
+
+    def test_mismatched_probe_and_cli_socket_blocks_before_docker(self):
+        with SQLiteApprovalLedger(self.db) as ledger:
+            session = self.prepare_approved(ledger)
+            staged = Path(session.workspace_root)
+            backend = FakeBackend()
+            backend.docker_endpoint = "unix:///run/user/1001/docker.sock"
+            with self.assertRaises(RuntimeError):
+                execute_approved_sandbox_session(
+                    session, ledger, FakeProbe(self.image), backend,
+                    expected_daemon_id="PINNED-ROOTLESS-DAEMON",
+                    expected_docker_endpoint="unix:///run/user/1000/docker.sock",
+                )
+            self.assertEqual(backend.calls, [])
             self.assertFalse(staged.exists())
 
     def test_missing_approval_prevents_docker_and_cleans_session(self):
@@ -116,6 +136,7 @@ class ApprovedSandboxExecutionTests(unittest.TestCase):
                 execute_approved_sandbox_session(
                     session, ledger, FakeProbe(self.image), backend,
                     expected_daemon_id="PINNED-ROOTLESS-DAEMON",
+                    expected_docker_endpoint="unix:///run/user/1000/docker.sock",
                 )
             self.assertEqual(backend.calls, [])
             self.assertFalse(staged.exists())
@@ -130,6 +151,7 @@ class ApprovedSandboxExecutionTests(unittest.TestCase):
                 execute_approved_sandbox_session(
                     session, ledger, FakeProbe(self.image), backend,
                     expected_daemon_id="PINNED-ROOTLESS-DAEMON",
+                    expected_docker_endpoint="unix:///run/user/1000/docker.sock",
                 )
             self.assertEqual(backend.calls, [])
             self.assertFalse(staged.exists())
@@ -148,6 +170,7 @@ class ApprovedSandboxExecutionTests(unittest.TestCase):
                 execute_approved_sandbox_session(
                     session, ledger, probe, backend,
                     expected_daemon_id="PINNED-ROOTLESS-DAEMON",
+                    expected_docker_endpoint="unix:///run/user/1000/docker.sock",
                 )
             self.assertEqual(backend.calls, [])
             self.assertFalse(staged.exists())

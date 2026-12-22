@@ -157,6 +157,16 @@ class PosixSubprocessLauncher:
         self._cwd = str(root)
         self._environment = safe_env
 
+    @property
+    def docker_endpoint(self) -> str:
+        """Explicit local Docker socket used by every launched Docker CLI call."""
+        endpoint = self._environment.get("DOCKER_HOST")
+        if not isinstance(endpoint, str) or not endpoint.startswith("unix:///"):
+            raise SubprocessAdapterError(
+                "An explicit local DOCKER_HOST socket is required for approved sandbox execution."
+            )
+        return endpoint
+
     def __call__(self, argv: tuple[str, ...]) -> PosixSubprocessHandle:
         if (not isinstance(argv, tuple) or not argv or argv[0] not in self._allowed
                 or any(not isinstance(part, str) or not part or "\x00" in part for part in argv)):
