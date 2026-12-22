@@ -10,6 +10,7 @@ on:
       - feature/remediation-scope-invariant
       - feature/remote-anchor-reference-service
       - feature/postgres-persistence-contract
+      - feature/postgresql-remediation-parity
   pull_request:
     branches:
       - main
