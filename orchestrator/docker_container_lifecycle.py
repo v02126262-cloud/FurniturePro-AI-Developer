@@ -12,7 +12,7 @@ import time
 from typing import Callable, Protocol
 
 from .docker_sandbox import DockerSandboxInvocation
-from .process_supervisor import ProcessResult, supervise_process
+from .process_supervisor import ProcessCancelled, ProcessResult, supervise_process
 from .process_supervisor import ProcessHandle
 from .subprocess_adapter import PosixSubprocessLauncher
 
@@ -102,6 +102,10 @@ def execute_docker_container(
         # point before any Docker mutation. A failure means no container exists.
         if before_create is not None:
             before_create()
+        # Never interrupt `docker create` after it may have mutated the daemon:
+        # finish it to capture the exact ID, then cancellation is honored by start.
+        if bool(getattr(backend, "cancel_requested", False)):
+            raise ProcessCancelled("Docker execution was cancelled before container creation.")
         container_id = backend.create(invocation, _remaining(deadline, clock))
         if not isinstance(container_id, str) or not _CONTAINER_ID.fullmatch(container_id):
             raise DockerLifecycleError("Docker create did not return a canonical container ID.")
@@ -191,6 +195,16 @@ class DockerCliBackend:
         self._cleanup_output_limit = int(cleanup_output_limit_bytes)
 
     @property
+    def cancel_requested(self) -> bool:
+        """Whether the configured cooperative cancellation source is active."""
+        if self._cancel_check is None:
+            return False
+        value = self._cancel_check()
+        if not isinstance(value, bool):
+            raise DockerLifecycleError("Cancellation check returned an invalid result.")
+        return value
+
+    @property
     def docker_endpoint(self) -> str:
         """The explicit socket inherited by every Docker CLI subprocess."""
         endpoint = getattr(self._launcher, "docker_endpoint", None)
@@ -231,7 +245,7 @@ class DockerCliBackend:
         args = invocation.argv[2:]
         if args and args[0] == "--rm":
             args = args[1:]
-        result = self._run(("docker", "create", *args), timeout_seconds, 256)
+        result = self._run(("docker", "create", *args), timeout_seconds, 256, allow_cancel=False)
         container_id = result.stdout.decode("ascii", errors="strict").strip()
         if not _CONTAINER_ID.fullmatch(container_id):
             raise DockerLifecycleError("Docker create returned an invalid container identifier.")
