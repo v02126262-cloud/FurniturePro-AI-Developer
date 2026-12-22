@@ -140,15 +140,20 @@ def execute_docker_container(
         should_stop = bool(container_id)
     finally:
         if container_id:
+            safe_to_remove = not should_stop
             if should_stop and started:
                 try:
                     backend.stop(container_id, float(cleanup_timeout_seconds))
+                    safe_to_remove = True
                 except Exception as exc:
+                    # Never force-remove a container whose stop was not
+                    # confirmed. Leave it for explicit, audited reconciliation.
                     cleanup_error = exc
-            try:
-                backend.remove(container_id, float(cleanup_timeout_seconds))
-            except Exception as exc:
-                cleanup_error = cleanup_error or exc
+            if safe_to_remove:
+                try:
+                    backend.remove(container_id, float(cleanup_timeout_seconds))
+                except Exception as exc:
+                    cleanup_error = cleanup_error or exc
 
     if cleanup_error is not None:
         raise DockerCleanupError(
@@ -294,4 +299,4 @@ class DockerCliBackend:
         self._run((self._docker_executable, "stop", "--time", "1", container_id), timeout_seconds, self._cleanup_output_limit, allow_cancel=False)
 
     def remove(self, container_id: str, timeout_seconds: float) -> None:
-        self._run((self._docker_executable, "rm", "--force", container_id), timeout_seconds, self._cleanup_output_limit, allow_cancel=False)
+        self._run((self._docker_executable, "rm", container_id), timeout_seconds, self._cleanup_output_limit, allow_cancel=False)
