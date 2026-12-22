@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from types import MappingProxyType
 
@@ -105,7 +106,7 @@ class DockerEngineOrphanCleanupBackendTests(unittest.TestCase):
         with self.assertRaises(DockerOrphanCleanupError):
             DockerEngineOrphanCleanupBackend(self.probe, self.launcher)
 
-    @unittest.mock.patch("orchestrator.docker_orphan_cleanup.supervise_process")
+    @patch("orchestrator.docker_orphan_cleanup.supervise_process")
     def test_backend_uses_non_force_rm_for_exact_full_id(self, supervise):
         supervise.return_value = ProcessResult(0, b"", b"", 0, False, False, False)
         self.backend.remove(self.container_id, 5)
