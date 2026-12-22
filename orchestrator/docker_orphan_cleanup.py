@@ -271,6 +271,11 @@ def execute_approved_orphan_cleanup(
             return DockerOrphanCleanupReport(
                 daemon_id, tuple(removed), tuple(skipped), None, "inventory_changed_before_remove",
             )
+        if getattr(backend, "daemon_id", None) != daemon_id:
+            return DockerOrphanCleanupReport(
+                daemon_id, tuple(removed), tuple(skipped), container_id,
+                "daemon_identity_changed_immediately_before_remove",
+            )
         try:
             backend.remove(container_id, float(timeout_seconds))
             remaining = backend.inspect(container_id)
