@@ -10,6 +10,7 @@ on:
       - feature/remediation-scope-invariant
       - feature/remote-anchor-reference-service
       - feature/postgres-persistence-contract
+      - feature/docker-endpoint-binding
   pull_request:
     branches:
       - main
@@ -18,6 +19,7 @@ on:
       - feature/docker-daemon-preflight
       - feature/remediation-scope-invariant
       - feature/remote-anchor-reference-service
+      - feature/approved-sandbox-execution
   workflow_dispatch:
 
 permissions:
