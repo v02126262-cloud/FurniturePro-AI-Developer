@@ -66,6 +66,9 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
                     path = Path(directory) / "recovery.sqlite"
                     with SQLiteDockerRecoveryJournal(path) as journal:
                         journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+                        if column == "generation":
+                            # Bypass the schema CHECK only to simulate on-disk corruption.
+                            journal._db.execute("PRAGMA ignore_check_constraints=ON")
                         journal._db.execute(
                             f"UPDATE docker_recovery_executions SET {column}=? WHERE execution_id=?",
                             (value, self.execution),
