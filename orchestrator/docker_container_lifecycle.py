@@ -21,6 +21,13 @@ _CONTAINER_ID = re.compile(r"^[0-9a-f]{64}$")
 _EXIT_CODE = re.compile(r"^[0-9]{1,3}$")
 
 
+def _require_container_id(container_id: str) -> str:
+    """Reject option-like, abbreviated, or otherwise untrusted Docker IDs."""
+    if not isinstance(container_id, str) or not _CONTAINER_ID.fullmatch(container_id):
+        raise DockerLifecycleError("A canonical full container ID is required.")
+    return container_id
+
+
 class DockerLifecycleError(RuntimeError):
     """A container lifecycle operation failed closed."""
 
@@ -284,9 +291,11 @@ class DockerCliBackend:
         return container_id
 
     def start(self, container_id: str, timeout_seconds: float) -> None:
+        container_id = _require_container_id(container_id)
         self._run((self._docker_executable, "start", container_id), timeout_seconds, 256)
 
     def wait(self, container_id: str, timeout_seconds: float) -> int:
+        container_id = _require_container_id(container_id)
         result = self._run((self._docker_executable, "wait", container_id), timeout_seconds, 64)
         value = result.stdout.decode("ascii", errors="strict").strip()
         if not _EXIT_CODE.fullmatch(value):
@@ -297,6 +306,7 @@ class DockerCliBackend:
         return code
 
     def logs(self, container_id: str, timeout_seconds: float, output_limit_bytes: int) -> ProcessResult:
+        container_id = _require_container_id(container_id)
         result = self._run_result(
             (self._docker_executable, "logs", container_id), timeout_seconds, output_limit_bytes,
         )
@@ -309,7 +319,9 @@ class DockerCliBackend:
         return result
 
     def stop(self, container_id: str, timeout_seconds: float) -> None:
+        container_id = _require_container_id(container_id)
         self._run((self._docker_executable, "stop", "--time", "1", container_id), timeout_seconds, self._cleanup_output_limit, allow_cancel=False)
 
     def remove(self, container_id: str, timeout_seconds: float) -> None:
+        container_id = _require_container_id(container_id)
         self._run((self._docker_executable, "rm", container_id), timeout_seconds, self._cleanup_output_limit, allow_cancel=False)
