@@ -357,6 +357,7 @@ def execute_approved_orphan_cleanup(
                 and labels.get(APP_LABEL) == "true"
                 and labels.get("com.furniturepro.ai-developer.namespace") == APP_NAMESPACE
                 and labels.get(EXECUTION_LABEL) == candidate.execution_id
+                and isinstance(item.state, str)
                 and item.state in {"exited", "dead"}
                 and not isinstance(item.created_at, bool)
                 and isinstance(item.created_at, int)
