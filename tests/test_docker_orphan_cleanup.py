@@ -5,11 +5,13 @@ from types import MappingProxyType
 
 from orchestrator.docker_orphan_cleanup import (
     DockerOrphanCleanupError,
+    DockerEngineOrphanCleanupBackend,
     build_recovery_journal_approval_gate,
     execute_approved_orphan_cleanup,
 )
 from orchestrator.execution_recovery_journal import SQLiteDockerRecoveryJournal
 from orchestrator.reconciliation_journal_sync import journal_reconciliation_plan
+from orchestrator.process_supervisor import ProcessResult
 from orchestrator.docker_orphan_reconciliation import (
     APP_LABEL, APP_NAMESPACE, EXECUTION_LABEL, NAMESPACE_LABEL,
     ContainerInventoryItem, plan_orphan_reconciliation,
@@ -40,6 +42,83 @@ class FakeCleanupBackend:
             raise RuntimeError("remove failed")
         if not self.keep_after_remove:
             self.items.pop(container_id, None)
+
+
+class FakeEngineProbe:
+    docker_endpoint = "unix:///run/user/1000/docker.sock"
+
+    def __init__(self):
+        self.info = {"ID": "daemon-A"}
+        self.payload = None
+
+    def daemon_info(self):
+        return dict(self.info)
+
+    def inspect_container_if_present(self, container_id):
+        return self.payload
+
+
+class FakeDockerLauncher:
+    docker_endpoint = "unix:///run/user/1000/docker.sock"
+
+    def __call__(self, argv):
+        return None
+
+
+class DockerEngineOrphanCleanupBackendTests(unittest.TestCase):
+    def setUp(self):
+        self.container_id = "a" * 64
+        self.probe = FakeEngineProbe()
+        self.probe.payload = {
+            "Id": self.container_id,
+            "Config": {"Labels": {
+                APP_LABEL: "true",
+                NAMESPACE_LABEL: APP_NAMESPACE,
+                EXECUTION_LABEL: "task-1",
+            }},
+            "State": {"Status": "exited"},
+            "Created": "2026-12-22T17:00:00Z",
+        }
+        self.launcher = FakeDockerLauncher()
+        self.backend = DockerEngineOrphanCleanupBackend(self.probe, self.launcher)
+
+    def test_backend_binds_inspection_to_exact_pinned_socket_and_daemon(self):
+        self.assertEqual(self.backend.daemon_id, "daemon-A")
+        item = self.backend.inspect(self.container_id)
+        self.assertEqual(item.container_id, self.container_id)
+        self.assertEqual(item.daemon_id, "daemon-A")
+        self.assertEqual(item.state, "exited")
+        self.assertEqual(item.labels[EXECUTION_LABEL], "task-1")
+        self.assertIsInstance(item.created_at, int)
+
+    def test_backend_returns_none_only_for_missing_container(self):
+        self.probe.payload = None
+        self.assertIsNone(self.backend.inspect(self.container_id))
+
+    def test_backend_rejects_daemon_identity_change(self):
+        self.probe.info = {"ID": "other-daemon"}
+        with self.assertRaises(DockerOrphanCleanupError):
+            _ = self.backend.daemon_id
+
+    def test_backend_rejects_probe_and_cli_socket_mismatch(self):
+        self.launcher.docker_endpoint = "unix:///tmp/other.sock"
+        with self.assertRaises(DockerOrphanCleanupError):
+            DockerEngineOrphanCleanupBackend(self.probe, self.launcher)
+
+    @unittest.mock.patch("orchestrator.docker_orphan_cleanup.supervise_process")
+    def test_backend_uses_non_force_rm_for_exact_full_id(self, supervise):
+        supervise.return_value = ProcessResult(0, b"", b"", 0, False, False, False)
+        self.backend.remove(self.container_id, 5)
+        argv = supervise.call_args.args[0]
+        self.assertEqual(argv, ("docker", "rm", self.container_id))
+        self.assertNotIn("--force", argv)
+
+    @unittest.mock.patch("orchestrator.docker_orphan_cleanup.supervise_process")
+    def test_backend_fails_closed_when_non_force_rm_fails(self, supervise):
+        supervise.return_value = ProcessResult(1, b"", b"busy", 4, False, False, False)
+        with self.assertRaises(DockerOrphanCleanupError):
+            self.backend.remove(self.container_id, 5)
+
 
 
 class DockerOrphanCleanupTests(unittest.TestCase):
