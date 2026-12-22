@@ -149,11 +149,14 @@ class SQLiteRemediationStore:
                 (cycle.parent_task_id,),
             ).fetchone()
             current = row["revision"] if row else 0
-            if current != expected_revision:
-                raise RemediationStoreError("Remediation cycle revision changed; reload before saving.")
+            # A caller may lose the response after COMMIT. Replaying the exact
+            # same immutable snapshot is idempotent even with the old expected
+            # revision; a different stale payload still loses the CAS check.
             if row and row["payload_json"] == payload:
                 self._connection.rollback()
                 return current
+            if current != expected_revision:
+                raise RemediationStoreError("Remediation cycle revision changed; reload before saving.")
             revision = current + 1
             self._connection.execute(
                 """INSERT INTO remediation_cycle_events(
