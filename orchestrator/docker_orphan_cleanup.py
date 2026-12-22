@@ -309,6 +309,7 @@ def execute_approved_orphan_cleanup(
         raise DockerOrphanCleanupError("Approved container IDs must be unique.")
 
     candidates = {}
+    execution_ids = set()
     for candidate in plan.candidates:
         if not isinstance(candidate, ReconciliationCandidate):
             raise DockerOrphanCleanupError("Plan contains an unsupported candidate record.")
@@ -322,7 +323,10 @@ def execute_approved_orphan_cleanup(
             raise DockerOrphanCleanupError("Plan contains a malformed or non-stale candidate.")
         if candidate.container_id in candidates:
             raise DockerOrphanCleanupError("Plan contains duplicate container IDs.")
+        if candidate.execution_id in execution_ids:
+            raise DockerOrphanCleanupError("Plan contains duplicate execution IDs.")
         candidates[candidate.container_id] = candidate
+        execution_ids.add(candidate.execution_id)
     if not set(approved).issubset(candidates):
         raise DockerOrphanCleanupError("Approval includes a container outside the reviewed plan.")
 
