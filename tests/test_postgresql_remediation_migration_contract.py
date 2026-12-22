@@ -36,7 +36,8 @@ class PostgreSQLRemediationMigrationContractTests(unittest.TestCase):
         self.assertIn("remediation_dispatches_no_update_or_delete", self.normalized)
         self.assertIn("remediation_dispatch_events_no_update_or_delete", self.normalized)
         self.assertIn("guard_remediation_dispatch_event", self.normalized)
-        self.assertIn("references remediation_attempt_index(remediation_id)", self.normalized)
+        self.assertIn("references remediation_attempt_index(remediation_id, parent_task_id, attempt)", self.normalized)
+        self.assertIn("references approval_events(approval_id)", self.normalized)
 
     def test_migration_does_not_mutate_existing_queue_or_approval_ledgers(self):
         self.assertNotIn("drop table", self.normalized)
