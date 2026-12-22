@@ -2,7 +2,9 @@ import unittest
 from unittest.mock import patch
 
 from orchestrator.docker_preflight import DockerPreflightReport
-from orchestrator.docker_sandbox import DockerSandboxInvocation
+from orchestrator.docker_sandbox import build_docker_invocation
+from orchestrator.sandbox import build_sandbox_plan
+from orchestrator.task_contract import TaskSpec
 from orchestrator.docker_sandbox_readiness import prepare_docker_sandbox
 
 
@@ -13,10 +15,13 @@ class DockerSandboxReadinessTests(unittest.TestCase):
             image_digest="registry.example/sandbox@sha256:" + "a" * 64,
             rootless=True, image_preloaded=True,
         )
-        invocation = DockerSandboxInvocation(
-            argv=("docker", "run"), image=report.image_digest,
-            workspace_mount="readonly", writable_mounts=(),
-            workspace_root="/workspace/job", cpu_count=1, pids_limit=64,
+        spec = TaskSpec("Run isolated tests", "AI Developer", ("tests/test_app.py",))
+        plan = build_sandbox_plan(
+            spec, "readiness-test", ("python", "-m", "unittest"), (),
+            timeout_seconds=30, memory_mb=128,
+        )
+        invocation = build_docker_invocation(
+            spec, plan, "/workspace/job", report.image_digest,
         )
         with patch(
             "orchestrator.docker_sandbox_readiness.verify_docker_host",
