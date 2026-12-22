@@ -153,6 +153,27 @@ class LearningPlaybookVersionTests(unittest.TestCase):
             )
         self.assertIsNone(self.store.active("python"))
 
+    def test_active_playbook_fails_closed_when_lesson_is_later_rejected(self):
+        self.add_approved_lesson("lesson-one", "Validate input before parsing.")
+        proposal = self.store.prepare_release("python")
+        self.store.record_decision(
+            proposal, "reviewer", ReleaseDecision.APPROVE, "Approve release.",
+            decided_at=self.now,
+        )
+        version = self.store.publish(
+            proposal, expected_revision=0, actor_id="publisher",
+            idempotency_key="publish:revoke-test",
+        )
+        self.assertEqual(self.store.active("python"), version)
+        self.ledger.decide_human(
+            "lesson-one", "human-reviewer", LessonDecision.REJECT,
+            "New review revoked this lesson.", decided_at=self.now,
+        )
+        with self.assertRaises(PlaybookError):
+            self.store.active("python")
+        with self.assertRaises(PlaybookError):
+            self.store.prepare_rollback("python", version.version_id)
+
     def test_rollback_cannot_cross_scope_and_head_revision_is_fenced(self):
         self.add_approved_lesson("lesson-one", "Validate input before parsing.")
         proposal = self.store.prepare_release("python")
