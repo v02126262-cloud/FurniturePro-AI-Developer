@@ -227,7 +227,7 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             # 13:00 +02:00 is 11:00 UTC, so it expired before 12:00 UTC.
             queue._connection.execute(
                 "UPDATE queued_tasks SET lease_until=? WHERE task_id=?",
-                ("2026-12-19T13:00:00+02:00", "offset-expired"),
+                ("2026-12-18T13:00:00+02:00", "offset-expired"),
             )
             queue._connection.commit()
             reclaimed = queue.claim_next(
@@ -243,7 +243,7 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             # 11:00 -02:00 is 13:00 UTC, so it remains live at 12:00 UTC.
             queue._connection.execute(
                 "UPDATE queued_tasks SET lease_until=? WHERE task_id=?",
-                ("2026-12-19T11:00:00-02:00", "offset-live"),
+                ("2026-12-18T11:00:00-02:00", "offset-live"),
             )
             queue._connection.commit()
             self.assertIsNone(queue.claim_next(
