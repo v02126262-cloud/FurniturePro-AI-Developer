@@ -9,7 +9,7 @@ from orchestrator.docker_container_lifecycle import (
     execute_docker_container,
 )
 from orchestrator.docker_sandbox import DockerSandboxInvocation
-from orchestrator.process_supervisor import ProcessResult
+from orchestrator.process_supervisor import ProcessCancelled, ProcessResult
 
 
 class FakeBackend:
@@ -136,6 +136,15 @@ class DockerContainerLifecycleTests(unittest.TestCase):
         with self.assertRaises(DockerLifecycleError):
             self.run_lifecycle()
         self.assertEqual([x[0] for x in self.backend.calls], ["create", "start", "stop", "remove"])
+
+    def test_supervisor_cancellation_stops_then_removes_container(self):
+        self.backend.wait = lambda container_id, timeout: (_ for _ in ()).throw(
+            ProcessCancelled("cancelled")
+        )
+        with self.assertRaises(DockerLifecycleError):
+            self.run_lifecycle()
+        self.assertEqual([x[0] for x in self.backend.calls],
+                         ["create", "start", "stop", "remove"])
 
     def test_wait_failure_still_stops_and_removes(self):
         self.backend.fail = "wait"
