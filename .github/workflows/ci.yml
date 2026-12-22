@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/approved-orphan-cleanup
+      - feature/docker-cli-container-id-guard
       - main
       - feature/ai-developer-3-foundation
       - feature/ai-developer-autonomous-core
@@ -25,6 +26,7 @@ on:
       - feature/remediation-scope-invariant
       - feature/remote-anchor-reference-service
       - feature/approved-sandbox-execution
+      - feature/approved-orphan-cleanup
       - feature/docker-endpoint-binding
   workflow_dispatch:
 
