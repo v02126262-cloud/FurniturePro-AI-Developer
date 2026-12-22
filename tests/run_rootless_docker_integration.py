@@ -8,6 +8,11 @@ from __future__ import annotations
 import os
 import sys
 import time
+from pathlib import Path
+
+# Running a file from tests/ puts that directory, not the repository root,
+# at sys.path[0]. Add the checkout root so the orchestrator package is importable.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from orchestrator.docker_engine_probe import DockerEngineAPIProbe, DockerEngineProbeError
 
