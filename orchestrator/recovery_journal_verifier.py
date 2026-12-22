@@ -86,6 +86,14 @@ def verify_recovery_journal(
         events = connection.execute(
             "SELECT * FROM docker_recovery_events ORDER BY event_id"
         ).fetchall()
+        # Detect same-count edits between coordinator verification passes.
+        digest = hashlib.sha256()
+        for table_name, rows in (("executions", executions), ("events", events)):
+            digest.update(table_name.encode("ascii") + b"\\0")
+            for row in rows:
+                digest.update(repr(tuple(row)).encode("utf-8") + b"\\n")
+        content_digest = digest.hexdigest()
+
         grouped: dict[str, list[dict[str, object]]] = {}
         last_event_id = 0
 
@@ -186,7 +194,8 @@ def verify_recovery_journal(
         return {
             "ok": not issues, "read_only": True, "database": path.name,
             "integrity_check": integrity, "execution_count": execution_count,
-            "event_count": event_count, "issues": issues, "truncated": False,
+            "event_count": event_count, "issues": issues,
+            "content_digest": content_digest, "truncated": False,
         }
     except sqlite3.Error as exc:
         raise RuntimeError(
