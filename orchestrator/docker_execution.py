@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
-from .docker_sandbox import DockerSandboxInvocation
+from .docker_sandbox import DockerSandboxInvocation, require_builder_issued_invocation
 from .process_supervisor import (
     ProcessHandle,
     ProcessResult,
@@ -30,8 +30,7 @@ def execute_prepared_docker_command(
     launcher: Callable[[tuple[str, ...]], ProcessHandle],
 ) -> DockerExecutionReport:
     """Run only the already-built argv, applying the plan's timeout/output cap."""
-    if not isinstance(invocation, DockerSandboxInvocation):
-        raise TypeError("A prepared DockerSandboxInvocation is required.")
+    require_builder_issued_invocation(invocation)
     if not isinstance(plan, SandboxPlan):
         raise TypeError("A validated SandboxPlan is required.")
     if invocation.image not in invocation.argv:
