@@ -9,8 +9,9 @@ from typing import Protocol, Sequence, TypeAlias
 
 WinHandle: TypeAlias = int
 
-# The worker IPC request frame is capped at 16 KiB. Size the anonymous pipe
-# accordingly so the synchronous one-shot handoff cannot fill a 4 KiB default.
+# The worker IPC request frame is capped at 16 KiB. Request a matching pipe
+# buffer, but do not rely on it: CreatePipe treats nSize as a suggestion and
+# the launcher performs stdin writes asynchronously under supervisor timeout.
 _PIPE_BUFFER_BYTES = 16_384
 
 
