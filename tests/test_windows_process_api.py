@@ -119,16 +119,22 @@ class WindowsNativeApiSmokeTests(unittest.TestCase):
                 return original_check(0, operation)
             return original_check(ok, operation)
 
-        with patch.object(api, "_delete_process_attribute_list", side_effect=record_delete):
-            with patch.object(api, "_check", side_effect=inject_update_failure):
-                with self.assertRaises(OSError):
-                    api.create_process_suspended(
-                        sys.executable, build_windows_command_line((sys.executable, "-c", "pass")),
-                        os.getcwd(), dict(os.environ),
-                        101, 102, 103,
-                    )
-
-        self.assertEqual(len(deleted), 1)
+        stdin_read, stdin_write = api.create_pipe(child_reads=True)
+        stdout_read, stdout_write = api.create_pipe(child_reads=False)
+        stderr_read, stderr_write = api.create_pipe(child_reads=False)
+        try:
+            with patch.object(api, "_delete_process_attribute_list", side_effect=record_delete):
+                with patch.object(api, "_check", side_effect=inject_update_failure):
+                    with self.assertRaises(OSError):
+                        api.create_process_suspended(
+                            sys.executable, build_windows_command_line((sys.executable, "-c", "pass")),
+                            os.getcwd(), dict(os.environ),
+                            stdin_read, stdout_write, stderr_write,
+                        )
+            self.assertEqual(len(deleted), 1)
+        finally:
+            for handle in (stdin_read, stdin_write, stdout_read, stdout_write, stderr_read, stderr_write):
+                api.close_handle(handle)
 
     @unittest.skipUnless(os.name == "nt", "requires the Windows kernel")
     def test_create_process_failure_deletes_initialized_attribute_list(self):
@@ -147,16 +153,22 @@ class WindowsNativeApiSmokeTests(unittest.TestCase):
                 return original_check(0, operation)
             return original_check(ok, operation)
 
-        with patch.object(api, "_delete_process_attribute_list", side_effect=record_delete):
-            with patch.object(api, "_check", side_effect=inject_create_failure):
-                with self.assertRaises(OSError):
-                    api.create_process_suspended(
-                        sys.executable, build_windows_command_line((sys.executable, "-c", "pass")),
-                        os.getcwd(), dict(os.environ),
-                        101, 102, 103,
-                    )
-
-        self.assertEqual(len(deleted), 1)
+        stdin_read, stdin_write = api.create_pipe(child_reads=True)
+        stdout_read, stdout_write = api.create_pipe(child_reads=False)
+        stderr_read, stderr_write = api.create_pipe(child_reads=False)
+        try:
+            with patch.object(api, "_delete_process_attribute_list", side_effect=record_delete):
+                with patch.object(api, "_check", side_effect=inject_create_failure):
+                    with self.assertRaises(OSError):
+                        api.create_process_suspended(
+                            sys.executable, build_windows_command_line((sys.executable, "-c", "pass")),
+                            os.getcwd(), dict(os.environ),
+                            stdin_read, stdout_write, stderr_write,
+                        )
+            self.assertEqual(len(deleted), 1)
+        finally:
+            for handle in (stdin_read, stdin_write, stdout_read, stdout_write, stderr_read, stderr_write):
+                api.close_handle(handle)
 
     @unittest.skipUnless(os.name == "nt", "requires the Windows kernel")
     def test_native_set_handle_information_failure_closes_real_pipe_handles(self):
