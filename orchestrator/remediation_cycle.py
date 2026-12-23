@@ -173,7 +173,8 @@ def _make_request(parent_task_id: str, spec: TaskSpec, handoff: AuditHandoff, *,
         project=spec.project,
         task=spec.task,
         allowed_paths=spec.allowed_paths,
-        finding_codes=tuple(item.code for item in findings),
+        # Match machine-readable scope to the findings actually shown to the agent.
+        finding_codes=tuple(item.code for item in findings[:3]),
         prompt=_build_prompt(spec.task, findings),
     )
 
