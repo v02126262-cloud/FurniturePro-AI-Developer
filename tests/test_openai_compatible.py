@@ -69,6 +69,23 @@ class OpenAICompatibleAdapterTests(unittest.TestCase):
                 adapter.generate(GenerationRequest("qa", "Check tests"))
         self.assertNotIn("secret", str(caught.exception))
 
+    def test_explicit_credential_value_does_not_read_ambient_environment(self):
+        adapter = self.adapter(api_key_value="child-secret-value")
+        opener = FakeOpener(FakeResponse(response()))
+        adapter._opener = opener
+        with patch.dict(os.environ, {"TEST_AI_PROVIDER_KEY": "ambient-wrong-secret"}):
+            result = adapter.generate(GenerationRequest("qa", "Check tests"))
+        self.assertEqual(result.text, "Hello from test")
+        self.assertEqual(
+            opener.request.get_header("Authorization"),
+            "Bearer child-secret-value",
+        )
+
+    def test_explicit_credential_value_is_validated(self):
+        for value in ("", "  ", "secret\\nheader", "x" * 8193, 123):
+            with self.subTest(value=repr(value)), self.assertRaises(ValueError):
+                self.adapter(api_key_value=value)
+
     def test_sends_explicit_model_and_returns_completion(self):
         adapter = self.adapter()
         opener = FakeOpener(FakeResponse(response()))
