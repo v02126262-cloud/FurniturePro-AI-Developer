@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Protocol, Sequence
 import time
+import sys
 
 
 class ProcessSupervisorError(RuntimeError):
@@ -182,4 +183,14 @@ def supervise_process(
                 ) from cleanup_error
         raise primary_error
     finally:
-        handle.close()
+        # Cleanup failure must not replace the exception that caused cleanup.
+        # On an otherwise successful run, however, a failed close is itself a
+        # supervision failure and must remain visible to the caller.
+        active_exception = sys.exc_info()[0] is not None
+        try:
+            handle.close()
+        except BaseException as close_error:
+            if not active_exception:
+                raise ProcessSupervisorError(
+                    "Process handle could not be closed cleanly."
+                ) from close_error
