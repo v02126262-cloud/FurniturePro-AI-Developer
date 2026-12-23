@@ -65,3 +65,261 @@ def build_windows_command_line(argv: Sequence[str]) -> str:
     if len(command_line.encode("utf-16-le")) // 2 >= 32767:
         raise ValueError("Windows command line exceeds the CreateProcessW limit.")
     return command_line
+
+
+class CtypesWindowsProcessApi:
+    """Concrete CreateProcessW/Job Object adapter, imported safely off Windows.
+
+    This adapter owns process, thread, and job handles returned by process
+    creation. Pipe handles passed to create_process_suspended remain caller
+    owned. Only those three explicitly supplied child pipe handles are placed
+    in PROC_THREAD_ATTRIBUTE_HANDLE_LIST.
+    """
+
+    def __init__(self) -> None:
+        import os
+        if os.name != "nt":
+            raise OSError("CtypesWindowsProcessApi is available only on Windows.")
+        import ctypes
+        from ctypes import wintypes
+
+        self._ctypes = ctypes
+        self._wintypes = wintypes
+        self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._configure_signatures()
+
+    def _configure_signatures(self) -> None:
+        c, w, k = self._ctypes, self._wintypes, self._kernel32
+        k.CreateJobObjectW.argtypes = [c.c_void_p, w.LPCWSTR]
+        k.CreateJobObjectW.restype = w.HANDLE
+        k.SetInformationJobObject.argtypes = [w.HANDLE, c.c_int, c.c_void_p, w.DWORD]
+        k.SetInformationJobObject.restype = w.BOOL
+        k.QueryInformationJobObject.argtypes = [w.HANDLE, c.c_int, c.c_void_p, w.DWORD, c.POINTER(w.DWORD)]
+        k.QueryInformationJobObject.restype = w.BOOL
+        k.CreateProcessW.argtypes = [
+            w.LPCWSTR, w.LPWSTR, c.c_void_p, c.c_void_p, w.BOOL, w.DWORD,
+            c.c_void_p, w.LPCWSTR, c.c_void_p, c.c_void_p,
+        ]
+        k.CreateProcessW.restype = w.BOOL
+        k.InitializeProcThreadAttributeList.argtypes = [c.c_void_p, w.DWORD, w.DWORD, c.POINTER(c.c_size_t)]
+        k.InitializeProcThreadAttributeList.restype = w.BOOL
+        k.UpdateProcThreadAttribute.argtypes = [
+            c.c_void_p, w.DWORD, c.c_size_t, c.c_void_p, c.c_size_t,
+            c.c_void_p, c.c_void_p,
+        ]
+        k.UpdateProcThreadAttribute.restype = w.BOOL
+        k.DeleteProcThreadAttributeList.argtypes = [c.c_void_p]
+        k.DeleteProcThreadAttributeList.restype = None
+        k.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
+        k.AssignProcessToJobObject.restype = w.BOOL
+        k.ResumeThread.argtypes = [w.HANDLE]
+        k.ResumeThread.restype = w.DWORD
+        k.TerminateProcess.argtypes = [w.HANDLE, w.UINT]
+        k.TerminateProcess.restype = w.BOOL
+        k.TerminateJobObject.argtypes = [w.HANDLE, w.UINT]
+        k.TerminateJobObject.restype = w.BOOL
+        k.WaitForSingleObject.argtypes = [w.HANDLE, w.DWORD]
+        k.WaitForSingleObject.restype = w.DWORD
+        k.GetExitCodeProcess.argtypes = [w.HANDLE, c.POINTER(w.DWORD)]
+        k.GetExitCodeProcess.restype = w.BOOL
+        k.CloseHandle.argtypes = [w.HANDLE]
+        k.CloseHandle.restype = w.BOOL
+
+    def _handle(self, value: WinHandle):
+        return self._wintypes.HANDLE(value)
+
+    def _check(self, ok: int, operation: str) -> None:
+        if not ok:
+            error = self._ctypes.get_last_error()
+            raise OSError(error, f"{operation} failed", None, error)
+
+    def create_job(self) -> WinHandle:
+        handle = self._kernel32.CreateJobObjectW(None, None)
+        if not handle:
+            self._check(False, "CreateJobObjectW")
+        return int(handle)
+
+    def configure_kill_on_close(self, job: WinHandle) -> None:
+        c = self._ctypes
+
+        class BASIC_LIMIT_INFORMATION(c.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", c.c_longlong),
+                ("PerJobUserTimeLimit", c.c_longlong),
+                ("LimitFlags", c.c_uint32),
+                ("MinimumWorkingSetSize", c.c_size_t),
+                ("MaximumWorkingSetSize", c.c_size_t),
+                ("ActiveProcessLimit", c.c_uint32),
+                ("Affinity", c.c_size_t),
+                ("PriorityClass", c.c_uint32),
+                ("SchedulingClass", c.c_uint32),
+            ]
+
+        class IO_COUNTERS(c.Structure):
+            _fields_ = [(name, c.c_uint64) for name in (
+                "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+                "ReadTransferCount", "WriteTransferCount", "OtherTransferCount",
+            )]
+
+        class EXTENDED_LIMIT_INFORMATION(c.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", BASIC_LIMIT_INFORMATION),
+                ("IoInfo", IO_COUNTERS),
+                ("ProcessMemoryLimit", c.c_size_t),
+                ("JobMemoryLimit", c.c_size_t),
+                ("PeakProcessMemoryUsed", c.c_size_t),
+                ("PeakJobMemoryUsed", c.c_size_t),
+            ]
+
+        info = EXTENDED_LIMIT_INFORMATION()
+        info.BasicLimitInformation.LimitFlags = 0x00002000  # KILL_ON_JOB_CLOSE
+        self._check(
+            self._kernel32.SetInformationJobObject(
+                self._handle(job), 9, c.byref(info), c.sizeof(info)
+            ),
+            "SetInformationJobObject",
+        )
+
+    def create_process_suspended(
+        self, application_name: str, command_line: str, cwd: str,
+        environment: dict[str, str], stdin_read: WinHandle,
+        stdout_write: WinHandle, stderr_write: WinHandle,
+    ) -> tuple[WinHandle, WinHandle]:
+        c, w, k = self._ctypes, self._wintypes, self._kernel32
+
+        class STARTUPINFOW(c.Structure):
+            _fields_ = [
+                ("cb", w.DWORD), ("lpReserved", w.LPWSTR),
+                ("lpDesktop", w.LPWSTR), ("lpTitle", w.LPWSTR),
+                ("dwX", w.DWORD), ("dwY", w.DWORD),
+                ("dwXSize", w.DWORD), ("dwYSize", w.DWORD),
+                ("dwXCountChars", w.DWORD), ("dwYCountChars", w.DWORD),
+                ("dwFillAttribute", w.DWORD), ("dwFlags", w.DWORD),
+                ("wShowWindow", w.WORD), ("cbReserved2", w.WORD),
+                ("lpReserved2", c.POINTER(c.c_ubyte)),
+                ("hStdInput", w.HANDLE), ("hStdOutput", w.HANDLE),
+                ("hStdError", w.HANDLE),
+            ]
+
+        class STARTUPINFOEXW(c.Structure):
+            _fields_ = [("StartupInfo", STARTUPINFOW), ("lpAttributeList", c.c_void_p)]
+
+        class PROCESS_INFORMATION(c.Structure):
+            _fields_ = [
+                ("hProcess", w.HANDLE), ("hThread", w.HANDLE),
+                ("dwProcessId", w.DWORD), ("dwThreadId", w.DWORD),
+            ]
+
+        handles = (stdin_read, stdout_write, stderr_write)
+        if any(not isinstance(h, int) or h <= 0 for h in handles) or len(set(handles)) != 3:
+            raise ValueError("Child pipe handles must be three distinct valid handles.")
+        if not application_name or not command_line or not cwd:
+            raise ValueError("Application name, command line, and cwd are required.")
+
+        env_text = "\0".join(
+            f"{key}={value}" for key, value in sorted(environment.items(), key=lambda item: item[0].upper())
+        ) + "\0\0"
+        env_buffer = c.create_unicode_buffer(env_text)
+        handle_array = (w.HANDLE * len(handles))(*(self._handle(h) for h in handles))
+
+        required = c.c_size_t(0)
+        k.InitializeProcThreadAttributeList(None, 1, 0, c.byref(required))
+        if required.value <= 0:
+            self._check(False, "InitializeProcThreadAttributeList(size)")
+        attribute_buffer = c.create_string_buffer(required.value)
+        attribute_list = c.cast(attribute_buffer, c.c_void_p)
+        self._check(
+            k.InitializeProcThreadAttributeList(attribute_list, 1, 0, c.byref(required)),
+            "InitializeProcThreadAttributeList",
+        )
+        try:
+            self._check(
+                k.UpdateProcThreadAttribute(
+                    attribute_list, 0, 0x00020002, c.cast(handle_array, c.c_void_p),
+                    c.sizeof(handle_array), None, None,
+                ),
+                "UpdateProcThreadAttribute(HANDLE_LIST)",
+            )
+            startup = STARTUPINFOEXW()
+            startup.StartupInfo.cb = c.sizeof(STARTUPINFOEXW)
+            startup.StartupInfo.dwFlags = 0x00000100  # STARTF_USESTDHANDLES
+            startup.StartupInfo.hStdInput = self._handle(stdin_read)
+            startup.StartupInfo.hStdOutput = self._handle(stdout_write)
+            startup.StartupInfo.hStdError = self._handle(stderr_write)
+            process_info = PROCESS_INFORMATION()
+            mutable_command = c.create_unicode_buffer(command_line)
+            flags = 0x00000004 | 0x00080000 | 0x00000400  # SUSPENDED | EXTENDED_STARTUPINFO | UNICODE_ENV
+            self._check(
+                k.CreateProcessW(
+                    application_name, mutable_command, None, None, True, flags,
+                    c.cast(env_buffer, c.c_void_p), cwd, c.byref(startup), c.byref(process_info),
+                ),
+                "CreateProcessW",
+            )
+            return int(process_info.hProcess), int(process_info.hThread)
+        finally:
+            k.DeleteProcThreadAttributeList(attribute_list)
+
+    def assign_process_to_job(self, job: WinHandle, process: WinHandle) -> None:
+        self._check(self._kernel32.AssignProcessToJobObject(self._handle(job), self._handle(process)), "AssignProcessToJobObject")
+
+    def resume_primary_thread(self, thread: WinHandle) -> None:
+        previous = self._kernel32.ResumeThread(self._handle(thread))
+        if previous == 0xFFFFFFFF:
+            self._check(False, "ResumeThread")
+        if previous != 1:
+            raise OSError("Unexpected suspended-thread count returned by ResumeThread.")
+
+    def terminate_process(self, process: WinHandle, exit_code: int) -> None:
+        self._check(self._kernel32.TerminateProcess(self._handle(process), exit_code), "TerminateProcess")
+
+    def terminate_job(self, job: WinHandle, exit_code: int) -> None:
+        self._check(self._kernel32.TerminateJobObject(self._handle(job), exit_code), "TerminateJobObject")
+
+    def wait_process(self, process: WinHandle, timeout_ms: int) -> bool:
+        result = self._kernel32.WaitForSingleObject(self._handle(process), timeout_ms)
+        if result == 0x00000000:
+            return True
+        if result == 0x00000102:
+            return False
+        self._check(False, "WaitForSingleObject(process)")
+        return False
+
+    def wait_job_empty(self, job: WinHandle, timeout_ms: int) -> bool:
+        import time
+        c = self._ctypes
+
+        class BASIC_ACCOUNTING_INFORMATION(c.Structure):
+            _fields_ = [
+                ("TotalUserTime", c.c_longlong), ("TotalKernelTime", c.c_longlong),
+                ("ThisPeriodTotalUserTime", c.c_longlong),
+                ("ThisPeriodTotalKernelTime", c.c_longlong),
+                ("TotalPageFaultCount", c.c_uint32), ("TotalProcesses", c.c_uint32),
+                ("ActiveProcesses", c.c_uint32), ("TotalTerminatedProcesses", c.c_uint32),
+            ]
+
+        deadline = time.monotonic() + timeout_ms / 1000
+        while True:
+            info = BASIC_ACCOUNTING_INFORMATION()
+            self._check(
+                self._kernel32.QueryInformationJobObject(
+                    self._handle(job), 1, c.byref(info), c.sizeof(info), None
+                ),
+                "QueryInformationJobObject",
+            )
+            if info.ActiveProcesses == 0:
+                return True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(0.01, remaining))
+
+    def get_exit_code(self, process: WinHandle) -> int:
+        code = self._wintypes.DWORD()
+        self._check(self._kernel32.GetExitCodeProcess(self._handle(process), self._ctypes.byref(code)), "GetExitCodeProcess")
+        if code.value == 259:  # STILL_ACTIVE
+            raise RuntimeError("Process is still active; exit code is not final.")
+        return int(code.value)
+
+    def close_handle(self, handle: WinHandle) -> None:
+        self._check(self._kernel32.CloseHandle(self._handle(handle)), "CloseHandle")
