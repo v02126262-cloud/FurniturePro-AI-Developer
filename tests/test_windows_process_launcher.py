@@ -164,5 +164,16 @@ class WindowsLaunchTransactionTests(unittest.TestCase):
         self.assertCountEqual(api.closed, [10, 11, 12])
 
 
+
+    def test_case_insensitive_duplicate_environment_names_are_rejected(self):
+        api = FakeWindowsApi()
+        with self.assertRaises(ValueError):
+            launch_suspended_in_job(
+                api, ("worker.exe",), cwd="C:\\work",
+                environment={"Path": "one", "PATH": "two"}, stdin_read=1,
+                stdout_write=2, stderr_write=3,
+            )
+        self.assertEqual(api.calls, [])
+
 if __name__ == "__main__":
     unittest.main()
