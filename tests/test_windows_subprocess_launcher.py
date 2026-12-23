@@ -108,7 +108,7 @@ class WindowsSubprocessLauncherIntegrationTests(unittest.TestCase):
 
             handle._api.terminate_process = race_terminate
 
-        code = "import sys; sys.stdout.write('x' * 100000); sys.stdout.flush()"
+        code = "import sys,time; sys.stdout.write('x' * 100000); sys.stdout.flush(); time.sleep(30)"
         result = supervise_process(
             (sys.executable, "-c", code), launcher,
             timeout_seconds=10, output_limit_bytes=128,
