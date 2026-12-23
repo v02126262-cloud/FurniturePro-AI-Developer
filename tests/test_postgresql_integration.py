@@ -1093,7 +1093,6 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             def generate_with_context(self, request, execution):
                 execution.raise_if_cancelled()
                 return self.generate(request)
-                })
 
         adapter = IndependentReviewerAdapter()
         gateway = ProviderGateway(
@@ -1194,7 +1193,6 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             def generate_with_context(self, request, execution):
                 execution.raise_if_cancelled()
                 return self.generate(request)
-                })
 
         adapter = TechnicalLeadAdapter()
         gateway = ProviderGateway(
