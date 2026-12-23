@@ -128,6 +128,8 @@ def run_supervised_worker_child(
         expected_worker_id=spec.worker_id,
         max_bytes=spec.output_limit_bytes,
     )
+    if response.status != "ok":
+        raise WorkerChildError("Worker child reported an execution failure.")
     metadata = WorkerProcessMetadata(
         exit_code=process.exit_code,
         output_bytes=process.output_bytes,
