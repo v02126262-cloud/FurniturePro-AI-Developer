@@ -135,7 +135,9 @@ class WindowsProcessHandle(ProcessHandle):
                 with self._stdin_lock:
                     if self._stdin_write_error is None:
                         self._stdin_write_error = exc
-        if error is not None or self._stdin_write_error is not None:
+        with self._stdin_lock:
+            write_failed = self._stdin_write_error is not None
+        if write_failed:
             self._emit(("stdin", self._WRITE_ERROR))
 
     def write_stdin(self, payload: bytes, *, max_bytes: int = 16_384) -> None:
