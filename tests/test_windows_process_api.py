@@ -1,6 +1,8 @@
 import os
+import sys
 import unittest
 
+from orchestrator.windows_process_launcher import launch_suspended_in_job
 from orchestrator.windows_process_api import (
     CtypesWindowsProcessApi,
     build_windows_command_line,
@@ -58,6 +60,43 @@ class WindowsNativeApiSmokeTests(unittest.TestCase):
         finally:
             api.close_handle(read_handle)
             api.close_handle(write_handle)
+
+
+    @unittest.skipUnless(os.name == "nt", "requires the Windows kernel")
+    def test_real_child_is_created_suspended_assigned_and_reaped(self):
+        api = CtypesWindowsProcessApi()
+        stdin_read, stdin_write = api.create_pipe(child_reads=True)
+        stdout_read, stdout_write = api.create_pipe(child_reads=False)
+        stderr_read, stderr_write = api.create_pipe(child_reads=False)
+        resources = None
+        try:
+            environment = {
+                "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
+                "WINDIR": os.environ.get("WINDIR", r"C:\Windows"),
+                "PATH": os.environ.get("PATH", ""),
+                "TEMP": os.environ.get("TEMP", r"C:\Windows\Temp"),
+                "TMP": os.environ.get("TMP", r"C:\Windows\Temp"),
+            }
+            resources = launch_suspended_in_job(
+                api, (sys.executable, "-c", "pass"),
+                cwd=os.getcwd(), environment=environment,
+                stdin_read=stdin_read, stdout_write=stdout_write,
+                stderr_write=stderr_write,
+            )
+            # Parent must close its copies of all child-side endpoints.
+            for handle in (stdin_read, stdout_write, stderr_write):
+                api.close_handle(handle)
+            self.assertTrue(api.wait_process(resources.process, 10_000))
+            self.assertTrue(api.wait_job_empty(resources.job, 10_000))
+            self.assertEqual(api.get_exit_code(resources.process), 0)
+        finally:
+            if resources is not None:
+                resources.close()
+            for handle in (stdin_read, stdin_write, stdout_read, stdout_write, stderr_read, stderr_write):
+                try:
+                    api.close_handle(handle)
+                except OSError:
+                    pass
 
 if __name__ == "__main__":
     unittest.main()
