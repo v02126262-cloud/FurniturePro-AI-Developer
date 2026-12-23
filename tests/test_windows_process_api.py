@@ -48,6 +48,45 @@ class WindowsArgumentQuotingTests(unittest.TestCase):
 
 
 
+class WindowsPipeInheritanceFailureTests(unittest.TestCase):
+    def test_set_handle_information_failure_closes_both_pipe_endpoints(self):
+        from orchestrator.windows_process_api import _set_parent_pipe_non_inheritable
+
+        calls = []
+
+        def fail_set(handle):
+            calls.append(("set", handle))
+            raise OSError("injected SetHandleInformation failure")
+
+        def close(handle):
+            calls.append(("close", handle))
+
+        with self.assertRaisesRegex(OSError, "SetHandleInformation failure"):
+            _set_parent_pipe_non_inheritable(fail_set, close, 202, (101, 202))
+
+        self.assertEqual(calls, [("set", 202), ("close", 101), ("close", 202)])
+
+    def test_pipe_setup_failure_preserves_primary_error_when_close_fails(self):
+        from orchestrator.windows_process_api import _set_parent_pipe_non_inheritable
+
+        primary = OSError("injected SetHandleInformation failure")
+        closed = []
+
+        def fail_set(handle):
+            raise primary
+
+        def fail_close(handle):
+            closed.append(handle)
+            if handle == 101:
+                raise OSError("injected CloseHandle failure")
+
+        with self.assertRaisesRegex(OSError, "cleanup was incomplete") as raised:
+            _set_parent_pipe_non_inheritable(fail_set, fail_close, 202, (101, 202))
+
+        self.assertIs(raised.exception.__cause__, primary)
+        self.assertEqual(closed, [101, 202])
+
+
 class WindowsNativeApiSmokeTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "requires the Windows kernel")
     def test_ctypes_adapter_creates_pipe_with_valid_handles(self):
