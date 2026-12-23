@@ -7,7 +7,7 @@ from pathlib import Path
 
 from orchestrator.agents import Role, WorkflowState
 from orchestrator.approvals import ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
-from orchestrator.controller import ControllerError, build_run_report, build_learning_report, execute_current_phase, resume_task, resume_claimed_task, resume_claimed_execution
+from orchestrator.controller import ControllerError, LeaseLostError, build_run_report, build_learning_report, execute_current_phase, resume_task, resume_claimed_task, resume_claimed_execution
 from orchestrator.dispatcher import advance_run, create_run
 from orchestrator.agents import Phase
 from orchestrator.providers import ProviderConfig, ProviderGateway
@@ -470,7 +470,7 @@ class ResumableControllerTests(unittest.TestCase):
                     LostAfterProviderHeartbeat,
                 ):
                     with self.assertRaisesRegex(
-                        ControllerError, "refusing to persist provider output"
+                        LeaseLostError, "refusing to persist provider output"
                     ):
                         resume_claimed_task(
                             self.run.task_id, "worker-heartbeat", gateway,
