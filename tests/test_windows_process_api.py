@@ -16,25 +16,25 @@ class WindowsArgumentQuotingTests(unittest.TestCase):
         self.assertEqual(quote_windows_argument(" leading"), '" leading"')
 
     def test_escapes_embedded_quotes_and_preceding_backslashes(self):
-        self.assertEqual(quote_windows_argument('a"b'), '"a\\\"b"')
-        self.assertEqual(quote_windows_argument('a\\\\\\\"b'), '"a\\\\\\\\\\\\\\\"b"')
+        self.assertEqual(quote_windows_argument('a"b'), r'"a\"b"')
+        self.assertEqual(quote_windows_argument('a\\"b'), r'"a\\\"b"')
 
     def test_doubles_trailing_backslashes_before_closing_quote(self):
-        self.assertEqual(quote_windows_argument("folder with space\\\\"), '"folder with space\\\\\\\\"')
+        self.assertEqual(quote_windows_argument("folder with space\\"), r'"folder with space\\\\"')
 
     def test_builds_argument_vector_without_shell(self):
         self.assertEqual(
-            build_windows_command_line((r"C:\\Program Files\\worker.exe", "--label", "two words")),
-            '"C:\\Program Files\\worker.exe" --label "two words"',
+            build_windows_command_line((r"C:\Program Files\worker.exe", "--label", "two words")),
+            r'"C:\Program Files\worker.exe" --label "two words"',
         )
 
     def test_rejects_empty_or_invalid_argument_vectors(self):
-        for argv in ((), [], ("worker.exe", ""), ("worker.exe", "bad\\x00arg")):
+        for argv in ((), [], ("worker.exe", ""), ("worker.exe", "bad\x00arg")):
             with self.subTest(argv=argv), self.assertRaises(ValueError):
                 build_windows_command_line(argv)
 
     def test_rejects_non_string_and_nul_arguments(self):
-        for value in (None, 42, "bad\\x00arg"):
+        for value in (None, 42, "bad\x00arg"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 quote_windows_argument(value)
 
