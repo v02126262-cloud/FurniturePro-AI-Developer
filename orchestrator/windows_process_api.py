@@ -14,6 +14,7 @@ WinHandle: TypeAlias = int
 class WindowsProcessApi(Protocol):
     """Narrow injectable boundary for process/job lifecycle operations."""
 
+    def create_pipe(self, *, child_reads: bool) -> tuple[WinHandle, WinHandle]: ...
     def create_job(self) -> WinHandle: ...
     def configure_kill_on_close(self, job: WinHandle) -> None: ...
     def create_process_suspended(
@@ -90,6 +91,10 @@ class CtypesWindowsProcessApi:
 
     def _configure_signatures(self) -> None:
         c, w, k = self._ctypes, self._wintypes, self._kernel32
+        k.CreatePipe.argtypes = [c.POINTER(w.HANDLE), c.POINTER(w.HANDLE), c.c_void_p, w.DWORD]
+        k.CreatePipe.restype = w.BOOL
+        k.SetHandleInformation.argtypes = [w.HANDLE, w.DWORD, w.DWORD]
+        k.SetHandleInformation.restype = w.BOOL
         k.CreateJobObjectW.argtypes = [c.c_void_p, w.LPCWSTR]
         k.CreateJobObjectW.restype = w.HANDLE
         k.SetInformationJobObject.argtypes = [w.HANDLE, c.c_int, c.c_void_p, w.DWORD]
@@ -132,6 +137,31 @@ class CtypesWindowsProcessApi:
         if not ok:
             error = self._ctypes.get_last_error()
             raise OSError(error, f"{operation} failed", None, error)
+
+    def create_pipe(self, *, child_reads: bool) -> tuple[WinHandle, WinHandle]:
+        """Create a pipe pair; only the designated child endpoint is inheritable."""
+        if not isinstance(child_reads, bool):
+            raise ValueError("child_reads must be a boolean.")
+        c, w, k = self._ctypes, self._wintypes, self._kernel32
+
+        class SECURITY_ATTRIBUTES(c.Structure):
+            _fields_ = [
+                ("nLength", w.DWORD),
+                ("lpSecurityDescriptor", c.c_void_p),
+                ("bInheritHandle", w.BOOL),
+            ]
+
+        security = SECURITY_ATTRIBUTES(c.sizeof(SECURITY_ATTRIBUTES), None, True)
+        read_handle, write_handle = w.HANDLE(), w.HANDLE()
+        self._check(k.CreatePipe(c.byref(read_handle), c.byref(write_handle), c.byref(security), 0), "CreatePipe")
+        parent_handle = write_handle if child_reads else read_handle
+        try:
+            self._check(k.SetHandleInformation(parent_handle, 0x00000001, 0), "SetHandleInformation")
+        except BaseException:
+            k.CloseHandle(read_handle)
+            k.CloseHandle(write_handle)
+            raise
+        return int(read_handle.value), int(write_handle.value)
 
     def create_job(self) -> WinHandle:
         handle = self._kernel32.CreateJobObjectW(None, None)
