@@ -1,6 +1,7 @@
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 from orchestrator.windows_process_launcher import launch_suspended_in_job
 from orchestrator.windows_process_api import (
@@ -99,6 +100,36 @@ class WindowsNativeApiSmokeTests(unittest.TestCase):
         finally:
             api.close_handle(read_handle)
             api.close_handle(write_handle)
+
+
+    @unittest.skipUnless(os.name == "nt", "requires the Windows kernel")
+    def test_native_set_handle_information_failure_closes_real_pipe_handles(self):
+        api = CtypesWindowsProcessApi()
+        original_close = api._kernel32.CloseHandle
+        closed_handles = []
+
+        def fail_set_handle_information(*_args):
+            api._ctypes.set_last_error(5)  # ERROR_ACCESS_DENIED
+            return 0
+
+        def tracking_close(handle):
+            closed_handles.append(int(handle))
+            return original_close(handle)
+
+        # CreatePipe and CloseHandle remain real kernel calls. Only the native
+        # inheritance-flag operation is fault-injected at the ctypes boundary.
+        with patch.object(
+            api._kernel32, "SetHandleInformation",
+            side_effect=fail_set_handle_information,
+        ), patch.object(
+            api._kernel32, "CloseHandle",
+            side_effect=tracking_close,
+        ):
+            with self.assertRaises(OSError):
+                api.create_pipe(child_reads=True)
+
+        self.assertEqual(len(closed_handles), 2)
+        self.assertEqual(len(set(closed_handles)), 2)
 
 
     @unittest.skipUnless(os.name == "nt", "requires the Windows kernel")
