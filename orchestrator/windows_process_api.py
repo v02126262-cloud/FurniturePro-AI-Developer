@@ -33,6 +33,35 @@ class WindowsProcessApi(Protocol):
     def close_handle(self, handle: WinHandle) -> None: ...
 
 
+def _close_pipe_handles_after_setup_error(close_handle, handles, primary_error: BaseException) -> None:
+    """Close each newly-created pipe handle once without masking setup failure.
+
+    Windows may recycle a handle value after a failed CloseHandle call, so a
+    failed close is recorded but never retried. Both endpoints are attempted.
+    """
+    cleanup_errors = []
+    for handle in handles:
+        try:
+            close_handle(int(handle))
+        except BaseException as error:
+            cleanup_errors.append((int(handle), error))
+
+    if cleanup_errors:
+        details = "; ".join(
+            f"handle {handle}: {type(error).__name__}: {error}"
+            for handle, error in cleanup_errors
+        )
+        cleanup_error = OSError(
+            f"Pipe setup failed and cleanup was incomplete ({details})."
+        )
+        if hasattr(cleanup_error, "add_note"):
+            cleanup_error.add_note(
+                "The original pipe setup failure is available as __cause__."
+            )
+        raise cleanup_error from primary_error
+    raise primary_error
+
+
 def quote_windows_argument(argument: str) -> str:
     """Quote one argument using the Microsoft C runtime command-line rules."""
     if not isinstance(argument, str) or "\x00" in argument:
@@ -164,10 +193,14 @@ class CtypesWindowsProcessApi:
         parent_handle = write_handle if child_reads else read_handle
         try:
             self._check(k.SetHandleInformation(parent_handle, 0x00000001, 0), "SetHandleInformation")
-        except BaseException:
-            k.CloseHandle(read_handle)
-            k.CloseHandle(write_handle)
-            raise
+        except BaseException as primary_error:
+            _close_pipe_handles_after_setup_error(
+                lambda handle: self._check(
+                    k.CloseHandle(self._handle(handle)), "CloseHandle"
+                ),
+                (read_handle.value, write_handle.value),
+                primary_error,
+            )
         return int(read_handle.value), int(write_handle.value)
 
     def read_pipe_available(self, handle: WinHandle, max_bytes: int) -> bytes | None:
