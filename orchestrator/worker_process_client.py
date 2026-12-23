@@ -162,11 +162,15 @@ def run_trusted_sqlite_openrouter_child(
         or not spec.model_id.endswith(":free")
     ):
         raise WorkerChildError("Worker spec is outside the trusted SQLite/OpenRouter profile.")
+    try:
+        credential_size = len(api_key.encode("utf-8", errors="strict")) if isinstance(api_key, str) else 0
+    except UnicodeEncodeError:
+        raise WorkerChildError("Provider credential is invalid for the trusted child profile.") from None
     if (
         not isinstance(api_key, str)
         or not api_key.strip()
-        or len(api_key.encode("utf-8", errors="strict")) > 8192
-        or any(ch in api_key for ch in "\\r\\n\\x00")
+        or credential_size > 8192
+        or any(ch in api_key for ch in "\r\n\x00")
     ):
         raise WorkerChildError("Provider credential is invalid for the trusted child profile.")
     if not isinstance(cwd, str) or not Path(cwd).is_absolute() or not Path(cwd).is_dir():
