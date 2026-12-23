@@ -66,6 +66,12 @@ class SequenceAdapter:
             raise RuntimeError("simulated interruption")
         return self.outputs.pop(0)
 
+    def generate_with_context(self, request, execution):
+        execution.raise_if_cancelled()
+        result = self.generate(request)
+        execution.raise_if_cancelled()
+        return result
+
 
 def make_gateway(outputs, fail_at=None):
     adapter = SequenceAdapter(outputs, fail_at=fail_at)

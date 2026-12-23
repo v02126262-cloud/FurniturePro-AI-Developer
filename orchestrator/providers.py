@@ -252,6 +252,12 @@ class ProviderGateway:
             raise ProviderError("A GenerationRequest is required.")
         if not isinstance(request.role, str) or not request.role.strip():
             raise ProviderError("Request role must be non-empty text.")
+        if request.cancel_event is not None and not callable(
+            getattr(self.adapter, "generate_with_context", None)
+        ):
+            raise ProviderError(
+                "A cancellation-bearing request requires an adapter implementing generate_with_context."
+            )
         self.budget.reserve(request.prompt)
         if self.config.free_tier_only or self.config.require_verified_free_tier:
             try:
@@ -336,7 +342,7 @@ class ProviderGateway:
                 raise ProviderError("Token dispatch intent could not be durably recorded; provider adapter was not invoked.") from exc
         execution = None
         try:
-            if self.config.max_execution_seconds is not None:
+            if self.config.max_execution_seconds is not None or request.cancel_event is not None:
                 execution = ProviderExecutionContext.start(
                     self.config.max_execution_seconds, request.cancel_event
                 )

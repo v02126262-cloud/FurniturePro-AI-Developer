@@ -145,13 +145,40 @@ class ProviderGatewayTests(unittest.TestCase):
         adapter = ControlledAdapter()
         telemetry = FakeProviderUsageStore()
         gateway = ProviderGateway(
-            self.config(max_execution_seconds=5), adapter, telemetry_ledger=telemetry,
+            self.config(), adapter, telemetry_ledger=telemetry,
         )
         with self.assertRaises(ProviderError):
             gateway.generate(GenerationRequest("qa", "task", cancel_event=cancelled))
         self.assertEqual(adapter.calls, 0)
         self.assertEqual([event[0] for event in telemetry.requests],
                          ["started", "transport_error_unknown"])
+
+    def test_cancellation_without_deadline_uses_cooperative_adapter(self):
+        class ControlledAdapter(FakeAdapter):
+            def generate_with_context(self, request, execution):
+                self.calls += 1
+                self.asserted_cancel_event = execution.cancel_event
+                execution.raise_if_cancelled()
+                self.remaining = execution.remaining_seconds()
+                return "cancel-aware answer"
+
+        cancelled = threading.Event()
+        adapter = ControlledAdapter()
+        gateway = ProviderGateway(self.config(), adapter)
+        result = gateway.generate(GenerationRequest("qa", "task", cancel_event=cancelled))
+        self.assertEqual(result.text, "cancel-aware answer")
+        self.assertIs(adapter.asserted_cancel_event, cancelled)
+        self.assertEqual(adapter.remaining, float("inf"))
+        self.assertEqual(adapter.calls, 1)
+
+    def test_cancellation_request_rejects_legacy_adapter_before_reserving_budget(self):
+        adapter = FakeAdapter()
+        gateway = ProviderGateway(self.config(), adapter)
+        cancelled = threading.Event()
+        with self.assertRaises(ProviderError):
+            gateway.generate(GenerationRequest("qa", "task", cancel_event=cancelled))
+        self.assertEqual(adapter.calls, 0)
+        self.assertEqual(gateway.budget.requests, 0)
 
     def test_cooperative_adapter_receives_deadline_context(self):
         class ControlledAdapter(FakeAdapter):

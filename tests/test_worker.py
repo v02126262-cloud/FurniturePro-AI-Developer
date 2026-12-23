@@ -34,6 +34,10 @@ class RateLimitedAdapter:
     def generate(self, request):
         raise self.failure
 
+    def generate_with_context(self, request, execution):
+        execution.raise_if_cancelled()
+        return self.generate(request)
+
 
 class WorkerIterationTests(unittest.TestCase):
     def setUp(self):

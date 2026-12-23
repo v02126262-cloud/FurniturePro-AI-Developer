@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlparse
 
+from .provider_execution import ProviderExecutionCancelled, ProviderExecutionContext
 from .providers import AdapterResponse, GenerationRequest, ProviderError, ProviderFailure
 
 
@@ -65,6 +66,30 @@ class OpenAICompatibleAdapter:
         self._opener = urllib.request.build_opener(_NoRedirect)
 
     def generate(self, request: GenerationRequest) -> AdapterResponse:
+        """Legacy unbounded entry point; use generate_with_context for leased work."""
+        return self._generate(request, self.timeout_seconds, None)
+
+    def generate_with_context(
+        self, request: GenerationRequest, execution: ProviderExecutionContext,
+    ) -> AdapterResponse:
+        """Perform one request with a transport timeout bounded by the live deadline."""
+        if not isinstance(execution, ProviderExecutionContext):
+            raise ProviderFailure(
+                "A valid provider execution context is required.",
+                failure_class="validation", request_outcome="not_sent",
+            )
+        execution.raise_if_cancelled()
+        connect_timeout, read_timeout = execution.transport_timeout(
+            connect_cap=self.timeout_seconds
+        )
+        # urllib accepts one socket timeout for both connect and reads.
+        timeout = min(connect_timeout, read_timeout)
+        return self._generate(request, timeout, execution)
+
+    def _generate(
+        self, request: GenerationRequest, timeout_seconds: float,
+        execution: ProviderExecutionContext | None,
+    ) -> AdapterResponse:
         if not isinstance(request, GenerationRequest) or not request.prompt.strip():
             raise ProviderFailure(
                 "A non-empty GenerationRequest is required.",
@@ -97,8 +122,12 @@ class OpenAICompatibleAdapter:
             method="POST",
         )
         try:
-            with self._opener.open(http_request, timeout=self.timeout_seconds) as response:
+            if execution is not None:
+                execution.raise_if_cancelled()
+            with self._opener.open(http_request, timeout=timeout_seconds) as response:
                 raw = response.read(self.max_response_bytes + 1)
+            if execution is not None:
+                execution.raise_if_cancelled()
             if len(raw) > self.max_response_bytes:
                 raise ProviderError("Provider response exceeded the configured byte limit.")
             data = json.loads(raw.decode("utf-8"))
@@ -156,6 +185,9 @@ class OpenAICompatibleAdapter:
                 f"Provider returned ambiguous HTTP status {status}.",
                 failure_class="unknown", request_outcome="ambiguous",
             ) from exc
+        except ProviderExecutionCancelled:
+            # Preserve cooperative cancellation as cancellation, not transport ambiguity.
+            raise
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise ProviderFailure(
                 f"Provider request failed with an ambiguous transport outcome: {type(exc).__name__}.",
