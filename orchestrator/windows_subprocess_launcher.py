@@ -62,6 +62,7 @@ class WindowsProcessHandle(ProcessHandle):
         self._stdin_written = False
         self._stdin_close_requested = False
         self._stdin_handle_closed = False
+        self._stdin_write_finished = False
         self._stdin_lock = threading.Lock()
         self._stdin_writer: threading.Thread | None = None
         self._stdin_write_error: BaseException | None = None
@@ -125,6 +126,7 @@ class WindowsProcessHandle(ProcessHandle):
         with self._stdin_lock:
             if error is not None:
                 self._stdin_write_error = error
+            self._stdin_write_finished = True
             close_after_write = self._stdin_close_requested
         if close_after_write:
             try:
@@ -161,7 +163,9 @@ class WindowsProcessHandle(ProcessHandle):
             self._stdin_closed = True
             self._stdin_close_requested = True
             writer = self._stdin_writer
-        if writer is None or not writer.is_alive():
+        with self._stdin_lock:
+            write_finished = self._stdin_write_finished
+        if writer is None or write_finished:
             self._close_stdin_handle()
 
     def poll(self) -> int | None:
@@ -258,7 +262,9 @@ class WindowsProcessHandle(ProcessHandle):
                 )
         with self._stdin_lock:
             stdin_handle_closed = self._stdin_handle_closed
-        if not stdin_handle_closed and (writer is None or not writer.is_alive()):
+        with self._stdin_lock:
+            write_finished = self._stdin_write_finished
+        if not stdin_handle_closed and (writer is None or write_finished):
             try:
                 self._close_stdin_handle()
             except BaseException as exc:
