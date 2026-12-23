@@ -18,6 +18,10 @@ class FakeResponse:
         return False
     def read(self, size=-1):
         return self.data[:size]
+    def read1(self, size=-1):
+        chunk = self.data[:size]
+        self.data = self.data[len(chunk):]
+        return chunk
 
 
 class FakeOpener:
@@ -201,9 +205,11 @@ class OpenAICompatibleAdapterTests(unittest.TestCase):
     def test_cancellation_during_response_read_rejects_late_completion(self):
         cancelled = threading.Event()
         class CancellingResponse(FakeResponse):
-            def read(self, size=-1):
-                data = super().read(size)
-                cancelled.set()
+            def read1(self, size=-1):
+                data = self.data[:min(size, 16)]
+                self.data = self.data[len(data):]
+                if data:
+                    cancelled.set()
                 return data
         adapter = self.adapter()
         opener = FakeOpener(CancellingResponse(response()))
@@ -216,6 +222,27 @@ class OpenAICompatibleAdapterTests(unittest.TestCase):
                     execution,
                 )
         self.assertIsNotNone(opener.request)
+
+    def test_deadline_is_rechecked_between_response_chunks(self):
+        adapter = self.adapter()
+        stream = FakeResponse(response())
+        execution = ProviderExecutionContext(deadline_monotonic=5.0)
+
+        # First clock read leaves five seconds; the next read occurs after the
+        # first response chunk and proves the absolute deadline is enforced.
+        with patch("orchestrator.provider_execution.time.monotonic", side_effect=[0.0, 0.0, 6.0]):
+            with self.assertRaises(ProviderExecutionCancelled):
+                adapter._read_response(stream, execution)
+
+    def test_context_reader_rejects_stream_without_incremental_read_support(self):
+        adapter = self.adapter()
+        execution = ProviderExecutionContext.start(5.0)
+        class ReadOnlyResponse:
+            def read(self, size=-1):
+                return response()
+        with self.assertRaises(ProviderFailure) as caught:
+            adapter._read_response(ReadOnlyResponse(), execution)
+        self.assertEqual(caught.exception.request_outcome, "ambiguous")
 
     def test_invalid_limits_are_rejected(self):
         with self.assertRaises(ValueError):

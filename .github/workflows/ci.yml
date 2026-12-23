@@ -21,6 +21,7 @@ on:
       - feature/provider-execution-deadline-contract
       - feature/lease-loss-provider-cancellation
       - feature/openrouter-cooperative-cancellation
+      - feature/bounded-provider-response-reading
   pull_request:
     branches:
       - main
@@ -38,6 +39,8 @@ on:
       - feature/docker-socket-peer-identity
       - feature/provider-execution-deadline-contract
       - feature/lease-loss-provider-cancellation
+      - feature/openrouter-cooperative-cancellation
+      - feature/bounded-provider-response-reading
   workflow_dispatch:
 
 permissions:
