@@ -35,6 +35,18 @@ class WindowsSubprocessLauncherIntegrationTests(unittest.TestCase):
         self.assertFalse(result.timed_out)
         self.assertFalse(result.output_limited)
 
+
+    def test_one_shot_stdin_is_delivered_and_closed(self):
+        launcher = self.make_launcher()
+        code = "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"
+        result = supervise_process(
+            (sys.executable, "-c", code), launcher,
+            timeout_seconds=10, output_limit_bytes=4096,
+            on_started=lambda handle: (handle.write_stdin(b"one-shot-request"), handle.close_stdin()),
+        )
+        self.assertEqual(result.exit_code, 0)
+        self.assertEqual(result.stdout, b"one-shot-request")
+
     def test_supervisor_enforces_output_limit_with_job_termination(self):
         launcher = self.make_launcher()
         code = "import sys; sys.stdout.write('x' * 100000); sys.stdout.flush()"
