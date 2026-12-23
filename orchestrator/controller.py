@@ -498,7 +498,7 @@ def resume_claimed_execution(
                 heartbeat.require_live()
                 execution_store.assert_claim(claim)
             except Exception as exc:
-                raise ControllerError(
+                raise LeaseLostError(
                     "The execution claim was lost or expired; refusing to persist provider output."
                 ) from exc
 
