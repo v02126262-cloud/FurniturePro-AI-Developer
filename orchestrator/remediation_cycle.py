@@ -86,6 +86,8 @@ def _validate_handoff(handoff: AuditHandoff) -> None:
                 or not finding.recommendation.strip() or len(finding.recommendation) > 2_000):
             raise RemediationError("Audit handoff contains a malformed finding.")
     blockers = tuple(item for item in report.findings if item.severity >= Severity.HIGH)
+    if len(blockers) > 20:
+        raise RemediationError("No more than 20 blocking findings can be scheduled in one remediation request.")
     expected_action = ("BLOCK_AND_REQUEST_REMEDIATION" if blockers
                        else "READY_FOR_HUMAN_ACCEPTANCE_REVIEW")
     if (not isinstance(report.passed, bool)
