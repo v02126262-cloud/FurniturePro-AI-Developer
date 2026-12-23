@@ -42,7 +42,7 @@ The suspended-create / assign / resume sequence prevents the child from creating
 
 ## Stop, wait, and cleanup contract
 
-- `terminate_group()` maps to a graceful termination request for the Job Object's processes, using a documented policy. Console control events are not reliable for GUI processes, detached children, or processes without a shared console, so they cannot be the only stop mechanism.
+- `terminate_group()` requests termination of the direct child process. Windows has no reliable generic graceful signal for arbitrary console and GUI children; descendants are observed through `wait_group()`, and `kill_group()` escalates by terminating the entire Job Object. Do not describe the direct-child request as graceful termination of every process in the job.
 - `wait_group(timeout)` must establish that no active process remains in the job, not merely that the original process exited. Use Job Object accounting/notification mechanisms with a bounded wait; do not infer completion from the parent process handle alone.
 - After the grace period, `kill_group()` must use `TerminateJobObject` and the backend must wait again for confirmed termination.
 - If the job cannot be confirmed empty, raise a sanitized supervision error. Do not return a successful result or claim cleanup completed.
