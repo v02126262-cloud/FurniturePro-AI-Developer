@@ -88,6 +88,11 @@ class FencedLeaseHeartbeat:
         with self._claim_lock:
             return self.claim
 
+    @property
+    def cancel_event(self) -> threading.Event:
+        """Signal cooperative provider cancellation when this lease is lost."""
+        return self._lost
+
     def require_live(self) -> None:
         if self._lost.is_set():
             raise QueueError(

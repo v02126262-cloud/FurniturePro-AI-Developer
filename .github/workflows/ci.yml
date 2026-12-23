@@ -19,6 +19,7 @@ on:
       - feature/docker-socket-peer-identity
       - feature/strict-worker-cancellation-contract
       - feature/provider-execution-deadline-contract
+      - feature/lease-loss-provider-cancellation
   pull_request:
     branches:
       - main
@@ -35,6 +36,7 @@ on:
       - feature/durable-remediation-dispatch
       - feature/docker-socket-peer-identity
       - feature/provider-execution-deadline-contract
+      - feature/lease-loss-provider-cancellation
   workflow_dispatch:
 
 permissions:

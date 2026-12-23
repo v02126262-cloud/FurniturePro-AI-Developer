@@ -72,6 +72,7 @@ class FencedLeaseHeartbeatTests(unittest.TestCase):
             time.sleep(0.005)
         else:
             self.fail("heartbeat did not surface a lost claim")
+        self.assertTrue(heartbeat.cancel_event.is_set())
         with self.assertRaises(QueueError):
             heartbeat.stop()
 
