@@ -143,6 +143,25 @@ class WindowsLaunchTransactionTests(unittest.TestCase):
             )
         self.assertEqual(api.calls, [])
 
+    def test_job_termination_failure_does_not_skip_direct_process_fallback(self):
+        api = FakeWindowsApi("terminate_job")
+        with self.assertRaises(WindowsLaunchError):
+            self.launch(api)
+        names = self.names(api)
+        self.assertIn("terminate_process", names)
+        self.assertIn("wait_process", names)
+        self.assertIn("close_handle", names)
+        self.assertCountEqual(api.closed, [10, 11, 12])
+
+    def test_job_empty_wait_failure_does_not_skip_direct_process_fallback(self):
+        api = FakeWindowsApi("wait_job_empty")
+        with self.assertRaises(WindowsLaunchError):
+            self.launch(api)
+        names = self.names(api)
+        self.assertIn("terminate_process", names)
+        self.assertIn("wait_process", names)
+        self.assertCountEqual(api.closed, [10, 11, 12])
+
 
 if __name__ == "__main__":
     unittest.main()
