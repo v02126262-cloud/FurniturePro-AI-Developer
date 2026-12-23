@@ -80,7 +80,20 @@ class FencedLeaseHeartbeat:
             self._ready.set()
         finally:
             if owned_queue is not None:
-                owned_queue.close()
+                try:
+                    owned_queue.close()
+                except Exception as close_error:
+                    # A heartbeat thread that cannot release its DB connection
+                    # is no longer trustworthy. Surface the failure as lease
+                    # loss rather than silently leaving the caller optimistic.
+                    if self._error is None:
+                        self._error = close_error
+                    elif hasattr(self._error, "add_note"):
+                        self._error.add_note(
+                            "Heartbeat SQLite connection close also failed: "
+                            f"{type(close_error).__name__}"
+                        )
+                    self._lost.set()
 
     @property
     def current_claim(self) -> LeaseClaim:
