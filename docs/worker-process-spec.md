@@ -88,8 +88,10 @@ termination and cleanup.
 
 ## Current runtime scope and production limits
 
-`run_trusted_sqlite_worker_runtime` reuses the existing SQLite
-`run_worker_loop`, queue claim/recovery path, approval ledger, daily
+`run_trusted_sqlite_worker_runtime` verifies that the bootstrap connection's
+`PRAGMA database_list` main path exactly matches the path in the worker spec
+before opening any ledgers. In-memory and mismatched connections are rejected.
+It then reuses the existing SQLite `run_worker_loop`, queue claim/recovery path, approval ledger, daily
 request quota, provider-attempt journal, and operator-verified free-tier
 registry. It currently registers exactly one provider implementation:
 OpenRouter's fixed HTTPS endpoint. Model IDs must end in `:free`
@@ -107,7 +109,8 @@ not choose or install a driver.
 Windows process-tree support is not implemented. The new child entry point and
 runtime are opt-in components and are not enabled in the default dispatcher.
 A real provider-call end-to-end test, crash/lease-loss recovery tests across the
-supervised process boundary, approved minimal-environment construction in the
-parent launcher, and operational deployment controls remain outstanding. Until
+supervised process boundary, and operational deployment controls remain
+outstanding. The fixed parent launcher constructs an exact minimal environment
+containing only `OPENROUTER_API_KEY`; this is implemented but remains opt-in. Until
 those checks are complete, the existing thread dispatcher remains the
 supported default. No autonomous worker service or deployment is enabled.
