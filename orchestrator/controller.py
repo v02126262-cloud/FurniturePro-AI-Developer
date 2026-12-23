@@ -355,7 +355,7 @@ def execute_current_phase(
                     and callable(getattr(cancel_event, "is_set", None))
                     and cancel_event.is_set()
                 ):
-                    raise ControllerError(
+                    raise LeaseLostError(
                         "The queue claim was lost; refusing to persist provider output."
                     ) from exc
                 raise
