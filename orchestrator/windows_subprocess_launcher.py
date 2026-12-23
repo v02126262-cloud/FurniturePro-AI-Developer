@@ -257,27 +257,33 @@ class WindowsProcessHandle(ProcessHandle):
                 self.close_stdin()
             except BaseException as exc:
                 failures.append(exc)
+        for handle in (self._stdout_read, self._stderr_read):
+            try:
+                self._api.close_handle(handle)
+            except BaseException as exc:
+                failures.append(exc)
+        # Close the Job Object before waiting for a potentially blocked stdin
+        # writer. KILL_ON_JOB_CLOSE is the final fail-safe if prior supervision
+        # could not prove that the child tree had already exited.
+        try:
+            self._resources.close()
+        except BaseException as exc:
+            failures.append(exc)
         writer = self._stdin_writer
         if writer is not None and writer.ident is not None:
             writer.join(timeout=1.0)
             if writer.is_alive():
                 failures.append(
                     WindowsSubprocessLauncherError(
-                        "Windows stdin writer did not stop after child termination."
+                        "Windows stdin writer did not stop after job closure."
                     )
                 )
         with self._stdin_lock:
             stdin_handle_closed = self._stdin_handle_closed
-        with self._stdin_lock:
             write_finished = self._stdin_write_finished
         if not stdin_handle_closed and (writer is None or write_finished):
             try:
                 self._close_stdin_handle()
-            except BaseException as exc:
-                failures.append(exc)
-        for handle in (self._stdout_read, self._stderr_read):
-            try:
-                self._api.close_handle(handle)
             except BaseException as exc:
                 failures.append(exc)
         for thread in self._threads:
@@ -285,10 +291,6 @@ class WindowsProcessHandle(ProcessHandle):
                 thread.join(timeout=1.0)
                 if thread.is_alive():
                     failures.append(WindowsSubprocessLauncherError("Windows pipe reader did not stop during close."))
-        try:
-            self._resources.close()
-        except BaseException as exc:
-            failures.append(exc)
         if failures:
             raise WindowsSubprocessLauncherError("Windows process handle cleanup was incomplete.") from failures[0]
 
