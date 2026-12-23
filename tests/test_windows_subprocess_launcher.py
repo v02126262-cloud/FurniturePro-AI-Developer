@@ -1,11 +1,15 @@
 import os
 import sys
+import threading
+import time
 import unittest
 
 from orchestrator.process_supervisor import supervise_process
 from orchestrator.worker_process_client import run_supervised_worker_child
 from orchestrator.worker_process_spec import WorkerProcessSpec
+from orchestrator.windows_process_launcher import WindowsProcessResources
 from orchestrator.windows_subprocess_launcher import (
+    WindowsProcessHandle,
     WindowsSubprocessLauncher,
     WindowsSubprocessLauncherError,
     _close_parent_pipe_handles,
@@ -133,6 +137,62 @@ class WindowsSubprocessLauncherIntegrationTests(unittest.TestCase):
         )
         self.assertTrue(result.timed_out)
         self.assertTrue(result.terminated)
+
+class WindowsStdinWriterUnitTests(unittest.TestCase):
+    def test_write_stdin_returns_while_pipe_write_is_blocked(self):
+        entered = threading.Event()
+        release = threading.Event()
+        closed = []
+
+        class FakeApi:
+            def write_pipe(self, handle, payload):
+                entered.set()
+                if not release.wait(2):
+                    raise TimeoutError("test writer release timed out")
+
+            def close_handle(self, handle):
+                closed.append(handle)
+
+        api = FakeApi()
+        resources = WindowsProcessResources(api, 1, 2, 3)
+        handle = WindowsProcessHandle(api, resources, 10, 11, 12)
+        started = time.monotonic()
+        handle.write_stdin(b"bounded-request")
+        self.assertLess(time.monotonic() - started, 0.25)
+        self.assertTrue(entered.wait(1))
+        handle.close_stdin()
+        self.assertNotIn(10, closed)
+        release.set()
+        writer = handle._stdin_writer
+        self.assertIsNotNone(writer)
+        writer.join(1)
+        self.assertFalse(writer.is_alive())
+        self.assertEqual(closed.count(10), 1)
+        handle.close()
+
+    def test_close_stdin_after_writer_finished_still_closes_handle(self):
+        finished = threading.Event()
+        closed = []
+
+        class FakeApi:
+            def write_pipe(self, handle, payload):
+                finished.set()
+
+            def close_handle(self, handle):
+                closed.append(handle)
+
+        api = FakeApi()
+        resources = WindowsProcessResources(api, 1, 2, 3)
+        handle = WindowsProcessHandle(api, resources, 10, 11, 12)
+        handle.write_stdin(b"request")
+        self.assertTrue(finished.wait(1))
+        writer = handle._stdin_writer
+        self.assertIsNotNone(writer)
+        writer.join(1)
+        handle.close_stdin()
+        self.assertEqual(closed.count(10), 1)
+        handle.close()
+
 
 class WindowsParentPipeOwnershipTests(unittest.TestCase):
     def test_failed_close_is_not_retried_during_rollback(self):
