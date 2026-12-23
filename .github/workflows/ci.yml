@@ -218,5 +218,9 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Run cross-platform unit tests
-        run: python -m unittest discover -s tests -v
+      - name: Run cross-platform worker bootstrap tests
+        run: |
+          python -m unittest discover -s tests -p "test_worker_process_spec.py" -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p "test_worker_child*.py" -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
