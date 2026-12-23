@@ -17,6 +17,7 @@ on:
       - feature/supervisor-cancellation
       - feature/supervisor-worker-cancellation
       - feature/docker-socket-peer-identity
+      - feature/strict-worker-cancellation-contract
   pull_request:
     branches:
       - main
@@ -31,6 +32,7 @@ on:
       - feature/approved-orphan-cleanup
       - feature/docker-endpoint-binding
       - feature/durable-remediation-dispatch
+      - feature/docker-socket-peer-identity
   workflow_dispatch:
 
 permissions:
