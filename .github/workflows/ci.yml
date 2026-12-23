@@ -203,7 +203,7 @@ jobs:
           fi
 
   windows-platform-baseline:
-    # Establish a real Windows runner before introducing the Job Object backend.
+    # Exercise the opt-in Windows Job Object backend on a real Windows runner.
     # POSIX process-group integration tests remain explicitly skipped on Windows.
     runs-on: windows-latest
     timeout-minutes: 10
@@ -218,7 +218,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Run cross-platform worker bootstrap tests
+      - name: Run worker bootstrap and Windows process backend tests
         run: |
           python -m unittest discover -s tests -p "test_worker_process_spec.py" -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
