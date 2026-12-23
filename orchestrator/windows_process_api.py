@@ -192,6 +192,10 @@ class CtypesWindowsProcessApi:
             error = self._ctypes.get_last_error()
             raise OSError(error, f"{operation} failed", None, error)
 
+    def _delete_process_attribute_list(self, attribute_list) -> None:
+        """Release an initialized STARTUPINFOEX attribute list exactly once."""
+        self._kernel32.DeleteProcThreadAttributeList(attribute_list)
+
     def create_pipe(self, *, child_reads: bool) -> tuple[WinHandle, WinHandle]:
         """Create a pipe pair; only the designated child endpoint is inheritable."""
         if not isinstance(child_reads, bool):
@@ -348,8 +352,15 @@ class CtypesWindowsProcessApi:
         handle_array = (w.HANDLE * len(handles))(*(self._handle(h) for h in handles))
 
         required = c.c_size_t(0)
-        k.InitializeProcThreadAttributeList(None, 1, 0, c.byref(required))
+        probe_succeeded = k.InitializeProcThreadAttributeList(
+            None, 1, 0, c.byref(required)
+        )
         if required.value <= 0:
+            if probe_succeeded:
+                raise OSError(
+                    "InitializeProcThreadAttributeList(size) succeeded without "
+                    "returning a required buffer size."
+                )
             self._check(False, "InitializeProcThreadAttributeList(size)")
         attribute_buffer = c.create_string_buffer(required.value)
         attribute_list = c.cast(attribute_buffer, c.c_void_p)
@@ -383,7 +394,7 @@ class CtypesWindowsProcessApi:
             )
             return int(process_info.hProcess), int(process_info.hThread)
         finally:
-            k.DeleteProcThreadAttributeList(attribute_list)
+            self._delete_process_attribute_list(attribute_list)
 
     def assign_process_to_job(self, job: WinHandle, process: WinHandle) -> None:
         self._check(self._kernel32.AssignProcessToJobObject(self._handle(job), self._handle(process)), "AssignProcessToJobObject")
