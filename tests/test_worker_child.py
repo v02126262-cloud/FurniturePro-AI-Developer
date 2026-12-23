@@ -175,6 +175,54 @@ class WorkerChildBootstrapTests(unittest.TestCase):
         self.assertEqual(json.loads(outcome.payload)["error_code"], "worker_failed")
         self.assertTrue(connection.closed)
 
+    def test_sqlite_pragma_failure_closes_connection(self):
+        spec = self.sqlite_spec()
+
+        class FailingPragmaConnection(FakeConnection):
+            def execute(self, sql):
+                self.statements.append(sql)
+                if sql == "PRAGMA busy_timeout=5000":
+                    raise RuntimeError("busy timeout setup failed")
+
+        connection = FailingPragmaConnection()
+        with self.assertRaisesRegex(RuntimeError, "busy timeout setup failed"):
+            run_worker_child(
+                spec.to_json(),
+                environment={"OPENROUTER_API_KEY": "test-secret"},
+                allowed_environment_names=("OPENROUTER_API_KEY",),
+                runtime_factory=lambda *args: {},
+                sqlite_connect=lambda *args, **kwargs: connection,
+            )
+        self.assertTrue(connection.closed)
+        self.assertEqual(
+            connection.statements,
+            ["PRAGMA foreign_keys=ON", "PRAGMA busy_timeout=5000"],
+        )
+
+    def test_sqlite_pragma_failure_is_not_masked_by_close_failure(self):
+        spec = self.sqlite_spec()
+
+        class FailingCleanupConnection(FakeConnection):
+            def execute(self, sql):
+                self.statements.append(sql)
+                if sql == "PRAGMA busy_timeout=5000":
+                    raise RuntimeError("primary pragma failure")
+
+            def close(self):
+                self.closed = True
+                raise RuntimeError("secondary close failure")
+
+        connection = FailingCleanupConnection()
+        with self.assertRaisesRegex(RuntimeError, "primary pragma failure"):
+            run_worker_child(
+                spec.to_json(),
+                environment={"OPENROUTER_API_KEY": "test-secret"},
+                allowed_environment_names=("OPENROUTER_API_KEY",),
+                runtime_factory=lambda *args: {},
+                sqlite_connect=lambda *args, **kwargs: connection,
+            )
+        self.assertTrue(connection.closed)
+
     def test_runtime_exception_does_not_leak_exception_or_secret(self):
         spec = self.sqlite_spec()
         connection = FakeConnection()
