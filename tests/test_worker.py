@@ -418,6 +418,19 @@ class WorkerLoopTests(unittest.TestCase):
         finally:
             fleet.close()
 
+    def test_worker_loop_rejects_non_boolean_cancellation_signal_before_claiming(self):
+        from orchestrator.worker import WorkerError, run_worker_loop
+
+        with self.assertRaisesRegex(WorkerError, "boolean"):
+            run_worker_loop(
+                "worker-invalid-stop", NeverCalledGateway(),
+                self.queue, self.store, self.approvals,
+                max_iterations=1, should_stop=lambda: "false",
+                iteration_runner=lambda *args, **kwargs: self.fail(
+                    "invalid cancellation must stop before claiming work"
+                ),
+            )
+
     def test_idle_backoff_jitter_spreads_polling_without_exceeding_configured_cap(self):
         from orchestrator.worker import WorkerIteration, run_worker_loop
 

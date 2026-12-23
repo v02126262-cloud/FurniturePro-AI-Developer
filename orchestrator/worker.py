@@ -276,9 +276,13 @@ def run_worker_loop(
     delay = float(idle_sleep_seconds)
     stop_reason = "iteration_limit"
     for _ in range(max_iterations):
-        if should_stop is not None and should_stop():
-            stop_reason = "stop_requested"
-            break
+        if should_stop is not None:
+            stop_requested = should_stop()
+            if not isinstance(stop_requested, bool):
+                raise WorkerError("should_stop must return a boolean.")
+            if stop_requested:
+                stop_reason = "stop_requested"
+                break
         iteration_kwargs = {"learning_ledger": learning_ledger, "learning_scope": learning_scope, "lease_seconds": lease_seconds}
         if capability_profile is not None:
             iteration_kwargs["capability_profile"] = capability_profile
