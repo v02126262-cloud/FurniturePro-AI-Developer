@@ -2,7 +2,7 @@
 
 ## Status
 
-Design only. No Windows process launcher is implemented or enabled by this document. The existing POSIX backend remains POSIX-only; callers on Windows must fail closed until a separately reviewed backend is implemented and exercised on a real Windows runner.
+Partially implemented. The platform-neutral argument builder and injectable suspended-launch transaction are implemented and covered by deterministic fake-API tests. No concrete ctypes Win32 adapter, pipe I/O handle, or ProcessHandle-compatible Windows launcher is implemented or enabled. The existing POSIX backend remains POSIX-only; callers on Windows must fail closed until the complete backend is implemented and exercised on a real Windows runner.
 
 ## Goals
 
@@ -63,7 +63,9 @@ The suspended-create / assign / resume sequence prevents the child from creating
 
 ### Deterministic API-facade tests
 
-Use a fake Win32 facade to verify:
+The initial launch-transaction tests currently verify process creation before job creation, kill-on-close configuration, assignment before resume, fail-closed assignment/resume rollback, and rejection of invalid input before OS calls. They do not yet exercise pipe creation, I/O, reader threads, or a concrete Win32 implementation.
+
+The remaining facade suite must verify:
 
 - invalid input is rejected before OS resources are allocated;
 - every child pipe handle is explicitly allowlisted and unrelated handles are not inherited;
