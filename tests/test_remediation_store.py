@@ -265,5 +265,74 @@ class DurableRemediationStoreTests(unittest.TestCase):
         self.assertIsNone(self.queue.get(request.remediation_id))
 
 
+    def test_concurrent_cycle_update_waits_until_atomic_dispatch_commits(self):
+        request = self.approve_pending()
+        self.store.save_cycle(self.cycle)
+        entered_insert = threading.Event()
+        release_insert = threading.Event()
+        update_started = threading.Event()
+        update_finished = threading.Event()
+        update_was_blocked = []
+        errors = []
+
+        def pause_dispatch():
+            entered_insert.set()
+            if not release_insert.wait(timeout=5):
+                raise RuntimeError("test dispatch gate timed out")
+
+        self.store._connection.create_function("pause_dispatch", 0, pause_dispatch)
+        self.store._connection.execute(
+            """CREATE TRIGGER pause_cycle_dispatch
+               BEFORE INSERT ON queued_tasks
+               BEGIN SELECT pause_dispatch(); END"""
+        )
+
+        terminal = replace(
+            self.cycle, status=CycleStatus.PASSED, latest_audit_passed=True,
+        )
+
+        def update_cycle():
+            cycle_store = SQLiteRemediationStore(self.db)
+            update_started.set()
+            try:
+                cycle_store.save_cycle(terminal, expected_revision=1)
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                cycle_store.close()
+                update_finished.set()
+
+        def race_controller():
+            if not entered_insert.wait(timeout=3):
+                errors.append(AssertionError("dispatch did not reach the protected insert"))
+                release_insert.set()
+                return
+            update_thread = threading.Thread(target=update_cycle)
+            update_thread.start()
+            if not update_started.wait(timeout=3):
+                errors.append(AssertionError("concurrent cycle writer did not start"))
+            update_was_blocked.append(not update_finished.wait(timeout=0.1))
+            release_insert.set()
+            update_thread.join(timeout=5)
+            if update_thread.is_alive():
+                errors.append(AssertionError("concurrent cycle writer did not finish"))
+
+        controller = threading.Thread(target=race_controller)
+        controller.start()
+        queued = self.store.dispatch_approved_request(
+            self.cycle.parent_task_id, request.remediation_id,
+            self.approvals, self.queue,
+        )
+        controller.join(timeout=6)
+        self.assertFalse(controller.is_alive())
+        self.assertEqual([], errors)
+        self.assertEqual([True], update_was_blocked)
+        self.assertEqual(request.remediation_id, queued.task_id)
+        self.assertIsNotNone(self.store.dispatch_receipt(request.remediation_id))
+        persisted, revision = self.store.load_cycle(self.cycle.parent_task_id)
+        self.assertEqual(2, revision)
+        self.assertEqual(CycleStatus.PASSED, persisted.status)
+
+
 if __name__ == "__main__":
     unittest.main()
