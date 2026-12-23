@@ -127,7 +127,7 @@ def launch_suspended_in_job(
         return WindowsProcessResources(api, process, thread, job)
     except BaseException as primary:
         cleanup_errors: list[BaseException] = []
-        if process is not None:
+        if process:
             if assignment_attempted and job is not None:
                 # Assignment may have succeeded even when the API call raised.
                 # Attempt every rollback operation independently: one failing
@@ -156,7 +156,7 @@ def launch_suspended_in_job(
                 except BaseException as exc:
                     cleanup_errors.append(exc)
         try:
-            _close_handles(api, tuple(h for h in (thread, process, job) if h is not None))
+            _close_handles(api, tuple(h for h in (thread, process, job) if h))
         except BaseException as exc:
             cleanup_errors.append(exc)
         if cleanup_errors:
