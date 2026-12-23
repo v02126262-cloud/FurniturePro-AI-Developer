@@ -282,6 +282,45 @@ class WindowsStdinWriterUnitTests(unittest.TestCase):
         handle.close()
 
 
+class WindowsReaderStartupFailureTests(unittest.TestCase):
+    def test_partial_reader_startup_failure_is_reported_and_started_reader_is_joined(self):
+        release = threading.Event()
+        started = []
+        real_start = threading.Thread.start
+
+        class FakeApi:
+            def read_pipe_available(self, handle, max_bytes):
+                release.wait(2)
+                return None
+
+            def close_handle(self, handle):
+                if handle in (11, 12):
+                    release.set()
+
+        api = FakeApi()
+        resources = WindowsProcessResources(api, 1, 2, 3)
+        handle = WindowsProcessHandle(api, resources, 10, 11, 12)
+
+        def start_with_second_failure(thread):
+            if thread.name.startswith("Thread-") and len(started) == 1:
+                raise RuntimeError("injected second reader startup failure")
+            result = real_start(thread)
+            if thread in handle._threads:
+                started.append(thread)
+            return result
+
+        from unittest.mock import patch
+        with patch.object(threading.Thread, "start", new=start_with_second_failure):
+            with self.assertRaises(WindowsSubprocessLauncherError) as raised:
+                handle.read_available(0.1, 1024)
+            self.assertIsInstance(raised.exception.__cause__, RuntimeError)
+            handle.close()
+
+        self.assertEqual(len(started), 1)
+        self.assertFalse(started[0].is_alive())
+        self.assertIsNone(handle._threads[1].ident)
+
+
 class WindowsParentPipeOwnershipTests(unittest.TestCase):
     def test_failed_close_is_not_retried_during_rollback(self):
         class CloseApi:
