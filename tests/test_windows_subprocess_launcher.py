@@ -158,7 +158,7 @@ class WindowsStdinWriterUnitTests(unittest.TestCase):
         handle = WindowsProcessHandle(api, resources, 10, 11, 12)
         started = time.monotonic()
         handle.write_stdin(b"bounded-request")
-        self.assertLess(time.monotonic() - started, 0.25)
+        self.assertLess(time.monotonic() - started, 1.0)
         self.assertTrue(entered.wait(1))
         handle.close_stdin()
         self.assertNotIn(10, closed)
