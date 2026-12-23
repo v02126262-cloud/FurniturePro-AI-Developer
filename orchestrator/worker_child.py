@@ -8,8 +8,8 @@ This module does not launch a process or inherit the parent's runtime objects.
 from __future__ import annotations
 
 from dataclasses import dataclass
-import json
 import io
+import json
 import re
 import sqlite3
 import struct
