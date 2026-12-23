@@ -45,7 +45,7 @@ class WorkerChildBootstrapTests(unittest.TestCase):
             return connection
 
         def runtime(received_spec, db, api_key, context):
-            self.assertIs(received_spec, spec)
+            self.assertEqual(received_spec, spec)
             self.assertIs(db, connection)
             self.assertEqual(api_key, "test-secret")
             context.raise_if_cancelled()
