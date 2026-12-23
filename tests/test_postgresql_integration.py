@@ -972,6 +972,10 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     "status_report": "Ready for planning",
                 })
 
+            def generate_with_context(self, request, execution):
+                execution.raise_if_cancelled()
+                return self.generate(request)
+
         queue.enqueue(task_id, {
             "task": spec.task,
             "project": spec.project,
@@ -1086,6 +1090,11 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     "blockers": "None",
                 })
 
+            def generate_with_context(self, request, execution):
+                execution.raise_if_cancelled()
+                return self.generate(request)
+                })
+
         adapter = IndependentReviewerAdapter()
         gateway = ProviderGateway(
             ProviderConfig(
@@ -1180,6 +1189,11 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 return json.dumps({
                     "technical_plan": "Resume from the durable planning checkpoint",
                     "acceptance_criteria": "Preserve intake and persist both planning outputs",
+                })
+
+            def generate_with_context(self, request, execution):
+                execution.raise_if_cancelled()
+                return self.generate(request)
                 })
 
         adapter = TechnicalLeadAdapter()
