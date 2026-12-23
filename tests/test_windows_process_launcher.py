@@ -235,5 +235,28 @@ class WindowsLaunchTransactionTests(unittest.TestCase):
             )
         self.assertEqual(api.calls, [])
 
+
+    def test_suspended_process_wait_is_attempted_when_termination_fails(self):
+        api = FakeWindowsApi({"create_job", "terminate_process"})
+        with self.assertRaises(WindowsLaunchError):
+            self.launch(api)
+        names = self.names(api)
+        self.assertIn("terminate_process", names)
+        self.assertIn("wait_process", names)
+        self.assertCountEqual(api.closed, [10, 11])
+
+    def test_suspended_process_handles_are_closed_when_exit_confirmation_fails(self):
+        class WaitFailingApi(FakeWindowsApi):
+            def wait_process(self, process, timeout):
+                self._call("wait_process", process, timeout)
+                raise OSError("injected wait failure")
+
+        api = WaitFailingApi("create_job")
+        with self.assertRaises(WindowsLaunchError):
+            self.launch(api)
+        self.assertIn("terminate_process", self.names(api))
+        self.assertIn("wait_process", self.names(api))
+        self.assertCountEqual(api.closed, [10, 11])
+
 if __name__ == "__main__":
     unittest.main()
