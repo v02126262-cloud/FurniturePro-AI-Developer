@@ -38,9 +38,11 @@ explicit `write_stdin` method and must call `close_stdin` after the frame.
 The supervisor's `on_started` hook supports this handoff while retaining
 timeout, output-cap, cancellation, and process-group cleanup ownership. Child
 stdout carries the single length-prefixed response frame. The generic pipe
-handoff is tested, but a trusted worker-specific executable entry point,
-production runtime-factory wiring, and parent-side response-frame decoding
-are still required before this becomes an end-to-end worker execution path.
+handoff and strict parent-side response decoder are tested. The decoder checks
+framing, UTF-8 JSON, duplicate keys, protocol version, worker identity, exact
+status fields, and bounded error codes. A trusted worker-specific executable
+entry point and production runtime-factory wiring are still required before
+this becomes an end-to-end worker execution path.
 
 ## Security properties
 
@@ -71,9 +73,8 @@ The POSIX launcher and child bootstrap are adapter components, not yet a
 complete worker runtime. The current pieces do not yet provide a trusted
 worker-specific executable entry point and production runtime-factory wiring,
 construct the final per-worker minimal environment from approved configuration,
-decode and validate the response frame in the parent, connect queue claims and
-lease heartbeats to process cancellation, or implement durable quota/approval
-integration and end-to-end provider ambiguity recovery. The PostgreSQL
+connect queue claims and lease heartbeats to process cancellation, or implement
+durable quota/approval integration and end-to-end provider ambiguity recovery. The PostgreSQL
 connection factory is injected; this module does not choose or install a
 driver.
 
