@@ -258,9 +258,13 @@ class ResumableControllerTests(unittest.TestCase):
         after_recovery = verify_handoff_journal(self.store.db_path)
         self.assertTrue(after_recovery["ok"], after_recovery["issues"])
         self.assertEqual(after_recovery["event_count"], 1)
+        from orchestrator.handoff_journal import SQLiteHandoffJournal
+        with SQLiteHandoffJournal(self.store.db_path) as journal:
+            events = journal.events(self.run.task_id)
+        self.assertEqual(len(events), 1)
         self.assertEqual(
-            after_recovery["last_hash"],
-            verify_handoff_journal(self.store.db_path)["last_hash"],
+            events[0]["idempotency_key"],
+            f"role:{self.run.task_id}:{self.run.workflow.phase.value}:{Role.COORDINATOR.value}",
         )
 
     def test_interruption_preserves_completed_role_for_resume(self):
