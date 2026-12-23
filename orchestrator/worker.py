@@ -343,6 +343,8 @@ def run_registered_worker_loop(
 
     if not isinstance(fleet, SQLiteWorkerFleet):
         raise WorkerError("An explicit SQLiteWorkerFleet is required.")
+    if should_stop is not None and not callable(should_stop):
+        raise WorkerError("should_stop must be callable.")
     registration = None
     heartbeat = None
     try:
@@ -353,7 +355,12 @@ def run_registered_worker_loop(
         ).start()
         def combined_should_stop() -> bool:
             heartbeat.require_live()
-            return bool(should_stop()) if should_stop is not None else False
+            if should_stop is None:
+                return False
+            value = should_stop()
+            if not isinstance(value, bool):
+                raise WorkerError("should_stop must return a boolean.")
+            return value
 
         report = run_worker_loop(
             worker_id, gateway, queue, store, approvals,
