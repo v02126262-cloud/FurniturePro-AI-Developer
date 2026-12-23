@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlparse
 
-from .provider_execution import ProviderExecutionContext
+from .provider_execution import ProviderExecutionCancelled, ProviderExecutionContext
 from .providers import AdapterResponse, GenerationRequest, ProviderError, ProviderFailure
 
 
