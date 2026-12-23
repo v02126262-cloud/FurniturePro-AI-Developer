@@ -98,8 +98,10 @@ OpenRouter's fixed HTTPS endpoint. Model IDs must end in `:free`
 and must have a current `free` verification record in the same
 durable SQLite database before a provider request can be sent. The child passes
 the resolved API key directly to the adapter; ambient environment lookup is
-not used in this runtime. Lease heartbeat and cancellation remain implemented
-by the existing in-process task execution path.
+not used in this runtime. Lease heartbeat remains inside the child task execution path. A lost fenced
+lease raises a typed `LeaseLostError` that unwinds the worker invocation rather
+than allowing it to continue polling; the child then exits for parent-side
+supervisor cleanup.
 
 The runtime is deliberately SQLite-only. PostgreSQL child connection support
 exists at the bootstrap boundary, but there is no trusted PostgreSQL runtime
