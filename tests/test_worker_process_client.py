@@ -57,16 +57,15 @@ class WorkerProcessClientTests(unittest.TestCase):
         self.assertFalse(result.process.timed_out)
         self.assertFalse(result.process.output_limited)
 
-    def test_returns_validated_child_error_envelope(self):
+    def test_rejects_child_error_envelope_as_failed_execution(self):
         with tempfile.TemporaryDirectory() as directory:
-            result = run_supervised_worker_child(
-                self.make_spec(),
-                (sys.executable, "-c", self.child_code(status="error")),
-                self.make_launcher(directory),
-                output_limit_bytes=2048,
-            )
-        self.assertEqual(result.response.status, "error")
-        self.assertEqual(result.response.error_code, "runtime_failed")
+            with self.assertRaisesRegex(WorkerChildError, "execution failure"):
+                run_supervised_worker_child(
+                    self.make_spec(),
+                    (sys.executable, "-c", self.child_code(status="error")),
+                    self.make_launcher(directory),
+                    output_limit_bytes=2048,
+                )
 
     def test_rejects_response_for_another_worker(self):
         with tempfile.TemporaryDirectory() as directory:
