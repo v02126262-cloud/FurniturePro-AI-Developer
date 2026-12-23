@@ -313,6 +313,53 @@ class ResumableControllerTests(unittest.TestCase):
         finally:
             execution_store.close()
 
+    def test_unified_fenced_resume_propagates_typed_lease_loss(self):
+        from unittest.mock import patch
+        import threading
+        from orchestrator.sqlite_execution_store import SQLiteFencedExecutionStore
+
+        path = Path(self.temp.name) / "unified-lease-loss.sqlite"
+        execution_store = SQLiteFencedExecutionStore(path)
+        try:
+            execution_store.runs.save(self.run)
+            execution_store.enqueue(self.run.task_id, {
+                "task": self.run.spec.task,
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            claim = execution_store.claim_next_fenced("unified-worker")
+            gateway, adapter = make_gateway([coordinator_output()])
+
+            class LostHeartbeat:
+                cancel_event = threading.Event()
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc, traceback):
+                    return None
+
+                def require_live(self):
+                    self.cancel_event.set()
+                    raise RuntimeError("simulated unified lease loss")
+
+            heartbeat = LostHeartbeat()
+            with SQLiteApprovalLedger(Path(self.temp.name) / "unified-loss-approval.sqlite") as approvals:
+                approvals.record_decision(
+                    self.run.task_id, ApprovalStage.INTAKE, "human-reviewer",
+                    scope_fingerprint(self.run.spec), True,
+                )
+                with patch.object(execution_store, "heartbeat", return_value=heartbeat):
+                    with self.assertRaises(LeaseLostError):
+                        resume_claimed_execution(
+                            self.run.task_id, "unified-worker", gateway,
+                            execution_store, approvals, lease_claim=claim,
+                        )
+            self.assertEqual(adapter.calls, 1)
+            self.assertEqual(execution_store.load_run(self.run.task_id).artifacts, ())
+        finally:
+            execution_store.close()
+
     def test_unified_fenced_resume_rejects_missing_original_claim(self):
         from orchestrator.sqlite_execution_store import SQLiteFencedExecutionStore
 
