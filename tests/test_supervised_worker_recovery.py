@@ -124,7 +124,10 @@ class SupervisedWorkerCrashRecoveryTests(unittest.TestCase):
                     recovery.reason_code, "ProviderReconciliationRequired"
                 )
                 reclaimed = recovery_queue.get(task_id)
-                self.assertEqual(reclaimed.worker_id, "worker-recovery")
+                self.assertEqual(reclaimed.status.value, "blocked")
+                # Blocking clears ownership; journal and generation prove reclaim.
+                self.assertIsNone(reclaimed.worker_id)
+                self.assertIsNone(reclaimed.lease_until)
                 self.assertEqual(
                     reclaimed.lease_generation,
                     crashed_claim.lease_generation + 1,
