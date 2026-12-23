@@ -67,6 +67,37 @@ class WindowsPipeInheritanceFailureTests(unittest.TestCase):
 
         self.assertEqual(calls, [("set", 202), ("close", 101), ("close", 202)])
 
+    def test_failed_create_pipe_closes_any_partial_handles_and_preserves_error(self):
+        from orchestrator.windows_process_api import _close_partial_pipe_handles
+
+        primary = OSError(5, "injected CreatePipe failure")
+        closed = []
+
+        def close(handle):
+            closed.append(handle)
+
+        with self.assertRaises(OSError) as raised:
+            _close_partial_pipe_handles(close, (101, 0), primary)
+
+        self.assertIs(raised.exception, primary)
+        self.assertEqual(closed, [101])
+
+    def test_failed_create_pipe_preserves_primary_error_if_partial_close_fails(self):
+        from orchestrator.windows_process_api import _close_partial_pipe_handles
+
+        primary = OSError(5, "injected CreatePipe failure")
+        closed = []
+
+        def close(handle):
+            closed.append(handle)
+            raise OSError("injected CloseHandle failure")
+
+        with self.assertRaisesRegex(OSError, "cleanup was incomplete") as raised:
+            _close_partial_pipe_handles(close, (101, 102), primary)
+
+        self.assertIs(raised.exception.__cause__, primary)
+        self.assertEqual(closed, [101, 102])
+
     def test_pipe_setup_failure_preserves_primary_error_when_close_fails(self):
         from orchestrator.windows_process_api import _set_parent_pipe_non_inheritable
 
