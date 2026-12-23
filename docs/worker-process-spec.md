@@ -37,12 +37,15 @@ The parent sends one bounded length-prefixed request through the launcher's
 explicit `write_stdin` method and must call `close_stdin` after the frame.
 The supervisor's `on_started` hook supports this handoff while retaining
 timeout, output-cap, cancellation, and process-group cleanup ownership. Child
-stdout carries the single length-prefixed response frame. The generic pipe
-handoff and strict parent-side response decoder are tested. The decoder checks
-framing, UTF-8 JSON, duplicate keys, protocol version, worker identity, exact
-status fields, and bounded error codes. A trusted worker-specific executable
-entry point and production runtime-factory wiring are still required before
-this becomes an end-to-end worker execution path.
+stdout carries the single length-prefixed response frame. The generic pipe handoff and strict parent-side response decoder are tested.
+The decoder checks framing, UTF-8 JSON, duplicate keys, protocol version,
+worker identity, exact status fields, and bounded error codes.
+
+`orchestrator.worker_child_entry` is the fixed one-request executable
+entry point. It passes only `OPENROUTER_API_KEY` from its environment
+to the child bootstrap and binds the code-defined
+`run_trusted_sqlite_worker_runtime` factory; neither provider URLs
+nor adapter import paths are accepted from the process spec.
 
 
 `orchestrator.worker_process_client.run_supervised_worker_child` now composes
@@ -83,19 +86,28 @@ termination and cleanup.
 - No shell command, executable path, argv fragment, arbitrary environment
   mapping, or credential value is accepted by the worker process spec.
 
-## Explicitly not production-ready
+## Current runtime scope and production limits
 
-The POSIX launcher and child bootstrap are adapter components, not yet a
-complete worker runtime. The current pieces do not yet provide a trusted
-worker-specific executable entry point and production runtime-factory wiring,
-construct the final per-worker minimal environment from approved configuration,
-connect queue claims and lease heartbeats to process cancellation, or implement
-durable quota/approval integration and end-to-end provider ambiguity recovery. The PostgreSQL
-connection factory is injected; this module does not choose or install a
-driver.
+`run_trusted_sqlite_worker_runtime` reuses the existing SQLite
+`run_worker_loop`, queue claim/recovery path, approval ledger, daily
+request quota, provider-attempt journal, and operator-verified free-tier
+registry. It currently registers exactly one provider implementation:
+OpenRouter's fixed HTTPS endpoint. Model IDs must end in `:free`
+and must have a current `free` verification record in the same
+durable SQLite database before a provider request can be sent. The child passes
+the resolved API key directly to the adapter; ambient environment lookup is
+not used in this runtime. Lease heartbeat and cancellation remain implemented
+by the existing in-process task execution path.
 
-Windows process-tree support is not implemented. Until bidirectional IPC,
-lease-aware parent cancellation, durable result/lease handling, and end-to-end
-crash/lease/provider-ambiguity tests are complete, the existing thread
-dispatcher remains the supported default. No autonomous worker service or
-deployment is enabled by this work.
+The runtime is deliberately SQLite-only. PostgreSQL child connection support
+exists at the bootstrap boundary, but there is no trusted PostgreSQL runtime
+factory yet. The PostgreSQL connection factory is injected; this module does
+not choose or install a driver.
+
+Windows process-tree support is not implemented. The new child entry point and
+runtime are opt-in components and are not enabled in the default dispatcher.
+A real provider-call end-to-end test, crash/lease-loss recovery tests across the
+supervised process boundary, approved minimal-environment construction in the
+parent launcher, and operational deployment controls remain outstanding. Until
+those checks are complete, the existing thread dispatcher remains the
+supported default. No autonomous worker service or deployment is enabled.
