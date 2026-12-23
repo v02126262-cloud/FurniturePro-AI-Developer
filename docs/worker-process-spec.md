@@ -4,15 +4,35 @@
 versioned, size-bounded description of one worker and its resource references.
 It contains environment-variable names, never provider keys or database URLs.
 
-`orchestrator.worker_child.run_worker_child` implements the first child
-bootstrap boundary. The caller supplies one length-prefixed request frame containing the bounded
-serialized spec, a deliberately minimal environment mapping, an immutable
-allowlist of secret variable names, and a trusted runtime factory. The child
-rejects truncated, oversized, or multi-message request frames and emits one
-length-prefixed bounded result frame. The child validates the spec,
-resolves only the named secrets, opens a fresh SQLite or injected PostgreSQL
-connection, creates a deadline context, invokes the runtime once, closes the
-connection, and returns one bounded JSON envelope.
+`orchestrator.worker_child.run_worker_child` implements the child bootstrap
+boundary. The caller supplies one length-prefixed request frame containing the
+bounded serialized spec, a deliberately minimal environment mapping, an
+immutable allowlist of secret variable names, and a trusted runtime factory.
+The child rejects truncated, oversized, or multi-message request frames and
+emits one length-prefixed bounded result frame. It validates the spec, resolves
+only the named secrets, opens a fresh SQLite or injected PostgreSQL connection,
+creates a deadline context, invokes the runtime once, closes the connection,
+and returns one bounded JSON envelope.
+
+## Trusted process boundary
+
+`orchestrator.subprocess_launcher.PosixSubprocessLauncher` is the current
+trusted POSIX adapter for `orchestrator.process_supervisor.supervise_process`.
+It creates a new process session, uses `shell=False`, disables stdin, closes
+inherited descriptors, and supplies only the explicit environment mapping
+provided by its caller. The executable must be an absolute path to an
+executable file. stdout and stderr are drained by bounded reader queues.
+
+The adapter is POSIX-only. It fails closed on Windows; it does not pretend that
+POSIX process-group signalling is equivalent to Windows process-tree cleanup.
+A Windows Job Object backend is a separate required implementation before
+native Windows worker-child execution can be supported.
+
+The parent must close the child's stdin/write side after sending the single
+request frame so the child can verify EOF and reject trailing data. The current
+launcher uses `stdin=DEVNULL`; a dedicated bidirectional IPC transport is not
+yet wired into it. Consequently, the launcher and child framing pieces are
+not yet an end-to-end runnable worker path.
 
 ## Security properties
 
@@ -28,26 +48,27 @@ connection, and returns one bounded JSON envelope.
   directly; it never receives the ambient environment mapping.
 - The IPC transport uses a four-byte network-order length prefix, accepts one
   request frame only, rejects truncated/oversized/trailing data, and emits one
-  versioned JSON result envelope with a strict byte cap.
-  Exception text is never serialized, and exact resolved secret values are
-  redacted from successful result serialization.
+  versioned JSON result envelope with a strict byte cap. Exception text is
+  never serialized, and exact resolved secret values are redacted from
+  successful result serialization.
 - Runtime execution receives a monotonic deadline context. The trusted parent
-  must still enforce the hard wall-clock deadline with
-  `orchestrator.process_supervisor`; cooperative context checks alone cannot
-  kill a blocked child.
+  enforces the hard wall-clock deadline, aggregate output cap, cancellation,
+  and process-group termination through `process_supervisor`.
 - No shell command, executable path, argv fragment, arbitrary environment
-  mapping, or credential value is accepted by the spec.
+  mapping, or credential value is accepted by the worker process spec.
 
 ## Explicitly not production-ready
 
-This change does **not** implement the OS process launcher, minimal OS-level
-environment construction, OS pipe creation/closure, process-group adapter, queue claim
-or lease heartbeat wiring, durable quota/approval integration, or end-to-end
-provider ambiguity recovery. The PostgreSQL connection factory is injected;
-this module does not choose or install a driver. The caller must not pass the
-whole parent environment as the child's environment.
+The POSIX launcher is an adapter component, not yet a complete worker runtime.
+The current pieces do not yet wire a bidirectional OS pipe transport from
+parent to child, construct the final per-worker minimal environment from
+approved configuration, connect queue claims and lease heartbeats to process
+cancellation, or implement durable quota/approval integration and
+end-to-end provider ambiguity recovery. The PostgreSQL connection factory is
+injected; this module does not choose or install a driver.
 
-Until a trusted launcher, lease-aware parent cancellation, result framing, and
-end-to-end crash/lease/provider-ambiguity tests are implemented, the existing
-thread dispatcher remains the supported default. No autonomous worker service
-or deployment is enabled by this bootstrap.
+Windows process-tree support is not implemented. Until bidirectional IPC,
+lease-aware parent cancellation, durable result/lease handling, and end-to-end
+crash/lease/provider-ambiguity tests are complete, the existing thread
+dispatcher remains the supported default. No autonomous worker service or
+deployment is enabled by this work.
