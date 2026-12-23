@@ -15,6 +15,8 @@ class WindowsProcessApi(Protocol):
     """Narrow injectable boundary for process/job lifecycle operations."""
 
     def create_pipe(self, *, child_reads: bool) -> tuple[WinHandle, WinHandle]: ...
+    def read_pipe_available(self, handle: WinHandle, max_bytes: int) -> bytes | None: ...
+    def write_pipe(self, handle: WinHandle, payload: bytes) -> None: ...
     def create_job(self) -> WinHandle: ...
     def configure_kill_on_close(self, job: WinHandle) -> None: ...
     def create_process_suspended(
@@ -93,6 +95,12 @@ class CtypesWindowsProcessApi:
         c, w, k = self._ctypes, self._wintypes, self._kernel32
         k.CreatePipe.argtypes = [c.POINTER(w.HANDLE), c.POINTER(w.HANDLE), c.c_void_p, w.DWORD]
         k.CreatePipe.restype = w.BOOL
+        k.PeekNamedPipe.argtypes = [w.HANDLE, c.c_void_p, w.DWORD, c.c_void_p, c.POINTER(w.DWORD), c.c_void_p]
+        k.PeekNamedPipe.restype = w.BOOL
+        k.ReadFile.argtypes = [w.HANDLE, c.c_void_p, w.DWORD, c.POINTER(w.DWORD), c.c_void_p]
+        k.ReadFile.restype = w.BOOL
+        k.WriteFile.argtypes = [w.HANDLE, c.c_void_p, w.DWORD, c.POINTER(w.DWORD), c.c_void_p]
+        k.WriteFile.restype = w.BOOL
         k.SetHandleInformation.argtypes = [w.HANDLE, w.DWORD, w.DWORD]
         k.SetHandleInformation.restype = w.BOOL
         k.CreateJobObjectW.argtypes = [c.c_void_p, w.LPCWSTR]
@@ -162,6 +170,36 @@ class CtypesWindowsProcessApi:
             k.CloseHandle(write_handle)
             raise
         return int(read_handle.value), int(write_handle.value)
+
+    def read_pipe_available(self, handle: WinHandle, max_bytes: int) -> bytes | None:
+        """Read only bytes already available; None denotes a closed writer."""
+        if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
+            raise ValueError("max_bytes must be a positive integer.")
+        c, w, k = self._ctypes, self._wintypes, self._kernel32
+        available = w.DWORD()
+        ok = k.PeekNamedPipe(self._handle(handle), None, 0, None, c.byref(available), None)
+        if not ok:
+            error = c.get_last_error()
+            if error == 109:  # ERROR_BROKEN_PIPE
+                return None
+            raise OSError(error, "PeekNamedPipe failed", None, error)
+        if available.value == 0:
+            return b""
+        size = min(max_bytes, int(available.value))
+        buffer = c.create_string_buffer(size)
+        received = w.DWORD()
+        self._check(k.ReadFile(self._handle(handle), buffer, size, c.byref(received), None), "ReadFile")
+        return buffer.raw[:received.value]
+
+    def write_pipe(self, handle: WinHandle, payload: bytes) -> None:
+        if not isinstance(payload, bytes) or not payload:
+            raise ValueError("pipe payload must be non-empty bytes.")
+        c, w, k = self._ctypes, self._wintypes, self._kernel32
+        buffer = c.create_string_buffer(payload)
+        written = w.DWORD()
+        self._check(k.WriteFile(self._handle(handle), buffer, len(payload), c.byref(written), None), "WriteFile")
+        if written.value != len(payload):
+            raise OSError("Windows pipe accepted only a partial request payload.")
 
     def create_job(self) -> WinHandle:
         handle = self._kernel32.CreateJobObjectW(None, None)
