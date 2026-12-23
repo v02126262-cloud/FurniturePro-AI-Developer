@@ -340,10 +340,21 @@ def execute_current_phase(
                     "begin_request_fenced", None,
                 )) else None
             )
-            execution: AgentExecution = execute_current_role(
-                current, role, gateway, approved_lessons,
-                lease_claim=provider_claim, cancel_event=cancel_event,
-            )
+            try:
+                execution: AgentExecution = execute_current_role(
+                    current, role, gateway, approved_lessons,
+                    lease_claim=provider_claim, cancel_event=cancel_event,
+                )
+            except Exception as exc:
+                if (
+                    cancel_event is not None
+                    and callable(getattr(cancel_event, "is_set", None))
+                    and cancel_event.is_set()
+                ):
+                    raise ControllerError(
+                        "The queue claim was lost; refusing to persist provider output."
+                    ) from exc
+                raise
             current = execution.run
             # A provider may return after this worker's lease has expired or been
             # reclaimed. Never persist that response without rechecking ownership.
