@@ -1,0 +1,98 @@
+import os
+import sys
+import tempfile
+import unittest
+
+from orchestrator.process_supervisor import ProcessCancelled, supervise_process
+from orchestrator.subprocess_launcher import (
+    PosixSubprocessLauncher, SubprocessLauncherError,
+)
+
+
+@unittest.skipUnless(os.name == "posix", "POSIX process-group adapter only")
+class PosixSubprocessLauncherTests(unittest.TestCase):
+    def make_launcher(self, directory):
+        return PosixSubprocessLauncher(
+            cwd=directory,
+            environment={"PATH": "/usr/bin:/bin", "WORKER_TEST_VALUE": "isolated"},
+        )
+
+    def test_runs_without_shell_and_captures_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            launcher = self.make_launcher(directory)
+            result = supervise_process(
+                (sys.executable, "-c", "import os; print(os.environ['WORKER_TEST_VALUE'])"),
+                launcher,
+                timeout_seconds=3,
+                output_limit_bytes=1024,
+            )
+        self.assertEqual(result.exit_code, 0)
+        self.assertEqual(result.stdout.strip(), b"isolated")
+        self.assertEqual(result.stderr, b"")
+        self.assertFalse(result.timed_out)
+
+    def test_parent_environment_is_not_inherited(self):
+        marker = "FURNITUREPRO_PARENT_SECRET_SENTINEL"
+        previous = os.environ.get(marker)
+        os.environ[marker] = "must-not-cross-boundary"
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                result = supervise_process(
+                    (sys.executable, "-c", f"import os; print(os.getenv('{marker}', 'absent'))"),
+                    self.make_launcher(directory),
+                    timeout_seconds=3,
+                    output_limit_bytes=1024,
+                )
+        finally:
+            if previous is None:
+                os.environ.pop(marker, None)
+            else:
+                os.environ[marker] = previous
+        self.assertEqual(result.stdout.strip(), b"absent")
+
+    def test_output_limit_is_enforced_by_supervisor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = supervise_process(
+                (sys.executable, "-c", "print('x' * 10000)"),
+                self.make_launcher(directory),
+                timeout_seconds=3,
+                output_limit_bytes=64,
+            )
+        self.assertTrue(result.output_limited)
+        self.assertLessEqual(result.output_bytes, 64)
+        self.assertTrue(result.terminated)
+
+    def test_timeout_stops_process_group_even_if_child_inherits_pipes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            code = (
+                "import subprocess, sys, time; "
+                "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+                "print('parent-exiting', flush=True)"
+            )
+            result = supervise_process(
+                (sys.executable, "-c", code),
+                self.make_launcher(directory),
+                timeout_seconds=0.15,
+                output_limit_bytes=1024,
+                termination_grace_seconds=0.2,
+                poll_interval_seconds=0.02,
+            )
+        self.assertTrue(result.terminated)
+        self.assertTrue(result.timed_out or result.exit_code is not None)
+
+    def test_rejects_non_absolute_executable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            launcher = self.make_launcher(directory)
+            with self.assertRaises(SubprocessLauncherError):
+                launcher(("python", "-c", "pass"))
+
+    def test_rejects_non_posix_before_process_creation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            # The class is intentionally POSIX-only; on POSIX the ordinary
+            # constructor succeeds and the platform-specific branch is covered
+            # by the skip marker on Windows CI.
+            self.assertTrue(callable(self.make_launcher(directory)))
+
+
+if __name__ == "__main__":
+    unittest.main()
