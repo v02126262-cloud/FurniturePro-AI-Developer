@@ -275,6 +275,11 @@ class ResumableControllerTests(unittest.TestCase):
         remote_store = MemoryAnchorStore()
         anchor = SignedHandoffAnchor(remote_store, b"z" * 32)
         journal_id = "controller-global-journal"
+        # Bootstrap requires the journal schema and append-only triggers to exist,
+        # even when the verified journal is intentionally empty.
+        from orchestrator.handoff_journal import SQLiteHandoffJournal
+        with SQLiteHandoffJournal(self.store.db_path):
+            pass
         initial = initialize_handoff_anchor(anchor, self.store.db_path, journal_id)
         self.assertEqual(initial.sequence, 0)
 
