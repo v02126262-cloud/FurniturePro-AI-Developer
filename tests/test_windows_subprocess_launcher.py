@@ -103,6 +103,7 @@ class WindowsSubprocessLauncherIntegrationTests(unittest.TestCase):
                 # Simulate another supervisor ending the child after poll()
                 # but before TerminateProcess reaches the kernel.
                 handle._api.terminate_job(handle._resources.job, exit_code)
+                self.assertTrue(handle._api.wait_process(process, 2_000))
                 raise PermissionError(5, "simulated already-exited process")
 
             handle._api.terminate_process = race_terminate
