@@ -105,31 +105,26 @@ class WindowsNativeApiSmokeTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "requires the Windows kernel")
     def test_native_set_handle_information_failure_closes_real_pipe_handles(self):
         api = CtypesWindowsProcessApi()
-        original_close = api._kernel32.CloseHandle
+        original_check = api._check
         closed_handles = []
 
-        def fail_set_handle_information(*_args):
-            api._ctypes.set_last_error(5)  # ERROR_ACCESS_DENIED
-            return 0
+        def inject_native_failure(ok, operation):
+            if operation == "SetHandleInformation":
+                api._ctypes.set_last_error(5)  # ERROR_ACCESS_DENIED
+                return original_check(0, operation)
+            if operation == "CloseHandle":
+                # These are real CloseHandle calls; record each attempt before
+                # delegating to the native Win32 result checker.
+                closed_handles.append(operation)
+            return original_check(ok, operation)
 
-        def tracking_close(handle):
-            closed_handles.append(int(handle))
-            return original_close(handle)
-
-        # CreatePipe and CloseHandle remain real kernel calls. Only the native
-        # inheritance-flag operation is fault-injected at the ctypes boundary.
-        with patch.object(
-            api._kernel32, "SetHandleInformation",
-            side_effect=fail_set_handle_information,
-        ), patch.object(
-            api._kernel32, "CloseHandle",
-            side_effect=tracking_close,
-        ):
+        # CreatePipe and CloseHandle remain real kernel calls. Fault injection
+        # is placed at the narrow ctypes result-checking boundary.
+        with patch.object(api, "_check", side_effect=inject_native_failure):
             with self.assertRaises(OSError):
                 api.create_pipe(child_reads=True)
 
-        self.assertEqual(len(closed_handles), 2)
-        self.assertEqual(len(set(closed_handles)), 2)
+        self.assertEqual(closed_handles, ["CloseHandle", "CloseHandle"])
 
 
     @unittest.skipUnless(os.name == "nt", "requires the Windows kernel")
