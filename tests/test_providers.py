@@ -1,4 +1,5 @@
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -125,6 +126,68 @@ class FencedFakeProviderUsageStore(FakeProviderUsageStore):
 class ProviderGatewayTests(unittest.TestCase):
     def config(self, **kwargs):
         return ProviderConfig("offline-test", "deterministic-v1", free_tier_only=False, **kwargs)
+
+    def test_bounded_gateway_requires_cooperative_adapter_before_dispatch(self):
+        adapter = FakeAdapter()
+        with self.assertRaises(ProviderError):
+            ProviderGateway(self.config(max_execution_seconds=5), adapter)
+        self.assertEqual(adapter.calls, 0)
+
+    def test_cancelled_before_dispatch_is_journaled_as_ambiguous_after_dispatch_intent(self):
+        class ControlledAdapter(FakeAdapter):
+            def generate_with_context(self, request, execution):
+                execution.raise_if_cancelled()
+                self.calls += 1
+                return "answer"
+
+        cancelled = threading.Event()
+        cancelled.set()
+        adapter = ControlledAdapter()
+        telemetry = FakeProviderUsageStore()
+        gateway = ProviderGateway(
+            self.config(max_execution_seconds=5), adapter, telemetry_ledger=telemetry,
+        )
+        with self.assertRaises(ProviderError):
+            gateway.generate(GenerationRequest("qa", "task", cancel_event=cancelled))
+        self.assertEqual(adapter.calls, 0)
+        self.assertEqual([event[0] for event in telemetry.requests],
+                         ["started", "transport_error_unknown"])
+
+    def test_cooperative_adapter_receives_deadline_context(self):
+        class ControlledAdapter(FakeAdapter):
+            def generate_with_context(self, request, execution):
+                self.calls += 1
+                execution.raise_if_cancelled()
+                self.remaining = execution.remaining_seconds()
+                return "bounded answer"
+
+        adapter = ControlledAdapter()
+        gateway = ProviderGateway(self.config(max_execution_seconds=5), adapter)
+        result = gateway.generate(GenerationRequest("qa", "task"))
+        self.assertEqual(result.text, "bounded answer")
+        self.assertGreater(adapter.remaining, 0)
+        self.assertEqual(adapter.calls, 1)
+
+    def test_gateway_rejects_late_response_after_deadline_as_ambiguous(self):
+        import time
+
+        class SlowControlledAdapter(FakeAdapter):
+            def generate_with_context(self, request, execution):
+                self.calls += 1
+                time.sleep(0.03)
+                return "late answer"
+
+        adapter = SlowControlledAdapter()
+        telemetry = FakeProviderUsageStore()
+        gateway = ProviderGateway(
+            self.config(max_execution_seconds=0.01), adapter,
+            telemetry_ledger=telemetry,
+        )
+        with self.assertRaises(ProviderError):
+            gateway.generate(GenerationRequest("qa", "task"))
+        self.assertEqual(adapter.calls, 1)
+        self.assertEqual([event[0] for event in telemetry.requests],
+                         ["started", "transport_error_unknown"])
 
     def test_gateway_accepts_duck_typed_non_sqlite_stores(self):
         adapter = FakeAdapter(AdapterResponse("answer", 12, 7))

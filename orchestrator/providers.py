@@ -8,6 +8,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
+from .provider_execution import ProviderExecutionContext
+
 from .storage_interfaces import (
     FreeTierRegistry, ProviderUsageStore, RequestQuotaStore, TokenBudgetStore,
 )
@@ -80,6 +82,7 @@ class ProviderConfig:
     max_tokens_per_day: int | None = None
     max_tokens_per_request: int | None = None
     require_verified_free_tier: bool = False
+    max_execution_seconds: float | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.provider_id, str) or not self.provider_id.strip() or not isinstance(self.model_id, str) or not self.model_id.strip():
@@ -100,6 +103,12 @@ class ProviderConfig:
             raise ValueError("max_tokens_per_request cannot exceed max_tokens_per_day.")
         if not isinstance(self.require_verified_free_tier, bool):
             raise ValueError("require_verified_free_tier must be a boolean.")
+        if self.max_execution_seconds is not None and (
+            isinstance(self.max_execution_seconds, bool)
+            or not isinstance(self.max_execution_seconds, (int, float))
+            or not 0 < self.max_execution_seconds <= 86_400
+        ):
+            raise ValueError("max_execution_seconds must be between 0 and 86400 seconds.")
 
 
 @dataclass(frozen=True)
@@ -109,6 +118,7 @@ class GenerationRequest:
     task_id: str | None = None
     phase: str | None = None
     lease_claim: object | None = None
+    cancel_event: object | None = None
 
     def __post_init__(self) -> None:
         for name, value in (("task_id", self.task_id), ("phase", self.phase)):
@@ -119,6 +129,8 @@ class GenerationRequest:
                 raise ValueError(f"{name} must be a short opaque identifier when supplied.")
         if (self.task_id is None) != (self.phase is None):
             raise ValueError("task_id and phase must be supplied together.")
+        if self.cancel_event is not None and not callable(getattr(self.cancel_event, "is_set", None)):
+            raise ValueError("cancel_event must expose a callable is_set method.")
         if self.lease_claim is not None:
             claim_task = getattr(self.lease_claim, "task_id", None)
             worker_id = getattr(self.lease_claim, "worker_id", None)
@@ -195,6 +207,12 @@ class ProviderGateway:
     ) -> None:
         if adapter.provider_id != config.provider_id or adapter.model_id != config.model_id:
             raise ProviderError("Adapter identity does not match explicit provider configuration.")
+        if config.max_execution_seconds is not None and not callable(
+            getattr(adapter, "generate_with_context", None)
+        ):
+            raise ProviderError(
+                "A bounded provider requires an adapter implementing generate_with_context."
+            )
         if (config.free_tier_only or config.require_verified_free_tier) and free_tier_registry is None:
             raise ProviderError("A free-tier verification store is required for verified free-tier mode.")
         self.free_tier_registry = free_tier_registry
@@ -316,8 +334,17 @@ class ProviderGateway:
                     except (ProviderUsageLedgerError, ValueError):
                         pass
                 raise ProviderError("Token dispatch intent could not be durably recorded; provider adapter was not invoked.") from exc
+        execution = None
         try:
-            raw_output = self.adapter.generate(request)
+            if self.config.max_execution_seconds is not None:
+                execution = ProviderExecutionContext.start(
+                    self.config.max_execution_seconds, request.cancel_event
+                )
+                execution.raise_if_cancelled()
+                raw_output = self.adapter.generate_with_context(request, execution)
+                execution.raise_if_cancelled()
+            else:
+                raw_output = self.adapter.generate(request)
         except Exception as exc:
             failure = exc if isinstance(exc, ProviderFailure) else ProviderFailure(
                 f"Selected provider failed: {type(exc).__name__}",
