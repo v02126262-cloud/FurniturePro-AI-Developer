@@ -2,7 +2,7 @@
 
 ## Status
 
-Partially implemented. The platform-neutral argument builder, injectable suspended-launch transaction, concrete ctypes Win32 process/Job Object adapter, and a Windows ProcessHandle-compatible launcher are implemented. The adapter uses explicit child-handle inheritance, bounded pipe reads/writes, Job Object lifecycle operations, and independent process/job waits. Windows-only smoke/integration tests cover native pipe creation, real child launch, stdout/stderr draining, output limits, timeouts, and descendant termination. This backend is not production-enabled until those tests pass on a real Windows runner and the remaining lifecycle/security review is complete. The POSIX backend remains unchanged.
+Partially implemented. The platform-neutral argument builder, injectable suspended-launch transaction, concrete ctypes Win32 process/Job Object adapter, and a Windows ProcessHandle-compatible launcher are implemented. The adapter uses explicit child-handle inheritance, a 16 KiB stdin pipe buffer matching the bounded IPC request frame, bounded pipe reads/writes, Job Object lifecycle operations, and independent process/job waits. Cleanup after parent-endpoint inheritance setup failure attempts both pipe handles exactly once and preserves the original error. Windows-only smoke/integration tests cover native pipe creation, maximum-size request writes, real child launch, stdout/stderr draining, output limits, timeouts, and descendant termination. This backend is not production-enabled until the full suite passes on a real Windows runner and the remaining lifecycle/security review is complete. The POSIX backend remains unchanged.
 
 ## Goals
 
@@ -63,7 +63,7 @@ The suspended-create / assign / resume sequence prevents the child from creating
 
 ### Deterministic API-facade tests
 
-The launch-transaction tests verify process creation before job creation, kill-on-close configuration, assignment before resume, fail-closed rollback, cleanup attempts after injected failures, and rejection of invalid input before OS calls. Windows-only integration tests exercise concrete pipe creation, a real suspended child assigned to a Job Object, supervisor-driven stdout/stderr draining, output-limit enforcement, timeout cleanup, and descendant termination. Additional fault-injection coverage is still required for partial pipe setup, reader failures, handle-close failures, and nested Job Object restrictions.
+The launch-transaction tests verify process creation before job creation, kill-on-close configuration, assignment before resume, fail-closed rollback, cleanup attempts after injected failures, and rejection of invalid input before OS calls. Cross-platform helper tests verify both pipe endpoints are closed after a setup failure, cleanup failures do not mask the primary error, and failed handle closes are never retried. Windows-only integration tests exercise concrete pipe creation, a maximum-size request write without a reader, a real suspended child assigned to a Job Object, supervisor-driven stdout/stderr draining, output-limit enforcement, timeout cleanup, and descendant termination. Additional fault-injection coverage is still required for the native SetHandleInformation failure path, reader failures, and nested Job Object restrictions.
 
 The remaining facade suite must verify:
 
