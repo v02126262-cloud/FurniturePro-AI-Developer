@@ -100,9 +100,9 @@ class WindowsSubprocessLauncherIntegrationTests(unittest.TestCase):
         def start_and_wait_for_exit(handle):
             handle.close_stdin()
             def race_terminate(process, exit_code):
-                # Force the exact race: poll() has observed a live child, but
-                # the child exits before the OS termination call is attempted.
-                self.assertTrue(handle._api.wait_process(process, 2_000))
+                # Simulate another supervisor ending the child after poll()
+                # but before TerminateProcess reaches the kernel.
+                handle._api.terminate_job(handle._resources.job, exit_code)
                 raise PermissionError(5, "simulated already-exited process")
 
             handle._api.terminate_process = race_terminate
