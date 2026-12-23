@@ -161,17 +161,19 @@ class ProcessSupervisorTests(unittest.TestCase):
         self.assertTrue(process.terminated)
         self.assertTrue(process.closed)
 
-    def test_callback_exception_fails_closed_if_group_cannot_be_stopped(self):
+    def test_callback_exception_preserved_when_group_cannot_be_stopped(self):
         class Unstoppable(FakeProcess):
             def wait_group(self, timeout_seconds):
                 return False
         process = Unstoppable(never_exit=True, stubborn=True)
-        with self.assertRaisesRegex(ProcessSupervisorError, "termination could not be confirmed"):
+        with self.assertRaisesRegex(RuntimeError, "callback failed") as raised:
             supervise_process(
                 ("trusted-tool",), lambda argv: process,
                 timeout_seconds=2, output_limit_bytes=20,
                 cancel_check=lambda: (_ for _ in ()).throw(RuntimeError("callback failed")),
             )
+        self.assertIsInstance(raised.exception.__cause__, ProcessSupervisorError)
+        self.assertIn("termination escalation", str(raised.exception.__cause__))
         self.assertTrue(process.killed)
         self.assertTrue(process.closed)
 
