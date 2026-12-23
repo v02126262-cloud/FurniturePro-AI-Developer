@@ -118,6 +118,23 @@ class PosixSubprocessLauncherTests(unittest.TestCase):
                     poll_interval_seconds=0.01,
                 )
 
+
+    def test_stdin_rejects_oversized_and_duplicate_delivery(self):
+        with tempfile.TemporaryDirectory() as directory:
+            handle = self.make_launcher(directory)(
+                (sys.executable, "-c", "import sys; sys.stdin.buffer.read()")
+            )
+            try:
+                with self.assertRaises(ValueError):
+                    handle.write_stdin(b"x" * 20, max_bytes=10)
+                handle.write_stdin(b"ok", max_bytes=10)
+                handle.close_stdin()
+                with self.assertRaises(SubprocessLauncherError):
+                    handle.write_stdin(b"again", max_bytes=10)
+                self.assertTrue(handle.wait_group(1.0))
+            finally:
+                handle.close()
+
     def test_rejects_non_absolute_executable(self):
         with tempfile.TemporaryDirectory() as directory:
             launcher = self.make_launcher(directory)
