@@ -236,7 +236,6 @@ class DailyTokenUsageLedgerTests(unittest.TestCase):
 
 
     def test_linked_reservation_cannot_settle_before_dispatch_intent(self):
-        import sqlite3
         with DailyTokenUsageLedger(self.path) as ledger:
             reservation = ledger.reserve(
                 "p-linked-settlement", "m", 100, 60, self.now,
