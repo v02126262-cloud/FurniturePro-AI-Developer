@@ -18,6 +18,7 @@ on:
       - feature/supervisor-worker-cancellation
       - feature/docker-socket-peer-identity
       - feature/strict-worker-cancellation-contract
+      - feature/provider-execution-deadline-contract
   pull_request:
     branches:
       - main
@@ -33,6 +34,7 @@ on:
       - feature/docker-endpoint-binding
       - feature/durable-remediation-dispatch
       - feature/docker-socket-peer-identity
+      - feature/provider-execution-deadline-contract
   workflow_dispatch:
 
 permissions:
