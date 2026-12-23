@@ -200,6 +200,10 @@ class CtypesWindowsProcessApi:
         """Isolate the native creation call for precise failure injection."""
         return self._kernel32.CreateProcessW(*arguments)
 
+    def _update_process_attribute(self, *arguments):
+        """Isolate attribute updates for precise failure injection."""
+        return self._kernel32.UpdateProcThreadAttribute(*arguments)
+
     def create_pipe(self, *, child_reads: bool) -> tuple[WinHandle, WinHandle]:
         """Create a pipe pair; only the designated child endpoint is inheritable."""
         if not isinstance(child_reads, bool):
@@ -374,7 +378,7 @@ class CtypesWindowsProcessApi:
         )
         try:
             self._check(
-                k.UpdateProcThreadAttribute(
+                self._update_process_attribute(
                     attribute_list, 0, 0x00020002, c.cast(handle_array, c.c_void_p),
                     c.sizeof(handle_array), None, None,
                 ),
