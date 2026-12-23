@@ -1,5 +1,7 @@
 import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from orchestrator.worker_process_spec import (
     WorkerProcessSpec, WorkerProcessSpecError,
@@ -11,7 +13,7 @@ class WorkerProcessSpecTests(unittest.TestCase):
         values = {
             "worker_id": "worker-a",
             "backend": "sqlite",
-            "sqlite_database_path": "/srv/furniture/worker.sqlite3",
+            "sqlite_database_path": str(Path(tempfile.gettempdir()) / "worker.sqlite3"),
             "provider_id": "openrouter",
             "model_id": "openai/gpt-oss-120b",
             "api_key_env": "OPENROUTER_API_KEY",
