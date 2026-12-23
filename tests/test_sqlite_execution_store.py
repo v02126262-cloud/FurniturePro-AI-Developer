@@ -70,6 +70,130 @@ class SQLiteFencedExecutionStoreTests(unittest.TestCase):
                 store.persist_run(run, stale, now=now + timedelta(seconds=63))
             self.assertEqual(store.load_run(run.task_id), run)
 
+    def test_concurrent_renewal_and_reclaim_have_one_serialized_winner(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        run = make_run()
+        now = datetime.now(timezone.utc)
+        with SQLiteFencedExecutionStore(self.path) as setup:
+            setup.enqueue(run.task_id, {
+                "task": run.spec.task,
+                "project": run.spec.project,
+                "allowed_paths": list(run.spec.allowed_paths),
+            }, now=now)
+            original = setup.claim_next_fenced(
+                "worker-a", lease_seconds=30, now=now,
+            )
+
+        barrier = threading.Barrier(2)
+
+        def renew():
+            with SQLiteFencedExecutionStore(self.path) as store:
+                barrier.wait(timeout=5)
+                try:
+                    renewed = store.renew_claim(
+                        original, lease_seconds=120, now=now + timedelta(seconds=20),
+                    )
+                    return ("renewed", renewed.lease_generation)
+                except SQLiteExecutionStoreError:
+                    return ("lost", None)
+
+        def reclaim():
+            with SQLiteFencedExecutionStore(self.path) as store:
+                barrier.wait(timeout=5)
+                reclaimed = store.claim_next_fenced(
+                    "worker-b", now=now + timedelta(seconds=31),
+                )
+                return ("reclaimed", reclaimed.lease_generation) if reclaimed else ("not_reclaimed", None)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            renewal_result = pool.submit(renew)
+            reclaim_result = pool.submit(reclaim)
+            renewal = renewal_result.result(timeout=10)
+            reclaim = reclaim_result.result(timeout=10)
+
+        with SQLiteFencedExecutionStore(self.path) as verify:
+            current = verify.get(run.task_id)
+            events = verify.events_for(run.task_id)
+
+        if renewal[0] == "renewed":
+            self.assertEqual(renewal[1], original.lease_generation)
+            self.assertEqual(reclaim, ("not_reclaimed", None))
+            self.assertEqual(current.worker_id, "worker-a")
+            self.assertEqual(current.lease_generation, original.lease_generation)
+            self.assertEqual(
+                [event.event_type for event in events],
+                ["enqueued", "claimed", "lease_renewed"],
+            )
+        else:
+            self.assertEqual(renewal, ("lost", None))
+            self.assertEqual(reclaim[0], "reclaimed")
+            self.assertEqual(reclaim[1], original.lease_generation + 1)
+            self.assertEqual(current.worker_id, "worker-b")
+            self.assertEqual(current.lease_generation, original.lease_generation + 1)
+            self.assertEqual(
+                [event.event_type for event in events],
+                ["enqueued", "claimed", "reclaimed"],
+            )
+
+    def test_concurrent_persist_and_reclaim_never_accepts_stale_generation(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        run = make_run()
+        now = datetime.now(timezone.utc)
+        with SQLiteFencedExecutionStore(self.path) as setup:
+            setup.enqueue(run.task_id, {
+                "task": run.spec.task,
+                "project": run.spec.project,
+                "allowed_paths": list(run.spec.allowed_paths),
+            }, now=now)
+            original = setup.claim_next_fenced(
+                "worker-a", lease_seconds=30, now=now,
+            )
+
+        barrier = threading.Barrier(2)
+
+        def persist():
+            with SQLiteFencedExecutionStore(self.path) as store:
+                barrier.wait(timeout=5)
+                try:
+                    store.persist_run(run, original, now=now + timedelta(seconds=29))
+                    return "persisted"
+                except SQLiteExecutionStoreError:
+                    return "rejected"
+
+        def reclaim():
+            with SQLiteFencedExecutionStore(self.path) as store:
+                barrier.wait(timeout=5)
+                claim = store.claim_next_fenced(
+                    "worker-b", now=now + timedelta(seconds=31),
+                )
+                return claim
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            persist_result = pool.submit(persist)
+            reclaim_result = pool.submit(reclaim)
+            persisted = persist_result.result(timeout=10)
+            reclaimed = reclaim_result.result(timeout=10)
+
+        self.assertEqual(reclaimed.worker_id, "worker-b")
+        self.assertEqual(reclaimed.lease_generation, original.lease_generation + 1)
+        with SQLiteFencedExecutionStore(self.path) as verify:
+            self.assertEqual(verify.get(run.task_id).worker_id, "worker-b")
+            saved = verify.load_run(run.task_id)
+            events = verify.events_for(run.task_id)
+        self.assertIn(persisted, {"persisted", "rejected"})
+        self.assertIn(saved, (None, run))
+        self.assertEqual(
+            [event.event_type for event in events],
+            ["enqueued", "claimed", "reclaimed"],
+        )
+        with SQLiteFencedExecutionStore(self.path) as verify:
+            with self.assertRaises(SQLiteExecutionStoreError):
+                verify.persist_run(run, original, now=now + timedelta(seconds=32))
+
     def test_backend_exposes_all_fenced_terminal_and_retry_operations(self):
         run = make_run()
         now = datetime.now(timezone.utc)
