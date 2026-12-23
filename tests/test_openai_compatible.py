@@ -19,7 +19,9 @@ class FakeResponse:
     def read(self, size=-1):
         return self.data[:size]
     def read1(self, size=-1):
-        return self.data[:size]
+        chunk = self.data[:size]
+        self.data = self.data[len(chunk):]
+        return chunk
 
 
 class FakeOpener:
