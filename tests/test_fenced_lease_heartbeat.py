@@ -4,6 +4,7 @@ import threading
 import time
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
@@ -46,6 +47,42 @@ class _ChangingIdentityQueue:
 
 
 class FencedLeaseHeartbeatTests(unittest.TestCase):
+    def test_sqlite_connection_close_failure_marks_lease_lost(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "queue.sqlite"
+            with SQLiteTaskQueue(db_path) as queue:
+                queue.enqueue("sqlite-close-failure-task", {
+                    "task": "Surface heartbeat connection cleanup failure.",
+                    "project": "Heartbeat integration",
+                    "allowed_paths": ["orchestrator/worker.py"],
+                })
+                claim = queue.claim_next_fenced(
+                    "heartbeat-close-worker", lease_seconds=30,
+                )
+                original_close = SQLiteTaskQueue.close
+
+                def close_with_heartbeat_failure(instance):
+                    original_close(instance)
+                    if threading.current_thread().name == "fenced-lease-heartbeat":
+                        raise OSError("injected heartbeat connection close failure")
+
+                with patch.object(SQLiteTaskQueue, "close", close_with_heartbeat_failure):
+                    heartbeat = FencedLeaseHeartbeat(
+                        queue, claim, lease_seconds=30, interval_seconds=0.02,
+                    ).start()
+                    deadline = time.monotonic() + 2
+                    while time.monotonic() < deadline:
+                        if datetime.fromisoformat(
+                            heartbeat.current_claim.lease_until
+                        ) > datetime.fromisoformat(claim.lease_until):
+                            break
+                        time.sleep(0.005)
+                    else:
+                        self.fail("SQLite heartbeat did not renew before shutdown")
+                    with self.assertRaises(QueueError):
+                        heartbeat.stop()
+                    self.assertTrue(heartbeat.cancel_event.is_set())
+
     def test_sqlite_heartbeat_renews_through_its_own_connection(self):
         with tempfile.TemporaryDirectory() as directory:
             db_path = Path(directory) / "queue.sqlite"
