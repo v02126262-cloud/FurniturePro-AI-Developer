@@ -31,7 +31,7 @@ class WorkerChildBootstrapTests(unittest.TestCase):
         values = {
             "worker_id": "worker-child-a",
             "backend": "sqlite",
-            "sqlite_database_path": "/tmp/worker-child.sqlite3",
+            "sqlite_database_path": str(Path(tempfile.gettempdir()) / "worker-child.sqlite3"),
             "provider_id": "openrouter",
             "model_id": "openai/gpt-oss-120b",
             "api_key_env": "OPENROUTER_API_KEY",
