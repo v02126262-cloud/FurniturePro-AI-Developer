@@ -135,6 +135,22 @@ class PosixSubprocessLauncherTests(unittest.TestCase):
             finally:
                 handle.close()
 
+    def test_stdin_limit_must_be_a_positive_bounded_integer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            handle = self.make_launcher(directory)(
+                (sys.executable, "-c", "import sys; sys.stdin.buffer.read()")
+            )
+            try:
+                for invalid_limit in (True, False, 0, -1, 1.5, "10", 16_385):
+                    with self.subTest(max_bytes=invalid_limit):
+                        with self.assertRaises(ValueError):
+                            handle.write_stdin(b"x", max_bytes=invalid_limit)
+                handle.write_stdin(b"x", max_bytes=1)
+                handle.close_stdin()
+                self.assertTrue(handle.wait_group(1.0))
+            finally:
+                handle.close()
+
     def test_rejects_non_absolute_executable(self):
         with tempfile.TemporaryDirectory() as directory:
             launcher = self.make_launcher(directory)
