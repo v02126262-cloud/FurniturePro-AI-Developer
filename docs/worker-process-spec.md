@@ -53,7 +53,9 @@ the response against the expected worker identity. The caller must set the
 supervisor output cap at least four bytes above the spec's declared response
 payload cap; the supervisor currently caps aggregate stdout/stderr at 10 MB.
 The helper returns the validated response and bounded process metadata. It
-does not expose stderr or exception text as worker results.
+does not expose stderr or exception text as worker results. When no explicit
+parent timeout is supplied, the hard deadline is the smaller of the spec's
+execution timeout and the supervisor's 600-second ceiling.
 
 ## Security properties
 
