@@ -378,6 +378,59 @@ class WorkerLoopTests(unittest.TestCase):
         self.assertEqual(report.iterations, 0)
         self.assertEqual(report.stop_reason, "stop_requested")
 
+
+    def test_registered_worker_loop_rejects_non_boolean_cancellation_signal(self):
+        from orchestrator.worker import WorkerError, run_registered_worker_loop
+        from orchestrator.worker_fleet import SQLiteWorkerFleet
+
+        fleet = SQLiteWorkerFleet(self.db, stale_after_seconds=30)
+        try:
+            with self.assertRaisesRegex(WorkerError, "boolean"):
+                run_registered_worker_loop(
+                    "worker-invalid-stop", NeverCalledGateway(),
+                    self.queue, self.store, self.approvals, fleet,
+                    max_iterations=1, heartbeat_interval_seconds=1,
+                    should_stop=lambda: "false",
+                    iteration_runner=lambda *args, **kwargs: self.fail(
+                        "invalid cancellation must stop before claiming work"
+                    ),
+                )
+        finally:
+            fleet.close()
+
+    def test_registered_worker_loop_rejects_non_callable_cancellation_before_registration(self):
+        from orchestrator.worker import WorkerError, run_registered_worker_loop
+        from orchestrator.worker_fleet import SQLiteWorkerFleet
+
+        fleet = SQLiteWorkerFleet(self.db, stale_after_seconds=30)
+        try:
+            with self.assertRaisesRegex(WorkerError, "callable"):
+                run_registered_worker_loop(
+                    "worker-invalid-callback", NeverCalledGateway(),
+                    self.queue, self.store, self.approvals, fleet,
+                    max_iterations=1, should_stop=True,
+                )
+            row = fleet._connection.execute(
+                "SELECT state FROM worker_presence WHERE worker_id=?",
+                ("worker-invalid-callback",),
+            ).fetchone()
+            self.assertIsNone(row)
+        finally:
+            fleet.close()
+
+    def test_worker_loop_rejects_non_boolean_cancellation_signal_before_claiming(self):
+        from orchestrator.worker import WorkerError, run_worker_loop
+
+        with self.assertRaisesRegex(WorkerError, "boolean"):
+            run_worker_loop(
+                "worker-invalid-stop", NeverCalledGateway(),
+                self.queue, self.store, self.approvals,
+                max_iterations=1, should_stop=lambda: "false",
+                iteration_runner=lambda *args, **kwargs: self.fail(
+                    "invalid cancellation must stop before claiming work"
+                ),
+            )
+
     def test_idle_backoff_jitter_spreads_polling_without_exceeding_configured_cap(self):
         from orchestrator.worker import WorkerIteration, run_worker_loop
 

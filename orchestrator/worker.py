@@ -276,9 +276,13 @@ def run_worker_loop(
     delay = float(idle_sleep_seconds)
     stop_reason = "iteration_limit"
     for _ in range(max_iterations):
-        if should_stop is not None and should_stop():
-            stop_reason = "stop_requested"
-            break
+        if should_stop is not None:
+            stop_requested = should_stop()
+            if not isinstance(stop_requested, bool):
+                raise WorkerError("should_stop must return a boolean.")
+            if stop_requested:
+                stop_reason = "stop_requested"
+                break
         iteration_kwargs = {"learning_ledger": learning_ledger, "learning_scope": learning_scope, "lease_seconds": lease_seconds}
         if capability_profile is not None:
             iteration_kwargs["capability_profile"] = capability_profile
@@ -343,6 +347,8 @@ def run_registered_worker_loop(
 
     if not isinstance(fleet, SQLiteWorkerFleet):
         raise WorkerError("An explicit SQLiteWorkerFleet is required.")
+    if should_stop is not None and not callable(should_stop):
+        raise WorkerError("should_stop must be callable.")
     registration = None
     heartbeat = None
     try:
@@ -353,7 +359,12 @@ def run_registered_worker_loop(
         ).start()
         def combined_should_stop() -> bool:
             heartbeat.require_live()
-            return bool(should_stop()) if should_stop is not None else False
+            if should_stop is None:
+                return False
+            value = should_stop()
+            if not isinstance(value, bool):
+                raise WorkerError("should_stop must return a boolean.")
+            return value
 
         report = run_worker_loop(
             worker_id, gateway, queue, store, approvals,
