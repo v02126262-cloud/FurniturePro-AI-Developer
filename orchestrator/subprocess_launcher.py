@@ -27,6 +27,7 @@ class PosixSubprocessHandle:
         self._process = process
         self._pgid = process.pid
         self._stdin_closed = False
+        self._stdin_written = False
         self._events: queue.Queue[tuple[str, bytes] | tuple[str, object]] = queue.Queue(maxsize=32)
         self._pending: deque[tuple[str, bytes]] = deque()
         self._eof_streams: set[str] = set()
@@ -57,14 +58,19 @@ class PosixSubprocessHandle:
             self._emit((name, self._EOF))
 
     def write_stdin(self, payload: bytes, *, max_bytes: int = 16_384) -> None:
-        """Write one bounded request payload to the child's stdin pipe."""
+        """Write exactly one bounded request payload to the child's stdin pipe."""
         if self._stdin_closed or self._process.stdin is None:
             raise SubprocessLauncherError("Child stdin is already closed.")
+        if self._stdin_written:
+            raise SubprocessLauncherError("The one-shot child request was already delivered.")
         if (isinstance(max_bytes, bool) or not isinstance(max_bytes, int)
                 or not 1 <= max_bytes <= 16_384):
             raise ValueError("max_bytes must be an integer from 1 to 16384.")
         if not isinstance(payload, bytes) or not payload or len(payload) > max_bytes:
             raise ValueError("stdin payload is empty or exceeds its configured limit.")
+        # Consume the one-shot capability before writing. A partial/failed pipe
+        # write is ambiguous and must never be retried with a second payload.
+        self._stdin_written = True
         try:
             self._process.stdin.write(payload)
             self._process.stdin.flush()
