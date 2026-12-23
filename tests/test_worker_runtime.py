@@ -42,6 +42,37 @@ class TrustedWorkerRuntimeTests(unittest.TestCase):
             self.assertEqual(result["stop_reason"], "iteration_limit")
             anchor.close()
 
+    def test_rejects_child_connection_to_different_database_before_opening_ledgers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            expected_path = Path(directory) / "expected.sqlite3"
+            other_path = Path(directory) / "other.sqlite3"
+            anchor = sqlite3.connect(other_path)
+            spec = self.make_spec(expected_path)
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                run_trusted_sqlite_worker_runtime(
+                    spec, anchor, "test-secret", ProviderExecutionContext.start(10)
+                )
+            tables = anchor.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+            self.assertEqual(tables, [])
+            anchor.close()
+
+    def test_rejects_in_memory_child_connection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "worker.sqlite3"
+            anchor = sqlite3.connect(":memory:")
+            spec = self.make_spec(path)
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                run_trusted_sqlite_worker_runtime(
+                    spec, anchor, "test-secret", ProviderExecutionContext.start(10)
+                )
+            tables = anchor.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+            self.assertEqual(tables, [])
+            anchor.close()
+
     def test_rejects_unregistered_provider_before_opening_ledgers(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "worker.sqlite3"
