@@ -67,7 +67,7 @@ def supervise_process(
 ) -> ProcessResult:
     """Launch through an injected trusted adapter and enforce hard wall/output limits.
 
-    The launcher must use shell=False, stdin=DEVNULL, a minimal environment,
+    The launcher must use shell=False, a bounded one-shot stdin request pipe, a minimal environment,
     closed inherited descriptors, and a new process session. Its wait_group()
     must confirm every process in that session has exited, not just the launcher.
     This module deliberately does not implement a host or Docker launcher.
