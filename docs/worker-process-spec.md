@@ -52,10 +52,10 @@ nor adapter import paths are accepted from the process spec.
 that handoff, the process supervisor, and the strict response decoder. It
 serializes one bounded spec frame, writes it once, closes stdin, enforces the
 wall-clock and aggregate-output limits, rejects non-zero exits, validates
-and rejects a child response whose status is `error` even when the child
-process exits with code zero. A valid protocol envelope is not by itself
-proof of successful worker execution, and validates
-the response against the expected worker identity. The caller must set the
+the response against the expected worker identity, and rejects a child
+response whose status is `error` even when the child process exits with code
+zero. A valid protocol envelope is not by itself proof of successful worker
+execution. The caller must set the
 supervisor output cap at least four bytes above the spec's declared response
 payload cap; the supervisor currently caps aggregate stdout/stderr at 10 MB.
 The helper returns the validated response and bounded process metadata. It
