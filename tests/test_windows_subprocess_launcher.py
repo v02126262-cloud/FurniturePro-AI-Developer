@@ -170,6 +170,34 @@ class WindowsStdinWriterUnitTests(unittest.TestCase):
         self.assertEqual(closed.count(10), 1)
         handle.close()
 
+    def test_handle_close_releases_job_before_joining_blocked_stdin_writer(self):
+        entered = threading.Event()
+        release = threading.Event()
+        closed = []
+
+        class FakeApi:
+            def write_pipe(self, handle, payload):
+                entered.set()
+                if not release.wait(2):
+                    raise TimeoutError("test writer release timed out")
+
+            def close_handle(self, handle):
+                closed.append(handle)
+                if handle == 3:
+                    release.set()
+
+        api = FakeApi()
+        resources = WindowsProcessResources(api, 1, 2, 3)
+        handle = WindowsProcessHandle(api, resources, 10, 11, 12)
+        handle.write_stdin(b"request")
+        self.assertTrue(entered.wait(1))
+        handle.close_stdin()
+        handle.close()
+        self.assertEqual(closed.count(10), 1)
+        self.assertIn(3, closed)
+        self.assertNotIn("windows-worker-stdin", [thread.name for thread in threading.enumerate()])
+
+
     def test_close_stdin_after_writer_finished_still_closes_handle(self):
         finished = threading.Event()
         closed = []
