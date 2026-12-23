@@ -116,7 +116,7 @@ class SQLiteFencedExecutionStoreTests(unittest.TestCase):
 
         with SQLiteFencedExecutionStore(self.path) as verify:
             current = verify.get(run.task_id)
-            events = verify.events_for(run.task_id)
+            events = verify.queue.events_for(run.task_id)
 
         if renewal[0] == "renewed":
             self.assertEqual(renewal[1], original.lease_generation)
@@ -184,7 +184,7 @@ class SQLiteFencedExecutionStoreTests(unittest.TestCase):
         with SQLiteFencedExecutionStore(self.path) as verify:
             self.assertEqual(verify.get(run.task_id).worker_id, "worker-b")
             saved = verify.load_run(run.task_id)
-            events = verify.events_for(run.task_id)
+            events = verify.queue.events_for(run.task_id)
         self.assertIn(persisted, {"persisted", "rejected"})
         self.assertIn(saved, (None, run))
         self.assertEqual(
