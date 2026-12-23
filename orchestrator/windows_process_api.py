@@ -35,22 +35,22 @@ def quote_windows_argument(argument: str) -> str:
     """Quote one argument using the Microsoft C runtime command-line rules."""
     if not isinstance(argument, str) or "\x00" in argument:
         raise ValueError("Windows arguments must be strings without NUL characters.")
-    if argument and not any(char in argument for char in ' \\t\\n\\v"'):
+    if argument and not any(char in argument for char in ' \t\n\v"'):
         return argument
     result = ['"']
     backslashes = 0
     for char in argument:
-        if char == "\\\\":
+        if char == "\\":
             backslashes += 1
         elif char == '"':
-            result.append("\\\\" * (backslashes * 2 + 1))
+            result.append("\\" * (backslashes * 2 + 1))
             result.append('"')
             backslashes = 0
         else:
-            result.append("\\\\" * backslashes)
+            result.append("\\" * backslashes)
             result.append(char)
             backslashes = 0
-    result.append("\\\\" * (backslashes * 2))
+    result.append("\\" * (backslashes * 2))
     result.append('"')
     return "".join(result)
 
