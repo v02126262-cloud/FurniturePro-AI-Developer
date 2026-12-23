@@ -230,7 +230,7 @@ class OpenAICompatibleAdapterTests(unittest.TestCase):
 
         # First clock read leaves five seconds; the next read occurs after the
         # first response chunk and proves the absolute deadline is enforced.
-        with patch("orchestrator.provider_execution.time.monotonic", side_effect=[0.0, 6.0]):
+        with patch("orchestrator.provider_execution.time.monotonic", side_effect=[0.0, 0.0, 6.0]):
             with self.assertRaises(ProviderExecutionCancelled):
                 adapter._read_response(stream, execution)
 
