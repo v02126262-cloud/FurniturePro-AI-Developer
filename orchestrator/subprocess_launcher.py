@@ -22,6 +22,7 @@ class SubprocessLauncherError(RuntimeError):
 
 class PosixSubprocessHandle:
     _EOF = object()
+    _READ_ERROR = object()
 
     def __init__(self, process: subprocess.Popen[bytes]) -> None:
         self._process = process
@@ -65,6 +66,10 @@ class PosixSubprocessHandle:
                 if not chunk:
                     break
                 self._emit((name, chunk))
+        except Exception:
+            # A failed reader is not EOF: treating it as EOF could report a
+            # successful child result while silently dropping output.
+            self._emit((name, self._READ_ERROR))
         finally:
             self._emit((name, self._EOF))
 
@@ -121,6 +126,8 @@ class PosixSubprocessHandle:
                     name, data = self._events.get(timeout=timeout) if timeout else self._events.get_nowait()
                 except queue.Empty:
                     break
+            if data is self._READ_ERROR:
+                raise SubprocessLauncherError("Child output stream could not be read.")
             if data is self._EOF:
                 self._eof_streams.add(name)
                 continue
