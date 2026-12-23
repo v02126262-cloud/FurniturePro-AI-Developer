@@ -422,6 +422,25 @@ class WorkerLoopTests(unittest.TestCase):
         finally:
             fleet.close()
 
+    def test_lease_loss_aborts_worker_invocation_without_claiming_another_task(self):
+        from orchestrator.controller import LeaseLostError
+        from orchestrator.worker import run_worker_loop
+
+        calls = []
+        def lost_lease_iteration(*args, **kwargs):
+            calls.append("iteration")
+            raise LeaseLostError("queue claim was lost")
+
+        with self.assertRaisesRegex(LeaseLostError, "claim was lost"):
+            run_worker_loop(
+                "worker-lost-lease", NeverCalledGateway(),
+                self.queue, self.store, self.approvals,
+                max_iterations=5,
+                iteration_runner=lost_lease_iteration,
+                sleeper=lambda _: self.fail("worker must not continue polling"),
+            )
+        self.assertEqual(calls, ["iteration"])
+
     def test_worker_loop_rejects_non_boolean_cancellation_signal_before_claiming(self):
         from orchestrator.worker import WorkerError, run_worker_loop
 
