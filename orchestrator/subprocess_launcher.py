@@ -36,6 +36,17 @@ class PosixSubprocessHandle:
             threading.Thread(target=self._pump, args=("stdout", process.stdout), daemon=True),
             threading.Thread(target=self._pump, args=("stderr", process.stderr), daemon=True),
         ]
+        self._threads_started = False
+
+    def _start_pumps(self) -> None:
+        """Start stream readers only after the supervisor owns this handle.
+
+        If starting either thread fails, the supervisor can still terminate the
+        process group and close this fully constructed handle.
+        """
+        if self._threads_started:
+            return
+        self._threads_started = True
         for thread in self._threads:
             thread.start()
 
@@ -92,6 +103,7 @@ class PosixSubprocessHandle:
         return self._process.poll()
 
     def read_available(self, wait_seconds: float, max_bytes: int) -> tuple[bytes, bytes, bool]:
+        self._start_pumps()
         if isinstance(wait_seconds, bool) or not isinstance(wait_seconds, (int, float)) or wait_seconds < 0:
             raise ValueError("wait_seconds must be non-negative.")
         if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
