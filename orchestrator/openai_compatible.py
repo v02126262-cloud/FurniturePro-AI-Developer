@@ -26,7 +26,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class OpenAICompatibleAdapter:
-    """Minimal Chat Completions adapter with env-only credentials and strict bounds."""
+    """Minimal Chat Completions adapter with explicit credentials and strict bounds."""
 
     def __init__(
         self,
@@ -51,7 +51,7 @@ class OpenAICompatibleAdapter:
             raise ValueError("api_key_env must be an environment variable name.")
         if api_key_value is not None and (
             not isinstance(api_key_value, str) or not api_key_value.strip()
-            or len(api_key_value) > 8192 or any(ch in api_key_value for ch in "\\r\\n\\x00")
+            or len(api_key_value) > 8192 or any(ch in api_key_value for ch in "\r\n\x00")
         ):
             raise ValueError("api_key_value must be a bounded, non-empty credential when supplied.")
         if not isinstance(timeout_seconds, (int, float)) or isinstance(timeout_seconds, bool) or not 1 <= timeout_seconds <= 120:
