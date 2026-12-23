@@ -43,9 +43,11 @@ class DockerSocketSecurityTests(unittest.TestCase):
         os.chmod(self.temp.name, 0o750)
         try:
             socket_gid = os.lstat(self.path).st_gid
-            with mock.patch("orchestrator.docker_socket_security.os.getgroups", return_value=[]), \
-                 mock.patch("orchestrator.docker_socket_security.os.getgid", return_value=socket_gid + 1):
-                with self.assertRaisesRegex(DockerSocketSecurityError, "untrusted group"):
+            # Even a GID present in the process's groups may contain other,
+            # untrusted users. Group membership is not a private trust boundary.
+            with mock.patch("orchestrator.docker_socket_security.os.getgroups", return_value=[socket_gid]), \
+                 mock.patch("orchestrator.docker_socket_security.os.getgid", return_value=socket_gid):
+                with self.assertRaisesRegex(DockerSocketSecurityError, "private parent"):
                     validate_docker_socket_path(self.path)
         finally:
             os.chmod(self.temp.name, 0o700)

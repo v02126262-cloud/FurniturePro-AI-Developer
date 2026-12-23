@@ -60,9 +60,11 @@ def validate_docker_socket_path(
                     and parent_stat.st_uid == expected_uid
                     and stat.S_IMODE(parent_stat.st_mode) & 0o077 == 0
                 )
-                trusted_group = item.st_gid in os.getgroups() or item.st_gid == os.getgid()
-                if not trusted_group and not private_parent:
-                    raise DockerSocketSecurityError("Docker socket is writable by an untrusted group.")
+                # Membership in a shared supplementary group does not prove
+                # that every group member is trusted to access the Docker API.
+                # Require the path itself to be private regardless of GID.
+                if not private_parent:
+                    raise DockerSocketSecurityError("Group-writable Docker socket requires a private parent directory.")
         else:
             if not stat.S_ISDIR(item.st_mode):
                 raise DockerSocketSecurityError("Every Docker socket parent component must be a directory.")
