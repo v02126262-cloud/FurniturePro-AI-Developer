@@ -235,6 +235,43 @@ class DailyTokenUsageLedgerTests(unittest.TestCase):
             self.assertIn("usage_event_id", columns)
 
 
+    def test_linked_reservation_cannot_settle_before_dispatch_intent(self):
+        import sqlite3
+        with DailyTokenUsageLedger(self.path) as ledger:
+            reservation = ledger.reserve(
+                "p-linked-settlement", "m", 100, 60, self.now,
+                attempt_id="attempt-linked-settlement",
+            )
+            with self.assertRaisesRegex(RuntimeError, "Could not settle daily token reservation"):
+                ledger.settle(reservation, 20, 10, self.now)
+
+            active = ledger._connection.execute(
+                "SELECT reserved_tokens FROM provider_token_reservations WHERE reservation_id=?",
+                (reservation,),
+            ).fetchone()
+            events = ledger._connection.execute(
+                "SELECT event_type FROM provider_token_reservation_events "
+                "WHERE reservation_id=? ORDER BY event_id",
+                (reservation,),
+            ).fetchall()
+            usage_count = ledger._connection.execute(
+                "SELECT COUNT(*) FROM provider_daily_token_events WHERE provider_id=?",
+                ("p-linked-settlement",),
+            ).fetchone()[0]
+            self.assertEqual(active["reserved_tokens"], 60)
+            self.assertEqual([row["event_type"] for row in events], ["reserved"])
+            self.assertEqual(usage_count, 0)
+
+            ledger.mark_dispatch_intent(reservation, self.now)
+            usage = ledger.settle(reservation, 20, 10, self.now)
+            self.assertEqual(usage["total_tokens"], 30)
+
+    def test_legacy_unlinked_reservation_can_settle_without_dispatch_marker(self):
+        with DailyTokenUsageLedger(self.path) as ledger:
+            reservation = ledger.reserve("p-legacy-settlement", "m", 100, 40, self.now)
+            usage = ledger.settle(reservation, 12, 8, self.now)
+            self.assertEqual(usage["total_tokens"], 20)
+
     def test_dispatch_marker_prevents_automatic_reservation_release(self):
         import sqlite3
         with DailyTokenUsageLedger(self.path) as ledger:
