@@ -56,4 +56,5 @@ class ProviderExecutionContext:
             raise ValueError("connect_cap must be positive.")
         self.raise_if_cancelled()
         remaining = self.remaining_seconds()
-        return min(float(connect_cap), remaining), remaining
+        bounded_read = min(float(connect_cap), remaining)
+        return min(float(connect_cap), remaining), bounded_read
