@@ -86,6 +86,50 @@ class OpenAICompatibleAdapter:
         timeout = min(connect_timeout, read_timeout)
         return self._generate(request, timeout, execution)
 
+    def _read_response(self, response, execution: ProviderExecutionContext | None) -> bytes:
+        """Read in bounded chunks, rechecking cancellation and the absolute deadline."""
+        if execution is None:
+            return response.read(self.max_response_bytes + 1)
+
+        read_chunk = getattr(response, "read1", None)
+        if not callable(read_chunk):
+            raise ProviderFailure(
+                "Provider response stream does not support bounded incremental reads.",
+                failure_class="unknown", request_outcome="ambiguous",
+            )
+
+        chunks = bytearray()
+        while len(chunks) <= self.max_response_bytes:
+            execution.raise_if_cancelled()
+            remaining = execution.remaining_seconds()
+            timeout = self.timeout_seconds if remaining == float("inf") else min(
+                self.timeout_seconds, remaining
+            )
+            if timeout <= 0:
+                execution.raise_if_cancelled()
+
+            # urllib's HTTPResponse exposes the active socket through this
+            # standard-library response chain. Refresh its timeout before every
+            # read so a slow-drip response cannot extend an absolute deadline.
+            response_file = getattr(response, "fp", None)
+            raw_stream = getattr(response_file, "raw", None)
+            response_socket = getattr(raw_stream, "_sock", None)
+            set_timeout = getattr(response_socket, "settimeout", None)
+            if callable(set_timeout):
+                set_timeout(timeout)
+
+            part = read_chunk(min(64 * 1024, self.max_response_bytes + 1 - len(chunks)))
+            if not isinstance(part, bytes):
+                raise ProviderFailure(
+                    "Provider response stream returned invalid data.",
+                    failure_class="unknown", request_outcome="ambiguous",
+                )
+            chunks.extend(part)
+            execution.raise_if_cancelled()
+            if not part:
+                break
+        return bytes(chunks)
+
     def _generate(
         self, request: GenerationRequest, timeout_seconds: float,
         execution: ProviderExecutionContext | None,
@@ -125,7 +169,7 @@ class OpenAICompatibleAdapter:
             if execution is not None:
                 execution.raise_if_cancelled()
             with self._opener.open(http_request, timeout=timeout_seconds) as response:
-                raw = response.read(self.max_response_bytes + 1)
+                raw = self._read_response(response, execution)
             if execution is not None:
                 execution.raise_if_cancelled()
             if len(raw) > self.max_response_bytes:
@@ -189,6 +233,8 @@ class OpenAICompatibleAdapter:
             # Preserve cooperative cancellation as cancellation, not transport ambiguity.
             raise
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if execution is not None:
+                execution.raise_if_cancelled()
             raise ProviderFailure(
                 f"Provider request failed with an ambiguous transport outcome: {type(exc).__name__}.",
                 failure_class="unknown", request_outcome="ambiguous",
