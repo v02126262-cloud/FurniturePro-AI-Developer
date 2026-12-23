@@ -230,6 +230,39 @@ class ResumableControllerTests(unittest.TestCase):
         self.assertEqual(len([a for a in self.store.load(self.run.task_id).artifacts if a.role == Role.COORDINATOR]), 2)
         self.assertEqual(second_adapter.calls, 1)
 
+    def test_crash_after_artifact_persistence_repairs_missing_handoff_without_provider_replay(self):
+        from unittest.mock import patch
+        from orchestrator.handoff_journal import verify_handoff_journal
+
+        gateway, first_adapter = make_gateway([coordinator_output()])
+        with patch(
+            "orchestrator.controller._ensure_role_handoff",
+            side_effect=RuntimeError("simulated crash after artifact commit"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "simulated crash"):
+                execute_current_phase(self.run, gateway, self.store)
+
+        persisted = self.store.load(self.run.task_id)
+        self.assertEqual(len(persisted.artifacts), 2)
+        before_recovery = verify_handoff_journal(self.store.db_path)
+        self.assertTrue(before_recovery["ok"], before_recovery["issues"])
+        self.assertEqual(before_recovery["event_count"], 0)
+        self.assertEqual(first_adapter.calls, 1)
+
+        recovery_gateway, recovery_adapter = make_gateway([])
+        resumed = resume_task(self.run.task_id, recovery_gateway, self.store)
+
+        self.assertEqual(resumed.completed_roles, ())
+        self.assertEqual(resumed.skipped_roles, (Role.COORDINATOR.value,))
+        self.assertEqual(recovery_adapter.calls, 0)
+        after_recovery = verify_handoff_journal(self.store.db_path)
+        self.assertTrue(after_recovery["ok"], after_recovery["issues"])
+        self.assertEqual(after_recovery["event_count"], 1)
+        self.assertEqual(
+            after_recovery["last_hash"],
+            verify_handoff_journal(self.store.db_path)["last_hash"],
+        )
+
     def test_interruption_preserves_completed_role_for_resume(self):
         gateway, adapter = make_gateway([coordinator_output()])
         first = execute_current_phase(self.run, gateway, self.store)
