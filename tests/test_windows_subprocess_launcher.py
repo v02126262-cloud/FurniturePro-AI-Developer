@@ -99,8 +99,6 @@ class WindowsSubprocessLauncherIntegrationTests(unittest.TestCase):
 
         def start_and_wait_for_exit(handle):
             handle.close_stdin()
-            original_terminate = handle._api.terminate_process
-
             def race_terminate(process, exit_code):
                 # Force the exact race: poll() has observed a live child, but
                 # the child exits before the OS termination call is attempted.
