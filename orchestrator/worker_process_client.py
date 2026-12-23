@@ -1,0 +1,115 @@
+"""Parent-side client for one supervised worker-child protocol exchange.
+
+This joins the bounded spec, one-shot stdin handoff, process supervisor, and
+strict response decoder. It does not choose an executable, build an environment,
+or enable a production worker runtime.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable, Sequence
+
+from .process_supervisor import (
+    ProcessCancelled,
+    ProcessResult,
+    supervise_process,
+)
+from .worker_child import (
+    WorkerChildError,
+    WorkerChildResponse,
+    decode_worker_child_frame,
+)
+from .worker_process_spec import WorkerProcessSpec
+
+_MAX_REQUEST_FRAME_BYTES = 16_384
+_MAX_SUPERVISED_OUTPUT_BYTES = 10_000_000
+
+
+@dataclass(frozen=True)
+class WorkerProcessRun:
+    """Validated child response plus non-secret process-supervision metadata."""
+
+    response: WorkerChildResponse
+    process: ProcessResult
+
+
+def run_supervised_worker_child(
+    spec: WorkerProcessSpec,
+    argv: Sequence[str],
+    launcher: Callable[[tuple[str, ...]], object],
+    *,
+    output_limit_bytes: int,
+    timeout_seconds: float | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+    termination_grace_seconds: float = 1.0,
+    poll_interval_seconds: float = 0.05,
+) -> WorkerProcessRun:
+    """Run one child, send exactly one framed spec, and validate its response.
+
+    The caller remains responsible for supplying a trusted absolute executable,
+    a minimal explicit environment, and an appropriate platform launcher.
+    """
+    if not isinstance(spec, WorkerProcessSpec):
+        raise TypeError("spec must be a WorkerProcessSpec.")
+    if not callable(launcher):
+        raise ValueError("launcher must be callable.")
+    if (isinstance(output_limit_bytes, bool)
+            or not isinstance(output_limit_bytes, int)
+            or not spec.output_limit_bytes + 4 <= output_limit_bytes <= _MAX_SUPERVISED_OUTPUT_BYTES):
+        raise ValueError(
+            "output_limit_bytes must cover the spec response frame and fit the supervisor cap."
+        )
+    effective_timeout = (
+        spec.execution_timeout_seconds if timeout_seconds is None else timeout_seconds
+    )
+    if (isinstance(effective_timeout, bool)
+            or not isinstance(effective_timeout, (int, float))
+            or not 0.01 <= effective_timeout <= 600.0):
+        raise ValueError("timeout_seconds is outside the permitted supervisor range.")
+
+    payload = spec.to_json().encode("utf-8")
+    frame_size = len(payload) + 4
+    if frame_size > _MAX_REQUEST_FRAME_BYTES:
+        raise WorkerChildError("Serialized worker request exceeds the IPC request limit.")
+    request_frame = len(payload).to_bytes(4, "big") + payload
+
+    def handoff(handle: object) -> None:
+        write_stdin = getattr(handle, "write_stdin", None)
+        close_stdin = getattr(handle, "close_stdin", None)
+        if not callable(write_stdin) or not callable(close_stdin):
+            raise WorkerChildError("Process adapter does not support one-shot worker IPC.")
+        write_stdin(request_frame, max_bytes=_MAX_REQUEST_FRAME_BYTES)
+        close_stdin()
+
+    try:
+        process = supervise_process(
+            argv,
+            launcher,
+            timeout_seconds=float(effective_timeout),
+            output_limit_bytes=output_limit_bytes,
+            termination_grace_seconds=termination_grace_seconds,
+            poll_interval_seconds=poll_interval_seconds,
+            cancel_check=cancel_check,
+            on_started=handoff,
+        )
+    except ProcessCancelled:
+        raise
+    except Exception:
+        # Adapter and OS exception text can contain paths or environment data.
+        raise WorkerChildError("Supervised worker process execution failed.") from None
+
+    if process.timed_out:
+        raise WorkerChildError("Worker process exceeded its wall-clock deadline.")
+    if process.output_limited:
+        raise WorkerChildError("Worker process exceeded its aggregate output limit.")
+    if process.exit_code != 0:
+        raise WorkerChildError("Worker process exited unsuccessfully.")
+    if process.stderr:
+        # stderr is deliberately not surfaced: child diagnostics may contain secrets.
+        raise WorkerChildError("Worker process wrote unexpected diagnostic output.")
+    response = decode_worker_child_frame(
+        process.stdout,
+        expected_worker_id=spec.worker_id,
+        max_bytes=spec.output_limit_bytes,
+    )
+    return WorkerProcessRun(response=response, process=process)
