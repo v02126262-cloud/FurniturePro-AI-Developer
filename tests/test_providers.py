@@ -265,6 +265,49 @@ class ProviderGatewayTests(unittest.TestCase):
         self.assertEqual(adapter.calls, 1)
         self.assertEqual([event[0] for event in telemetry.requests], ["started"])
 
+    def test_confirmed_not_sent_provider_failure_is_journaled_as_not_sent(self):
+        from orchestrator.providers import ProviderFailure
+
+        adapter = FakeAdapter(error=ProviderFailure(
+            "local preflight rejected request",
+            failure_class="validation", request_outcome="not_sent",
+        ))
+        telemetry = FakeProviderUsageStore()
+        tokens = FakeTokenBudgetStore()
+        gateway = ProviderGateway(
+            self.config(max_tokens_per_day=100, max_tokens_per_request=50),
+            adapter, telemetry_ledger=telemetry, token_usage_ledger=tokens,
+        )
+
+        with self.assertRaises(ProviderError):
+            gateway.generate(GenerationRequest("qa", "task"))
+
+        self.assertEqual(adapter.calls, 1)
+        self.assertEqual([event[0] for event in telemetry.requests], ["started", "not_sent"])
+        self.assertEqual(tokens.settlements, [("reservation-1", None, None)])
+
+    def test_provider_failure_token_settlement_error_keeps_request_open(self):
+        from orchestrator.providers import ProviderFailure
+
+        class FailingTokenStore(FakeTokenBudgetStore):
+            def settle(self, reservation_id, input_tokens, output_tokens, now=None):
+                raise RuntimeError("injected token settlement failure")
+
+        adapter = FakeAdapter(error=ProviderFailure(
+            "transport outcome unknown",
+            failure_class="unknown", request_outcome="ambiguous",
+        ))
+        telemetry = FakeProviderUsageStore()
+        gateway = ProviderGateway(
+            self.config(max_tokens_per_day=100, max_tokens_per_request=50),
+            adapter, telemetry_ledger=telemetry, token_usage_ledger=FailingTokenStore(),
+        )
+
+        with self.assertRaisesRegex(ProviderError, "manual reconciliation"):
+            gateway.generate(GenerationRequest("qa", "task"))
+
+        self.assertEqual([event[0] for event in telemetry.requests], ["started"])
+
     def test_non_sqlite_free_tier_store_failure_blocks_provider_call(self):
         adapter = FakeAdapter()
         gateway = ProviderGateway(
