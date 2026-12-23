@@ -2,6 +2,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from orchestrator.process_supervisor import ProcessCancelled, supervise_process
 from orchestrator.subprocess_launcher import (
@@ -47,6 +48,29 @@ class PosixSubprocessLauncherTests(unittest.TestCase):
             )
         self.assertEqual(result.exit_code, 0)
         self.assertEqual(result.stdout.strip(), payload)
+
+    def test_stream_pump_start_failure_is_cleaned_up_by_supervisor(self):
+        real_start = __import__("threading").Thread.start
+        starts = 0
+
+        def fail_second_start(thread):
+            nonlocal starts
+            starts += 1
+            if starts == 2:
+                raise RuntimeError("stderr pump could not start")
+            return real_start(thread)
+
+        with tempfile.TemporaryDirectory() as directory:
+            with patch("orchestrator.subprocess_launcher.threading.Thread.start",
+                       new=fail_second_start):
+                with self.assertRaisesRegex(RuntimeError, "stderr pump could not start"):
+                    supervise_process(
+                        (sys.executable, "-c", "import time; time.sleep(30)"),
+                        self.make_launcher(directory),
+                        timeout_seconds=3,
+                        output_limit_bytes=1024,
+                        termination_grace_seconds=0.2,
+                    )
 
     def test_parent_environment_is_not_inherited(self):
         marker = "FURNITUREPRO_PARENT_SECRET_SENTINEL"
