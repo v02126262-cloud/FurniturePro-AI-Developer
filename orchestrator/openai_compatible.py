@@ -35,6 +35,7 @@ class OpenAICompatibleAdapter:
         model_id: str,
         endpoint: str,
         api_key_env: str,
+        api_key_value: str | None = None,
         timeout_seconds: float = 30.0,
         max_response_bytes: int = 256_000,
         max_tokens: int = 2048,
@@ -48,6 +49,11 @@ class OpenAICompatibleAdapter:
             raise ValueError("Explicit provider and model identifiers are required.")
         if not api_key_env or not api_key_env.replace("_", "").isalnum():
             raise ValueError("api_key_env must be an environment variable name.")
+        if api_key_value is not None and (
+            not isinstance(api_key_value, str) or not api_key_value.strip()
+            or len(api_key_value) > 8192 or any(ch in api_key_value for ch in "\\r\\n\\x00")
+        ):
+            raise ValueError("api_key_value must be a bounded, non-empty credential when supplied.")
         if not isinstance(timeout_seconds, (int, float)) or isinstance(timeout_seconds, bool) or not 1 <= timeout_seconds <= 120:
             raise ValueError("timeout_seconds must be between 1 and 120.")
         for name, value, maximum in (
@@ -60,6 +66,9 @@ class OpenAICompatibleAdapter:
         self.model_id = model_id
         self.endpoint = endpoint
         self.api_key_env = api_key_env
+        # A child runtime can pass its explicitly resolved secret without
+        # consulting ambient process environment. None preserves legacy mode.
+        self.api_key_value = api_key_value
         self.timeout_seconds = float(timeout_seconds)
         self.max_response_bytes = max_response_bytes
         self.max_tokens = max_tokens
@@ -139,7 +148,11 @@ class OpenAICompatibleAdapter:
                 "A non-empty GenerationRequest is required.",
                 failure_class="validation", request_outcome="not_sent",
             )
-        api_key = os.environ.get(self.api_key_env)
+        api_key = (
+            self.api_key_value
+            if self.api_key_value is not None
+            else os.environ.get(self.api_key_env)
+        )
         if not api_key:
             raise ProviderFailure(
                 f"Required credential environment variable {self.api_key_env} is not set.",
