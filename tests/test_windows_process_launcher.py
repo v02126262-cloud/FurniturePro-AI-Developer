@@ -141,6 +141,43 @@ class WindowsLaunchTransactionTests(unittest.TestCase):
         self.assertIn("terminate_process", names)
         self.assertCountEqual(api.closed, [10, 11, 12])
 
+    def test_job_creation_failure_reaps_suspended_process(self):
+        api = FakeWindowsApi("create_job")
+        with self.assertRaises(WindowsLaunchError):
+            self.launch(api)
+        names = self.names(api)
+        self.assertIn("terminate_process", names)
+        self.assertIn("wait_process", names)
+        self.assertNotIn("terminate_job", names)
+        self.assertCountEqual(api.closed, [10, 11])
+
+    def test_invalid_zero_thread_handle_is_not_closed_during_rollback(self):
+        class InvalidThreadApi(FakeWindowsApi):
+            def create_process_suspended(self, *args):
+                self._call("create_process_suspended", *args)
+                return 10, 0
+
+        api = InvalidThreadApi()
+        with self.assertRaises(WindowsLaunchError):
+            self.launch(api)
+        self.assertIn(("terminate_process", 10, 1), api.calls)
+        self.assertIn(("wait_process", 10, 5000), api.calls)
+        self.assertEqual(api.closed, [10])
+
+    def test_invalid_zero_process_handle_does_not_trigger_process_cleanup(self):
+        class InvalidProcessApi(FakeWindowsApi):
+            def create_process_suspended(self, *args):
+                self._call("create_process_suspended", *args)
+                return 0, 11
+
+        api = InvalidProcessApi()
+        with self.assertRaises(WindowsLaunchError):
+            self.launch(api)
+        names = self.names(api)
+        self.assertNotIn("terminate_process", names)
+        self.assertNotIn("wait_process", names)
+        self.assertEqual(api.closed, [11])
+
     def test_process_creation_failure_does_not_attempt_process_cleanup(self):
         api = FakeWindowsApi("create_process_suspended")
         with self.assertRaises(WindowsLaunchError):
