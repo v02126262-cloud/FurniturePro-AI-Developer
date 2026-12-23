@@ -1,0 +1,139 @@
+"""Fail-closed suspended-process launch transaction for the Windows backend.
+
+The transaction is deliberately narrower than ProcessHandle: it proves that
+no child is resumed before Job Object assignment. Pipe creation/I/O and the
+concrete ctypes Win32 adapter remain separate implementation work.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Mapping, Sequence
+
+from .windows_process_api import (
+    WindowsProcessApi, WinHandle, build_windows_command_line,
+)
+
+
+class WindowsLaunchError(RuntimeError):
+    """A Windows child could not be placed safely into its Job Object."""
+
+
+@dataclass
+class WindowsProcessResources:
+    api: WindowsProcessApi
+    process: WinHandle
+    thread: WinHandle
+    job: WinHandle
+    _closed: bool = False
+
+    def close(self) -> None:
+        """Close owned handles once; kill-on-close remains the final fail-safe."""
+        if self._closed:
+            return
+        self._closed = True
+        failures: list[BaseException] = []
+        for handle in (self.thread, self.process, self.job):
+            try:
+                self.api.close_handle(handle)
+            except BaseException as exc:
+                failures.append(exc)
+        if failures:
+            raise WindowsLaunchError("Windows process handles could not all be closed.") from failures[0]
+
+
+def _close_handles(api: WindowsProcessApi, handles: Sequence[WinHandle]) -> None:
+    failures: list[BaseException] = []
+    seen: set[WinHandle] = set()
+    for handle in handles:
+        if handle in seen:
+            continue
+        seen.add(handle)
+        try:
+            api.close_handle(handle)
+        except BaseException as exc:
+            failures.append(exc)
+    if failures:
+        raise WindowsLaunchError("Windows launch cleanup could not close every acquired handle.") from failures[0]
+
+
+def _reap_suspended_process(api: WindowsProcessApi, process: WinHandle) -> None:
+    api.terminate_process(process, 1)
+    if not api.wait_process(process, 5_000):
+        raise WindowsLaunchError("Suspended Windows process termination could not be confirmed.")
+
+
+def launch_suspended_in_job(
+    api: WindowsProcessApi,
+    argv: Sequence[str],
+    *,
+    cwd: str,
+    environment: Mapping[str, str],
+    stdin_read: WinHandle,
+    stdout_write: WinHandle,
+    stderr_write: WinHandle,
+) -> WindowsProcessResources:
+    """Create suspended, configure kill-on-close, assign, then resume.
+
+    The caller owns the supplied child-side pipe handles. The API implementation
+    must use an explicit inherited-handle allowlist and close all temporary
+    STARTUPINFOEX/attribute-list resources before returning.
+    """
+    if not isinstance(cwd, str) or not cwd or "\x00" in cwd:
+        raise ValueError("cwd must be a non-empty path without NUL characters.")
+    if not isinstance(environment, Mapping):
+        raise ValueError("environment must be an explicit mapping.")
+    clean_environment: dict[str, str] = {}
+    for key, value in environment.items():
+        if (not isinstance(key, str) or not key or "=" in key or "\x00" in key
+                or not isinstance(value, str) or "\x00" in value):
+            raise ValueError("environment contains an invalid entry.")
+        clean_environment[key] = value
+    if not isinstance(argv, (tuple, list)) or not argv:
+        raise ValueError("argv must be a non-empty argument vector.")
+    executable = argv[0]
+    if not isinstance(executable, str) or not executable or "\x00" in executable:
+        raise ValueError("application name is invalid.")
+    command_line = build_windows_command_line(argv)
+
+    process: WinHandle | None = None
+    thread: WinHandle | None = None
+    job: WinHandle | None = None
+    assigned = False
+    try:
+        process, thread = api.create_process_suspended(
+            executable, command_line, cwd, clean_environment,
+            stdin_read, stdout_write, stderr_write,
+        )
+        if not process or not thread or process == thread:
+            raise WindowsLaunchError("Win32 process creation returned invalid handles.")
+        job = api.create_job()
+        if not job:
+            raise WindowsLaunchError("Windows Job Object creation returned an invalid handle.")
+        api.configure_kill_on_close(job)
+        api.assign_process_to_job(job, process)
+        assigned = True
+        api.resume_primary_thread(thread)
+        return WindowsProcessResources(api, process, thread, job)
+    except BaseException as primary:
+        cleanup_error: BaseException | None = None
+        try:
+            if process is not None:
+                if assigned and job is not None:
+                    api.terminate_job(job, 1)
+                    if not api.wait_job_empty(job, 5_000):
+                        raise WindowsLaunchError("Windows Job Object did not become empty during launch rollback.")
+                    if not api.wait_process(process, 5_000):
+                        raise WindowsLaunchError("Windows child exit could not be confirmed during launch rollback.")
+                else:
+                    _reap_suspended_process(api, process)
+        except BaseException as exc:
+            cleanup_error = exc
+        try:
+            _close_handles(api, tuple(h for h in (thread, process, job) if h is not None))
+        except BaseException as exc:
+            cleanup_error = cleanup_error or exc
+        if cleanup_error is not None:
+            raise WindowsLaunchError("Windows launch failed and rollback was incomplete.") from cleanup_error
+        if isinstance(primary, (KeyboardInterrupt, SystemExit)):
+            raise
+        raise WindowsLaunchError("Windows child launch failed closed.") from primary
