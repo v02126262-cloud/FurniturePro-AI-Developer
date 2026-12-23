@@ -35,7 +35,7 @@ The suspended-create / assign / resume sequence prevents the child from creating
 - Use dedicated reader threads or overlapped I/O for stdout and stderr. Both streams must be drained concurrently to avoid pipe deadlock.
 - Bound every in-memory queue and every read request. The supervisor remains responsible for aggregate output accounting; the adapter must not accumulate unbounded output internally.
 - Preserve stream identity and EOF independently for stdout and stderr. EOF is complete only after both streams have closed.
-- The one-shot stdin writer must validate bytes and the configured maximum before writing. Consume the one-shot capability before the write so a partial or ambiguous write cannot be retried.
+- The one-shot stdin writer must validate bytes and the configured maximum before writing. Consume the one-shot capability before the write so a partial or ambiguous write cannot be retried. The Windows adapter performs the bounded write on a dedicated worker thread so a blocked anonymous-pipe write cannot block the supervisor's timeout loop; the requested CreatePipe buffer size is advisory, not a blocking guarantee.
 - Close the parent's stdin write handle after the request frame has been delivered.
 - Reader failures must be surfaced as adapter failures; they must not be mistaken for EOF or successful completion.
 - Closing the adapter must unblock or safely finish readers, close every pipe/process/thread/job handle exactly once, and join only threads that were actually started.
