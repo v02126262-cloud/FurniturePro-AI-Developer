@@ -225,24 +225,14 @@ class OpenAICompatibleAdapterTests(unittest.TestCase):
 
     def test_deadline_is_rechecked_between_response_chunks(self):
         adapter = self.adapter()
-        cancelled = threading.Event()
+        stream = FakeResponse(response())
+        execution = ProviderExecutionContext(deadline_monotonic=5.0)
 
-        class SlowDripResponse(FakeResponse):
-            def read1(self, size=-1):
-                chunk = self.data[:min(size, 16)]
-                self.data = self.data[len(chunk):]
-                if chunk:
-                    cancelled.set()
-                return chunk
-
-        adapter._opener = FakeOpener(SlowDripResponse(response()))
-        execution = ProviderExecutionContext.start(5.0, cancelled)
-        with patch.dict(os.environ, {"TEST_AI_PROVIDER_KEY": "secret-value"}):
+        # First clock read leaves five seconds; the next read occurs after the
+        # first response chunk and proves the absolute deadline is enforced.
+        with patch("orchestrator.provider_execution.time.monotonic", side_effect=[0.0, 6.0]):
             with self.assertRaises(ProviderExecutionCancelled):
-                adapter.generate_with_context(
-                    GenerationRequest("qa", "Check bounded streaming", cancel_event=cancelled),
-                    execution,
-                )
+                adapter._read_response(stream, execution)
 
     def test_context_reader_rejects_stream_without_incremental_read_support(self):
         adapter = self.adapter()
