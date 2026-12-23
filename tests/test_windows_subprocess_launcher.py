@@ -264,6 +264,24 @@ class WindowsStdinWriterUnitTests(unittest.TestCase):
         handle.close()
 
 
+    def test_stderr_reader_failure_is_not_reported_as_eof(self):
+        class FakeApi:
+            def read_pipe_available(self, handle, max_bytes):
+                if handle == 12:
+                    raise OSError("injected stderr read failure")
+                return None
+
+            def close_handle(self, handle):
+                pass
+
+        api = FakeApi()
+        resources = WindowsProcessResources(api, 1, 2, 3)
+        handle = WindowsProcessHandle(api, resources, 10, 11, 12)
+        with self.assertRaises(WindowsSubprocessLauncherError):
+            handle.read_available(0.5, 1024)
+        handle.close()
+
+
 class WindowsParentPipeOwnershipTests(unittest.TestCase):
     def test_failed_close_is_not_retried_during_rollback(self):
         class CloseApi:
