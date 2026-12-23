@@ -3,6 +3,8 @@ import sys
 import unittest
 
 from orchestrator.process_supervisor import supervise_process
+from orchestrator.worker_process_client import run_supervised_worker_child
+from orchestrator.worker_process_spec import WorkerProcessSpec
 from orchestrator.windows_subprocess_launcher import (
     WindowsSubprocessLauncher,
     WindowsSubprocessLauncherError,
@@ -20,6 +22,35 @@ class WindowsSubprocessLauncherIntegrationTests(unittest.TestCase):
             "TMP": os.environ.get("TMP", r"C:\Windows\Temp"),
         }
         return WindowsSubprocessLauncher(cwd=os.getcwd(), environment=environment)
+
+
+    def test_worker_process_client_completes_framed_ipc_roundtrip(self):
+        launcher = self.make_launcher()
+        spec = WorkerProcessSpec(
+            worker_id="windows-worker-1",
+            backend="sqlite",
+            sqlite_database_path=os.path.join(os.getcwd(), "windows-worker.sqlite"),
+            provider_id="test-provider",
+            model_id="test-model",
+            api_key_env="WORKER_TEST_API_KEY",
+            output_limit_bytes=1024,
+        )
+        code = (
+            "import json,struct,sys; "
+            "frame=sys.stdin.buffer.read(); "
+            "size=struct.unpack('!I',frame[:4])[0]; "
+            "spec=json.loads(frame[4:4+size]); "
+            "response={'version':1,'worker_id':spec['worker_id'],'status':'ok','result':{'accepted':True}}; "
+            "payload=json.dumps(response,separators=(',',':')).encode(); "
+            "sys.stdout.buffer.write(struct.pack('!I',len(payload))+payload)"
+        )
+        result = run_supervised_worker_child(
+            spec, (sys.executable, "-c", code), launcher,
+            output_limit_bytes=2048,
+        )
+        self.assertEqual(result.response.worker_id, "windows-worker-1")
+        self.assertEqual(result.response.result, {"accepted": True})
+        self.assertEqual(result.process.exit_code, 0)
 
     def test_supervisor_drains_stdout_and_stderr_and_confirms_job_empty(self):
         launcher = self.make_launcher()
