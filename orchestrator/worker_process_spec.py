@@ -37,7 +37,14 @@ def _safe_identifier(value: object, field: str) -> str:
     return value
 
 
-def _model_identifier(value: object) -> str:\n    if (not isinstance(value, str) or not _MODEL_ID.fullmatch(value)\n            or "//" in value or any(part in {".", ".."} for part in value.split("/"))):\n        raise WorkerProcessSpecError("model_id must be a safe provider model identifier.")\n    return value\n\n\ndef _environment_name(value: object, field: str) -> str:
+def _model_identifier(value: object) -> str:
+    if (not isinstance(value, str) or not _MODEL_ID.fullmatch(value)
+            or "//" in value or any(part in {".", ".."} for part in value.split("/"))):
+        raise WorkerProcessSpecError("model_id must be a safe provider model identifier.")
+    return value
+
+
+def _environment_name(value: object, field: str) -> str:
     if not isinstance(value, str) or not _ENV_NAME.fullmatch(value):
         raise WorkerProcessSpecError(
             f"{field} must be the name of an explicitly configured environment variable."
