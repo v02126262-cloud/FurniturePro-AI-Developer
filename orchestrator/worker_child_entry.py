@@ -1,0 +1,36 @@
+"""Fixed executable entry point for the supervised SQLite/OpenRouter child."""
+from __future__ import annotations
+
+import os
+import sys
+
+from .worker_child import serve_worker_child
+from .worker_runtime import run_trusted_sqlite_worker_runtime
+
+
+_ALLOWED_ENVIRONMENT_NAMES = ("OPENROUTER_API_KEY",)
+
+
+def main() -> int:
+    """Serve exactly one framed request using a deliberately minimal env map."""
+    environment = {
+        name: os.environ[name]
+        for name in _ALLOWED_ENVIRONMENT_NAMES
+        if name in os.environ
+    }
+    try:
+        serve_worker_child(
+            sys.stdin.buffer,
+            sys.stdout.buffer,
+            environment=environment,
+            allowed_environment_names=_ALLOWED_ENVIRONMENT_NAMES,
+            runtime_factory=run_trusted_sqlite_worker_runtime,
+        )
+    except Exception:
+        # Never print a traceback: process errors can contain paths or secrets.
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
