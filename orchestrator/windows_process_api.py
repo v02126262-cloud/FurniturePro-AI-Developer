@@ -80,6 +80,16 @@ def _set_parent_pipe_non_inheritable(
         )
 
 
+def _close_partial_pipe_handles(close_handle, handles, primary_error: BaseException) -> None:
+    """Reap any non-null endpoints exposed by a failed CreatePipe call."""
+    partial_handles = tuple(int(handle) for handle in handles if handle)
+    if partial_handles:
+        _close_pipe_handles_after_setup_error(
+            close_handle, partial_handles, primary_error,
+        )
+    raise primary_error
+
+
 def quote_windows_argument(argument: str) -> str:
     """Quote one argument using the Microsoft C runtime command-line rules."""
     if not isinstance(argument, str) or "\x00" in argument:
@@ -219,13 +229,20 @@ class CtypesWindowsProcessApi:
 
         security = SECURITY_ATTRIBUTES(c.sizeof(SECURITY_ATTRIBUTES), None, True)
         read_handle, write_handle = w.HANDLE(), w.HANDLE()
-        self._check(
-            k.CreatePipe(
-                c.byref(read_handle), c.byref(write_handle),
-                c.byref(security), _PIPE_BUFFER_BYTES,
-            ),
-            "CreatePipe",
+        created = k.CreatePipe(
+            c.byref(read_handle), c.byref(write_handle),
+            c.byref(security), _PIPE_BUFFER_BYTES,
         )
+        if not created:
+            error = c.get_last_error()
+            primary_error = OSError(error, "CreatePipe failed", None, error)
+            _close_partial_pipe_handles(
+                lambda handle: self._check(
+                    k.CloseHandle(self._handle(handle)), "CloseHandle"
+                ),
+                (read_handle.value, write_handle.value),
+                primary_error,
+            )
         parent_handle = write_handle if child_reads else read_handle
         _set_parent_pipe_non_inheritable(
             lambda handle: self._check(
