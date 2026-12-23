@@ -147,18 +147,16 @@ class WindowsNativeApiSmokeTests(unittest.TestCase):
             deleted.append(attribute_list)
             original_delete(attribute_list)
 
-        def inject_create_failure(ok, operation):
-            if operation == "CreateProcessW":
-                api._ctypes.set_last_error(2)  # ERROR_FILE_NOT_FOUND
-                return original_check(0, operation)
-            return original_check(ok, operation)
+        def fail_create(*arguments):
+            api._ctypes.set_last_error(2)  # ERROR_FILE_NOT_FOUND
+            return 0
 
         stdin_read, stdin_write = api.create_pipe(child_reads=True)
         stdout_read, stdout_write = api.create_pipe(child_reads=False)
         stderr_read, stderr_write = api.create_pipe(child_reads=False)
         try:
             with patch.object(api, "_delete_process_attribute_list", side_effect=record_delete):
-                with patch.object(api, "_check", side_effect=inject_create_failure):
+                with patch.object(api, "_create_process", side_effect=fail_create):
                     with self.assertRaises(OSError):
                         api.create_process_suspended(
                             sys.executable, build_windows_command_line((sys.executable, "-c", "pass")),
