@@ -63,9 +63,27 @@ def _close_handles(api: WindowsProcessApi, handles: Sequence[WinHandle]) -> None
 
 
 def _reap_suspended_process(api: WindowsProcessApi, process: WinHandle) -> None:
-    api.terminate_process(process, 1)
-    if not api.wait_process(process, 5_000):
-        raise WindowsLaunchError("Suspended Windows process termination could not be confirmed.")
+    """Attempt termination and exit confirmation independently during rollback."""
+    failures: list[BaseException] = []
+    try:
+        api.terminate_process(process, 1)
+    except BaseException as exc:
+        failures.append(exc)
+    try:
+        if not api.wait_process(process, 5_000):
+            raise WindowsLaunchError(
+                "Suspended Windows process termination could not be confirmed."
+            )
+    except BaseException as exc:
+        failures.append(exc)
+    if failures:
+        error = WindowsLaunchError(
+            "Suspended Windows process rollback could not be fully confirmed."
+        )
+        for failure in failures[1:]:
+            if hasattr(error, "add_note"):
+                error.add_note(f"Additional rollback failure: {failure!r}")
+        raise error from failures[0]
 
 
 def launch_suspended_in_job(
