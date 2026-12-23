@@ -185,6 +185,9 @@ class OpenAICompatibleAdapter:
                 f"Provider returned ambiguous HTTP status {status}.",
                 failure_class="unknown", request_outcome="ambiguous",
             ) from exc
+        except ProviderExecutionCancelled:
+            # Preserve cooperative cancellation as cancellation, not transport ambiguity.
+            raise
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise ProviderFailure(
                 f"Provider request failed with an ambiguous transport outcome: {type(exc).__name__}.",
