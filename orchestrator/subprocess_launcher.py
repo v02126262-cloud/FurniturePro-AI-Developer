@@ -176,7 +176,10 @@ class PosixSubprocessHandle:
                 except OSError:
                     pass
         for thread in self._threads:
-            thread.join(timeout=1.0)
+            # A sibling pump may have failed to start. Joining an unstarted
+            # Thread raises RuntimeError and would mask the original failure.
+            if thread.ident is not None:
+                thread.join(timeout=1.0)
 
 
 class PosixSubprocessLauncher:
