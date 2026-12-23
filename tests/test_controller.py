@@ -355,7 +355,8 @@ class ResumableControllerTests(unittest.TestCase):
                             self.run.task_id, "unified-worker", gateway,
                             execution_store, approvals, lease_claim=claim,
                         )
-            self.assertEqual(adapter.calls, 1)
+            # The heartbeat is checked before the provider call; lease loss must fail closed.
+            self.assertEqual(adapter.calls, 0)
             self.assertEqual(execution_store.load_run(self.run.task_id).artifacts, ())
         finally:
             execution_store.close()
