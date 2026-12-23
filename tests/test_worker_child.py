@@ -121,8 +121,10 @@ class WorkerChildBootstrapTests(unittest.TestCase):
         self.assertEqual(received, ["postgresql://worker:pass@db.example/app"])
         self.assertTrue(connection.closed)
         self.assertNotIn(b"pass@", outcome.payload)
-        self.assertNotIn(b"pass", outcome.payload)
         self.assertNotIn(b"key-secret", outcome.payload)
+        returned = json.loads(outcome.payload)["result"]
+        self.assertEqual(returned["password"], "[REDACTED]")
+        self.assertEqual(returned["dsn"], "[REDACTED]")
 
     def test_postgresql_requires_valid_dsn_and_connector(self):
         spec = WorkerProcessSpec(
