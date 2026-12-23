@@ -28,7 +28,12 @@ class WindowsProcessResources:
     _closed: bool = False
 
     def close(self) -> None:
-        """Close owned handles once; kill-on-close remains the final fail-safe."""
+        """Attempt every owned close once; never retry an ambiguous Win32 close.
+
+        Closing the Job Object last preserves kill-on-close as the final
+        containment fail-safe even if an earlier process/thread handle close
+        reports an error.
+        """
         if self._closed:
             return
         self._closed = True
