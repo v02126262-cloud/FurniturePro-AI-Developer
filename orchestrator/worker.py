@@ -13,7 +13,7 @@ from urllib.parse import quote
 from typing import Callable
 
 from .approvals import SQLiteApprovalLedger
-from .controller import PhaseExecution, resume_claimed_task
+from .controller import LeaseLostError, PhaseExecution, resume_claimed_task
 from .learning import SQLiteLearningLedger
 from .providers import ProviderFailure, ProviderGateway
 from .storage import SQLiteRunStore
@@ -190,6 +190,10 @@ def run_one_iteration(
         return WorkerIteration(
             claim.task_id, worker_id, "PHASE_EXECUTED", phase_execution=execution
         )
+    except LeaseLostError:
+        # A stale worker must terminate this process invocation immediately.
+        # It must not continue polling and claim unrelated work after lease loss.
+        raise
     except ProviderFailure as exc:
         # Only a typed, confirmed provider rejection can enter bounded retry.
         try:
