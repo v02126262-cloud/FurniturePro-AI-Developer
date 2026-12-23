@@ -135,7 +135,7 @@ def _secret_fragments(api_key: str, database_url: str | None) -> tuple[str, ...]
             if value:
                 fragments.add(value)
                 fragments.add(unquote(value))
-    return tuple(value for value in fragments if value)
+    return tuple(sorted((value for value in fragments if value), key=len, reverse=True))
 
 
 def _redact_value(value: object, secrets_to_redact: tuple[str, ...]) -> object:
