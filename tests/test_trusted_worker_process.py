@@ -38,6 +38,29 @@ class TrustedWorkerProcessIntegrationTests(unittest.TestCase):
             self.assertFalse(result.process.timed_out)
             self.assertFalse(result.process.output_limited)
 
+    def test_parent_cancellation_stops_trusted_child_process_group(self):
+        with tempfile.TemporaryDirectory() as directory:
+            spec = WorkerProcessSpec(
+                worker_id="cancelled-supervised-runtime",
+                backend="sqlite",
+                sqlite_database_path=str(Path(directory) / "worker.sqlite3"),
+                provider_id="openrouter",
+                model_id="openai/gpt-oss-120b:free",
+                api_key_env="OPENROUTER_API_KEY",
+                max_iterations=10,
+                execution_timeout_seconds=15,
+                output_limit_bytes=4096,
+            )
+            with self.assertRaises(ProcessCancelled):
+                run_trusted_sqlite_openrouter_child(
+                    spec,
+                    "integration-test-secret",
+                    cwd=str(Path(__file__).resolve().parents[1]),
+                    cancel_check=lambda: True,
+                    termination_grace_seconds=0.2,
+                    poll_interval_seconds=0.01,
+                )
+
     def test_rejects_non_free_or_non_openrouter_spec_before_launch(self):
         with tempfile.TemporaryDirectory() as directory:
             spec = WorkerProcessSpec(
