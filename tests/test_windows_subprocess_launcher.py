@@ -302,7 +302,7 @@ class WindowsReaderStartupFailureTests(unittest.TestCase):
         handle = WindowsProcessHandle(api, resources, 10, 11, 12)
 
         def start_with_second_failure(thread):
-            if thread.name.startswith("Thread-") and len(started) == 1:
+            if thread in handle._threads and len(started) == 1:
                 raise RuntimeError("injected second reader startup failure")
             result = real_start(thread)
             if thread in handle._threads:
