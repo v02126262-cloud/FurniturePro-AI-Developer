@@ -83,10 +83,15 @@ def launch_suspended_in_job(
     if not isinstance(environment, Mapping):
         raise ValueError("environment must be an explicit mapping.")
     clean_environment: dict[str, str] = {}
+    normalized_keys: set[str] = set()
     for key, value in environment.items():
         if (not isinstance(key, str) or not key or "=" in key or "\x00" in key
                 or not isinstance(value, str) or "\x00" in value):
             raise ValueError("environment contains an invalid entry.")
+        normalized = key.upper()
+        if normalized in normalized_keys:
+            raise ValueError("environment contains duplicate case-insensitive names.")
+        normalized_keys.add(normalized)
         clean_environment[key] = value
     if not isinstance(argv, (tuple, list)) or not argv:
         raise ValueError("argv must be a non-empty argument vector.")
