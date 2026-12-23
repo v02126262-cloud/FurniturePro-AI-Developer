@@ -9,6 +9,10 @@ from typing import Protocol, Sequence, TypeAlias
 
 WinHandle: TypeAlias = int
 
+# The worker IPC request frame is capped at 16 KiB. Size the anonymous pipe
+# accordingly so the synchronous one-shot handoff cannot fill a 4 KiB default.
+_PIPE_BUFFER_BYTES = 16_384
+
 
 class WindowsProcessApi(Protocol):
     """Narrow injectable boundary for process/job lifecycle operations."""
@@ -189,7 +193,13 @@ class CtypesWindowsProcessApi:
 
         security = SECURITY_ATTRIBUTES(c.sizeof(SECURITY_ATTRIBUTES), None, True)
         read_handle, write_handle = w.HANDLE(), w.HANDLE()
-        self._check(k.CreatePipe(c.byref(read_handle), c.byref(write_handle), c.byref(security), 0), "CreatePipe")
+        self._check(
+            k.CreatePipe(
+                c.byref(read_handle), c.byref(write_handle),
+                c.byref(security), _PIPE_BUFFER_BYTES,
+            ),
+            "CreatePipe",
+        )
         parent_handle = write_handle if child_reads else read_handle
         try:
             self._check(k.SetHandleInformation(parent_handle, 0x00000001, 0), "SetHandleInformation")
