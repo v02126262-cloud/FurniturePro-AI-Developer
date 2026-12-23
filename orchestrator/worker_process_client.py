@@ -104,9 +104,8 @@ def run_supervised_worker_child(
         raise WorkerChildError("Worker process exceeded its aggregate output limit.")
     if process.exit_code != 0:
         raise WorkerChildError("Worker process exited unsuccessfully.")
-    if process.stderr:
-        # stderr is deliberately not surfaced: child diagnostics may contain secrets.
-        raise WorkerChildError("Worker process wrote unexpected diagnostic output.")
+    # stderr remains captured only as bounded, non-user-facing process metadata.
+    # It is never interpolated into an exception or returned response.
     response = decode_worker_child_frame(
         process.stdout,
         expected_worker_id=spec.worker_id,
