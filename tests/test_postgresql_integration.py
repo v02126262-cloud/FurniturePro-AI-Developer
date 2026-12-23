@@ -345,7 +345,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             cls.connect, cls.migration_dir,
         )
         applied = self.migration_runner.apply_all()
-        if tuple(item.version for item in applied) != (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
+        if tuple(item.version for item in applied) != (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12):
             raise AssertionError("Fresh PostgreSQL schema did not apply all migrations.")
         self.now = datetime.now(timezone.utc)
 
@@ -1712,7 +1712,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect_source, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
 
             with connect_source() as connection:
                 connection.execute(
@@ -3339,7 +3339,7 @@ COMMIT;
         try:
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
 
             task_id = "postgres-process-race-" + uuid.uuid4().hex[:12]
             run = make_run(task_id)
@@ -4155,6 +4155,43 @@ COMMIT;
             registry.require_current_free(
                 "free-provider", "free-model", now=self.now + timedelta(seconds=2),
             )
+
+
+    def test_linked_token_reservation_cannot_settle_before_dispatch_intent(self):
+        ledger = PostgreSQLDailyTokenUsageLedger(self.connect)
+        provider = "dispatch-settlement-" + uuid.uuid4().hex[:8]
+        reservation = ledger.reserve(
+            provider, "model-a", 100, 60, now=self.now,
+            attempt_id="attempt-" + uuid.uuid4().hex[:12],
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "Could not settle daily token reservation"):
+            ledger.settle(reservation, 20, 10, now=self.now + timedelta(seconds=1))
+
+        with self.connect() as connection:
+            active = connection.execute(
+                "SELECT reserved_tokens FROM provider_token_reservations WHERE reservation_id=%s",
+                (reservation,),
+            ).fetchone()
+            events = connection.execute(
+                "SELECT event_type FROM provider_token_reservation_events "
+                "WHERE reservation_id=%s ORDER BY event_id",
+                (reservation,),
+            ).fetchall()
+            usage_count = connection.execute(
+                "SELECT COUNT(*) FROM provider_daily_token_events "
+                "WHERE provider_id=%s AND model_id=%s",
+                (provider, "model-a"),
+            ).fetchone()[0]
+        self.assertEqual(active, (60,))
+        self.assertEqual(events, [("reserved",)])
+        self.assertEqual(usage_count, 0)
+
+        ledger.mark_dispatch_intent(reservation, now=self.now + timedelta(seconds=2))
+        usage = ledger.settle(
+            reservation, 20, 10, now=self.now + timedelta(seconds=3),
+        )
+        self.assertEqual(usage["total_tokens"], 30)
 
 
 if __name__ == "__main__":
