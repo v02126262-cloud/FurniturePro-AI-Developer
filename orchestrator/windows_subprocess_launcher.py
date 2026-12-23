@@ -368,9 +368,18 @@ class WindowsSubprocessLauncher:
         except BaseException as primary:
             cleanup_errors: list[BaseException] = []
             if resources is not None:
+                # Roll back each supervision step independently. A failed
+                # termination request must not suppress the bounded wait, and
+                # closing the Job Object remains the final kill-on-close guard.
                 try:
                     self._api.terminate_job(resources.job, 1)
-                    self._api.wait_job_empty(resources.job, 5_000)
+                except BaseException as exc:
+                    cleanup_errors.append(exc)
+                try:
+                    if not self._api.wait_job_empty(resources.job, 5_000):
+                        raise WindowsSubprocessLauncherError(
+                            "Windows Job Object did not become empty during launcher rollback."
+                        )
                 except BaseException as exc:
                     cleanup_errors.append(exc)
                 try:
@@ -383,7 +392,13 @@ class WindowsSubprocessLauncher:
                 except BaseException as exc:
                     cleanup_errors.append(exc)
             if cleanup_errors:
-                raise WindowsSubprocessLauncherError("Windows launcher rollback was incomplete.") from cleanup_errors[0]
+                error = WindowsSubprocessLauncherError(
+                    "Windows launcher rollback was incomplete."
+                )
+                for cleanup_error in cleanup_errors:
+                    if hasattr(error, "add_note"):
+                        error.add_note(f"Rollback failure: {cleanup_error!r}")
+                raise error from primary
             if isinstance(primary, (KeyboardInterrupt, SystemExit)):
                 raise
             raise WindowsSubprocessLauncherError("Windows child could not be launched safely.") from primary
