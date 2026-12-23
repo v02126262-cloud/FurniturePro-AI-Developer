@@ -7,9 +7,13 @@ or enable a production worker runtime.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
+import os
+import sys
 from typing import Callable, Sequence
 
 from .process_supervisor import ProcessCancelled, supervise_process
+from .subprocess_launcher import PosixSubprocessLauncher
 from .worker_child import (
     WorkerChildError,
     WorkerChildResponse,
@@ -132,3 +136,51 @@ def run_supervised_worker_child(
         terminated=process.terminated,
     )
     return WorkerProcessRun(response=response, process=metadata)
+
+
+
+def run_trusted_sqlite_openrouter_child(
+    spec: WorkerProcessSpec,
+    api_key: str,
+    *,
+    cwd: str,
+    cancel_check: Callable[[], bool] | None = None,
+    termination_grace_seconds: float = 1.0,
+    poll_interval_seconds: float = 0.05,
+) -> WorkerProcessRun:
+    """Launch the fixed SQLite/OpenRouter child with an exact minimal environment.
+
+    This convenience path is POSIX-only and intentionally accepts no caller
+    environment mapping, executable, endpoint, or adapter import path.
+    """
+    if not isinstance(spec, WorkerProcessSpec):
+        raise TypeError("spec must be a WorkerProcessSpec.")
+    if (
+        spec.backend != "sqlite"
+        or spec.provider_id != "openrouter"
+        or spec.api_key_env != "OPENROUTER_API_KEY"
+        or not spec.model_id.endswith(":free")
+    ):
+        raise WorkerChildError("Worker spec is outside the trusted SQLite/OpenRouter profile.")
+    if (
+        not isinstance(api_key, str)
+        or not api_key.strip()
+        or len(api_key.encode("utf-8", errors="strict")) > 8192
+        or any(ch in api_key for ch in "\\r\\n\\x00")
+    ):
+        raise WorkerChildError("Provider credential is invalid for the trusted child profile.")
+    if not isinstance(cwd, str) or not Path(cwd).is_absolute() or not Path(cwd).is_dir():
+        raise ValueError("cwd must be an existing absolute project directory.")
+    if os.name != "posix":
+        raise WorkerChildError("The trusted worker child launcher currently requires POSIX.")
+    environment = {"OPENROUTER_API_KEY": api_key}
+    launcher = PosixSubprocessLauncher(cwd=cwd, environment=environment)
+    return run_supervised_worker_child(
+        spec,
+        (sys.executable, "-m", "orchestrator.worker_child_entry"),
+        launcher,
+        output_limit_bytes=spec.output_limit_bytes + 4,
+        cancel_check=cancel_check,
+        termination_grace_seconds=termination_grace_seconds,
+        poll_interval_seconds=poll_interval_seconds,
+    )
