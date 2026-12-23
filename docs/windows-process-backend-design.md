@@ -2,7 +2,7 @@
 
 ## Status
 
-Partially implemented. The platform-neutral argument builder and injectable suspended-launch transaction are implemented and covered by deterministic fake-API tests. No concrete ctypes Win32 adapter, pipe I/O handle, or ProcessHandle-compatible Windows launcher is implemented or enabled. The existing POSIX backend remains POSIX-only; callers on Windows must fail closed until the complete backend is implemented and exercised on a real Windows runner.
+Partially implemented. The platform-neutral argument builder, injectable suspended-launch transaction, and concrete ctypes Win32 process/Job Object adapter are implemented. The adapter includes explicit child-handle inheritance, pipe creation, kill-on-close configuration, assignment, resume, bounded waits, exit-code retrieval, and handle closure. Fake-API rollback tests and real Windows smoke/integration tests are being added. A ProcessHandle-compatible Windows I/O/supervision backend is not yet implemented or enabled. The existing POSIX backend remains POSIX-only; callers on Windows must fail closed until the complete backend is implemented and exercised on a real Windows runner.
 
 ## Goals
 
@@ -63,7 +63,7 @@ The suspended-create / assign / resume sequence prevents the child from creating
 
 ### Deterministic API-facade tests
 
-The initial launch-transaction tests currently verify process creation before job creation, kill-on-close configuration, assignment before resume, fail-closed assignment/resume rollback, and rejection of invalid input before OS calls. They do not yet exercise pipe creation, I/O, reader threads, or a concrete Win32 implementation.
+The launch-transaction tests verify process creation before job creation, kill-on-close configuration, assignment before resume, fail-closed assignment/resume rollback, cleanup attempts after injected failures, and rejection of invalid input before OS calls. Windows-only smoke tests exercise concrete pipe creation and a real suspended child assigned to a Job Object. They do not yet exercise ProcessHandle-compatible I/O, reader threads, output limits, or descendant lifecycle supervision.
 
 The remaining facade suite must verify:
 
