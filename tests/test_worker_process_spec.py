@@ -111,6 +111,8 @@ class WorkerProcessSpecTests(unittest.TestCase):
             WorkerProcessSpec.from_json(" " * 16_385)
         with self.assertRaises(WorkerProcessSpecError):
             WorkerProcessSpec.from_json(b"\xff")
+        with self.assertRaises(WorkerProcessSpecError):
+            WorkerProcessSpec.from_json("\ud800")
 
 
 if __name__ == "__main__":
