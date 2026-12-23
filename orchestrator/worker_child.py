@@ -12,7 +12,7 @@ import json
 import re
 import sqlite3
 from typing import Callable, Mapping
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from .provider_execution import ProviderExecutionContext
 from .worker_process_spec import WorkerProcessSpec, WorkerProcessSpecError
@@ -126,6 +126,35 @@ def _open_child_database(
     return postgresql_connect(database_url)
 
 
+def _secret_fragments(api_key: str, database_url: str | None) -> tuple[str, ...]:
+    fragments = {api_key}
+    if database_url:
+        fragments.add(database_url)
+        parsed = urlsplit(database_url)
+        for value in (parsed.username, parsed.password):
+            if value:
+                fragments.add(value)
+                fragments.add(unquote(value))
+    return tuple(value for value in fragments if value)
+
+
+def _redact_value(value: object, secrets_to_redact: tuple[str, ...]) -> object:
+    if isinstance(value, str):
+        for secret in secrets_to_redact:
+            value = value.replace(secret, "[REDACTED]")
+        return value
+    if isinstance(value, list):
+        return [_redact_value(item, secrets_to_redact) for item in value]
+    if isinstance(value, tuple):
+        return [_redact_value(item, secrets_to_redact) for item in value]
+    if isinstance(value, dict):
+        return {
+            _redact_value(key, secrets_to_redact): _redact_value(item, secrets_to_redact)
+            for key, item in value.items()
+        }
+    return value
+
+
 def _encode_envelope(
     *,
     worker_id: str,
@@ -135,6 +164,7 @@ def _encode_envelope(
     secrets_to_redact: tuple[str, ...] = (),
     output_limit_bytes: int,
 ) -> bytes:
+    result = _redact_value(result, secrets_to_redact)
     envelope: dict[str, object] = {
         "version": _PROTOCOL_VERSION,
         "worker_id": worker_id,
@@ -146,15 +176,10 @@ def _encode_envelope(
         envelope["error_code"] = error_code or "worker_failed"
     try:
         encoded = json.dumps(
-            envelope, ensure_ascii=True, sort_keys=True, separators=(",", ":")
+            envelope, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         ).encode("utf-8")
     except (TypeError, ValueError, UnicodeEncodeError):
         raise WorkerChildError("Worker result is not JSON serializable.") from None
-    for secret in secrets_to_redact:
-        if secret:
-            encoded = encoded.replace(
-                secret.encode("utf-8"), b"[REDACTED]"
-            )
     if len(encoded) > output_limit_bytes:
         raise WorkerChildError("Worker result exceeds the configured IPC output limit.")
     return encoded
@@ -196,7 +221,7 @@ def run_worker_child(
                 worker_id=spec.worker_id,
                 status="ok",
                 result=result,
-                secrets_to_redact=(api_key, database_url or ""),
+                secrets_to_redact=_secret_fragments(api_key, database_url),
                 output_limit_bytes=spec.output_limit_bytes,
             )
         except WorkerChildError:
@@ -209,7 +234,7 @@ def run_worker_child(
             )
             return WorkerChildOutcome(payload, "error", spec.worker_id)
         return WorkerChildOutcome(payload, "ok", spec.worker_id)
-    except BaseException:
+    except Exception:
         # Never serialize exception text: provider/database exceptions can
         # contain credentials, DSNs, SQL parameters, or prompt content.
         payload = _encode_envelope(
@@ -223,6 +248,6 @@ def run_worker_child(
     finally:
         try:
             connection.close()
-        except BaseException:
+        except Exception:
             # The parent supervisor remains responsible for hard process cleanup.
             pass
