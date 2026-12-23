@@ -364,6 +364,7 @@ def run_worker_child(
         spec, database_url, sqlite_connect=sqlite_connect,
         postgresql_connect=postgresql_connect,
     )
+    cleanup_failed = False
     try:
         context = ProviderExecutionContext.start(spec.execution_timeout_seconds)
         result = runtime_factory(spec, connection, api_key, context)
@@ -376,6 +377,7 @@ def run_worker_child(
                 secrets_to_redact=_secret_fragments(api_key, database_url),
                 output_limit_bytes=spec.output_limit_bytes,
             )
+            outcome = WorkerChildOutcome(payload, "ok", spec.worker_id)
         except WorkerChildError:
             payload = _encode_envelope(
                 worker_id=spec.worker_id,
@@ -384,8 +386,7 @@ def run_worker_child(
                 secrets_to_redact=(api_key, database_url or ""),
                 output_limit_bytes=spec.output_limit_bytes,
             )
-            return WorkerChildOutcome(payload, "error", spec.worker_id)
-        return WorkerChildOutcome(payload, "ok", spec.worker_id)
+            outcome = WorkerChildOutcome(payload, "error", spec.worker_id)
     except Exception:
         # Never serialize exception text: provider/database exceptions can
         # contain credentials, DSNs, SQL parameters, or prompt content.
@@ -396,10 +397,21 @@ def run_worker_child(
             secrets_to_redact=(api_key, database_url or ""),
             output_limit_bytes=spec.output_limit_bytes,
         )
-        return WorkerChildOutcome(payload, "error", spec.worker_id)
+        outcome = WorkerChildOutcome(payload, "error", spec.worker_id)
     finally:
         try:
             connection.close()
         except Exception:
-            # The parent supervisor remains responsible for hard process cleanup.
-            pass
+            # Report cleanup failure when execution otherwise appeared successful.
+            cleanup_failed = True
+
+    if cleanup_failed and outcome.status == "ok":
+        payload = _encode_envelope(
+            worker_id=spec.worker_id,
+            status="error",
+            error_code="database_cleanup_failed",
+            secrets_to_redact=(api_key, database_url or ""),
+            output_limit_bytes=spec.output_limit_bytes,
+        )
+        outcome = WorkerChildOutcome(payload, "error", spec.worker_id)
+    return outcome
