@@ -69,12 +69,21 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             results = list(pool.map(claim, ("race-a", "race-b")))
         winners = [item for item in results if item is not None]
         self.assertEqual(len(winners), 1)
-        self.assertEqual(winners[0].lease_generation, 1)
+        winner = winners[0]
+        self.assertIn(winner.worker_id, {"race-a", "race-b"})
+        self.assertEqual(winner.lease_generation, 1)
+        self.assertTrue(winner.lease_until)
         with SQLiteTaskQueue(self.path) as queue:
+            events = queue.events_for("race-one")
             self.assertEqual(
-                [event.event_type for event in queue.events_for("race-one")],
+                [event.event_type for event in events],
                 ["enqueued", "claimed"],
             )
+            self.assertEqual(events[1].actor_id, winner.worker_id)
+            self.assertEqual(events[1].lease_generation, 1)
+            self.assertEqual(events[1].attempt, 1)
+            self.assertEqual(queue.get("race-one").worker_id, winner.worker_id)
+            self.assertEqual(queue.get("race-one").lease_generation, 1)
 
     def test_claim_is_reclaimed_at_exact_lease_expiry_boundary(self):
         with SQLiteTaskQueue(self.path) as queue:
