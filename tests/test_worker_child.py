@@ -7,8 +7,8 @@ import unittest
 from pathlib import Path
 
 from orchestrator.worker_child import (
-    WorkerChildError, read_ipc_frame, run_worker_child, serve_worker_child,
-    write_ipc_frame,
+    WorkerChildError, decode_worker_child_frame, read_ipc_frame, run_worker_child,
+    serve_worker_child, write_ipc_frame,
 )
 from orchestrator.worker_process_spec import WorkerProcessSpec
 
@@ -245,6 +245,73 @@ class WorkerChildBootstrapTests(unittest.TestCase):
         self.assertEqual(json.loads(framed[4:])["result"]["worker"], spec.worker_id)
         self.assertEqual(outcome.status, "ok")
         self.assertTrue(connection.closed)
+
+    def _response_frame(self, envelope_bytes):
+        return struct.pack("!I", len(envelope_bytes)) + envelope_bytes
+
+    def test_parent_decoder_accepts_success_and_error_envelopes(self):
+        success = self._response_frame(
+            b'{"version":1,"worker_id":"worker-child-a","status":"ok","result":{"n":3}}'
+        )
+        decoded = decode_worker_child_frame(
+            success, expected_worker_id="worker-child-a", max_bytes=1024
+        )
+        self.assertEqual(decoded.status, "ok")
+        self.assertEqual(decoded.result, {"n": 3})
+        failure = self._response_frame(
+            b'{"version":1,"worker_id":"worker-child-a","status":"error","error_code":"worker_failed"}'
+        )
+        decoded_error = decode_worker_child_frame(
+            failure, expected_worker_id="worker-child-a", max_bytes=1024
+        )
+        self.assertEqual(decoded_error.status, "error")
+        self.assertEqual(decoded_error.error_code, "worker_failed")
+
+    def test_parent_decoder_rejects_wrong_identity_version_and_extra_fields(self):
+        payloads = (
+            b'{"version":1,"worker_id":"other","status":"ok","result":null}',
+            b'{"version":true,"worker_id":"worker-child-a","status":"ok","result":null}',
+            b'{"version":2,"worker_id":"worker-child-a","status":"ok","result":null}',
+            b'{"version":1,"worker_id":"worker-child-a","status":"ok","result":null,"extra":1}',
+        )
+        for payload in payloads:
+            with self.subTest(payload=payload):
+                with self.assertRaises(WorkerChildError):
+                    decode_worker_child_frame(
+                        self._response_frame(payload),
+                        expected_worker_id="worker-child-a", max_bytes=1024,
+                    )
+
+    def test_parent_decoder_rejects_duplicate_keys_invalid_json_and_trailing_frame(self):
+        duplicate = b'{"version":1,"version":1,"worker_id":"worker-child-a","status":"ok","result":null}'
+        invalid = b'{"version":1,"worker_id":"worker-child-a","status":"ok","result":NaN}'
+        valid = self._response_frame(
+            b'{"version":1,"worker_id":"worker-child-a","status":"ok","result":null}'
+        )
+        for frame in (
+            self._response_frame(duplicate),
+            self._response_frame(invalid),
+            valid + b"extra",
+        ):
+            with self.subTest(frame=frame):
+                with self.assertRaises(WorkerChildError):
+                    decode_worker_child_frame(
+                        frame, expected_worker_id="worker-child-a", max_bytes=1024
+                    )
+
+    def test_parent_decoder_rejects_invalid_error_code_and_oversized_frame(self):
+        invalid_error = self._response_frame(
+            b'{"version":1,"worker_id":"worker-child-a","status":"error","error_code":"Bad Code"}'
+        )
+        with self.assertRaises(WorkerChildError):
+            decode_worker_child_frame(
+                invalid_error, expected_worker_id="worker-child-a", max_bytes=1024
+            )
+        oversized = struct.pack("!I", 1025) + b"x" * 1025
+        with self.assertRaises(WorkerChildError):
+            decode_worker_child_frame(
+                oversized, expected_worker_id="worker-child-a", max_bytes=1024
+            )
 
     def test_rejects_non_tuple_allowlist(self):
         spec = self.sqlite_spec()
