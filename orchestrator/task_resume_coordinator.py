@@ -211,12 +211,12 @@ def inspect_task_resume_state(
         for attempt_id, item in attempts.items():
             types = item["event_types"]
             if not types or types[0] != "started" or len(types) > 2 or any(
-                value not in ("started", "response_received", "transport_error_unknown", "provider_rejected")
+                value not in ("started", "response_received", "transport_error_unknown", "provider_rejected", "not_sent")
                 for value in types
             ) or (len(types) == 2 and types[1] == "started"):
                 issues.append({"code": "invalid_provider_event_sequence", "detail": attempt_id[:80]})
             if item["task_id"] is None and item["phase"] is None:
-                if not any(value in types for value in ("response_received", "provider_rejected")) and (
+                if not any(value in types for value in ("response_received", "provider_rejected", "not_sent")) and (
                     "transport_error_unknown" in types
                     or attempt_id not in reconciliation_by_attempt
                     or reconciliation_by_attempt[attempt_id]["resolution"] != "confirmed_not_received"
@@ -269,7 +269,7 @@ def inspect_task_resume_state(
             unresolved = [
                 attempt for attempt in phase_attempts
                 if attempt["resolution"] != "confirmed_not_received"
-                and not any(value in attempt["event_types"] for value in ("response_received", "provider_rejected"))
+                and not any(value in attempt["event_types"] for value in ("response_received", "provider_rejected", "not_sent"))
             ]
             response_without_artifact = [
                 attempt for attempt in phase_attempts
