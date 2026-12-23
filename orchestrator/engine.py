@@ -85,6 +85,7 @@ def build_role_prompt(
 def execute_current_role(
     run: TaskRun, role: Role, gateway: ProviderGateway,
     approved_lessons: tuple[CandidateLesson, ...] = (), *, lease_claim=None,
+    cancel_event=None,
 ) -> AgentExecution:
     """Call one explicitly assigned role and accept only its exact output contract."""
     try:
@@ -94,7 +95,7 @@ def execute_current_role(
 
     result = gateway.generate(GenerationRequest(
         role.value, prompt, task_id=run.task_id, phase=run.workflow.phase.value,
-        lease_claim=lease_claim,
+        lease_claim=lease_claim, cancel_event=cancel_event,
     ))
     try:
         outputs = json.loads(result.text, object_pairs_hook=_unique_json_object)

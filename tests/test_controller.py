@@ -409,6 +409,7 @@ class ResumableControllerTests(unittest.TestCase):
 
     def test_heartbeat_loss_during_provider_call_blocks_output_persistence(self):
         from unittest.mock import patch
+        import threading
         from orchestrator.task_queue import QueueError
 
         queue = SQLiteTaskQueue(Path(self.store.db_path))
@@ -422,10 +423,14 @@ class ResumableControllerTests(unittest.TestCase):
             claim = queue.claim_next_fenced("worker-heartbeat")
             gateway, adapter = make_gateway([coordinator_output()])
 
+            heartbeat_instances = []
+
             class LostAfterProviderHeartbeat:
                 def __init__(inner_self, *_args, **_kwargs):
                     inner_self.checks = 0
                     inner_self.current_claim = claim
+                    inner_self.cancel_event = threading.Event()
+                    heartbeat_instances.append(inner_self)
 
                 def __enter__(inner_self):
                     return inner_self
@@ -437,6 +442,15 @@ class ResumableControllerTests(unittest.TestCase):
                     inner_self.checks += 1
                     if inner_self.checks == 3:
                         raise QueueError("simulated heartbeat renewal failure")
+
+            original_generate = adapter.generate
+
+            def lose_lease_during_provider(request):
+                self.assertIs(request.cancel_event, heartbeat_instances[0].cancel_event)
+                heartbeat_instances[0].cancel_event.set()
+                return original_generate(request)
+
+            adapter.generate = lose_lease_during_provider
 
             with SQLiteApprovalLedger(
                 Path(self.temp.name) / "heartbeat-loss-approval.sqlite"
@@ -459,6 +473,7 @@ class ResumableControllerTests(unittest.TestCase):
                         )
 
             self.assertEqual(adapter.calls, 1)
+            self.assertTrue(adapter.last_request.cancel_event.is_set())
             self.assertEqual(
                 self.store.load(self.run.task_id).artifacts, ()
             )

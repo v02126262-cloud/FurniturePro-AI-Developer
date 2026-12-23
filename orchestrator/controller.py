@@ -188,6 +188,7 @@ def execute_current_phase(
     lease_guard: Callable[[], None] | None = None,
     lease_owner: tuple[str, str] | None = None,
     lease_claim=None,
+    cancel_event=None,
     fenced_persist: Callable[[TaskRun], None] | None = None,
     fenced_store: FencedRunStore | None = None,
     handoff_journal=None,
@@ -200,6 +201,8 @@ def execute_current_phase(
     fails, all earlier role outputs remain durable and the exception propagates;
     call this function again with the loaded run to resume safely.
     """
+    if cancel_event is not None and not callable(getattr(cancel_event, "is_set", None)):
+        raise ControllerError("cancel_event must expose a callable is_set method.")
     if lease_owner is not None and (
         not isinstance(lease_owner, tuple) or len(lease_owner) != 2
         or any(not isinstance(item, str) or not item.strip() for item in lease_owner)
@@ -339,7 +342,7 @@ def execute_current_phase(
             )
             execution: AgentExecution = execute_current_role(
                 current, role, gateway, approved_lessons,
-                lease_claim=provider_claim,
+                lease_claim=provider_claim, cancel_event=cancel_event,
             )
             current = execution.run
             # A provider may return after this worker's lease has expired or been
@@ -490,6 +493,7 @@ def resume_claimed_execution(
             lease_guard=require_live_claim,
             fenced_persist=lambda current: execution_store.persist_run(current, claim),
             lease_claim=claim,
+            cancel_event=getattr(heartbeat, "cancel_event", None),
             handoff_journal=handoff_journal,
         )
 
@@ -585,6 +589,7 @@ def resume_claimed_task(
         return execute_current_phase(
             saved, gateway, store, approval_ledger, learning_ledger, learning_scope,
             lease_guard=require_live_claim, lease_claim=claim,
+            cancel_event=heartbeat.cancel_event,
             fenced_store=fenced_store,
             handoff_anchor=handoff_anchor, anchor_journal_id=anchor_journal_id,
             handoff_journal=handoff_journal,
