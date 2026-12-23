@@ -1,0 +1,69 @@
+import os
+import sys
+import unittest
+
+from orchestrator.process_supervisor import supervise_process
+from orchestrator.windows_subprocess_launcher import (
+    WindowsSubprocessLauncher,
+    WindowsSubprocessLauncherError,
+)
+
+
+@unittest.skipUnless(os.name == "nt", "requires the Windows kernel")
+class WindowsSubprocessLauncherIntegrationTests(unittest.TestCase):
+    def make_launcher(self):
+        environment = {
+            "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
+            "WINDIR": os.environ.get("WINDIR", r"C:\Windows"),
+            "PATH": os.environ.get("PATH", ""),
+            "TEMP": os.environ.get("TEMP", r"C:\Windows\Temp"),
+            "TMP": os.environ.get("TMP", r"C:\Windows\Temp"),
+        }
+        return WindowsSubprocessLauncher(cwd=os.getcwd(), environment=environment)
+
+    def test_supervisor_drains_stdout_and_stderr_and_confirms_job_empty(self):
+        launcher = self.make_launcher()
+        code = "import sys; print('worker-out'); print('worker-err', file=sys.stderr)"
+        result = supervise_process(
+            (sys.executable, "-c", code), launcher,
+            timeout_seconds=10, output_limit_bytes=4096,
+            on_started=lambda handle: handle.close_stdin(),
+        )
+        self.assertEqual(result.exit_code, 0)
+        self.assertIn(b"worker-out", result.stdout)
+        self.assertIn(b"worker-err", result.stderr)
+        self.assertFalse(result.timed_out)
+        self.assertFalse(result.output_limited)
+
+    def test_supervisor_enforces_output_limit_with_job_termination(self):
+        launcher = self.make_launcher()
+        code = "import sys; sys.stdout.write('x' * 100000); sys.stdout.flush()"
+        result = supervise_process(
+            (sys.executable, "-c", code), launcher,
+            timeout_seconds=10, output_limit_bytes=128,
+            on_started=lambda handle: handle.close_stdin(),
+        )
+        self.assertTrue(result.output_limited)
+        self.assertLessEqual(result.output_bytes, 128)
+
+    def test_supervisor_timeout_terminates_job(self):
+        launcher = self.make_launcher()
+        result = supervise_process(
+            (sys.executable, "-c", "import time; time.sleep(30)"), launcher,
+            timeout_seconds=0.2, output_limit_bytes=4096,
+            termination_grace_seconds=0.1,
+            on_started=lambda handle: handle.close_stdin(),
+        )
+        self.assertTrue(result.timed_out)
+        self.assertTrue(result.terminated)
+
+
+class WindowsSubprocessLauncherPlatformGuardTests(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "non-Windows platform guard")
+    def test_launcher_refuses_non_windows_hosts(self):
+        with self.assertRaises(WindowsSubprocessLauncherError):
+            WindowsSubprocessLauncher(cwd=os.getcwd(), environment={})
+
+
+if __name__ == "__main__":
+    unittest.main()
