@@ -4,6 +4,7 @@ import struct
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from orchestrator.worker_child import (
@@ -155,6 +156,24 @@ class WorkerChildBootstrapTests(unittest.TestCase):
                 allowed_environment_names=("API_KEY", "DATABASE_URL"),
                 runtime_factory=lambda *args: {},
             )
+
+    def test_execution_context_start_failure_still_closes_database_connection(self):
+        spec = self.sqlite_spec()
+        connection = FakeConnection()
+        with patch(
+            "orchestrator.worker_child.ProviderExecutionContext.start",
+            side_effect=RuntimeError("context startup failed"),
+        ):
+            outcome = run_worker_child(
+                spec.to_json(),
+                environment={"OPENROUTER_API_KEY": "test-secret"},
+                allowed_environment_names=("OPENROUTER_API_KEY",),
+                runtime_factory=lambda *args: {},
+                sqlite_connect=lambda *args, **kwargs: connection,
+            )
+        self.assertEqual(outcome.status, "error")
+        self.assertEqual(json.loads(outcome.payload)["error_code"], "worker_failed")
+        self.assertTrue(connection.closed)
 
     def test_runtime_exception_does_not_leak_exception_or_secret(self):
         spec = self.sqlite_spec()
