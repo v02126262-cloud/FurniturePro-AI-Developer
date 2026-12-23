@@ -48,7 +48,7 @@ class TrustedWorkerProcessIntegrationTests(unittest.TestCase):
                 api_key_env="OPENROUTER_API_KEY",
                 output_limit_bytes=4096,
             )
-            with self.assertRaises(Exception):
+            with self.assertRaises(WorkerChildError):
                 run_trusted_sqlite_openrouter_child(
                     spec,
                     "test-secret",
