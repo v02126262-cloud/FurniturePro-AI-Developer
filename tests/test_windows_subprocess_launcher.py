@@ -90,6 +90,21 @@ class WindowsSubprocessLauncherIntegrationTests(unittest.TestCase):
         self.assertTrue(result.output_limited)
         self.assertLessEqual(result.output_bytes, 128)
 
+    def test_timeout_remains_enforced_when_child_does_not_read_full_stdin(self):
+        launcher = self.make_launcher()
+        result = supervise_process(
+            (sys.executable, "-c", "import time; time.sleep(30)"), launcher,
+            timeout_seconds=0.25, output_limit_bytes=4096,
+            termination_grace_seconds=0.1,
+            on_started=lambda handle: (
+                handle.write_stdin(b"x" * 16_384, max_bytes=16_384),
+                handle.close_stdin(),
+            ),
+        )
+        self.assertTrue(result.timed_out)
+        self.assertTrue(result.terminated)
+
+
     def test_supervisor_timeout_terminates_job(self):
         launcher = self.make_launcher()
         result = supervise_process(
