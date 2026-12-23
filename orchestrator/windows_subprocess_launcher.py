@@ -21,6 +21,25 @@ class WindowsSubprocessLauncherError(RuntimeError):
     """Raised when a Windows child cannot be safely launched or supervised."""
 
 
+def _close_parent_pipe_handles(
+    api: WindowsProcessApi, owned_handles: list[int], handles: tuple[int, ...],
+) -> None:
+    """Close parent copies once, relinquishing ownership before each OS call.
+
+    CloseHandle failures are ambiguous from the caller's perspective. Retrying
+    a failed close can therefore target a recycled handle value; rollback must
+    not attempt to close that numeric handle a second time.
+    """
+    for handle in handles:
+        try:
+            owned_handles.remove(handle)
+        except ValueError as exc:
+            raise WindowsSubprocessLauncherError(
+                "A parent pipe handle was not owned by the launcher."
+            ) from exc
+        api.close_handle(handle)
+
+
 class WindowsProcessHandle(ProcessHandle):
     _EOF = object()
     _READ_ERROR = object()
@@ -255,9 +274,9 @@ class WindowsSubprocessLauncher:
                 stdin_read=stdin_read, stdout_write=stdout_write, stderr_write=stderr_write,
             )
             # Drop the parent's copies of child-side pipe endpoints immediately.
-            for handle in (stdin_read, stdout_write, stderr_write):
-                self._api.close_handle(handle)
-                pipes.remove(handle)
+            _close_parent_pipe_handles(
+                self._api, pipes, (stdin_read, stdout_write, stderr_write)
+            )
             return WindowsProcessHandle(
                 self._api, resources, stdin_write, stdout_read, stderr_read,
             )
