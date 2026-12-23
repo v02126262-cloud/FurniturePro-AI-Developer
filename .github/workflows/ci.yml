@@ -23,6 +23,7 @@ on:
       - feature/openrouter-cooperative-cancellation
       - feature/bounded-provider-response-reading
       - feature/typed-worker-process-spec
+      - feature/worker-child-bootstrap
   pull_request:
     branches:
       - main
@@ -43,6 +44,7 @@ on:
       - feature/openrouter-cooperative-cancellation
       - feature/bounded-provider-response-reading
       - feature/typed-worker-process-spec
+      - feature/worker-child-bootstrap
   workflow_dispatch:
 
 permissions:
