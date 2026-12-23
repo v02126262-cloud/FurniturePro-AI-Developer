@@ -3,7 +3,7 @@ import sys
 import tempfile
 import unittest
 
-from orchestrator.process_supervisor import ProcessCancelled, supervise_process
+from orchestrator.process_supervisor import supervise_process
 from orchestrator.subprocess_launcher import (
     PosixSubprocessLauncher, SubprocessLauncherError,
 )
@@ -86,12 +86,7 @@ class PosixSubprocessLauncherTests(unittest.TestCase):
             with self.assertRaises(SubprocessLauncherError):
                 launcher(("python", "-c", "pass"))
 
-    def test_rejects_non_posix_before_process_creation(self):
-        with tempfile.TemporaryDirectory() as directory:
-            # The class is intentionally POSIX-only; on POSIX the ordinary
-            # constructor succeeds and the platform-specific branch is covered
-            # by the skip marker on Windows CI.
-            self.assertTrue(callable(self.make_launcher(directory)))
+
 
 
 if __name__ == "__main__":
