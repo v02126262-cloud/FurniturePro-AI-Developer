@@ -11,7 +11,8 @@ from dataclasses import dataclass
 import json
 import re
 import sqlite3
-from typing import Callable, Mapping
+import struct
+from typing import BinaryIO, Callable, Mapping
 from urllib.parse import unquote, urlsplit
 
 from .provider_execution import ProviderExecutionContext
@@ -21,6 +22,7 @@ _PROTOCOL_VERSION = 1
 _ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]{0,127}$")
 _MAX_API_KEY_BYTES = 16_384
 _MAX_DATABASE_URL_BYTES = 8_192
+_MAX_RESULT_FRAME_BYTES = 16_777_216
 
 
 class WorkerChildError(RuntimeError):
@@ -183,6 +185,78 @@ def _encode_envelope(
     if len(encoded) > output_limit_bytes:
         raise WorkerChildError("Worker result exceeds the configured IPC output limit.")
     return encoded
+
+
+def _read_exactly(stream: BinaryIO, size: int) -> bytes:
+    chunks = bytearray()
+    while len(chunks) < size:
+        chunk = stream.read(size - len(chunks))
+        if not isinstance(chunk, bytes) or not chunk:
+            raise WorkerChildError("IPC frame ended before the declared payload was complete.")
+        chunks.extend(chunk)
+    return bytes(chunks)
+
+
+def read_ipc_frame(stream: BinaryIO, *, max_bytes: int = 16_384) -> bytes:
+    """Read exactly one length-prefixed frame; the sender must close its write end."""
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or not 1 <= max_bytes <= _MAX_RESULT_FRAME_BYTES:
+        raise ValueError("max_bytes is outside the IPC frame limit.")
+    header = _read_exactly(stream, 4)
+    size = struct.unpack("!I", header)[0]
+    if not 1 <= size <= max_bytes:
+        raise WorkerChildError("IPC frame length is outside the permitted limit.")
+    payload = _read_exactly(stream, size)
+    if stream.read(1):
+        raise WorkerChildError("IPC channel must contain exactly one request frame.")
+    return payload
+
+
+def write_ipc_frame(stream: BinaryIO, payload: bytes, *, max_bytes: int) -> None:
+    """Write one bounded length-prefixed frame and flush the IPC stream."""
+    if not isinstance(payload, bytes) or not payload:
+        raise WorkerChildError("IPC response must be non-empty bytes.")
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or not 1 <= max_bytes <= _MAX_RESULT_FRAME_BYTES:
+        raise ValueError("max_bytes is outside the IPC frame limit.")
+    if len(payload) > max_bytes:
+        raise WorkerChildError("IPC response exceeds its configured frame limit.")
+    frame = struct.pack("!I", len(payload)) + payload
+    view = memoryview(frame)
+    while view:
+        written = stream.write(view)
+        if not isinstance(written, int) or written <= 0:
+            raise WorkerChildError("IPC stream did not accept the complete response frame.")
+        view = view[written:]
+    flush = getattr(stream, "flush", None)
+    if callable(flush):
+        flush()
+
+
+def serve_worker_child(
+    input_stream: BinaryIO,
+    output_stream: BinaryIO,
+    *,
+    environment: Mapping[str, str],
+    allowed_environment_names: tuple[str, ...],
+    runtime_factory: Callable[
+        [WorkerProcessSpec, object, str, ProviderExecutionContext], object
+    ],
+    sqlite_connect: Callable[..., object] = sqlite3.connect,
+    postgresql_connect: Callable[[str], object] | None = None,
+) -> WorkerChildOutcome:
+    """Serve one framed IPC request and emit exactly one bounded result frame."""
+    request = read_ipc_frame(input_stream, max_bytes=16_384)
+    outcome = run_worker_child(
+        request,
+        environment=environment,
+        allowed_environment_names=allowed_environment_names,
+        runtime_factory=runtime_factory,
+        sqlite_connect=sqlite_connect,
+        postgresql_connect=postgresql_connect,
+    )
+    write_ipc_frame(
+        output_stream, outcome.payload, max_bytes=_MAX_RESULT_FRAME_BYTES
+    )
+    return outcome
 
 
 def run_worker_child(
