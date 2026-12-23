@@ -3,6 +3,7 @@ import socket
 import stat
 import tempfile
 import unittest
+from unittest import mock
 
 from orchestrator.docker_socket_security import (
     DockerSocketSecurityError,
@@ -41,8 +42,11 @@ class DockerSocketSecurityTests(unittest.TestCase):
         os.chmod(self.path, 0o660)
         os.chmod(self.temp.name, 0o750)
         try:
-            with self.assertRaisesRegex(DockerSocketSecurityError, "untrusted group"):
-                validate_docker_socket_path(self.path)
+            socket_gid = os.lstat(self.path).st_gid
+            with mock.patch("orchestrator.docker_socket_security.os.getgroups", return_value=[]), \
+                 mock.patch("orchestrator.docker_socket_security.os.getgid", return_value=socket_gid + 1):
+                with self.assertRaisesRegex(DockerSocketSecurityError, "untrusted group"):
+                    validate_docker_socket_path(self.path)
         finally:
             os.chmod(self.temp.name, 0o700)
 
