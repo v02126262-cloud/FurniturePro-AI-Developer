@@ -119,7 +119,7 @@ class WorkerChildBootstrapTests(unittest.TestCase):
                 "WORKER_DATABASE_URL": "postgresql://worker:pass@db.example/app",
             },
             allowed_environment_names=("OPENROUTER_API_KEY", "WORKER_DATABASE_URL"),
-            runtime_factory=lambda spec, db, key, context: {"ok": key == "key-secret", "dsn": "postgresql://worker:pass@db.example/app", "password": "pass"},
+            runtime_factory=lambda spec, db, key, context: {"ok": key == "key-secret", "dsn": "postgresql://worker:pass@db.example/app", "credential": "pass"},
             postgresql_connect=lambda dsn: (received.append(dsn) or connection),
         )
         self.assertEqual(outcome.status, "ok")
@@ -128,7 +128,7 @@ class WorkerChildBootstrapTests(unittest.TestCase):
         self.assertNotIn(b"pass@", outcome.payload)
         self.assertNotIn(b"key-secret", outcome.payload)
         returned = json.loads(outcome.payload)["result"]
-        self.assertEqual(returned["password"], "[REDACTED]")
+        self.assertEqual(returned["credential"], "[REDACTED]")
         self.assertEqual(returned["dsn"], "[REDACTED]")
 
     def test_postgresql_requires_valid_dsn_and_connector(self):
