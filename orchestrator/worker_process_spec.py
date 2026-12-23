@@ -133,7 +133,11 @@ class WorkerProcessSpec:
             raw = payload
         else:
             raise WorkerProcessSpecError("Worker process spec must be text or UTF-8 bytes.")
-        if len(raw.encode("utf-8")) > _MAX_SPEC_BYTES:
+        try:
+            encoded_size = len(raw.encode("utf-8"))
+        except UnicodeEncodeError as exc:
+            raise WorkerProcessSpecError("Worker process spec must be valid Unicode.") from exc
+        if encoded_size > _MAX_SPEC_BYTES:
             raise WorkerProcessSpecError("Worker process spec exceeds the size limit.")
         try:
             data = json.loads(raw, object_pairs_hook=_unique_object)
