@@ -4,6 +4,8 @@ import unittest
 from unittest.mock import patch
 
 from orchestrator.openai_compatible import OpenAICompatibleAdapter
+from orchestrator.provider_execution import ProviderExecutionContext, ProviderExecutionCancelled
+import threading
 from orchestrator.providers import AdapterResponse, GenerationRequest, ProviderError, ProviderFailure
 
 
@@ -166,6 +168,54 @@ class OpenAICompatibleAdapterTests(unittest.TestCase):
             with self.assertRaises(ProviderError) as caught:
                 adapter.generate(GenerationRequest("qa", "test"))
         self.assertNotIn("secret-value", str(caught.exception))
+
+
+    def test_context_uses_remaining_deadline_as_transport_timeout(self):
+        adapter = self.adapter(timeout_seconds=30)
+        opener = FakeOpener(FakeResponse(response()))
+        adapter._opener = opener
+        execution = ProviderExecutionContext.start(2.0)
+        with patch.dict(os.environ, {"TEST_AI_PROVIDER_KEY": "secret-value"}):
+            result = adapter.generate_with_context(
+                GenerationRequest("qa", "Check tests"), execution
+            )
+        self.assertEqual(result.text, "Hello from test")
+        self.assertGreater(opener.timeout, 0)
+        self.assertLessEqual(opener.timeout, 2.0)
+
+    def test_pre_cancelled_context_never_opens_network_request(self):
+        adapter = self.adapter()
+        opener = FakeOpener(FakeResponse(response()))
+        adapter._opener = opener
+        cancelled = threading.Event()
+        cancelled.set()
+        execution = ProviderExecutionContext.start(5.0, cancelled)
+        with patch.dict(os.environ, {"TEST_AI_PROVIDER_KEY": "secret-value"}):
+            with self.assertRaises(ProviderExecutionCancelled):
+                adapter.generate_with_context(
+                    GenerationRequest("qa", "Check tests", cancel_event=cancelled),
+                    execution,
+                )
+        self.assertIsNone(opener.request)
+
+    def test_cancellation_during_response_read_rejects_late_completion(self):
+        cancelled = threading.Event()
+        class CancellingResponse(FakeResponse):
+            def read(self, size=-1):
+                data = super().read(size)
+                cancelled.set()
+                return data
+        adapter = self.adapter()
+        opener = FakeOpener(CancellingResponse(response()))
+        adapter._opener = opener
+        execution = ProviderExecutionContext.start(5.0, cancelled)
+        with patch.dict(os.environ, {"TEST_AI_PROVIDER_KEY": "secret-value"}):
+            with self.assertRaises(ProviderExecutionCancelled):
+                adapter.generate_with_context(
+                    GenerationRequest("qa", "Check tests", cancel_event=cancelled),
+                    execution,
+                )
+        self.assertIsNotNone(opener.request)
 
     def test_invalid_limits_are_rejected(self):
         with self.assertRaises(ValueError):
