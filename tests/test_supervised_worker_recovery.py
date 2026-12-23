@@ -96,7 +96,8 @@ class SupervisedWorkerCrashRecoveryTests(unittest.TestCase):
             )
             self.assertTrue(report["ok"], report.get("issues"))
             item = next(value for value in report["items"] if value["task_id"] == task_id)
-            self.assertEqual(item["classification"], "provider_outcome_unknown")
+            self.assertEqual(item["classification"], "expired_lease")
+            self.assertEqual(item["provider_safety"], "manual_reconciliation_required")
             self.assertEqual(
                 item["recommendation"],
                 "manual_provider_reconciliation_no_reissue",
