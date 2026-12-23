@@ -1,8 +1,7 @@
-"""Injectable Win32 process API contract and safe command-line construction.
+"""Injectable Win32 process API contract, concrete ctypes adapter, and quoting.
 
-This module is platform-neutral: importing it never loads Win32 libraries and
-it does not launch processes. A concrete Windows adapter must implement the
-facade only after its handle ownership and failure semantics are tested.
+Importing this module is platform-neutral: Win32 libraries are loaded only when
+CtypesWindowsProcessApi is instantiated on Windows.
 """
 from __future__ import annotations
 
