@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from .process_supervisor import ProcessHandle
+from .docker_socket_security import validate_docker_socket_path
 
 
 class SubprocessAdapterError(RuntimeError):
@@ -176,6 +177,12 @@ class PosixSubprocessLauncher:
         if (not isinstance(argv, tuple) or not argv or argv[0] not in self._allowed
                 or any(not isinstance(part, str) or not part or "\x00" in part for part in argv)):
             raise SubprocessAdapterError("Command is not in the exact executable allowlist.")
+        docker_host = self._environment.get("DOCKER_HOST")
+        if docker_host is not None:
+            # Revalidate immediately before every Docker CLI operation. Parent
+            # directory permissions prevent replacement by a different UID;
+            # the Engine API probe separately verifies SO_PEERCRED.
+            validate_docker_socket_path(docker_host[len("unix://"):])
         try:
             process = subprocess.Popen(
                 argv,

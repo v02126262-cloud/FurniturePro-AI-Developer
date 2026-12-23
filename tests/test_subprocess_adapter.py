@@ -4,6 +4,7 @@ import tempfile
 import unittest
 
 from orchestrator.process_supervisor import supervise_process
+from orchestrator.docker_socket_security import DockerSocketSecurityError
 from orchestrator.subprocess_adapter import (
     PosixSubprocessLauncher,
     SubprocessAdapterError,
@@ -78,6 +79,15 @@ class PosixSubprocessAdapterTests(unittest.TestCase):
                 cwd=self.temp.name,
                 environment={"API_KEY": "must-not-pass"},
             )
+
+    def test_rejects_missing_docker_socket_before_process_launch(self):
+        launcher = PosixSubprocessLauncher(
+            allowed_executables=(self.executable,),
+            cwd=self.temp.name,
+            environment={"DOCKER_HOST": "unix://" + os.path.join(self.temp.name, "missing.sock")},
+        )
+        with self.assertRaises(DockerSocketSecurityError):
+            launcher((self.executable, "-c", "raise SystemExit(0)"))
 
     def test_rejects_remote_docker_host(self):
         with self.assertRaises(ValueError):

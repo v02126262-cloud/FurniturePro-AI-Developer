@@ -1,8 +1,13 @@
+import os
+import socket
+import tempfile
 import unittest
+from unittest.mock import patch
 
 from orchestrator.docker_engine_probe import (
     DockerEngineAPIProbe,
     DockerEngineProbeError,
+    _UnixHTTPConnection,
 )
 
 
@@ -48,6 +53,25 @@ class DockerEngineAPIProbeTests(unittest.TestCase):
         self.assertEqual(connection.request_args[0], "GET")
         self.assertEqual(connection.request_args[1], "/v1.41/info")
         self.assertEqual(connection.request_args[2], {"Accept": "application/json"})
+        self.assertTrue(connection.closed)
+
+    def test_ping_uses_read_only_endpoint_and_validates_response(self):
+        probe, connection = self.make_probe(FakeResponse(body=b"OK"))
+        self.assertEqual(probe.ping(), "OK")
+        self.assertEqual(connection.request_args[0], "GET")
+        self.assertEqual(connection.request_args[1], "/_ping")
+        self.assertEqual(connection.request_args[2], {"Accept": "text/plain"})
+        self.assertTrue(connection.closed)
+
+        probe, _ = self.make_probe(FakeResponse(body=b"NOT OK"))
+        with self.assertRaises(DockerEngineProbeError):
+            probe.ping()
+
+    def test_daemon_version_uses_read_only_unversioned_endpoint(self):
+        probe, connection = self.make_probe(FakeResponse(body=b'{"Version":"29.0"}'))
+        self.assertEqual(probe.daemon_version(), {"Version": "29.0"})
+        self.assertEqual(connection.request_args[0], "GET")
+        self.assertEqual(connection.request_args[1], "/version")
         self.assertTrue(connection.closed)
 
     def test_image_reference_is_encoded_as_one_path_segment(self):
@@ -141,6 +165,43 @@ class DockerEngineAPIProbeTests(unittest.TestCase):
             probe.inspect_image("")
         self.assertIsNone(connection.request_args)
         self.assertFalse(connection.closed)
+
+
+class UnixHTTPConnectionSecurityTests(unittest.TestCase):
+    def test_connect_checks_real_socket_and_peer_uid(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "docker.sock")
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.bind(path)
+            server.listen(1)
+            connection = _UnixHTTPConnection(path, 1.0)
+            try:
+                connection.connect()
+                self.assertIsNotNone(connection.sock)
+                accepted, _ = server.accept()
+                accepted.close()
+            finally:
+                connection.close()
+                server.close()
+
+    def test_connect_rejects_socket_identity_change_during_connect(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "docker.sock")
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.bind(path)
+            server.listen(1)
+            connection = _UnixHTTPConnection(path, 1.0)
+            identities = [(1, 2, os.getuid(), os.getgid(), 0o600),
+                          (1, 3, os.getuid(), os.getgid(), 0o600)]
+            try:
+                with patch(
+                    "orchestrator.docker_engine_probe.validate_docker_socket_path",
+                    side_effect=identities,
+                ), self.assertRaises(DockerEngineProbeError):
+                    connection.connect()
+            finally:
+                connection.close()
+                server.close()
 
 
 if __name__ == "__main__":

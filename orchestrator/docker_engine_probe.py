@@ -10,6 +10,12 @@ import json
 import re
 import socket
 from typing import Callable, Mapping
+
+from .docker_socket_security import (
+    DockerSocketSecurityError,
+    validate_docker_socket_path,
+    verify_unix_socket_peer,
+)
 from urllib.parse import quote
 
 _API_VERSION = re.compile(r"^v[0-9]+[.][0-9]+$")
@@ -30,10 +36,23 @@ class _UnixHTTPConnection(http.client.HTTPConnection):
         connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         connection.settimeout(self.timeout)
         try:
+            # Protect against cross-UID socket replacement and bind this actual
+            # connection to the expected rootless daemon user.
+            before = validate_docker_socket_path(self._socket_path)
             connection.connect(self._socket_path)
-        except Exception:
+            verify_unix_socket_peer(connection)
+            after = validate_docker_socket_path(self._socket_path)
+            if before != after:
+                raise DockerSocketSecurityError(
+                    "Docker socket identity changed while the connection was established."
+                )
+        except Exception as exc:
             connection.close()
-            raise
+            if isinstance(exc, DockerEngineProbeError):
+                raise
+            raise DockerEngineProbeError(
+                "Docker Unix socket path or peer identity could not be verified."
+            ) from exc
         self.sock = connection
 
 
@@ -66,6 +85,31 @@ class DockerEngineAPIProbe:
     def docker_endpoint(self) -> str:
         """The exact local Unix socket endpoint used by this read-only probe."""
         return "unix://" + self._socket_path
+
+    def ping(self) -> str:
+        """Verify the Engine API is responsive using the read-only GET /_ping endpoint."""
+        connection = self._connection_factory(self._socket_path, self._timeout)
+        try:
+            connection.request("GET", "/_ping", headers={"Accept": "text/plain"})
+            response = connection.getresponse()
+            if response.status != 200:
+                raise DockerEngineProbeError(
+                    f"Docker Engine ping returned unexpected HTTP status {response.status}."
+                )
+            raw = response.read(64)
+            if raw.strip() != b"OK":
+                raise DockerEngineProbeError("Docker Engine returned an invalid ping response.")
+            return "OK"
+        except DockerEngineProbeError:
+            raise
+        except (OSError, http.client.HTTPException, TimeoutError) as exc:
+            raise DockerEngineProbeError("Docker Engine ping failed.") from exc
+        finally:
+            connection.close()
+
+    def daemon_version(self) -> Mapping[str, object]:
+        """Return Docker Engine version metadata through the read-only GET /version endpoint."""
+        return self._get_object("/version")
 
     def daemon_info(self) -> Mapping[str, object]:
         return self._get_object(f"/{self._api_version}/info")
