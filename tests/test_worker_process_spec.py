@@ -27,6 +27,17 @@ class WorkerProcessSpecTests(unittest.TestCase):
         self.assertIn("OPENROUTER_API_KEY", encoded)
         self.assertNotIn("secret-value", encoded)
 
+    def test_allows_only_the_free_model_suffix(self):
+        accepted = self.sqlite_spec(model_id="openai/gpt-oss-120b:free")
+        self.assertTrue(accepted.model_id.endswith(":free"))
+        for model_id in (
+            "openai/gpt-oss-120b:paid",
+            "openai/gpt-oss-120b:free:other",
+            "openai/gpt-oss-120b:",
+        ):
+            with self.subTest(model_id=model_id), self.assertRaises(WorkerProcessSpecError):
+                self.sqlite_spec(model_id=model_id)
+
     def test_postgresql_spec_references_dsn_environment_name_only(self):
         spec = WorkerProcessSpec(
             worker_id="pg-worker",
