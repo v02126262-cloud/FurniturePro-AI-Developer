@@ -55,7 +55,10 @@ payload cap; the supervisor currently caps aggregate stdout/stderr at 10 MB.
 The helper returns the validated response and bounded process metadata. It
 does not expose stderr or exception text as worker results. When no explicit
 parent timeout is supplied, the hard deadline is the smaller of the spec's
-execution timeout and the supervisor's 600-second ceiling.
+execution timeout and the supervisor's 600-second ceiling. An explicit parent
+timeout may shorten, but never extend, the worker spec deadline. Parent
+cancellation is propagated only after the supervisor confirms process-group
+termination and cleanup.
 
 ## Security properties
 
