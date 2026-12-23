@@ -149,6 +149,14 @@ def assert_fenced_queue_contract(testcase, queue, *, now):
     testcase.assertEqual(second.task_id, task_id)
     testcase.assertEqual(second.lease_generation, first.lease_generation + 1)
 
+    # A stale worker must not extend its old lease after another worker has
+    # reclaimed the task, even when the stale claim still carries a valid
+    # worker identity and an earlier successful renewal.
+    with testcase.assertRaises(QueueError):
+        queue.renew_claim(
+            renewed, lease_seconds=30, now=reclaimed_at + timedelta(seconds=1),
+        )
+
     with testcase.assertRaises(QueueError):
         queue.complete_claim(renewed, now=reclaimed_at + timedelta(seconds=1))
 
