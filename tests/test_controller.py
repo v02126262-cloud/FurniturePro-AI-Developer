@@ -454,7 +454,8 @@ class ResumableControllerTests(unittest.TestCase):
             def lose_lease_during_provider(request):
                 self.assertIs(request.cancel_event, heartbeat_instances[0].cancel_event)
                 heartbeat_instances[0].cancel_event.set()
-                return original_generate(request)
+                original_generate(request)
+                raise RuntimeError("simulated provider cancellation after lease loss")
 
             adapter.generate = lose_lease_during_provider
 
