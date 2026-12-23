@@ -184,6 +184,31 @@ class ProcessSupervisorTests(unittest.TestCase):
             )
         self.assertEqual(called, [])
 
+
+    def test_startup_callback_exception_stops_process_before_close(self):
+        process = FakeProcess(never_exit=True)
+
+        def failed_handoff(handle):
+            raise RuntimeError("request handoff failed")
+
+        with self.assertRaisesRegex(RuntimeError, "request handoff failed"):
+            supervise_process(
+                ("trusted-tool",), lambda argv: process,
+                timeout_seconds=2, output_limit_bytes=20,
+                on_started=failed_handoff,
+            )
+        self.assertTrue(process.terminated)
+        self.assertTrue(process.closed)
+
+    def test_rejects_invalid_startup_callback_before_launch(self):
+        called = []
+        with self.assertRaises(ValueError):
+            supervise_process(
+                ("trusted-tool",), lambda argv: called.append(argv),
+                timeout_seconds=1, output_limit_bytes=20, on_started=True,
+            )
+        self.assertEqual(called, [])
+
     def test_rejects_invalid_command_and_limits_before_launch(self):
         called = []
         def launcher(argv):
