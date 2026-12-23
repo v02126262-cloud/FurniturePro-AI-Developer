@@ -128,6 +128,8 @@ class PosixSubprocessLauncherTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     handle.write_stdin(b"x" * 20, max_bytes=10)
                 handle.write_stdin(b"ok", max_bytes=10)
+                with self.assertRaises(SubprocessLauncherError):
+                    handle.write_stdin(b"second", max_bytes=10)
                 handle.close_stdin()
                 with self.assertRaises(SubprocessLauncherError):
                     handle.write_stdin(b"again", max_bytes=10)
