@@ -1,6 +1,8 @@
+import os
 import unittest
 
 from orchestrator.windows_process_api import (
+    CtypesWindowsProcessApi,
     build_windows_command_line,
     quote_windows_argument,
 )
@@ -42,6 +44,20 @@ class WindowsArgumentQuotingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_windows_command_line(("worker.exe", "x" * 32760))
 
+
+
+class WindowsNativeApiSmokeTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "requires the Windows kernel")
+    def test_ctypes_adapter_creates_pipe_with_valid_handles(self):
+        api = CtypesWindowsProcessApi()
+        read_handle, write_handle = api.create_pipe(child_reads=True)
+        try:
+            self.assertGreater(read_handle, 0)
+            self.assertGreater(write_handle, 0)
+            self.assertNotEqual(read_handle, write_handle)
+        finally:
+            api.close_handle(read_handle)
+            api.close_handle(write_handle)
 
 if __name__ == "__main__":
     unittest.main()
