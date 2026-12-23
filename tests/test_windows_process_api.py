@@ -156,10 +156,10 @@ class WindowsNativeApiSmokeTests(unittest.TestCase):
         resources = None
         try:
             environment = {
-                "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows),
+                "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
                 "WINDIR": os.environ.get("WINDIR", r"C:\Windows),
                 "PATH": os.environ.get("PATH", ""),
-                "TEMP": os.environ.get("TEMP", r"C:\Windows\Temp),
+                "TEMP": os.environ.get("TEMP", r"C:\Windows\Temp"),
                 "TMP": os.environ.get("TMP", r"C:\Windows\Temp),
             }
             resources = launch_suspended_in_job(
