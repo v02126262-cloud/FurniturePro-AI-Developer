@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from orchestrator.worker_child import WorkerChildError
 from orchestrator.worker_process_client import (
     run_trusted_sqlite_openrouter_child,
 )
