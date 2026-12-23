@@ -160,6 +160,24 @@ def assert_fenced_queue_contract(testcase, queue, *, now):
     with testcase.assertRaises(QueueError):
         queue.complete_claim(renewed, now=reclaimed_at + timedelta(seconds=1))
 
+    # A stale worker must not block or reschedule the replacement worker's
+    # claim. These mutations must be fenced by the same exact generation.
+    with testcase.assertRaises(QueueError):
+        queue.block_claim(
+            renewed, reason="stale worker attempted to block",
+            now=reclaimed_at + timedelta(seconds=1),
+        )
+    with testcase.assertRaises(QueueError):
+        queue.schedule_retry(
+            renewed, failure_class="rate_limited",
+            now=reclaimed_at + timedelta(seconds=1),
+        )
+
+    still_owned = queue.get(task_id)
+    testcase.assertEqual(still_owned.status.value, "claimed")
+    testcase.assertEqual(still_owned.worker_id, "contract-worker-b")
+    testcase.assertEqual(still_owned.lease_generation, second.lease_generation)
+
     completed = queue.complete_claim(
         second, now=reclaimed_at + timedelta(seconds=2),
     )
