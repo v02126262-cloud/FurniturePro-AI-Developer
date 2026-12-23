@@ -43,6 +43,7 @@ def _close_parent_pipe_handles(
 class WindowsProcessHandle(ProcessHandle):
     _EOF = object()
     _READ_ERROR = object()
+    _WRITE_ERROR = object()
 
     def __init__(
         self,
@@ -59,6 +60,11 @@ class WindowsProcessHandle(ProcessHandle):
         self._stderr_read = stderr_read
         self._stdin_closed = False
         self._stdin_written = False
+        self._stdin_close_requested = False
+        self._stdin_handle_closed = False
+        self._stdin_lock = threading.Lock()
+        self._stdin_writer: threading.Thread | None = None
+        self._stdin_write_error: BaseException | None = None
         self._closed = False
         self._events: queue.Queue[tuple[str, object]] = queue.Queue(maxsize=32)
         self._pending: deque[tuple[str, bytes]] = deque()
@@ -103,26 +109,60 @@ class WindowsProcessHandle(ProcessHandle):
         for thread in self._threads:
             thread.start()
 
+    def _close_stdin_handle(self) -> None:
+        with self._stdin_lock:
+            if self._stdin_handle_closed:
+                return
+            self._stdin_handle_closed = True
+        self._api.close_handle(self._stdin_write)
+
+    def _write_stdin_worker(self, payload: bytes) -> None:
+        error: BaseException | None = None
+        try:
+            self._api.write_pipe(self._stdin_write, payload)
+        except BaseException as exc:
+            error = exc
+        with self._stdin_lock:
+            if error is not None:
+                self._stdin_write_error = error
+            close_after_write = self._stdin_close_requested
+        if close_after_write:
+            try:
+                self._close_stdin_handle()
+            except BaseException as exc:
+                with self._stdin_lock:
+                    if self._stdin_write_error is None:
+                        self._stdin_write_error = exc
+        if error is not None or self._stdin_write_error is not None:
+            self._emit(("stdin", self._WRITE_ERROR))
+
     def write_stdin(self, payload: bytes, *, max_bytes: int = 16_384) -> None:
-        if self._stdin_closed:
-            raise WindowsSubprocessLauncherError("Child stdin is already closed.")
-        if self._stdin_written:
-            raise WindowsSubprocessLauncherError("The one-shot child request was already delivered.")
         if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or not 1 <= max_bytes <= 16_384:
             raise ValueError("max_bytes must be an integer from 1 to 16384.")
         if not isinstance(payload, bytes) or not payload or len(payload) > max_bytes:
             raise ValueError("stdin payload is empty or exceeds its configured limit.")
-        self._stdin_written = True
-        try:
-            self._api.write_pipe(self._stdin_write, payload)
-        except Exception as exc:
-            raise WindowsSubprocessLauncherError("Child request could not be delivered.") from exc
+        with self._stdin_lock:
+            if self._stdin_closed:
+                raise WindowsSubprocessLauncherError("Child stdin is already closed.")
+            if self._stdin_written:
+                raise WindowsSubprocessLauncherError("The one-shot child request was already delivered.")
+            self._stdin_written = True
+            writer = threading.Thread(
+                target=self._write_stdin_worker, args=(payload,),
+                name="windows-worker-stdin", daemon=True,
+            )
+            self._stdin_writer = writer
+            writer.start()
 
     def close_stdin(self) -> None:
-        if self._stdin_closed:
-            return
-        self._stdin_closed = True
-        self._api.close_handle(self._stdin_write)
+        with self._stdin_lock:
+            if self._stdin_closed:
+                return
+            self._stdin_closed = True
+            self._stdin_close_requested = True
+            writer = self._stdin_writer
+        if writer is None or not writer.is_alive():
+            self._close_stdin_handle()
 
     def poll(self) -> int | None:
         if not self._api.wait_process(self._resources.process, 0):
@@ -150,6 +190,12 @@ class WindowsProcessHandle(ProcessHandle):
                     break
             if data is self._READ_ERROR:
                 raise WindowsSubprocessLauncherError("Child output stream could not be read.")
+            if data is self._WRITE_ERROR:
+                with self._stdin_lock:
+                    write_error = self._stdin_write_error
+                raise WindowsSubprocessLauncherError(
+                    "Child request could not be delivered."
+                ) from write_error
             if data is self._EOF:
                 self._eof_streams.add(name)
                 continue
@@ -196,11 +242,28 @@ class WindowsProcessHandle(ProcessHandle):
             return
         self._closed = True
         failures: list[BaseException] = []
-        handles = (self._stdout_read, self._stderr_read)
         if not self._stdin_closed:
-            handles = (self._stdin_write, *handles)
-            self._stdin_closed = True
-        for handle in handles:
+            try:
+                self.close_stdin()
+            except BaseException as exc:
+                failures.append(exc)
+        writer = self._stdin_writer
+        if writer is not None and writer.ident is not None:
+            writer.join(timeout=1.0)
+            if writer.is_alive():
+                failures.append(
+                    WindowsSubprocessLauncherError(
+                        "Windows stdin writer did not stop after child termination."
+                    )
+                )
+        with self._stdin_lock:
+            stdin_handle_closed = self._stdin_handle_closed
+        if not stdin_handle_closed and (writer is None or not writer.is_alive()):
+            try:
+                self._close_stdin_handle()
+            except BaseException as exc:
+                failures.append(exc)
+        for handle in (self._stdout_read, self._stderr_read):
             try:
                 self._api.close_handle(handle)
             except BaseException as exc:
