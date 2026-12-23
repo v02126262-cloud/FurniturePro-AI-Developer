@@ -3,7 +3,7 @@ import sys
 import tempfile
 import unittest
 
-from orchestrator.process_supervisor import supervise_process
+from orchestrator.process_supervisor import ProcessCancelled, supervise_process
 from orchestrator.subprocess_launcher import (
     PosixSubprocessLauncher, SubprocessLauncherError,
 )
@@ -79,6 +79,27 @@ class PosixSubprocessLauncherTests(unittest.TestCase):
             )
         self.assertTrue(result.terminated)
         self.assertTrue(result.timed_out or result.exit_code is not None)
+
+
+    def test_cancellation_stops_process_group(self):
+        calls = 0
+
+        def cancel_after_first_poll():
+            nonlocal calls
+            calls += 1
+            return calls >= 2
+
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(ProcessCancelled):
+                supervise_process(
+                    (sys.executable, "-c", "import time; time.sleep(30)"),
+                    self.make_launcher(directory),
+                    timeout_seconds=3,
+                    output_limit_bytes=1024,
+                    cancel_check=cancel_after_first_poll,
+                    termination_grace_seconds=0.2,
+                    poll_interval_seconds=0.01,
+                )
 
     def test_rejects_non_absolute_executable(self):
         with tempfile.TemporaryDirectory() as directory:
