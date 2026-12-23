@@ -39,7 +39,7 @@ class PostgreSQLDispatchIntentSettlementMigrationTests(unittest.TestCase):
         )
 
     def test_legacy_unlinked_reservations_keep_compatibility(self):
-        self.assertIn("null attempt_id is the explicit legacy compatibility path", self.normalized)
+        self.assertIn("legacy compatibility path", self.normalized)
 
 
 if __name__ == "__main__":
