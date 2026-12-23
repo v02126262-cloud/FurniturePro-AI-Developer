@@ -63,6 +63,17 @@ class WindowsNativeApiSmokeTests(unittest.TestCase):
 
 
     @unittest.skipUnless(os.name == "nt", "requires the Windows kernel")
+    def test_pipe_accepts_maximum_request_without_reader_blocking(self):
+        api = CtypesWindowsProcessApi()
+        read_handle, write_handle = api.create_pipe(child_reads=True)
+        try:
+            api.write_pipe(write_handle, b"x" * 16_384)
+        finally:
+            api.close_handle(read_handle)
+            api.close_handle(write_handle)
+
+
+    @unittest.skipUnless(os.name == "nt", "requires the Windows kernel")
     def test_real_child_is_created_suspended_assigned_and_reaped(self):
         api = CtypesWindowsProcessApi()
         stdin_read, stdin_write = api.create_pipe(child_reads=True)
