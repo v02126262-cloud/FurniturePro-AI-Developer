@@ -1,10 +1,15 @@
+import io
 import json
+import struct
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 
-from orchestrator.worker_child import WorkerChildError, run_worker_child
+from orchestrator.worker_child import (
+    WorkerChildError, read_ipc_frame, run_worker_child, serve_worker_child,
+    write_ipc_frame,
+)
 from orchestrator.worker_process_spec import WorkerProcessSpec
 
 
@@ -202,6 +207,44 @@ class WorkerChildBootstrapTests(unittest.TestCase):
         result = json.loads(outcome.payload)["result"]
         self.assertEqual(result["nested"][0], "[REDACTED]")
         self.assertIn("[REDACTED]", result["nested"][1])
+
+    def test_ipc_frame_round_trip_and_exact_single_message_boundary(self):
+        output = io.BytesIO()
+        write_ipc_frame(output, b'{"version":1}', max_bytes=1024)
+        framed = output.getvalue()
+        self.assertEqual(struct.unpack("!I", framed[:4])[0], len(b'{"version":1}'))
+        self.assertEqual(read_ipc_frame(io.BytesIO(framed), max_bytes=1024), b'{"version":1}')
+        with self.assertRaises(WorkerChildError):
+            read_ipc_frame(io.BytesIO(framed + b"extra"), max_bytes=1024)
+
+    def test_ipc_frame_rejects_truncation_and_oversized_lengths(self):
+        with self.assertRaises(WorkerChildError):
+            read_ipc_frame(io.BytesIO(b"\x00\x00"), max_bytes=1024)
+        with self.assertRaises(WorkerChildError):
+            read_ipc_frame(io.BytesIO(struct.pack("!I", 5) + b"ab"), max_bytes=1024)
+        with self.assertRaises(WorkerChildError):
+            read_ipc_frame(io.BytesIO(struct.pack("!I", 2048) + b"x" * 2048), max_bytes=1024)
+
+    def test_serve_worker_child_reads_one_request_and_writes_one_bounded_response(self):
+        spec = self.sqlite_spec()
+        request = spec.to_json().encode("utf-8")
+        incoming = io.BytesIO(struct.pack("!I", len(request)) + request)
+        outgoing = io.BytesIO()
+        connection = FakeConnection()
+        outcome = serve_worker_child(
+            incoming,
+            outgoing,
+            environment={"OPENROUTER_API_KEY": "test-secret"},
+            allowed_environment_names=("OPENROUTER_API_KEY",),
+            runtime_factory=lambda received, db, key, context: {"worker": received.worker_id},
+            sqlite_connect=lambda *args, **kwargs: connection,
+        )
+        framed = outgoing.getvalue()
+        size = struct.unpack("!I", framed[:4])[0]
+        self.assertEqual(size, len(framed) - 4)
+        self.assertEqual(json.loads(framed[4:])["result"]["worker"], spec.worker_id)
+        self.assertEqual(outcome.status, "ok")
+        self.assertTrue(connection.closed)
 
     def test_rejects_non_tuple_allowlist(self):
         spec = self.sqlite_spec()
