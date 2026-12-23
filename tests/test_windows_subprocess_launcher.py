@@ -58,6 +58,23 @@ class WindowsSubprocessLauncherIntegrationTests(unittest.TestCase):
         self.assertTrue(result.terminated)
 
 
+
+    def test_timeout_terminates_descendant_processes_in_job(self):
+        launcher = self.make_launcher()
+        code = (
+            "import subprocess, sys, time; "
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+            "time.sleep(30)"
+        )
+        result = supervise_process(
+            (sys.executable, "-c", code), launcher,
+            timeout_seconds=0.5, output_limit_bytes=4096,
+            termination_grace_seconds=0.1,
+            on_started=lambda handle: handle.close_stdin(),
+        )
+        self.assertTrue(result.timed_out)
+        self.assertTrue(result.terminated)
+
 class WindowsSubprocessLauncherPlatformGuardTests(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "non-Windows platform guard")
     def test_launcher_refuses_non_windows_hosts(self):
