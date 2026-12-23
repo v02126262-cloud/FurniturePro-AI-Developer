@@ -7,6 +7,7 @@ durable free-tier registry before any provider request is sent.
 from __future__ import annotations
 
 from contextlib import ExitStack
+from pathlib import Path
 import time
 
 from .approvals import SQLiteApprovalLedger
@@ -55,6 +56,22 @@ def run_trusted_sqlite_worker_runtime(
         raise ValueError("A bounded child execution context is required.")
     if database_connection is None or not callable(getattr(database_connection, "close", None)):
         raise ValueError("A child-owned SQLite connection is required.")
+    execute = getattr(database_connection, "execute", None)
+    if not callable(execute):
+        raise ValueError("The child-owned SQLite connection cannot report its database path.")
+    try:
+        database_list = execute("PRAGMA database_list").fetchall()
+        main_databases = [
+            row for row in database_list
+            if len(row) >= 3 and row[1] == "main"
+        ]
+        connected_path = main_databases[0][2] if len(main_databases) == 1 else None
+        expected_path = Path(spec.sqlite_database_path).expanduser().resolve()
+        actual_path = Path(connected_path).expanduser().resolve() if connected_path else None
+    except Exception:
+        raise ValueError("The child-owned SQLite connection path could not be verified.") from None
+    if actual_path is None or actual_path != expected_path:
+        raise ValueError("The child-owned SQLite connection does not match the worker database path.")
 
     database_path = spec.sqlite_database_path
     with ExitStack() as stack:
