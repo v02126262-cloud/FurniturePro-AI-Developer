@@ -356,21 +356,21 @@ class ProviderGateway:
                 f"Selected provider failed: {type(exc).__name__}",
                 failure_class="unknown", request_outcome="ambiguous",
             )
-            if request_attempt_id is not None:
-                try:
-                    terminal_event = (
-                        "provider_rejected"
-                        if failure.request_outcome == "rejected"
-                        else "transport_error_unknown"
-                    )
-                    self.telemetry_ledger.finish_request(request_attempt_id, terminal_event)
-                except (ProviderUsageLedgerError, ValueError) as ledger_exc:
-                    raise ProviderError("Provider failure could not be journaled; reconcile manually.") from ledger_exc
             if token_reservation is not None:
                 try:
                     self.token_usage_ledger.settle(token_reservation, None, None)
                 except (RuntimeError, ValueError) as ledger_exc:
-                    raise ProviderError("Token reservation could not be settled after provider failure.") from ledger_exc
+                    raise ProviderError("Token reservation could not be settled after provider failure; request remains available for manual reconciliation.") from ledger_exc
+            if request_attempt_id is not None:
+                try:
+                    terminal_event = {
+                        "not_sent": "not_sent",
+                        "rejected": "provider_rejected",
+                        "ambiguous": "transport_error_unknown",
+                    }[failure.request_outcome]
+                    self.telemetry_ledger.finish_request(request_attempt_id, terminal_event)
+                except (ProviderUsageLedgerError, ValueError) as ledger_exc:
+                    raise ProviderError("Provider failure could not be journaled; reconcile manually.") from ledger_exc
             self._record_attempt(request, 0, "provider_error", type(exc).__name__)
             if isinstance(exc, ProviderFailure):
                 raise
