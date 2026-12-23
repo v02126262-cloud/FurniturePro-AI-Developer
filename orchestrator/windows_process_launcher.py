@@ -1,8 +1,9 @@
 """Fail-closed suspended-process launch transaction for the Windows backend.
 
-The transaction is deliberately narrower than ProcessHandle: it proves that
-no child is resumed before Job Object assignment. Pipe creation/I/O and the
-concrete ctypes Win32 adapter remain separate implementation work.
+This module owns the suspended-create / Job Object assignment / resume
+transaction and the process, primary-thread, and job handles it returns.
+Concrete pipe creation and I/O are implemented by the Windows API adapter and
+ProcessHandle-compatible launcher in their respective modules.
 """
 from __future__ import annotations
 
