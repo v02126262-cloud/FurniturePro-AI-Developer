@@ -1,0 +1,53 @@
+import io
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from orchestrator.worker_child import decode_worker_child_frame, write_ipc_frame
+from orchestrator.worker_child_entry import main
+from orchestrator.worker_process_spec import WorkerProcessSpec
+
+
+class WorkerChildEntryTests(unittest.TestCase):
+    def test_fixed_entrypoint_runs_one_sqlite_runtime_request_with_minimal_environment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            spec = WorkerProcessSpec(
+                worker_id="entrypoint-worker",
+                backend="sqlite",
+                sqlite_database_path=str(Path(directory) / "worker.sqlite3"),
+                provider_id="openrouter",
+                model_id="openai/gpt-oss-120b:free",
+                api_key_env="OPENROUTER_API_KEY",
+                max_iterations=1,
+                execution_timeout_seconds=10,
+                output_limit_bytes=4096,
+            )
+            request = io.BytesIO()
+            write_ipc_frame(request, spec.to_json().encode("utf-8"), max_bytes=16_384)
+            output = io.BytesIO()
+            fake_stdin = SimpleNamespace(buffer=io.BytesIO(request.getvalue()))
+            fake_stdout = SimpleNamespace(buffer=output)
+            with patch.object(__import__("sys"), "stdin", fake_stdin), patch.object(
+                __import__("sys"), "stdout", fake_stdout
+            ), patch.dict(
+                os.environ,
+                {"OPENROUTER_API_KEY": "entrypoint-secret", "UNRELATED_SECRET": "must-not-pass"},
+                clear=True,
+            ):
+                self.assertEqual(main(), 0)
+            response = decode_worker_child_frame(
+                output.getvalue(),
+                expected_worker_id="entrypoint-worker",
+                max_bytes=4096,
+            )
+            self.assertEqual(response.status, "ok")
+            self.assertEqual(response.result["iterations"], 1)
+            self.assertNotIn(b"entrypoint-secret", output.getvalue())
+            self.assertNotIn(b"must-not-pass", output.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
