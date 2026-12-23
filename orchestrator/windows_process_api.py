@@ -43,25 +43,25 @@ class WindowsProcessApi(Protocol):
 
 def quote_windows_argument(argument: str) -> str:
     """Quote one argument using the Microsoft C runtime command-line rules."""
-    if not isinstance(argument, str) or "\\x00" in argument:
+    if not isinstance(argument, str) or "\x00" in argument:
         raise ValueError("Windows arguments must be strings without NUL characters.")
-    if argument and not any(char in argument for char in ' \\t\\n\\v"'):
+    if argument and not any(char in argument for char in ' \t\n\v"'):
         return argument
 
     result = ['"']
     backslashes = 0
     for char in argument:
-        if char == "\\\\":
+        if char == "\\":
             backslashes += 1
         elif char == '"':
-            result.append("\\\\" * (backslashes * 2 + 1))
+            result.append("\\" * (backslashes * 2 + 1))
             result.append('"')
             backslashes = 0
         else:
-            result.append("\\\\" * backslashes)
+            result.append("\\" * backslashes)
             result.append(char)
             backslashes = 0
-    result.append("\\\\" * (backslashes * 2))
+    result.append("\\" * (backslashes * 2))
     result.append('"')
     return "".join(result)
 
@@ -70,7 +70,7 @@ def build_windows_command_line(argv: Sequence[str]) -> str:
     """Build a bounded command line; application_name remains separately explicit."""
     if not isinstance(argv, (tuple, list)) or not argv:
         raise ValueError("argv must be a non-empty sequence.")
-    if any(not isinstance(part, str) or not part or "\\x00" in part for part in argv):
+    if any(not isinstance(part, str) or not part or "\x00" in part for part in argv):
         raise ValueError("argv contains an empty or invalid argument.")
     command_line = " ".join(quote_windows_argument(part) for part in argv)
     # CreateProcessW accepts at most 32767 UTF-16 code units including NUL.
