@@ -44,6 +44,17 @@ status fields, and bounded error codes. A trusted worker-specific executable
 entry point and production runtime-factory wiring are still required before
 this becomes an end-to-end worker execution path.
 
+
+`orchestrator.worker_process_client.run_supervised_worker_child` now composes
+that handoff, the process supervisor, and the strict response decoder. It
+serializes one bounded spec frame, writes it once, closes stdin, enforces the
+wall-clock and aggregate-output limits, rejects non-zero exits, and validates
+the response against the expected worker identity. The caller must set the
+supervisor output cap at least four bytes above the spec's declared response
+payload cap; the supervisor currently caps aggregate stdout/stderr at 10 MB.
+The helper returns the validated response and bounded process metadata. It
+does not expose stderr or exception text as worker results.
+
 ## Security properties
 
 - Only the `sqlite` and `postgresql` backends are accepted.
