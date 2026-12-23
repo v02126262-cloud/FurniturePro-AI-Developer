@@ -26,6 +26,7 @@ class PosixSubprocessHandle:
     def __init__(self, process: subprocess.Popen[bytes]) -> None:
         self._process = process
         self._pgid = process.pid
+        self._stdin_closed = False
         self._events: queue.Queue[tuple[str, bytes] | tuple[str, object]] = queue.Queue(maxsize=32)
         self._pending: deque[tuple[str, bytes]] = deque()
         self._eof_streams: set[str] = set()
@@ -54,6 +55,29 @@ class PosixSubprocessHandle:
                 self._emit((name, chunk))
         finally:
             self._emit((name, self._EOF))
+
+    def write_stdin(self, payload: bytes, *, max_bytes: int = 16_384) -> None:
+        """Write one bounded request payload to the child's stdin pipe."""
+        if self._stdin_closed or self._process.stdin is None:
+            raise SubprocessLauncherError("Child stdin is already closed.")
+        if not isinstance(payload, bytes) or not payload or len(payload) > max_bytes:
+            raise ValueError("stdin payload is empty or exceeds its configured limit.")
+        try:
+            self._process.stdin.write(payload)
+            self._process.stdin.flush()
+        except (BrokenPipeError, OSError, ValueError) as exc:
+            raise SubprocessLauncherError("Child request could not be delivered.") from exc
+
+    def close_stdin(self) -> None:
+        """Close the request channel so a one-frame child can verify EOF."""
+        if self._stdin_closed:
+            return
+        self._stdin_closed = True
+        if self._process.stdin is not None:
+            try:
+                self._process.stdin.close()
+            except OSError as exc:
+                raise SubprocessLauncherError("Child request channel could not be closed.") from exc
 
     def poll(self) -> int | None:
         return self._process.poll()
@@ -124,7 +148,7 @@ class PosixSubprocessHandle:
 
     def close(self) -> None:
         self._closed = True
-        for stream in (self._process.stdout, self._process.stderr):
+        for stream in (self._process.stdin, self._process.stdout, self._process.stderr):
             if stream is not None:
                 try:
                     stream.close()
@@ -166,7 +190,7 @@ class PosixSubprocessLauncher:
             process = subprocess.Popen(
                 args,
                 shell=False,
-                stdin=subprocess.DEVNULL,
+                stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 cwd=self._cwd,
