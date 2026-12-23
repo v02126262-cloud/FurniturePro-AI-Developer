@@ -9,13 +9,14 @@ from orchestrator.windows_process_launcher import (
 class FakeWindowsApi:
     def __init__(self, fail_at=None):
         self.fail_at = fail_at
+        self.failures = set(fail_at) if isinstance(fail_at, (set, tuple, list)) else ({fail_at} if fail_at else set())
         self.calls = []
         self.closed = []
         self.next_handles = iter((10, 11, 12))
 
     def _call(self, name, *args):
         self.calls.append((name, *args))
-        if self.fail_at == name:
+        if name in self.failures:
             raise OSError("injected " + name)
 
     def create_process_suspended(self, *args):
@@ -144,7 +145,7 @@ class WindowsLaunchTransactionTests(unittest.TestCase):
         self.assertEqual(api.calls, [])
 
     def test_job_termination_failure_does_not_skip_direct_process_fallback(self):
-        api = FakeWindowsApi("terminate_job")
+        api = FakeWindowsApi({"resume_primary_thread", "terminate_job"})
         with self.assertRaises(WindowsLaunchError):
             self.launch(api)
         names = self.names(api)
@@ -154,7 +155,7 @@ class WindowsLaunchTransactionTests(unittest.TestCase):
         self.assertCountEqual(api.closed, [10, 11, 12])
 
     def test_job_empty_wait_failure_does_not_skip_direct_process_fallback(self):
-        api = FakeWindowsApi("wait_job_empty")
+        api = FakeWindowsApi({"resume_primary_thread", "wait_job_empty"})
         with self.assertRaises(WindowsLaunchError):
             self.launch(api)
         names = self.names(api)
