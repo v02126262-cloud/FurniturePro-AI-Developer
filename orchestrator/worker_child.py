@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import io
 import re
 import sqlite3
 import struct
@@ -37,6 +38,79 @@ class WorkerChildOutcome:
     status: str
     worker_id: str
 
+
+
+@dataclass(frozen=True)
+class WorkerChildResponse:
+    """Validated parent-side view of one child response envelope."""
+
+    worker_id: str
+    status: str
+    result: object = None
+    error_code: str | None = None
+
+
+def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise WorkerChildError("Worker response contains duplicate JSON keys.")
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(value: str) -> object:
+    raise WorkerChildError("Worker response contains a non-standard JSON value.")
+
+
+def decode_worker_child_frame(
+    frame: bytes,
+    *,
+    expected_worker_id: str,
+    max_bytes: int,
+) -> WorkerChildResponse:
+    """Decode and validate exactly one bounded child response frame."""
+    if not isinstance(expected_worker_id, str) or not expected_worker_id.strip():
+        raise ValueError("expected_worker_id must be non-empty text.")
+    if (isinstance(max_bytes, bool) or not isinstance(max_bytes, int)
+            or not 1 <= max_bytes <= _MAX_RESULT_FRAME_BYTES):
+        raise ValueError("max_bytes is outside the IPC frame limit.")
+    if not isinstance(frame, bytes):
+        raise WorkerChildError("Worker response frame must be bytes.")
+    payload = read_ipc_frame(io.BytesIO(frame), max_bytes=max_bytes)
+    try:
+        envelope = json.loads(
+            payload.decode("utf-8", errors="strict"),
+            object_pairs_hook=_unique_json_object,
+            parse_constant=_reject_json_constant,
+        )
+    except WorkerChildError:
+        raise
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise WorkerChildError("Worker response is not valid UTF-8 JSON.") from exc
+    if not isinstance(envelope, dict):
+        raise WorkerChildError("Worker response envelope must be a JSON object.")
+    status = envelope.get("status")
+    if status == "ok":
+        expected_fields = {"version", "worker_id", "status", "result"}
+    elif status == "error":
+        expected_fields = {"version", "worker_id", "status", "error_code"}
+    else:
+        raise WorkerChildError("Worker response status is unsupported.")
+    if set(envelope) != expected_fields:
+        raise WorkerChildError("Worker response envelope fields do not match its status.")
+    version = envelope.get("version")
+    if isinstance(version, bool) or version != _PROTOCOL_VERSION:
+        raise WorkerChildError("Worker response protocol version is unsupported.")
+    worker_id = envelope.get("worker_id")
+    if worker_id != expected_worker_id:
+        raise WorkerChildError("Worker response identity does not match the launched worker.")
+    if status == "ok":
+        return WorkerChildResponse(worker_id=worker_id, status="ok", result=envelope["result"])
+    error_code = envelope.get("error_code")
+    if not isinstance(error_code, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", error_code):
+        raise WorkerChildError("Worker response error code is invalid.")
+    return WorkerChildResponse(worker_id=worker_id, status="error", error_code=error_code)
 
 def _bounded_secret(environment: Mapping[str, str], name: str, limit: int) -> str:
     value = environment.get(name)
