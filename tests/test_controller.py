@@ -267,6 +267,56 @@ class ResumableControllerTests(unittest.TestCase):
             f"role:{self.run.task_id}:{self.run.workflow.phase.value}:{Role.COORDINATOR.value}",
         )
 
+    def test_crash_after_local_handoff_before_external_anchor_advance_recovers_without_replay(self):
+        from unittest.mock import patch
+        from orchestrator.handoff_journal import verify_handoff_journal
+        from orchestrator.handoff_anchor_runtime import verify_and_advance_handoff_anchor as advance_anchor
+
+        remote_store = MemoryAnchorStore()
+        anchor = SignedHandoffAnchor(remote_store, b"z" * 32)
+        journal_id = "controller-global-journal"
+        initial = initialize_handoff_anchor(anchor, self.store.db_path, journal_id)
+        self.assertEqual(initial.sequence, 0)
+
+        gateway, first_adapter = make_gateway([coordinator_output()])
+        calls = 0
+
+        def fail_after_local_append(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise RuntimeError("simulated crash before external anchor advance")
+            return advance_anchor(*args, **kwargs)
+
+        with patch(
+            "orchestrator.controller.verify_and_advance_handoff_anchor",
+            side_effect=fail_after_local_append,
+        ):
+            with self.assertRaisesRegex(ControllerError, "external handoff checkpoint"):
+                execute_current_phase(
+                    self.run, gateway, self.store,
+                    handoff_anchor=anchor, anchor_journal_id=journal_id,
+                )
+
+        self.assertEqual(first_adapter.calls, 1)
+        self.assertEqual(anchor.read_trusted(journal_id).sequence, 0)
+        local_after_crash = verify_handoff_journal(self.store.db_path)
+        self.assertTrue(local_after_crash["ok"], local_after_crash["issues"])
+        self.assertEqual(local_after_crash["event_count"], 1)
+
+        recovery_gateway, recovery_adapter = make_gateway([])
+        resumed = resume_task(
+            self.run.task_id, recovery_gateway, self.store,
+            handoff_anchor=anchor, anchor_journal_id=journal_id,
+        )
+
+        self.assertEqual(recovery_adapter.calls, 0)
+        self.assertEqual(resumed.skipped_roles, (Role.COORDINATOR.value,))
+        self.assertEqual(anchor.read_trusted(journal_id).sequence, 1)
+        recovered_journal = verify_handoff_journal(self.store.db_path)
+        self.assertTrue(recovered_journal["ok"], recovered_journal["issues"])
+        self.assertEqual(recovered_journal["event_count"], 1)
+
     def test_interruption_preserves_completed_role_for_resume(self):
         gateway, adapter = make_gateway([coordinator_output()])
         first = execute_current_phase(self.run, gateway, self.store)
