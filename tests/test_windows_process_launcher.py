@@ -86,6 +86,29 @@ class WindowsLaunchTransactionTests(unittest.TestCase):
         resources.close()
         self.assertCountEqual(api.closed, [10, 11, 12])
 
+    def test_resource_close_attempts_all_handles_and_never_retries_ambiguous_failure(self):
+        class CloseFailingApi(FakeWindowsApi):
+            def __init__(self):
+                super().__init__()
+                self.close_attempts = []
+                self.failed = False
+
+            def close_handle(self, handle):
+                self.close_attempts.append(handle)
+                if handle == 11 and not self.failed:
+                    self.failed = True
+                    raise OSError("injected ambiguous close failure")
+                self.closed.append(handle)
+
+        api = CloseFailingApi()
+        resources = self.launch(api)
+        with self.assertRaises(WindowsLaunchError):
+            resources.close()
+        self.assertEqual(api.close_attempts, [11, 10, 12])
+        self.assertCountEqual(api.closed, [10, 12])
+        resources.close()
+        self.assertEqual(api.close_attempts, [11, 10, 12])
+
     def test_assignment_failure_never_resumes_and_reaps_suspended_child(self):
         api = FakeWindowsApi("assign_process_to_job")
         with self.assertRaises(WindowsLaunchError):
