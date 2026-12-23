@@ -20,7 +20,7 @@ class WindowsArgumentQuotingTests(unittest.TestCase):
         self.assertEqual(quote_windows_argument('a\\"b'), r'"a\\\"b"')
 
     def test_doubles_trailing_backslashes_before_closing_quote(self):
-        self.assertEqual(quote_windows_argument("folder with space\\"), r'"folder with space\\\\"')
+        self.assertEqual(quote_windows_argument("folder with space\\"), r'"folder with space\\"')
 
     def test_builds_argument_vector_without_shell(self):
         self.assertEqual(
