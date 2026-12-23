@@ -11,6 +11,7 @@ from orchestrator.sqlite_execution_store import (
     SQLiteFencedExecutionStore,
 )
 from orchestrator.task_contract import TaskSpec
+from orchestrator.task_queue import QueueError
 
 
 def make_run():
@@ -96,7 +97,7 @@ class SQLiteFencedExecutionStoreTests(unittest.TestCase):
                         original, lease_seconds=120, now=now + timedelta(seconds=20),
                     )
                     return ("renewed", renewed.lease_generation)
-                except SQLiteExecutionStoreError:
+                except QueueError:
                     return ("lost", None)
 
         def reclaim():
