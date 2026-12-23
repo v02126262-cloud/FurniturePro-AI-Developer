@@ -72,6 +72,36 @@ class PosixSubprocessLauncherTests(unittest.TestCase):
                         termination_grace_seconds=0.2,
                     )
 
+    def test_stream_reader_failure_is_not_reported_as_eof(self):
+        class FailingStream:
+            def read(self, size):
+                raise OSError("injected stream read failure")
+
+            def close(self):
+                pass
+
+        class EmptyStream:
+            def read(self, size):
+                return b""
+
+            def close(self):
+                pass
+
+        class FakeProcess:
+            pid = 12345
+            stdin = None
+            stdout = FailingStream()
+            stderr = EmptyStream()
+
+        from orchestrator.subprocess_launcher import PosixSubprocessHandle
+
+        handle = PosixSubprocessHandle(FakeProcess())
+        try:
+            with self.assertRaisesRegex(SubprocessLauncherError, "output stream could not be read"):
+                handle.read_available(1.0, 128)
+        finally:
+            handle.close()
+
     def test_parent_environment_is_not_inherited(self):
         marker = "FURNITUREPRO_PARENT_SECRET_SENTINEL"
         previous = os.environ.get(marker)
