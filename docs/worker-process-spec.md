@@ -113,9 +113,14 @@ not choose or install a driver.
 
 Windows process-tree support is not implemented. The new child entry point and
 runtime are opt-in components and are not enabled in the default dispatcher.
-A real provider-call end-to-end test, crash/lease-loss recovery tests across the
-supervised process boundary, and operational deployment controls remain
-outstanding. The fixed parent launcher constructs an exact minimal environment
+A real provider-call end-to-end test and operational deployment controls remain
+outstanding. A supervised child crash after a durable provider `started` event is
+covered by an integration test: the parent terminates the process group, the
+request remains unresolved, and recovery requires manual reconciliation without
+reissuing the provider call. A `not_sent` terminal event is treated as evidence
+that the request did not reach the provider and therefore does not require
+manual reconciliation. Lease-loss propagation is covered at the controller,
+worker-loop, and parent-child response boundaries. The fixed parent launcher constructs an exact minimal environment
 containing only `OPENROUTER_API_KEY`; this is implemented but remains opt-in. Until
 those checks are complete, the existing thread dispatcher remains the
 supported default. No autonomous worker service or deployment is enabled.
