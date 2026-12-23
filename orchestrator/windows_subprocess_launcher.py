@@ -171,7 +171,11 @@ class WindowsProcessHandle(ProcessHandle):
             return
         self._closed = True
         failures: list[BaseException] = []
-        for handle in (self._stdin_write, self._stdout_read, self._stderr_read):
+        handles = (self._stdout_read, self._stderr_read)
+        if not self._stdin_closed:
+            handles = (self._stdin_write, *handles)
+            self._stdin_closed = True
+        for handle in handles:
             try:
                 self._api.close_handle(handle)
             except BaseException as exc:
