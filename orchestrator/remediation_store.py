@@ -20,6 +20,7 @@ from .remediation_cycle import (
     _validate_cycle, authorize_remediation_request,
 )
 from .task_contract import TaskSpec
+from .task_queue import _encode_spec
 
 
 class RemediationStoreError(RuntimeError):
@@ -222,105 +223,155 @@ class SQLiteRemediationStore:
                 f"Could not load remediation cycle: {type(exc).__name__}"
             ) from exc
 
+    @staticmethod
+    def _main_database_path(connection: sqlite3.Connection) -> str:
+        rows = connection.execute("PRAGMA database_list").fetchall()
+        main = next((row["file"] for row in rows if row["name"] == "main"), "")
+        if not main:
+            raise RemediationStoreError("Dispatch requires a shared file-backed SQLite database.")
+        return str(Path(main).resolve())
+
     def dispatch_approved_request(
         self, parent_task_id: str, remediation_id: str,
         approval_store, queue_store, *, now: datetime | None = None,
     ):
-        """Require exact implementation approval, then idempotently enqueue one child.
+        """Atomically authorize and enqueue against one shared SQLite database.
 
-        The deterministic remediation ID is the queue idempotency key. If the
-        enqueue succeeded but the caller lost its response, a retry verifies
-        the existing row's complete TaskSpec before recording its receipt.
+        BEGIN IMMEDIATE serializes cycle writes, approval decisions, and queue
+        mutations across independent connections to this same database file.
+        Queue task, queue event, and dispatch receipt commit or roll back together.
         """
-        loaded = self.load_cycle(parent_task_id)
-        if loaded is None:
-            raise RemediationStoreError("Unknown remediation cycle.")
-        cycle, _revision = loaded
+        approval_connection = getattr(approval_store, "_connection", None)
+        queue_connection = getattr(queue_store, "_connection", None)
+        if not isinstance(approval_connection, sqlite3.Connection) or not isinstance(queue_connection, sqlite3.Connection):
+            raise RemediationStoreError("Native SQLite approval and queue adapters are required.")
         try:
-            request = authorize_remediation_request(cycle, remediation_id)
-        except RemediationError as exc:
-            raise RemediationStoreError("No matching pending remediation request.") from exc
+            expected_db = self._main_database_path(self._connection)
+            if (self._main_database_path(approval_connection) != expected_db
+                    or self._main_database_path(queue_connection) != expected_db):
+                raise RemediationStoreError("Cycle, approval, and queue stores must share one SQLite database file.")
+        except sqlite3.Error as exc:
+            raise RemediationStoreError("Could not verify the shared dispatch database.") from exc
 
-        spec = TaskSpec(
-            task=request.prompt,
-            project=request.project,
-            allowed_paths=request.allowed_paths,
-        )
-        digest = scope_fingerprint(spec)
-        require = getattr(approval_store, "require_approved", None)
-        enqueue = getattr(queue_store, "enqueue", None)
         get = getattr(queue_store, "get", None)
-        if not callable(require) or not callable(enqueue) or not callable(get):
-            raise RemediationStoreError("Approval and durable queue adapters are required.")
-        # Approval is checked immediately before the only queue mutation.
-        try:
-            approval = require(
-                request.remediation_id, ApprovalStage.IMPLEMENTATION, digest,
-            )
-        except Exception as exc:
-            raise RemediationStoreError("Exact human implementation approval is required.") from exc
-        if not isinstance(getattr(approval, "approval_id", None), int) or approval.approval_id < 1:
-            raise RemediationStoreError("Approval adapter returned an invalid approval receipt.")
-
+        if not callable(get):
+            raise RemediationStoreError("A durable queue reader is required.")
         timestamp = now or datetime.now(timezone.utc)
         if not isinstance(timestamp, datetime) or timestamp.tzinfo is None:
             raise RemediationStoreError("Dispatch timestamp must be timezone-aware.")
         stamp = timestamp.astimezone(timezone.utc).isoformat()
+
         try:
+            self._connection.execute("BEGIN IMMEDIATE")
+
             existing_receipt = self._connection.execute(
                 "SELECT * FROM remediation_dispatch_events WHERE remediation_id=?",
-                (request.remediation_id,),
+                (remediation_id,),
             ).fetchone()
-            if existing_receipt:
-                if (existing_receipt["parent_task_id"] != parent_task_id
-                        or existing_receipt["attempt"] != request.attempt
-                        or existing_receipt["task_digest"] != digest):
-                    raise RemediationStoreError("Existing dispatch receipt conflicts with this request.")
-                queued = get(request.remediation_id)
+            cycle_row = self._connection.execute(
+                """SELECT revision,payload_json,payload_sha256
+                   FROM remediation_cycle_events WHERE parent_task_id=?
+                   ORDER BY revision DESC LIMIT 1""",
+                (parent_task_id,),
+            ).fetchone()
+            if cycle_row is None:
+                raise RemediationStoreError("Unknown remediation cycle.")
+            actual = hashlib.sha256(cycle_row["payload_json"].encode("utf-8")).hexdigest()
+            if actual != cycle_row["payload_sha256"]:
+                raise RemediationStoreError("Stored remediation snapshot digest mismatch.")
+            cycle = _decode_cycle(cycle_row["payload_json"])
+
+            if existing_receipt is not None:
+                request = next(
+                    (item for item in cycle.attempts if item.remediation_id == remediation_id),
+                    None,
+                )
+                if (request is None or existing_receipt["parent_task_id"] != parent_task_id
+                        or existing_receipt["attempt"] != request.attempt):
+                    raise RemediationStoreError("Existing dispatch receipt conflicts with this cycle.")
+                spec = TaskSpec(
+                    task=request.prompt, project=request.project,
+                    allowed_paths=request.allowed_paths,
+                )
+                digest = scope_fingerprint(spec)
+                if existing_receipt["task_digest"] != digest:
+                    raise RemediationStoreError("Existing dispatch receipt has a different task scope.")
+                queued = get(remediation_id)
                 if queued is None or queued.spec != spec:
                     raise RemediationStoreError("Dispatched queue task is missing or has changed scope.")
+                self._connection.commit()
                 return queued
 
             try:
-                queued = enqueue(request.remediation_id, {
-                    "task": spec.task, "project": spec.project,
-                    "allowed_paths": list(spec.allowed_paths),
-                }, now=timestamp)
-            except Exception:
-                # The first enqueue may have committed even if its response was
-                # lost. Treat only an exact existing row as idempotent success.
-                queued = get(request.remediation_id)
-                if queued is None or queued.spec != spec:
-                    raise
-            if getattr(queued, "spec", None) != spec:
-                raise RemediationStoreError("Queue adapter returned a different task scope.")
+                request = authorize_remediation_request(cycle, remediation_id)
+            except RemediationError as exc:
+                raise RemediationStoreError("No matching pending remediation request.") from exc
 
-            with self._connection:
+            spec = TaskSpec(
+                task=request.prompt, project=request.project,
+                allowed_paths=request.allowed_paths,
+            )
+            digest = scope_fingerprint(spec)
+
+            approval_row = self._connection.execute(
+                """SELECT * FROM approval_events
+                   WHERE task_id=? AND stage=?
+                   ORDER BY approval_id DESC LIMIT 1""",
+                (request.remediation_id, ApprovalStage.IMPLEMENTATION.value),
+            ).fetchone()
+            if (approval_row is None or not bool(approval_row["approved"])
+                    or approval_row["scope_digest"] != digest):
+                raise RemediationStoreError("Latest exact-scope human implementation approval is required.")
+            approval = approval_store._record(approval_row)
+            if not isinstance(approval.approval_id, int) or approval.approval_id < 1:
+                raise RemediationStoreError("Approval ledger returned an invalid approval receipt.")
+
+            # A pre-existing task without a receipt can only be reconciled when
+            # its complete immutable scope matches the currently approved request.
+            queued = get(remediation_id)
+            if queued is not None:
+                if queued.spec != spec:
+                    raise RemediationStoreError("Existing queue task has changed remediation scope.")
+            else:
                 self._connection.execute(
-                    """INSERT INTO remediation_dispatch_events(
-                           remediation_id,parent_task_id,attempt,task_digest,
-                           approval_id,dispatched_at
-                       ) VALUES(?,?,?,?,?,?)""",
-                    (request.remediation_id, parent_task_id, request.attempt,
-                     digest, approval.approval_id, stamp),
+                    """INSERT INTO queued_tasks(
+                           task_id,spec_json,status,created_at,updated_at,
+                           worker_id,lease_until,attempts
+                       ) VALUES(?,?,'pending',?,?,NULL,NULL,0)""",
+                    (remediation_id, _encode_spec(spec), stamp, stamp),
                 )
+                self._connection.execute(
+                    """INSERT INTO queue_events(
+                           task_id,event_type,actor_id,occurred_at,previous_status,
+                           new_status,attempt,reason
+                       ) VALUES(?,'enqueued','system',?,NULL,'pending',0,NULL)""",
+                    (remediation_id, stamp),
+                )
+
+            self._connection.execute(
+                """INSERT INTO remediation_dispatch_events(
+                       remediation_id,parent_task_id,attempt,task_digest,
+                       approval_id,dispatched_at
+                   ) VALUES(?,?,?,?,?,?)""",
+                (remediation_id, parent_task_id, request.attempt, digest,
+                 approval.approval_id, stamp),
+            )
+            self._connection.commit()
+            queued = get(remediation_id)
+            if queued is None or queued.spec != spec:
+                # The row was committed atomically with the receipt; a failed
+                # read is reported, and a caller retry will reconcile by receipt.
+                raise RemediationStoreError("Committed queue task could not be read back.")
             return queued
         except RemediationStoreError:
+            if self._connection.in_transaction:
+                self._connection.rollback()
             raise
-        except sqlite3.IntegrityError:
-            # A concurrent dispatcher may have recorded the same receipt.
-            receipt = self._connection.execute(
-                "SELECT * FROM remediation_dispatch_events WHERE remediation_id=?",
-                (request.remediation_id,),
-            ).fetchone()
-            queued = get(request.remediation_id)
-            if (receipt is None or queued is None or queued.spec != spec
-                    or receipt["task_digest"] != digest):
-                raise RemediationStoreError("Concurrent remediation dispatch conflicted.")
-            return queued
-        except Exception as exc:
+        except (sqlite3.Error, AttributeError, TypeError, ValueError) as exc:
+            if self._connection.in_transaction:
+                self._connection.rollback()
             raise RemediationStoreError(
-                f"Could not dispatch remediation request: {type(exc).__name__}"
+                f"Could not atomically dispatch remediation request: {type(exc).__name__}"
             ) from exc
 
     def dispatch_receipt(self, remediation_id: str):

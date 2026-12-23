@@ -1,4 +1,5 @@
 import tempfile
+import threading
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -145,6 +146,109 @@ class DurableRemediationStoreTests(unittest.TestCase):
         self.assertEqual(request.remediation_id, queued.task_id)
         self.assertIsNotNone(self.store.dispatch_receipt(request.remediation_id))
 
+    def test_latest_deny_supersedes_prior_approval_for_dispatch(self):
+        request = self.approve_pending()
+        self.approvals.record_decision(
+            request.remediation_id, ApprovalStage.IMPLEMENTATION,
+            "human-reviewer", scope_fingerprint(TaskSpec(
+                request.prompt, request.project, request.allowed_paths,
+            )), False,
+        )
+        self.store.save_cycle(self.cycle)
+        with self.assertRaises(RemediationStoreError):
+            self.store.dispatch_approved_request(
+                self.cycle.parent_task_id, request.remediation_id,
+                self.approvals, self.queue,
+            )
+        self.assertIsNone(self.queue.get(request.remediation_id))
+        self.assertIsNone(self.store.dispatch_receipt(request.remediation_id))
+
+    def test_dispatch_requires_all_adapters_to_share_one_database(self):
+        request = self.approve_pending()
+        self.store.save_cycle(self.cycle)
+        other_queue = SQLiteTaskQueue(Path(self.temp.name) / "other.sqlite")
+        try:
+            with self.assertRaises(RemediationStoreError):
+                self.store.dispatch_approved_request(
+                    self.cycle.parent_task_id, request.remediation_id,
+                    self.approvals, other_queue,
+                )
+            self.assertIsNone(other_queue.get(request.remediation_id))
+            self.assertIsNone(self.store.dispatch_receipt(request.remediation_id))
+        finally:
+            other_queue.close()
+
+    def test_concurrent_deny_waits_until_atomic_dispatch_commits(self):
+        request = self.approve_pending()
+        self.store.save_cycle(self.cycle)
+        entered_insert = threading.Event()
+        release_insert = threading.Event()
+        deny_started = threading.Event()
+        deny_finished = threading.Event()
+        deny_was_blocked = []
+        errors = []
+
+        def pause_dispatch():
+            entered_insert.set()
+            if not release_insert.wait(timeout=5):
+                raise RuntimeError("test dispatch gate timed out")
+
+        self.store._connection.create_function("pause_dispatch", 0, pause_dispatch)
+        self.store._connection.execute(
+            """CREATE TRIGGER pause_remediation_dispatch
+               BEFORE INSERT ON queued_tasks
+               BEGIN SELECT pause_dispatch(); END"""
+        )
+
+        def deny():
+            ledger = SQLiteApprovalLedger(self.db)
+            deny_started.set()
+            try:
+                ledger.record_decision(
+                    request.remediation_id, ApprovalStage.IMPLEMENTATION,
+                    "human-reviewer",
+                    scope_fingerprint(TaskSpec(
+                        request.prompt, request.project, request.allowed_paths,
+                    )),
+                    False,
+                )
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                ledger.close()
+                deny_finished.set()
+
+        def race_controller():
+            if not entered_insert.wait(timeout=3):
+                errors.append(AssertionError("dispatch did not reach the protected insert"))
+                release_insert.set()
+                return
+            deny_thread = threading.Thread(target=deny)
+            deny_thread.start()
+            if not deny_started.wait(timeout=3):
+                errors.append(AssertionError("concurrent DENY writer did not start"))
+            deny_was_blocked.append(not deny_finished.wait(timeout=0.1))
+            release_insert.set()
+            deny_thread.join(timeout=5)
+            if deny_thread.is_alive():
+                errors.append(AssertionError("concurrent DENY writer did not finish"))
+
+        controller = threading.Thread(target=race_controller)
+        controller.start()
+        queued = self.store.dispatch_approved_request(
+            self.cycle.parent_task_id, request.remediation_id,
+            self.approvals, self.queue,
+        )
+        controller.join(timeout=6)
+        self.assertFalse(controller.is_alive())
+        self.assertEqual([], errors)
+        self.assertEqual([True], deny_was_blocked)
+        self.assertEqual(request.remediation_id, queued.task_id)
+        self.assertIsNotNone(self.store.dispatch_receipt(request.remediation_id))
+        self.assertFalse(self.approvals.latest(
+            request.remediation_id, ApprovalStage.IMPLEMENTATION,
+        ).approved)
+
     def test_rejects_approval_for_different_scope(self):
         request = self.cycle.attempts[-1]
         wrong = TaskSpec("different remediation", request.project, request.allowed_paths)
@@ -159,6 +263,80 @@ class DurableRemediationStoreTests(unittest.TestCase):
                 self.approvals, self.queue,
             )
         self.assertIsNone(self.queue.get(request.remediation_id))
+
+
+    def test_concurrent_cycle_update_waits_until_atomic_dispatch_commits(self):
+        request = self.approve_pending()
+        self.store.save_cycle(self.cycle)
+        entered_insert = threading.Event()
+        release_insert = threading.Event()
+        writer_ready = threading.Event()
+        start_update = threading.Event()
+        update_finished = threading.Event()
+        update_was_blocked = []
+        errors = []
+
+        def pause_dispatch():
+            entered_insert.set()
+            if not release_insert.wait(timeout=5):
+                raise RuntimeError("test dispatch gate timed out")
+
+        self.store._connection.create_function("pause_dispatch", 0, pause_dispatch)
+        self.store._connection.execute(
+            """CREATE TRIGGER pause_cycle_dispatch
+               BEFORE INSERT ON queued_tasks
+               BEGIN SELECT pause_dispatch(); END"""
+        )
+
+        terminal = replace(
+            self.cycle, status=CycleStatus.PASSED, latest_audit_passed=True,
+        )
+
+        def update_cycle():
+            cycle_store = SQLiteRemediationStore(self.db)
+            writer_ready.set()
+            try:
+                if not start_update.wait(timeout=5):
+                    raise AssertionError("cycle update was never released by controller")
+                cycle_store.save_cycle(terminal, expected_revision=1)
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                cycle_store.close()
+                update_finished.set()
+
+        writer = threading.Thread(target=update_cycle)
+        writer.start()
+        self.assertTrue(writer_ready.wait(timeout=3))
+
+        def race_controller():
+            if not entered_insert.wait(timeout=3):
+                errors.append(AssertionError("dispatch did not reach the protected insert"))
+                release_insert.set()
+                return
+            start_update.set()
+            update_was_blocked.append(not update_finished.wait(timeout=0.1))
+            release_insert.set()
+            writer.join(timeout=5)
+            if writer.is_alive():
+                errors.append(AssertionError("concurrent cycle writer did not finish"))
+
+        controller = threading.Thread(target=race_controller)
+        controller.start()
+        queued = self.store.dispatch_approved_request(
+            self.cycle.parent_task_id, request.remediation_id,
+            self.approvals, self.queue,
+        )
+        controller.join(timeout=6)
+        self.assertFalse(controller.is_alive())
+        self.assertFalse(writer.is_alive())
+        self.assertEqual([], errors)
+        self.assertEqual([True], update_was_blocked)
+        self.assertEqual(request.remediation_id, queued.task_id)
+        self.assertIsNotNone(self.store.dispatch_receipt(request.remediation_id))
+        persisted, revision = self.store.load_cycle(self.cycle.parent_task_id)
+        self.assertEqual(2, revision)
+        self.assertEqual(CycleStatus.PASSED, persisted.status)
 
 
 if __name__ == "__main__":
