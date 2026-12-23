@@ -23,6 +23,22 @@ class ProviderExecutionContextTests(unittest.TestCase):
         with self.assertRaises(ProviderExecutionCancelled):
             context.raise_if_cancelled()
 
+    def test_cancellation_only_context_has_no_deadline(self):
+        cancelled = threading.Event()
+        context = ProviderExecutionContext.start(None, cancelled)
+        self.assertEqual(context.remaining_seconds(), float("inf"))
+        connect, read = context.transport_timeout(connect_cap=0.5)
+        self.assertEqual(connect, 0.5)
+        self.assertEqual(read, float("inf"))
+        context.raise_if_cancelled()
+        cancelled.set()
+        with self.assertRaises(ProviderExecutionCancelled):
+            context.raise_if_cancelled()
+
+    def test_rejects_context_without_deadline_or_cancellation(self):
+        with self.assertRaises(ValueError):
+            ProviderExecutionContext.start(None)
+
     def test_expired_deadline_is_observed(self):
         context = ProviderExecutionContext.start(0.01)
         time.sleep(0.02)
