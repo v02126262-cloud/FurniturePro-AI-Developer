@@ -175,6 +175,35 @@ class ProcessSupervisorTests(unittest.TestCase):
         self.assertTrue(process.killed)
         self.assertTrue(process.closed)
 
+    def test_close_failure_does_not_mask_primary_callback_exception(self):
+        class CloseFails(FakeProcess):
+            def close(self):
+                raise OSError("close failed")
+
+        process = CloseFails(never_exit=True)
+
+        def broken_check():
+            raise RuntimeError("original callback failure")
+
+        with self.assertRaisesRegex(RuntimeError, "original callback failure"):
+            supervise_process(
+                ("trusted-tool",), lambda argv: process,
+                timeout_seconds=2, output_limit_bytes=20,
+                cancel_check=broken_check,
+            )
+
+    def test_close_failure_is_reported_after_successful_execution(self):
+        class CloseFails(FakeProcess):
+            def close(self):
+                raise OSError("close failed")
+
+        process = CloseFails()
+        with self.assertRaisesRegex(ProcessSupervisorError, "could not be closed"):
+            supervise_process(
+                ("trusted-tool",), lambda argv: process,
+                timeout_seconds=2, output_limit_bytes=20,
+            )
+
     def test_rejects_invalid_cancellation_check_before_launch(self):
         called = []
         with self.assertRaises(ValueError):
