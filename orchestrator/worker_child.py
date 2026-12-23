@@ -360,8 +360,8 @@ def run_worker_child(
         spec, database_url, sqlite_connect=sqlite_connect,
         postgresql_connect=postgresql_connect,
     )
-    context = ProviderExecutionContext.start(spec.execution_timeout_seconds)
     try:
+        context = ProviderExecutionContext.start(spec.execution_timeout_seconds)
         result = runtime_factory(spec, connection, api_key, context)
         context.raise_if_cancelled()
         try:
