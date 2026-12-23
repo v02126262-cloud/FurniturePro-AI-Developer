@@ -178,9 +178,9 @@ def supervise_process(
                 _stop_process(handle, float(termination_grace_seconds))
                 process_group_stopped = True
             except BaseException as cleanup_error:
-                raise ProcessSupervisorError(
-                    "Process supervision failed and process-group termination could not be confirmed."
-                ) from cleanup_error
+                # Preserve the original failure as the exception callers see;
+                # retain the failed cleanup as its explicit chained cause.
+                raise primary_error from cleanup_error
         raise primary_error
     finally:
         # Cleanup failure must not replace the exception that caused cleanup.
