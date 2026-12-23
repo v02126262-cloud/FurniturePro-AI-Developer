@@ -154,7 +154,12 @@ class WindowsProcessHandle(ProcessHandle):
                 name="windows-worker-stdin", daemon=True,
             )
             self._stdin_writer = writer
-            writer.start()
+            try:
+                writer.start()
+            except BaseException:
+                self._stdin_writer = None
+                self._stdin_write_finished = True
+                raise
 
     def close_stdin(self) -> None:
         with self._stdin_lock:
@@ -163,7 +168,6 @@ class WindowsProcessHandle(ProcessHandle):
             self._stdin_closed = True
             self._stdin_close_requested = True
             writer = self._stdin_writer
-        with self._stdin_lock:
             write_finished = self._stdin_write_finished
         if writer is None or write_finished:
             self._close_stdin_handle()
