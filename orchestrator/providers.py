@@ -376,14 +376,6 @@ class ProviderGateway:
                 raise
             raise failure from exc
 
-        if request_attempt_id is not None:
-            try:
-                self.telemetry_ledger.finish_request(
-                    request_attempt_id, "response_received"
-                )
-            except (ProviderUsageLedgerError, ValueError) as exc:
-                raise ProviderError("Provider response arrived but its receipt could not be journaled; reconcile manually.") from exc
-
         if isinstance(raw_output, AdapterResponse):
             output = raw_output.text
             input_tokens = raw_output.input_tokens
@@ -396,7 +388,14 @@ class ProviderGateway:
                 try:
                     self.token_usage_ledger.settle(token_reservation, None, None)
                 except (RuntimeError, ValueError) as exc:
-                    raise ProviderError("Token reservation could not be settled after invalid provider output.") from exc
+                    raise ProviderError("Token reservation could not be settled after invalid provider output; reconcile manually.") from exc
+            if request_attempt_id is not None:
+                try:
+                    self.telemetry_ledger.finish_request(
+                        request_attempt_id, "response_received"
+                    )
+                except (ProviderUsageLedgerError, ValueError) as exc:
+                    raise ProviderError("Provider response arrived but its receipt could not be journaled; reconcile manually.") from exc
             self._record_attempt(request, 0, "output_rejected", "OutputTypeError")
             raise ProviderError("Provider output must be text or AdapterResponse.")
 
@@ -404,7 +403,15 @@ class ProviderGateway:
             try:
                 token_state = self.token_usage_ledger.settle(token_reservation, input_tokens, output_tokens)
             except (RuntimeError, ValueError) as exc:
-                raise ProviderError("Exact token usage could not be persisted; further token-budgeted calls are unsafe.") from exc
+                raise ProviderError("Exact token usage could not be persisted; provider request remains available for manual reconciliation.") from exc
+        if request_attempt_id is not None:
+            try:
+                self.telemetry_ledger.finish_request(
+                    request_attempt_id, "response_received"
+                )
+            except (ProviderUsageLedgerError, ValueError) as exc:
+                raise ProviderError("Provider response arrived but its receipt could not be journaled; reconcile manually.") from exc
+        if token_reservation is not None:
             if token_state["unmetered_attempts"]:
                 raise ProviderError("Provider omitted exact token counts; token-budgeted calls are paused.")
             if input_tokens + output_tokens > self.config.max_tokens_per_request:
