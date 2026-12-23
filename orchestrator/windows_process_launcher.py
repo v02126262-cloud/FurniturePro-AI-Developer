@@ -178,7 +178,13 @@ def launch_suspended_in_job(
         except BaseException as exc:
             cleanup_errors.append(exc)
         if cleanup_errors:
-            raise WindowsLaunchError("Windows launch failed and rollback was incomplete.") from cleanup_errors[0]
+            error = WindowsLaunchError(
+                "Windows launch failed and rollback was incomplete."
+            )
+            for cleanup_error in cleanup_errors:
+                if hasattr(error, "add_note"):
+                    error.add_note(f"Rollback failure: {cleanup_error!r}")
+            raise error from primary
         if isinstance(primary, (KeyboardInterrupt, SystemExit)):
             raise
         raise WindowsLaunchError("Windows child launch failed closed.") from primary
