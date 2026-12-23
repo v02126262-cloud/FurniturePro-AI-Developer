@@ -1,4 +1,5 @@
 import tempfile
+import threading
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -144,6 +145,104 @@ class DurableRemediationStoreTests(unittest.TestCase):
         )
         self.assertEqual(request.remediation_id, queued.task_id)
         self.assertIsNotNone(self.store.dispatch_receipt(request.remediation_id))
+
+    def test_latest_deny_supersedes_prior_approval_for_dispatch(self):
+        request = self.approve_pending()
+        self.approvals.record_decision(
+            request.remediation_id, ApprovalStage.IMPLEMENTATION,
+            "human-reviewer", scope_fingerprint(TaskSpec(
+                request.prompt, request.project, request.allowed_paths,
+            )), False,
+        )
+        self.store.save_cycle(self.cycle)
+        with self.assertRaises(RemediationStoreError):
+            self.store.dispatch_approved_request(
+                self.cycle.parent_task_id, request.remediation_id,
+                self.approvals, self.queue,
+            )
+        self.assertIsNone(self.queue.get(request.remediation_id))
+        self.assertIsNone(self.store.dispatch_receipt(request.remediation_id))
+
+    def test_dispatch_requires_all_adapters_to_share_one_database(self):
+        request = self.approve_pending()
+        self.store.save_cycle(self.cycle)
+        other_queue = SQLiteTaskQueue(Path(self.temp.name) / "other.sqlite")
+        try:
+            with self.assertRaises(RemediationStoreError):
+                self.store.dispatch_approved_request(
+                    self.cycle.parent_task_id, request.remediation_id,
+                    self.approvals, other_queue,
+                )
+            self.assertIsNone(other_queue.get(request.remediation_id))
+            self.assertIsNone(self.store.dispatch_receipt(request.remediation_id))
+        finally:
+            other_queue.close()
+
+    def test_concurrent_deny_waits_until_atomic_dispatch_commits(self):
+        request = self.approve_pending()
+        self.store.save_cycle(self.cycle)
+        entered_insert = threading.Event()
+        release_insert = threading.Event()
+        deny_started = threading.Event()
+        deny_finished = threading.Event()
+        results = []
+        errors = []
+
+        def pause_dispatch():
+            entered_insert.set()
+            if not release_insert.wait(timeout=5):
+                raise RuntimeError("test dispatch gate timed out")
+
+        self.store._connection.create_function("pause_dispatch", 0, pause_dispatch)
+        self.store._connection.execute(
+            """CREATE TRIGGER pause_remediation_dispatch
+               BEFORE INSERT ON queued_tasks
+               BEGIN SELECT pause_dispatch(); END"""
+        )
+
+        def dispatch():
+            try:
+                results.append(self.store.dispatch_approved_request(
+                    self.cycle.parent_task_id, request.remediation_id,
+                    self.approvals, self.queue,
+                ))
+            except Exception as exc:
+                errors.append(exc)
+
+        def deny():
+            deny_started.set()
+            try:
+                self.approvals.record_decision(
+                    request.remediation_id, ApprovalStage.IMPLEMENTATION,
+                    "human-reviewer",
+                    scope_fingerprint(TaskSpec(
+                        request.prompt, request.project, request.allowed_paths,
+                    )),
+                    False,
+                )
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                deny_finished.set()
+
+        dispatch_thread = threading.Thread(target=dispatch)
+        dispatch_thread.start()
+        self.assertTrue(entered_insert.wait(timeout=3))
+        deny_thread = threading.Thread(target=deny)
+        deny_thread.start()
+        self.assertTrue(deny_started.wait(timeout=3))
+        self.assertFalse(deny_finished.wait(timeout=0.1))
+        release_insert.set()
+        dispatch_thread.join(timeout=5)
+        deny_thread.join(timeout=5)
+        self.assertFalse(dispatch_thread.is_alive())
+        self.assertFalse(deny_thread.is_alive())
+        self.assertEqual([], errors)
+        self.assertEqual(1, len(results))
+        self.assertIsNotNone(self.store.dispatch_receipt(request.remediation_id))
+        self.assertFalse(self.approvals.latest(
+            request.remediation_id, ApprovalStage.IMPLEMENTATION,
+        ).approved)
 
     def test_rejects_approval_for_different_scope(self):
         request = self.cycle.attempts[-1]
