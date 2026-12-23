@@ -98,6 +98,7 @@ def launch_suspended_in_job(
     process: WinHandle | None = None
     thread: WinHandle | None = None
     job: WinHandle | None = None
+    assignment_attempted = False
     assigned = False
     try:
         process, thread = api.create_process_suspended(
@@ -110,6 +111,7 @@ def launch_suspended_in_job(
         if not job:
             raise WindowsLaunchError("Windows Job Object creation returned an invalid handle.")
         api.configure_kill_on_close(job)
+        assignment_attempted = True
         api.assign_process_to_job(job, process)
         assigned = True
         api.resume_primary_thread(thread)
@@ -118,10 +120,14 @@ def launch_suspended_in_job(
         cleanup_error: BaseException | None = None
         try:
             if process is not None:
-                if assigned and job is not None:
+                if assignment_attempted and job is not None:
+                    # Assignment may have succeeded even when the API call raised
+                    # (for example, an adapter failed while reporting its result).
+                    # Stop both possible ownership domains; never resume on ambiguity.
                     api.terminate_job(job, 1)
                     if not api.wait_job_empty(job, 5_000):
                         raise WindowsLaunchError("Windows Job Object did not become empty during launch rollback.")
+                    api.terminate_process(process, 1)
                     if not api.wait_process(process, 5_000):
                         raise WindowsLaunchError("Windows child exit could not be confirmed during launch rollback.")
                 else:
