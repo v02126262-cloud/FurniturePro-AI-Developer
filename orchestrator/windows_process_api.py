@@ -67,6 +67,19 @@ def _close_pipe_handles_after_setup_error(close_handle, handles, primary_error: 
     raise primary_error
 
 
+def _set_parent_pipe_non_inheritable(
+    set_handle_information, close_handle, parent_handle: int,
+    pipe_handles: tuple[int, int],
+) -> None:
+    """Clear inheritance on the parent endpoint or close both pipe ends."""
+    try:
+        set_handle_information(parent_handle)
+    except BaseException as primary_error:
+        _close_pipe_handles_after_setup_error(
+            close_handle, pipe_handles, primary_error,
+        )
+
+
 def quote_windows_argument(argument: str) -> str:
     """Quote one argument using the Microsoft C runtime command-line rules."""
     if not isinstance(argument, str) or "\x00" in argument:
@@ -202,16 +215,17 @@ class CtypesWindowsProcessApi:
             "CreatePipe",
         )
         parent_handle = write_handle if child_reads else read_handle
-        try:
-            self._check(k.SetHandleInformation(parent_handle, 0x00000001, 0), "SetHandleInformation")
-        except BaseException as primary_error:
-            _close_pipe_handles_after_setup_error(
-                lambda handle: self._check(
-                    k.CloseHandle(self._handle(handle)), "CloseHandle"
-                ),
-                (read_handle.value, write_handle.value),
-                primary_error,
-            )
+        _set_parent_pipe_non_inheritable(
+            lambda handle: self._check(
+                k.SetHandleInformation(self._handle(handle), 0x00000001, 0),
+                "SetHandleInformation",
+            ),
+            lambda handle: self._check(
+                k.CloseHandle(self._handle(handle)), "CloseHandle"
+            ),
+            int(parent_handle.value),
+            (int(read_handle.value), int(write_handle.value)),
+        )
         return int(read_handle.value), int(write_handle.value)
 
     def read_pipe_available(self, handle: WinHandle, max_bytes: int) -> bytes | None:
