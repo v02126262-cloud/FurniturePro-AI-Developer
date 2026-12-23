@@ -4,7 +4,7 @@ from dataclasses import replace
 from orchestrator.agents import Phase, Role, WorkflowState
 from orchestrator.audit_handoff import coordinate_independent_audit
 from orchestrator.dispatcher import Artifact, TaskRun, create_run
-from orchestrator.independent_auditor import SecurityFinding, Severity
+from orchestrator.independent_auditor import AuditFinding, SecurityFinding, Severity
 from orchestrator.remediation_cycle import (
     CycleStatus, RemediationError, authorize_remediation_request,
     create_remediation_cycle, record_remediation_result,
@@ -82,6 +82,48 @@ class RemediationCycleTests(unittest.TestCase):
         forged = replace(handoff, report=forged_report)
         with self.assertRaises(RemediationError):
             create_remediation_cycle(spec=self.spec, handoff=forged)
+
+    def test_rejects_more_blocking_findings_than_remediation_limit(self):
+        findings = tuple(
+            SecurityFinding(Severity.HIGH, f"Finding {index}", "Evidence.")
+            for index in range(21)
+        )
+        handoff = coordinate_independent_audit(
+            self.run,
+            observed_changed_paths=("src/parser.py", "tests/test_parser.py"),
+            qa_passed=True,
+            workspace_audit_passed=True,
+            security_findings=findings,
+        )
+        with self.assertRaisesRegex(RemediationError, "No more than 20 blocking findings"):
+            create_remediation_cycle(spec=self.spec, handoff=handoff)
+
+    def test_finding_codes_match_the_findings_in_the_prompt(self):
+        handoff = self.failed_handoff()
+        extra = tuple(
+            AuditFinding(
+                code=f"EXTRA_{index}",
+                severity=Severity.HIGH,
+                title=f"Additional blocker {index}",
+                evidence="Additional evidence.",
+                recommendation="Address this blocker.",
+            )
+            for index in range(1, 4)
+        )
+        findings = handoff.remediation_items + extra
+        report = replace(handoff.report, findings=findings, passed=False)
+        expanded_handoff = replace(
+            handoff, report=report, remediation_items=findings,
+        )
+
+        request = create_remediation_cycle(
+            spec=self.spec, handoff=expanded_handoff,
+        ).attempts[-1]
+
+        self.assertEqual(tuple(item.code for item in findings[:3]), request.finding_codes)
+        self.assertIn(findings[0].title, request.prompt)
+        self.assertNotIn(findings[3].title, request.prompt)
+        self.assertIn("1 additional blockers remain", request.prompt)
 
     def test_creates_scoped_request_with_parent_link(self):
         cycle = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())

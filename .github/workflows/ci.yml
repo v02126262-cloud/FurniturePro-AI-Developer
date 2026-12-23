@@ -5,6 +5,7 @@ on:
     branches:
       - feature/approved-orphan-cleanup
       - feature/docker-cli-container-id-guard
+      - feature/durable-remediation-dispatch
       - main
       - feature/ai-developer-3-foundation
       - feature/ai-developer-autonomous-core
