@@ -123,6 +123,7 @@ class WorkerProcessClientTests(unittest.TestCase):
             model_id=spec.model_id,
             api_key_env=spec.api_key_env,
             execution_timeout_seconds=30,
+            output_limit_bytes=spec.output_limit_bytes,
         )
         with self.assertRaisesRegex(ValueError, "worker spec deadline"):
             run_supervised_worker_child(
