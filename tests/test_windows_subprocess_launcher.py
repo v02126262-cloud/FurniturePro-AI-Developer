@@ -8,6 +8,7 @@ from orchestrator.worker_process_spec import WorkerProcessSpec
 from orchestrator.windows_subprocess_launcher import (
     WindowsSubprocessLauncher,
     WindowsSubprocessLauncherError,
+    _close_parent_pipe_handles,
 )
 
 
@@ -117,6 +118,28 @@ class WindowsSubprocessLauncherIntegrationTests(unittest.TestCase):
         )
         self.assertTrue(result.timed_out)
         self.assertTrue(result.terminated)
+
+class WindowsParentPipeOwnershipTests(unittest.TestCase):
+    def test_failed_close_is_not_retried_during_rollback(self):
+        class CloseApi:
+            def __init__(self):
+                self.calls = []
+
+            def close_handle(self, handle):
+                self.calls.append(handle)
+                if handle == 10:
+                    raise OSError("injected ambiguous CloseHandle failure")
+
+        api = CloseApi()
+        owned = [10, 11, 12]
+        with self.assertRaises(OSError):
+            _close_parent_pipe_handles(api, owned, (10, 11, 12))
+
+        # Ownership is relinquished before CloseHandle is called, so rollback
+        # must not retry handle 10 even though its close result was ambiguous.
+        self.assertEqual(api.calls, [10])
+        self.assertEqual(owned, [11, 12])
+
 
 class WindowsSubprocessLauncherPlatformGuardTests(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "non-Windows platform guard")
