@@ -9,11 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Sequence
 
-from .process_supervisor import (
-    ProcessCancelled,
-    ProcessResult,
-    supervise_process,
-)
+from .process_supervisor import ProcessCancelled, supervise_process
 from .worker_child import (
     WorkerChildError,
     WorkerChildResponse,
@@ -26,11 +22,22 @@ _MAX_SUPERVISED_OUTPUT_BYTES = 10_000_000
 
 
 @dataclass(frozen=True)
+class WorkerProcessMetadata:
+    """Non-sensitive process facts; raw stdout/stderr are never exposed."""
+
+    exit_code: int
+    output_bytes: int
+    timed_out: bool
+    output_limited: bool
+    terminated: bool
+
+
+@dataclass(frozen=True)
 class WorkerProcessRun:
     """Validated child response plus non-secret process-supervision metadata."""
 
     response: WorkerChildResponse
-    process: ProcessResult
+    process: WorkerProcessMetadata
 
 
 def run_supervised_worker_child(
@@ -111,4 +118,11 @@ def run_supervised_worker_child(
         expected_worker_id=spec.worker_id,
         max_bytes=spec.output_limit_bytes,
     )
-    return WorkerProcessRun(response=response, process=process)
+    metadata = WorkerProcessMetadata(
+        exit_code=process.exit_code,
+        output_bytes=process.output_bytes,
+        timed_out=process.timed_out,
+        output_limited=process.output_limited,
+        terminated=process.terminated,
+    )
+    return WorkerProcessRun(response=response, process=metadata)
