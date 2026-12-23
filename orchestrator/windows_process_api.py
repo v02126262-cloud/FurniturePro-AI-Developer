@@ -196,6 +196,10 @@ class CtypesWindowsProcessApi:
         """Release an initialized STARTUPINFOEX attribute list exactly once."""
         self._kernel32.DeleteProcThreadAttributeList(attribute_list)
 
+    def _create_process(self, *arguments):
+        """Isolate the native creation call for precise failure injection."""
+        return self._kernel32.CreateProcessW(*arguments)
+
     def create_pipe(self, *, child_reads: bool) -> tuple[WinHandle, WinHandle]:
         """Create a pipe pair; only the designated child endpoint is inheritable."""
         if not isinstance(child_reads, bool):
@@ -386,7 +390,7 @@ class CtypesWindowsProcessApi:
             mutable_command = c.create_unicode_buffer(command_line)
             flags = 0x00000004 | 0x00080000 | 0x00000400  # SUSPENDED | EXTENDED_STARTUPINFO | UNICODE_ENV
             self._check(
-                k.CreateProcessW(
+                self._create_process(
                     application_name, mutable_command, None, None, True, flags,
                     c.cast(env_buffer, c.c_void_p), cwd, c.byref(startup), c.byref(process_info),
                 ),
