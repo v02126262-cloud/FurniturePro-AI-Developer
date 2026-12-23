@@ -128,6 +128,61 @@ class WindowsNativeApiSmokeTests(unittest.TestCase):
 
 
     @unittest.skipUnless(os.name == "nt", "requires the Windows kernel")
+    def test_nested_job_assignment_when_runner_is_already_in_a_job(self):
+        """Exercise nested Job Object assignment when the runner has an outer job."""
+        api = CtypesWindowsProcessApi()
+        kernel32 = api._kernel32
+        kernel32.GetCurrentProcess.argtypes = []
+        kernel32.GetCurrentProcess.restype = api._wintypes.HANDLE
+        kernel32.IsProcessInJob.argtypes = [
+            api._wintypes.HANDLE, api._wintypes.HANDLE,
+            api._ctypes.POINTER(api._wintypes.BOOL),
+        ]
+        kernel32.IsProcessInJob.restype = api._wintypes.BOOL
+        in_outer_job = api._wintypes.BOOL()
+        api._check(
+            kernel32.IsProcessInJob(
+                kernel32.GetCurrentProcess(), None, api._ctypes.byref(in_outer_job)
+            ),
+            "IsProcessInJob",
+        )
+        if not in_outer_job.value:
+            self.skipTest("The Windows runner is not inside an outer Job Object.")
+
+        stdin_read, stdin_write = api.create_pipe(child_reads=True)
+        stdout_read, stdout_write = api.create_pipe(child_reads=False)
+        stderr_read, stderr_write = api.create_pipe(child_reads=False)
+        resources = None
+        try:
+            environment = {
+                "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\\Windows"),
+                "WINDIR": os.environ.get("WINDIR", r"C:\\Windows"),
+                "PATH": os.environ.get("PATH", ""),
+                "TEMP": os.environ.get("TEMP", r"C:\\Windows\\Temp"),
+                "TMP": os.environ.get("TMP", r"C:\\Windows\\Temp"),
+            }
+            resources = launch_suspended_in_job(
+                api, (sys.executable, "-c", "pass"),
+                cwd=os.getcwd(), environment=environment,
+                stdin_read=stdin_read, stdout_write=stdout_write,
+                stderr_write=stderr_write,
+            )
+            for handle in (stdin_read, stdout_write, stderr_write):
+                api.close_handle(handle)
+            self.assertTrue(api.wait_process(resources.process, 10_000))
+            self.assertTrue(api.wait_job_empty(resources.job, 10_000))
+            self.assertEqual(api.get_exit_code(resources.process), 0)
+        finally:
+            if resources is not None:
+                resources.close()
+            for handle in (stdin_read, stdin_write, stdout_read, stdout_write, stderr_read, stderr_write):
+                try:
+                    api.close_handle(handle)
+                except OSError:
+                    pass
+
+
+    @unittest.skipUnless(os.name == "nt", "requires the Windows kernel")
     def test_real_child_is_created_suspended_assigned_and_reaped(self):
         api = CtypesWindowsProcessApi()
         stdin_read, stdin_write = api.create_pipe(child_reads=True)
