@@ -94,6 +94,31 @@ class WindowsSubprocessLauncherIntegrationTests(unittest.TestCase):
         self.assertTrue(result.output_limited)
         self.assertLessEqual(result.output_bytes, 128)
 
+    def test_output_limit_tolerates_child_exit_racing_terminate_process(self):
+        launcher = self.make_launcher()
+
+        def start_and_wait_for_exit(handle):
+            handle.close_stdin()
+            original_terminate = handle._api.terminate_process
+
+            def race_terminate(process, exit_code):
+                # Force the exact race: poll() has observed a live child, but
+                # the child exits before the OS termination call is attempted.
+                self.assertTrue(handle._api.wait_process(process, 2_000))
+                raise PermissionError(5, "simulated already-exited process")
+
+            handle._api.terminate_process = race_terminate
+
+        code = "import sys; sys.stdout.write('x' * 100000); sys.stdout.flush()"
+        result = supervise_process(
+            (sys.executable, "-c", code), launcher,
+            timeout_seconds=10, output_limit_bytes=128,
+            on_started=start_and_wait_for_exit,
+        )
+        self.assertTrue(result.output_limited)
+        self.assertLessEqual(result.output_bytes, 128)
+
+
     def test_timeout_remains_enforced_when_child_does_not_read_full_stdin(self):
         launcher = self.make_launcher()
         result = supervise_process(
