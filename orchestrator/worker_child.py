@@ -192,7 +192,11 @@ def _open_child_database(
             connection.execute("PRAGMA foreign_keys=ON")
             connection.execute("PRAGMA busy_timeout=5000")
         except BaseException:
-            connection.close()
+            # Preserve the initialization failure even if cleanup itself fails.
+            try:
+                connection.close()
+            except BaseException:
+                pass
             raise
         return connection
     if postgresql_connect is None or not callable(postgresql_connect):
