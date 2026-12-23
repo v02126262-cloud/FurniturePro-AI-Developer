@@ -343,6 +343,69 @@ class WindowsParentPipeOwnershipTests(unittest.TestCase):
         self.assertEqual(owned, [11, 12])
 
 
+class WindowsLauncherRollbackTransactionTests(unittest.TestCase):
+    def test_primary_parent_pipe_failure_is_preserved_and_all_rollback_steps_run(self):
+        from unittest.mock import patch
+
+        class FakeApi:
+            def __init__(self):
+                self.pipe_calls = 0
+                self.closed = []
+                self.calls = []
+
+            def create_pipe(self, *, child_reads):
+                self.pipe_calls += 1
+                base = 100 + (self.pipe_calls - 1) * 2
+                return base + 1, base + 2
+
+            def close_handle(self, handle):
+                self.closed.append(handle)
+                if handle == 101:
+                    raise OSError("injected parent pipe close failure")
+
+            def terminate_job(self, job, code):
+                self.calls.append(("terminate_job", job, code))
+                raise OSError("injected job termination failure")
+
+            def wait_job_empty(self, job, timeout):
+                self.calls.append(("wait_job_empty", job, timeout))
+                return False
+
+        api = FakeApi()
+        resources = WindowsProcessResources(api, 201, 202, 203)
+        launcher = WindowsSubprocessLauncher.__new__(WindowsSubprocessLauncher)
+        launcher._api = api
+        launcher._cwd = os.getcwd()
+        launcher._environment = {}
+
+        with patch(
+            "orchestrator.windows_subprocess_launcher.launch_suspended_in_job",
+            return_value=resources,
+        ):
+            with self.assertRaises(WindowsSubprocessLauncherError) as raised:
+                launcher((sys.executable, "-c", "pass"))
+
+        self.assertIsInstance(raised.exception.__cause__, OSError)
+        self.assertIn(
+            "injected parent pipe close failure",
+            str(raised.exception.__cause__),
+        )
+        self.assertTrue(any(
+            "injected job termination failure" in note
+            for note in getattr(raised.exception, "__notes__", [])
+        ))
+        self.assertTrue(any(
+            "did not become empty" in note
+            for note in getattr(raised.exception, "__notes__", [])
+        ))
+        self.assertEqual(
+            [call[0] for call in api.calls],
+            ["terminate_job", "wait_job_empty"],
+        )
+        self.assertTrue(all(handle in api.closed for handle in (201, 202, 203)))
+        self.assertTrue(all(handle in api.closed for handle in (102, 103, 104, 105, 106)))
+
+
 class WindowsSubprocessLauncherPlatformGuardTests(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "non-Windows platform guard")
     def test_launcher_refuses_non_windows_hosts(self):
