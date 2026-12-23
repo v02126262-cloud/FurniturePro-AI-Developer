@@ -246,6 +246,25 @@ class ProviderGatewayTests(unittest.TestCase):
                          ["started", "response_received"])
         self.assertEqual(len(telemetry.attempts), 1)
 
+    def test_token_settlement_failure_keeps_provider_request_reconcilable(self):
+        class FailingTokenStore(FakeTokenBudgetStore):
+            def settle(self, reservation_id, input_tokens, output_tokens, now=None):
+                raise RuntimeError("injected token settlement failure")
+
+        adapter = FakeAdapter(AdapterResponse("answer", 12, 7))
+        telemetry = FakeProviderUsageStore()
+        gateway = ProviderGateway(
+            self.config(max_tokens_per_day=100, max_tokens_per_request=50),
+            adapter, telemetry_ledger=telemetry,
+            token_usage_ledger=FailingTokenStore(),
+        )
+
+        with self.assertRaisesRegex(ProviderError, "manual reconciliation"):
+            gateway.generate(GenerationRequest("qa", "task"))
+
+        self.assertEqual(adapter.calls, 1)
+        self.assertEqual([event[0] for event in telemetry.requests], ["started"])
+
     def test_non_sqlite_free_tier_store_failure_blocks_provider_call(self):
         adapter = FakeAdapter()
         gateway = ProviderGateway(
