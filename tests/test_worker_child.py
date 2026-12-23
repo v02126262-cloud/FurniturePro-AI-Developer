@@ -243,6 +243,50 @@ class WorkerChildBootstrapTests(unittest.TestCase):
         self.assertEqual(json.loads(outcome.payload)["error_code"], "worker_failed")
         self.assertTrue(connection.closed)
 
+    def test_database_close_failure_turns_success_into_error_outcome(self):
+        spec = self.sqlite_spec()
+        connection = FakeConnection()
+
+        def failing_close():
+            connection.closed = True
+            raise RuntimeError("database close failed")
+
+        connection.close = failing_close
+        outcome = run_worker_child(
+            spec.to_json(),
+            environment={"OPENROUTER_API_KEY": "test-secret"},
+            allowed_environment_names=("OPENROUTER_API_KEY",),
+            runtime_factory=lambda *args: {"completed": True},
+            sqlite_connect=lambda *args, **kwargs: connection,
+        )
+        self.assertTrue(connection.closed)
+        self.assertEqual(outcome.status, "error")
+        self.assertEqual(
+            json.loads(outcome.payload)["error_code"], "database_cleanup_failed"
+        )
+
+    def test_database_close_failure_does_not_replace_runtime_failure(self):
+        spec = self.sqlite_spec()
+        connection = FakeConnection()
+
+        def failing_close():
+            connection.closed = True
+            raise RuntimeError("database close failed")
+
+        connection.close = failing_close
+        outcome = run_worker_child(
+            spec.to_json(),
+            environment={"OPENROUTER_API_KEY": "test-secret"},
+            allowed_environment_names=("OPENROUTER_API_KEY",),
+            runtime_factory=lambda *args: (_ for _ in ()).throw(
+                RuntimeError("primary runtime failure")
+            ),
+            sqlite_connect=lambda *args, **kwargs: connection,
+        )
+        self.assertTrue(connection.closed)
+        self.assertEqual(outcome.status, "error")
+        self.assertEqual(json.loads(outcome.payload)["error_code"], "worker_failed")
+
     def test_oversized_result_is_replaced_with_bounded_error_envelope(self):
         spec = self.sqlite_spec(output_limit_bytes=1024)
         connection = FakeConnection()
