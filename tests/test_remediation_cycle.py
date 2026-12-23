@@ -83,6 +83,21 @@ class RemediationCycleTests(unittest.TestCase):
         with self.assertRaises(RemediationError):
             create_remediation_cycle(spec=self.spec, handoff=forged)
 
+    def test_rejects_more_blocking_findings_than_remediation_limit(self):
+        findings = tuple(
+            SecurityFinding(Severity.HIGH, f"Finding {index}", "Evidence.")
+            for index in range(21)
+        )
+        handoff = coordinate_independent_audit(
+            self.run,
+            observed_changed_paths=("src/parser.py", "tests/test_parser.py"),
+            qa_passed=True,
+            workspace_audit_passed=True,
+            security_findings=findings,
+        )
+        with self.assertRaisesRegex(RemediationError, "No more than 20 blocking findings"):
+            create_remediation_cycle(spec=self.spec, handoff=handoff)
+
     def test_creates_scoped_request_with_parent_link(self):
         cycle = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
         self.assertEqual(CycleStatus.NEEDS_AUTHORIZATION, cycle.status)
