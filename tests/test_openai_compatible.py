@@ -82,7 +82,7 @@ class OpenAICompatibleAdapterTests(unittest.TestCase):
         )
 
     def test_explicit_credential_value_is_validated(self):
-        for value in ("", "  ", "secret\\nheader", "x" * 8193, 123):
+        for value in ("", "  ", "secret\nheader", "x" * 8193, 123):
             with self.subTest(value=repr(value)), self.assertRaises(ValueError):
                 self.adapter(api_key_value=value)
 
