@@ -150,10 +150,14 @@ def run_trusted_sqlite_openrouter_child(
     termination_grace_seconds: float = 1.0,
     poll_interval_seconds: float = 0.05,
 ) -> WorkerProcessRun:
-    """Launch the fixed SQLite/OpenRouter child with an exact minimal environment.
+    """Launch the fixed SQLite/OpenRouter child from this package's code root.
 
-    This convenience path is POSIX-only and intentionally accepts no caller
-    environment mapping, executable, endpoint, or adapter import path.
+    The cwd argument is retained for API compatibility but must resolve to the
+    root containing this trusted orchestrator package. This prevents Python's
+    current-directory import precedence from loading a shadow orchestrator
+    package supplied by an arbitrary caller-controlled directory.
+    This convenience path is POSIX-only and accepts no caller environment
+    mapping, executable, endpoint, or adapter import path.
     """
     if not isinstance(spec, WorkerProcessSpec):
         raise TypeError("spec must be a WorkerProcessSpec.")
@@ -177,10 +181,17 @@ def run_trusted_sqlite_openrouter_child(
         raise WorkerChildError("Provider credential is invalid for the trusted child profile.")
     if not isinstance(cwd, str) or not Path(cwd).is_absolute() or not Path(cwd).is_dir():
         raise ValueError("cwd must be an existing absolute project directory.")
+    try:
+        trusted_code_root = Path(__file__).resolve().parents[1]
+        requested_cwd = Path(cwd).resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise ValueError("cwd must resolve to the trusted worker package root.") from None
+    if requested_cwd != trusted_code_root:
+        raise ValueError("cwd must resolve to the trusted worker package root.")
     if os.name != "posix":
         raise WorkerChildError("The trusted worker child launcher currently requires POSIX.")
     environment = {"OPENROUTER_API_KEY": api_key}
-    launcher = PosixSubprocessLauncher(cwd=cwd, environment=environment)
+    launcher = PosixSubprocessLauncher(cwd=str(trusted_code_root), environment=environment)
     return run_supervised_worker_child(
         spec,
         (sys.executable, "-m", "orchestrator.worker_child_entry"),
