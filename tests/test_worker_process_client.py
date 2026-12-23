@@ -112,6 +112,41 @@ class WorkerProcessClientTests(unittest.TestCase):
                     output_limit_bytes=2048,
                 )
 
+    def test_explicit_parent_timeout_cannot_exceed_worker_spec_deadline(self):
+        called = []
+        spec = self.make_spec()
+        spec = WorkerProcessSpec(
+            worker_id=spec.worker_id,
+            backend=spec.backend,
+            sqlite_database_path=spec.sqlite_database_path,
+            provider_id=spec.provider_id,
+            model_id=spec.model_id,
+            api_key_env=spec.api_key_env,
+            execution_timeout_seconds=30,
+        )
+        with self.assertRaisesRegex(ValueError, "worker spec deadline"):
+            run_supervised_worker_child(
+                spec,
+                (sys.executable, "-c", "pass"),
+                lambda argv: called.append(argv),
+                output_limit_bytes=2048,
+                timeout_seconds=31,
+            )
+        self.assertEqual(called, [])
+
+    def test_parent_cancellation_is_propagated_after_process_group_cleanup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(ProcessCancelled):
+                run_supervised_worker_child(
+                    self.make_spec(),
+                    (sys.executable, "-c", "import time; time.sleep(10)"),
+                    self.make_launcher(directory),
+                    output_limit_bytes=2048,
+                    cancel_check=lambda: True,
+                    termination_grace_seconds=0.1,
+                    poll_interval_seconds=0.01,
+                )
+
     def test_invalid_configuration_is_rejected_before_launch(self):
         called = []
         with self.assertRaises(ValueError):
