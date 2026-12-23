@@ -93,6 +93,8 @@ class WindowsLaunchTransactionTests(unittest.TestCase):
         self.assertNotIn("resume_primary_thread", names)
         self.assertIn("terminate_process", names)
         self.assertIn("wait_process", names)
+        self.assertIn("terminate_job", names)
+        self.assertIn("wait_job_empty", names)
         self.assertCountEqual(api.closed, [10, 11, 12])
 
     def test_resume_failure_terminates_job_and_confirms_empty(self):
