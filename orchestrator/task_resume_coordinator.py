@@ -297,7 +297,12 @@ def inspect_task_resume_state(
                 if expiry > moment:
                     classification, recommendation = "active_lease", "wait_for_lease_or_operator_review"
                 else:
-                    classification, recommendation = "expired_lease", "operator_may_reclaim_with_fencing"
+                    classification = "expired_lease"
+                    recommendation = (
+                        "manual_provider_reconciliation_no_reissue"
+                        if provider_safety == "manual_reconciliation_required"
+                        else "operator_may_reclaim_with_fencing"
+                    )
             elif task["next_attempt_at"] is not None and datetime.fromisoformat(
                 task["next_attempt_at"]
             ).astimezone(timezone.utc) > moment:
