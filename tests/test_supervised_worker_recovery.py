@@ -3,8 +3,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from datetime import datetime, timedelta, timezone
 
 from orchestrator.dispatcher import create_run
+from orchestrator.approvals import SQLiteApprovalLedger
 from orchestrator.process_supervisor import supervise_process
 from orchestrator.provider_usage import SQLiteProviderUsageLedger
 from orchestrator.storage import SQLiteRunStore
@@ -12,6 +14,7 @@ from orchestrator.subprocess_launcher import PosixSubprocessLauncher
 from orchestrator.task_contract import TaskSpec
 from orchestrator.task_queue import SQLiteTaskQueue
 from orchestrator.task_resume_coordinator import inspect_task_resume_state
+from orchestrator.worker import run_one_iteration
 
 
 @unittest.skipUnless(os.name == "posix", "process-group supervision is POSIX-only")
@@ -38,6 +41,14 @@ class SupervisedWorkerCrashRecoveryTests(unittest.TestCase):
                     "project": spec.project,
                     "allowed_paths": list(spec.allowed_paths),
                 })
+                # Simulate the crashed worker's lease having expired before
+                # another worker polls the durable queue.
+                crashed_claim = queue.claim_next_fenced(
+                    "worker-crashed",
+                    lease_seconds=30,
+                    now=datetime.now(timezone.utc) - timedelta(seconds=31),
+                )
+                self.assertIsNotNone(crashed_claim)
             finally:
                 store.close()
                 queue.close()
@@ -91,6 +102,43 @@ class SupervisedWorkerCrashRecoveryTests(unittest.TestCase):
                 "manual_provider_reconciliation_no_reissue",
             )
             self.assertFalse(report["automatic_provider_retry"])
+
+            # The next worker can reclaim the expired lease, but the normal
+            # worker entry point must block it before any provider invocation.
+            with SQLiteTaskQueue(queue_db) as recovery_queue, \
+                    SQLiteRunStore(queue_db) as recovery_store, \
+                    SQLiteApprovalLedger(queue_db) as approvals, \
+                    SQLiteProviderUsageLedger(provider_db) as ledger:
+                gateway = type("RecoveryGateway", (), {"telemetry_ledger": ledger})()
+                recovery = run_one_iteration(
+                    "worker-recovery",
+                    gateway,
+                    recovery_queue,
+                    recovery_store,
+                    approvals,
+                )
+
+                self.assertEqual(recovery.outcome, "BLOCKED")
+                self.assertEqual(
+                    recovery.reason_code, "ProviderReconciliationRequired"
+                )
+                reclaimed = recovery_queue.get(task_id)
+                self.assertEqual(reclaimed.worker_id, "worker-recovery")
+                self.assertEqual(
+                    reclaimed.lease_generation,
+                    crashed_claim.lease_generation + 1,
+                )
+                self.assertEqual(
+                    [event.event_type for event in recovery_queue.events_for(task_id)],
+                    ["enqueued", "claimed", "reclaimed", "blocked"],
+                )
+                provider_events = ledger.list_request_events(
+                    task_id=task_id, phase=run.workflow.phase.value
+                )
+                self.assertEqual(
+                    [event["event_type"] for event in provider_events],
+                    ["started"],
+                )
 
 
 if __name__ == "__main__":
