@@ -114,13 +114,14 @@ class WorkerChildBootstrapTests(unittest.TestCase):
                 "WORKER_DATABASE_URL": "postgresql://worker:pass@db.example/app",
             },
             allowed_environment_names=("OPENROUTER_API_KEY", "WORKER_DATABASE_URL"),
-            runtime_factory=lambda spec, db, key, context: {"ok": key == "key-secret"},
+            runtime_factory=lambda spec, db, key, context: {"ok": key == "key-secret", "dsn": "postgresql://worker:pass@db.example/app", "password": "pass"},
             postgresql_connect=lambda dsn: (received.append(dsn) or connection),
         )
         self.assertEqual(outcome.status, "ok")
         self.assertEqual(received, ["postgresql://worker:pass@db.example/app"])
         self.assertTrue(connection.closed)
         self.assertNotIn(b"pass@", outcome.payload)
+        self.assertNotIn(b"pass", outcome.payload)
         self.assertNotIn(b"key-secret", outcome.payload)
 
     def test_postgresql_requires_valid_dsn_and_connector(self):
@@ -181,6 +182,24 @@ class WorkerChildBootstrapTests(unittest.TestCase):
         self.assertEqual(outcome.status, "error")
         self.assertLessEqual(len(outcome.payload), 1024)
         self.assertEqual(json.loads(outcome.payload)["error_code"], "result_rejected")
+
+    def test_redacts_non_ascii_secret_from_nested_result_values_and_keys(self):
+        spec = self.sqlite_spec()
+        connection = FakeConnection()
+        outcome = run_worker_child(
+            spec.to_json(),
+            environment={"OPENROUTER_API_KEY": "ключ-секрет"},
+            allowed_environment_names=("OPENROUTER_API_KEY",),
+            runtime_factory=lambda *args: {
+                "nested": ["ключ-секрет", {"ключ-секрет": "visible"}]
+            },
+            sqlite_connect=lambda *args, **kwargs: connection,
+        )
+        self.assertEqual(outcome.status, "ok")
+        self.assertNotIn("ключ-секрет".encode("utf-8"), outcome.payload)
+        result = json.loads(outcome.payload)["result"]
+        self.assertEqual(result["nested"][0], "[REDACTED]")
+        self.assertIn("[REDACTED]", result["nested"][1])
 
     def test_rejects_non_tuple_allowlist(self):
         spec = self.sqlite_spec()
