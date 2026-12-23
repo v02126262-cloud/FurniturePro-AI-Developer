@@ -63,6 +63,7 @@ def supervise_process(
     poll_interval_seconds: float = 0.05,
     clock: Callable[[], float] = time.monotonic,
     cancel_check: Callable[[], bool] | None = None,
+    on_started: Callable[[ProcessHandle], None] | None = None,
 ) -> ProcessResult:
     """Launch through an injected trusted adapter and enforce hard wall/output limits.
 
@@ -86,6 +87,8 @@ def supervise_process(
 
     if cancel_check is not None and not callable(cancel_check):
         raise ValueError("cancel_check must be callable when supplied.")
+    if on_started is not None and not callable(on_started):
+        raise ValueError("on_started must be callable when supplied.")
 
     handle = launcher(tuple(argv))
     started = clock()
@@ -101,6 +104,8 @@ def supervise_process(
     exited_at: float | None = None
     process_group_stopped = False
     try:
+        if on_started is not None:
+            on_started(handle)
         while not eof or handle.poll() is None:
             if cancel_check is not None:
                 cancelled = cancel_check()
