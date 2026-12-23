@@ -29,7 +29,7 @@ class ProviderExecutionContextTests(unittest.TestCase):
         self.assertEqual(context.remaining_seconds(), float("inf"))
         connect, read = context.transport_timeout(connect_cap=0.5)
         self.assertEqual(connect, 0.5)
-        self.assertEqual(read, float("inf"))
+        self.assertEqual(read, 0.5)
         context.raise_if_cancelled()
         cancelled.set()
         with self.assertRaises(ProviderExecutionCancelled):
