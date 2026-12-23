@@ -117,29 +117,41 @@ def launch_suspended_in_job(
         api.resume_primary_thread(thread)
         return WindowsProcessResources(api, process, thread, job)
     except BaseException as primary:
-        cleanup_error: BaseException | None = None
-        try:
-            if process is not None:
-                if assignment_attempted and job is not None:
-                    # Assignment may have succeeded even when the API call raised
-                    # (for example, an adapter failed while reporting its result).
-                    # Stop both possible ownership domains; never resume on ambiguity.
+        cleanup_errors: list[BaseException] = []
+        if process is not None:
+            if assignment_attempted and job is not None:
+                # Assignment may have succeeded even when the API call raised.
+                # Attempt every rollback operation independently: one failing
+                # cleanup call must not suppress the direct-process fallback.
+                try:
                     api.terminate_job(job, 1)
+                except BaseException as exc:
+                    cleanup_errors.append(exc)
+                try:
                     if not api.wait_job_empty(job, 5_000):
                         raise WindowsLaunchError("Windows Job Object did not become empty during launch rollback.")
+                except BaseException as exc:
+                    cleanup_errors.append(exc)
+                try:
                     api.terminate_process(process, 1)
+                except BaseException as exc:
+                    cleanup_errors.append(exc)
+                try:
                     if not api.wait_process(process, 5_000):
                         raise WindowsLaunchError("Windows child exit could not be confirmed during launch rollback.")
-                else:
+                except BaseException as exc:
+                    cleanup_errors.append(exc)
+            else:
+                try:
                     _reap_suspended_process(api, process)
-        except BaseException as exc:
-            cleanup_error = exc
+                except BaseException as exc:
+                    cleanup_errors.append(exc)
         try:
             _close_handles(api, tuple(h for h in (thread, process, job) if h is not None))
         except BaseException as exc:
-            cleanup_error = cleanup_error or exc
-        if cleanup_error is not None:
-            raise WindowsLaunchError("Windows launch failed and rollback was incomplete.") from cleanup_error
+            cleanup_errors.append(exc)
+        if cleanup_errors:
+            raise WindowsLaunchError("Windows launch failed and rollback was incomplete.") from cleanup_errors[0]
         if isinstance(primary, (KeyboardInterrupt, SystemExit)):
             raise
         raise WindowsLaunchError("Windows child launch failed closed.") from primary
