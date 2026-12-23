@@ -185,7 +185,7 @@ class DurableRemediationStoreTests(unittest.TestCase):
         release_insert = threading.Event()
         deny_started = threading.Event()
         deny_finished = threading.Event()
-        results = []
+        deny_was_blocked = []
         errors = []
 
         def pause_dispatch():
@@ -200,19 +200,11 @@ class DurableRemediationStoreTests(unittest.TestCase):
                BEGIN SELECT pause_dispatch(); END"""
         )
 
-        def dispatch():
-            try:
-                results.append(self.store.dispatch_approved_request(
-                    self.cycle.parent_task_id, request.remediation_id,
-                    self.approvals, self.queue,
-                ))
-            except Exception as exc:
-                errors.append(exc)
-
         def deny():
+            ledger = SQLiteApprovalLedger(self.db)
             deny_started.set()
             try:
-                self.approvals.record_decision(
+                ledger.record_decision(
                     request.remediation_id, ApprovalStage.IMPLEMENTATION,
                     "human-reviewer",
                     scope_fingerprint(TaskSpec(
@@ -223,22 +215,35 @@ class DurableRemediationStoreTests(unittest.TestCase):
             except Exception as exc:
                 errors.append(exc)
             finally:
+                ledger.close()
                 deny_finished.set()
 
-        dispatch_thread = threading.Thread(target=dispatch)
-        dispatch_thread.start()
-        self.assertTrue(entered_insert.wait(timeout=3))
-        deny_thread = threading.Thread(target=deny)
-        deny_thread.start()
-        self.assertTrue(deny_started.wait(timeout=3))
-        self.assertFalse(deny_finished.wait(timeout=0.1))
-        release_insert.set()
-        dispatch_thread.join(timeout=5)
-        deny_thread.join(timeout=5)
-        self.assertFalse(dispatch_thread.is_alive())
-        self.assertFalse(deny_thread.is_alive())
+        def race_controller():
+            if not entered_insert.wait(timeout=3):
+                errors.append(AssertionError("dispatch did not reach the protected insert"))
+                release_insert.set()
+                return
+            deny_thread = threading.Thread(target=deny)
+            deny_thread.start()
+            if not deny_started.wait(timeout=3):
+                errors.append(AssertionError("concurrent DENY writer did not start"))
+            deny_was_blocked.append(not deny_finished.wait(timeout=0.1))
+            release_insert.set()
+            deny_thread.join(timeout=5)
+            if deny_thread.is_alive():
+                errors.append(AssertionError("concurrent DENY writer did not finish"))
+
+        controller = threading.Thread(target=race_controller)
+        controller.start()
+        queued = self.store.dispatch_approved_request(
+            self.cycle.parent_task_id, request.remediation_id,
+            self.approvals, self.queue,
+        )
+        controller.join(timeout=6)
+        self.assertFalse(controller.is_alive())
         self.assertEqual([], errors)
-        self.assertEqual(1, len(results))
+        self.assertEqual([True], deny_was_blocked)
+        self.assertEqual(request.remediation_id, queued.task_id)
         self.assertIsNotNone(self.store.dispatch_receipt(request.remediation_id))
         self.assertFalse(self.approvals.latest(
             request.remediation_id, ApprovalStage.IMPLEMENTATION,
