@@ -28,11 +28,14 @@ POSIX process-group signalling is equivalent to Windows process-tree cleanup.
 A Windows Job Object backend is a separate required implementation before
 native Windows worker-child execution can be supported.
 
-The parent must close the child's stdin/write side after sending the single
-request frame so the child can verify EOF and reject trailing data. The current
-launcher uses `stdin=DEVNULL`; a dedicated bidirectional IPC transport is not
-yet wired into it. Consequently, the launcher and child framing pieces are
-not yet an end-to-end runnable worker path.
+The parent sends one bounded length-prefixed request through the launcher's
+explicit `write_stdin` method and must call `close_stdin` after the frame so
+the child can verify EOF and reject trailing data. The supervisor's
+`on_started` hook supports this handoff while retaining timeout, output-cap,
+cancellation, and process-group cleanup ownership. Child stdout carries the
+single length-prefixed response frame. The generic pipe handoff is now tested;
+a trusted worker-specific child entry point and runtime-factory wiring are
+still required before this becomes an end-to-end worker execution path.
 
 ## Security properties
 
@@ -60,10 +63,10 @@ not yet an end-to-end runnable worker path.
 ## Explicitly not production-ready
 
 The POSIX launcher is an adapter component, not yet a complete worker runtime.
-The current pieces do not yet wire a bidirectional OS pipe transport from
-parent to child, construct the final per-worker minimal environment from
-approved configuration, connect queue claims and lease heartbeats to process
-cancellation, or implement durable quota/approval integration and
+The current pieces do not yet provide a worker-specific child entry point and
+runtime-factory wiring, construct the final per-worker minimal environment
+from approved configuration, connect queue claims and lease heartbeats to
+process cancellation, or implement durable quota/approval integration and
 end-to-end provider ambiguity recovery. The PostgreSQL connection factory is
 injected; this module does not choose or install a driver.
 
