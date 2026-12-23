@@ -15,7 +15,7 @@ from typing import Any
 _SPEC_VERSION = 1
 _MAX_SPEC_BYTES = 16_384
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
-_ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]{0,127}$")
+_ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]{0,127}$")\n_MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 _ALLOWED_FIELDS = frozenset({
     "version", "worker_id", "backend", "sqlite_database_path",
     "database_url_env", "provider_id", "model_id", "api_key_env",
@@ -36,7 +36,7 @@ def _safe_identifier(value: object, field: str) -> str:
     return value
 
 
-def _environment_name(value: object, field: str) -> str:
+def _model_identifier(value: object) -> str:\n    if (not isinstance(value, str) or not _MODEL_ID.fullmatch(value)\n            or "//" in value or any(part in {".", ".."} for part in value.split("/"))):\n        raise WorkerProcessSpecError("model_id must be a safe provider model identifier.")\n    return value\n\n\ndef _environment_name(value: object, field: str) -> str:
     if not isinstance(value, str) or not _ENV_NAME.fullmatch(value):
         raise WorkerProcessSpecError(
             f"{field} must be the name of an explicitly configured environment variable."
@@ -83,10 +83,10 @@ class WorkerProcessSpec:
 
     def __post_init__(self) -> None:
         _safe_identifier(self.worker_id, "worker_id")
-        if self.backend not in {"sqlite", "postgresql"}:
+        if not isinstance(self.backend, str) or self.backend not in {"sqlite", "postgresql"}:
             raise WorkerProcessSpecError("backend must be sqlite or postgresql.")
         _safe_identifier(self.provider_id, "provider_id")
-        _safe_identifier(self.model_id, "model_id")
+        _model_identifier(self.model_id)
         _environment_name(self.api_key_env, "api_key_env")
         if self.backend == "sqlite":
             if self.database_url_env is not None or not isinstance(self.sqlite_database_path, str):
@@ -135,7 +135,7 @@ class WorkerProcessSpec:
             raise WorkerProcessSpecError("Worker process spec is not valid JSON.") from exc
         if not isinstance(data, dict) or set(data) - _ALLOWED_FIELDS:
             raise WorkerProcessSpecError("Worker process spec has unknown fields or invalid structure.")
-        if data.pop("version", None) != _SPEC_VERSION:
+        version = data.pop("version", None)\n        if isinstance(version, bool) or version != _SPEC_VERSION:
             raise WorkerProcessSpecError("Unsupported worker process spec version.")
         required = {"worker_id", "backend", "provider_id", "model_id", "api_key_env"}
         if not required.issubset(data):
