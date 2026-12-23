@@ -17,22 +17,30 @@ class ProviderExecutionCancelled(TimeoutError):
 
 @dataclass(frozen=True)
 class ProviderExecutionContext:
-    deadline_monotonic: float
+    deadline_monotonic: float | None
     cancel_event: object | None = None
 
     @classmethod
     def start(
-        cls, timeout_seconds: float, cancel_event: object | None = None,
+        cls, timeout_seconds: float | None, cancel_event: object | None = None,
     ) -> "ProviderExecutionContext":
-        if (isinstance(timeout_seconds, bool)
-                or not isinstance(timeout_seconds, (int, float))
-                or not 0 < timeout_seconds <= 86_400):
-            raise ValueError("timeout_seconds must be between 0 and 86400 seconds.")
+        if timeout_seconds is None:
+            if cancel_event is None:
+                raise ValueError("A deadline or cancellation event is required.")
+            deadline = None
+        else:
+            if (isinstance(timeout_seconds, bool)
+                    or not isinstance(timeout_seconds, (int, float))
+                    or not 0 < timeout_seconds <= 86_400):
+                raise ValueError("timeout_seconds must be between 0 and 86400 seconds.")
+            deadline = time.monotonic() + float(timeout_seconds)
         if cancel_event is not None and not callable(getattr(cancel_event, "is_set", None)):
             raise ValueError("cancel_event must expose a callable is_set method.")
-        return cls(time.monotonic() + float(timeout_seconds), cancel_event)
+        return cls(deadline, cancel_event)
 
     def remaining_seconds(self) -> float:
+        if self.deadline_monotonic is None:
+            return float("inf")
         return max(0.0, self.deadline_monotonic - time.monotonic())
 
     def raise_if_cancelled(self) -> None:
