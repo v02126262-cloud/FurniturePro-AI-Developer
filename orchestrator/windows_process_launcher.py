@@ -99,7 +99,6 @@ def launch_suspended_in_job(
     thread: WinHandle | None = None
     job: WinHandle | None = None
     assignment_attempted = False
-    assigned = False
     try:
         process, thread = api.create_process_suspended(
             executable, command_line, cwd, clean_environment,
@@ -113,7 +112,6 @@ def launch_suspended_in_job(
         api.configure_kill_on_close(job)
         assignment_attempted = True
         api.assign_process_to_job(job, process)
-        assigned = True
         api.resume_primary_thread(thread)
         return WindowsProcessResources(api, process, thread, job)
     except BaseException as primary:
