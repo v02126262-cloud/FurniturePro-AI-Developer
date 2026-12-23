@@ -236,6 +236,25 @@ class WindowsLaunchTransactionTests(unittest.TestCase):
         self.assertEqual(api.calls, [])
 
 
+    def test_primary_launch_error_is_preserved_when_rollback_also_fails(self):
+        class PrimaryAndRollbackFailingApi(FakeWindowsApi):
+            def configure_kill_on_close(self, job):
+                self._call("configure_kill_on_close", job)
+
+            def terminate_process(self, process, code):
+                self._call("terminate_process", process, code)
+
+        api = PrimaryAndRollbackFailingApi(
+            {"configure_kill_on_close", "terminate_process"}
+        )
+        with self.assertRaises(WindowsLaunchError) as raised:
+            self.launch(api)
+        self.assertIsInstance(raised.exception.__cause__, OSError)
+        self.assertIn("injected configure_kill_on_close", str(raised.exception.__cause__))
+        self.assertTrue(any("Rollback failure" in note for note in getattr(raised.exception, "__notes__", [])))
+        self.assertIn("wait_process", self.names(api))
+        self.assertCountEqual(api.closed, [10, 11, 12])
+
     def test_suspended_process_wait_is_attempted_when_termination_fails(self):
         api = FakeWindowsApi({"create_job", "terminate_process"})
         with self.assertRaises(WindowsLaunchError):
