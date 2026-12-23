@@ -74,8 +74,11 @@ def run_supervised_worker_child(
     )
     if (isinstance(effective_timeout, bool)
             or not isinstance(effective_timeout, (int, float))
-            or not 0.01 <= effective_timeout <= 600.0):
-        raise ValueError("timeout_seconds is outside the permitted supervisor range.")
+            or not 0.01 <= effective_timeout <= 600.0
+            or effective_timeout > spec.execution_timeout_seconds):
+        raise ValueError(
+            "timeout_seconds must fit both the supervisor ceiling and the worker spec deadline."
+        )
 
     payload = spec.to_json().encode("utf-8")
     frame_size = len(payload) + 4
