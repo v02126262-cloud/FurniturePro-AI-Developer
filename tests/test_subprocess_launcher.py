@@ -31,6 +31,23 @@ class PosixSubprocessLauncherTests(unittest.TestCase):
         self.assertEqual(result.stderr, b"")
         self.assertFalse(result.timed_out)
 
+
+    def test_sends_bounded_request_and_closes_stdin_for_child_eof(self):
+        payload = b"single framed request"
+        with tempfile.TemporaryDirectory() as directory:
+            result = supervise_process(
+                (sys.executable, "-c", "import sys; data=sys.stdin.buffer.read(); print(data.decode())"),
+                self.make_launcher(directory),
+                timeout_seconds=3,
+                output_limit_bytes=1024,
+                on_started=lambda handle: (
+                    handle.write_stdin(payload, max_bytes=1024),
+                    handle.close_stdin(),
+                ),
+            )
+        self.assertEqual(result.exit_code, 0)
+        self.assertEqual(result.stdout.strip(), payload)
+
     def test_parent_environment_is_not_inherited(self):
         marker = "FURNITUREPRO_PARENT_SECRET_SENTINEL"
         previous = os.environ.get(marker)
