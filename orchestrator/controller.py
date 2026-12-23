@@ -35,6 +35,10 @@ class ControllerError(RuntimeError):
     """Raised when a persisted run cannot safely be resumed."""
 
 
+class LeaseLostError(ControllerError):
+    """Raised when a worker loses its exact queue lease during execution."""
+
+
 def _require_queued_gateway_controls(gateway: ProviderGateway, run: TaskRun) -> None:
     """Require durable shared controls only when the resumed phase will call a provider."""
     pending_roles = [role for role in current_assignments(run) if not artifacts_for_role(run, role)]
@@ -590,7 +594,7 @@ def resume_claimed_task(
             heartbeat.require_live()
             queue.assert_claim(heartbeat.current_claim)
         except QueueError as exc:
-            raise ControllerError(
+            raise LeaseLostError(
                 "The queue claim was lost or expired; refusing to persist provider output."
             ) from exc
 
