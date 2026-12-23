@@ -105,7 +105,6 @@ class WindowsNativeApiSmokeTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "requires the Windows kernel")
     def test_update_attribute_failure_deletes_initialized_attribute_list(self):
         api = CtypesWindowsProcessApi()
-        original_check = api._check
         deleted = []
         original_delete = api._delete_process_attribute_list
 
@@ -113,18 +112,16 @@ class WindowsNativeApiSmokeTests(unittest.TestCase):
             deleted.append(attribute_list)
             original_delete(attribute_list)
 
-        def inject_update_failure(ok, operation):
-            if operation == "UpdateProcThreadAttribute(HANDLE_LIST)":
-                api._ctypes.set_last_error(5)  # ERROR_ACCESS_DENIED
-                return original_check(0, operation)
-            return original_check(ok, operation)
+        def fail_update(*arguments):
+            api._ctypes.set_last_error(5)  # ERROR_ACCESS_DENIED
+            return 0
 
         stdin_read, stdin_write = api.create_pipe(child_reads=True)
         stdout_read, stdout_write = api.create_pipe(child_reads=False)
         stderr_read, stderr_write = api.create_pipe(child_reads=False)
         try:
             with patch.object(api, "_delete_process_attribute_list", side_effect=record_delete):
-                with patch.object(api, "_check", side_effect=inject_update_failure):
+                with patch.object(api, "_update_process_attribute", side_effect=fail_update):
                     with self.assertRaises(OSError):
                         api.create_process_suspended(
                             sys.executable, build_windows_command_line((sys.executable, "-c", "pass")),
