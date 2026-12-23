@@ -66,8 +66,11 @@ def run_supervised_worker_child(
         raise ValueError(
             "output_limit_bytes must cover the spec response frame and fit the supervisor cap."
         )
+    # The spec is also consumed by the child runtime, but the current parent
+    # supervisor has a stricter 600-second hard ceiling.
     effective_timeout = (
-        spec.execution_timeout_seconds if timeout_seconds is None else timeout_seconds
+        min(spec.execution_timeout_seconds, 600.0)
+        if timeout_seconds is None else timeout_seconds
     )
     if (isinstance(effective_timeout, bool)
             or not isinstance(effective_timeout, (int, float))
