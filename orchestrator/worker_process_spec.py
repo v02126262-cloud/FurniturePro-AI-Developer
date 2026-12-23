@@ -16,7 +16,7 @@ _SPEC_VERSION = 1
 _MAX_SPEC_BYTES = 16_384
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 _ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]{0,127}$")
-_MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
+_MODEL_ID = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9._/-]{0,199}|[A-Za-z0-9][A-Za-z0-9._/-]{0,194}:free)$")
 _ALLOWED_FIELDS = frozenset({
     "version", "worker_id", "backend", "sqlite_database_path",
     "database_url_env", "provider_id", "model_id", "api_key_env",
