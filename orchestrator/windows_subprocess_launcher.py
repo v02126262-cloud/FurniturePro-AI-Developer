@@ -6,12 +6,14 @@ import os
 import queue
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 
 from .process_supervisor import ProcessHandle
-from .windows_process_api import CtypesWindowsProcessApi, WindowsProcessApi
+from .windows_process_api import (
+    CtypesWindowsProcessApi, WindowsProcessApi, build_windows_command_line,
+)
 from .windows_process_launcher import (
-    WindowsLaunchError, WindowsProcessResources, launch_suspended_in_job,
+    WindowsProcessResources, launch_suspended_in_job,
 )
 
 
@@ -57,11 +59,13 @@ class WindowsProcessHandle(ProcessHandle):
                 continue
 
     def _pump(self, name: str, handle: int) -> None:
+        eof_sent = False
         try:
             while not self._closed:
                 chunk = self._api.read_pipe_available(handle, 4096)
                 if chunk is None:
                     self._emit((name, self._EOF))
+                    eof_sent = True
                     return
                 if chunk:
                     self._emit((name, chunk))
@@ -70,7 +74,7 @@ class WindowsProcessHandle(ProcessHandle):
         except Exception:
             self._emit((name, self._READ_ERROR))
         finally:
-            if not self._closed:
+            if not self._closed and not eof_sent:
                 self._emit((name, self._EOF))
 
     def _start_pumps(self) -> None:
@@ -162,9 +166,11 @@ class WindowsProcessHandle(ProcessHandle):
         while True:
             remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
             if self._api.wait_job_empty(self._resources.job, min(remaining_ms, 50)):
-                return self._api.wait_process(self._resources.process, 0)
+                if self._api.wait_process(self._resources.process, 0):
+                    return True
             if time.monotonic() >= deadline:
                 return False
+            time.sleep(0.005)
 
     def close(self) -> None:
         if self._closed:
@@ -234,6 +240,7 @@ class WindowsSubprocessLauncher:
         if not os.path.isabs(executable) or not os.path.isfile(executable):
             raise WindowsSubprocessLauncherError("Executable must be an absolute path to a file.")
 
+        build_windows_command_line(args)
         pipes: list[int] = []
         resources: WindowsProcessResources | None = None
         try:
