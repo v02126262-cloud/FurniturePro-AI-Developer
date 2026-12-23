@@ -236,11 +236,25 @@ class WindowsProcessHandle(ProcessHandle):
         # and GUI children. Stop the direct child first; wait_group observes any
         # descendants, and kill_group escalates the whole Job Object.
         if self.poll() is None:
-            self._api.terminate_process(self._resources.process, 1)
+            try:
+                self._api.terminate_process(self._resources.process, 1)
+            except OSError:
+                # The child may exit between poll() and TerminateProcess().
+                # Access denied is benign only when the process handle now
+                # confirms a signaled process; otherwise preserve the failure.
+                if not self._api.wait_process(self._resources.process, 0):
+                    raise
 
     def kill_group(self) -> None:
         if not self._api.wait_job_empty(self._resources.job, 0):
-            self._api.terminate_job(self._resources.job, 1)
+            try:
+                self._api.terminate_job(self._resources.job, 1)
+            except OSError:
+                # The final descendant may leave the job between the empty
+                # check and TerminateJobObject(). Recheck before treating the
+                # race as successful cleanup.
+                if not self._api.wait_job_empty(self._resources.job, 0):
+                    raise
 
     def wait_group(self, timeout_seconds: float) -> bool:
         if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)) or timeout_seconds < 0:
