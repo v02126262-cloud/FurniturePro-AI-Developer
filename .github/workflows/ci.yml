@@ -20,6 +20,7 @@ on:
       - feature/strict-worker-cancellation-contract
       - feature/provider-execution-deadline-contract
       - feature/lease-loss-provider-cancellation
+      - feature/openrouter-cooperative-cancellation
   pull_request:
     branches:
       - main
