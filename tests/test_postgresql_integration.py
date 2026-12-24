@@ -49,7 +49,6 @@ from orchestrator.postgresql_quota_ledger import PostgreSQLDailyUsageLedger
 from orchestrator.postgresql_task_queue import PostgreSQLTaskQueue
 from orchestrator.postgresql_token_quota import PostgreSQLDailyTokenUsageLedger
 from orchestrator.postgresql_worker import run_one_postgresql_iteration
-from orchestrator.provider_execution import ProviderExecutionContext
 from orchestrator.worker_process_spec import WorkerProcessSpec
 from orchestrator.worker_runtime import run_trusted_worker_runtime
 from orchestrator.worker_child import run_worker_child
