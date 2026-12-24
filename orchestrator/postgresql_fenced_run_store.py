@@ -129,6 +129,9 @@ class PostgreSQLFencedRunStore:
                 spec=TaskSpec(
                     task=spec_data["task"], project=spec_data["project"],
                     allowed_paths=tuple(spec_data["allowed_paths"]),
+                    required_capabilities=tuple(spec_data.get("required_capabilities", ())),
+                    required_roles=tuple(spec_data.get("required_roles", ())),
+                    priority=spec_data.get("priority", 0),
                 ),
                 workflow=WorkflowState(
                     phase=Phase(workflow_data["phase"]),
