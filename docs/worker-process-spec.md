@@ -35,14 +35,16 @@ native Windows worker-child execution can be supported.
 
 On Linux, the fixed orchestrator.worker_child_entry installs
 PR_SET_PDEATHSIG(SIGKILL) before importing the worker bootstrap or runtime.
-The trusted parent launcher supplies its PID in a private, non-secret
-environment entry; the child checks getppid() before and after prctl to
-close the race where the parent exits before signal installation. Failure to
-validate or install the guard aborts the child. The parent PID entry is not
-forwarded to the runtime's secret allowlist. The signal is tied by Linux to the
-specific parent thread that created the child, not merely to the lifetime of
-the parent process; the current convenience launcher supervises synchronously
-on that same calling thread, so that thread remains active for the child run.
+The trusted parent launcher supplies its PID, native thread ID, and the
+thread's /proc starttime token in private, non-secret environment entries.
+The child checks getppid() and the exact /proc task identity before and after
+prctl. The starttime token prevents a recycled thread ID from satisfying the
+check. This closes the startup race for both parent-process exit and parent
+thread exit before signal installation. Failure to validate or install the
+guard aborts the child. These bootstrap values are not forwarded to the
+runtime's secret allowlist. The signal remains tied by Linux to the specific
+parent thread that created the child; the synchronous convenience launcher
+keeps that calling thread alive for the duration of the child run.
 
 This is a direct-worker lifecycle guard, not process-tree containment.
 PR_SET_PDEATHSIG is not inherited by forked descendants, and a descendant
