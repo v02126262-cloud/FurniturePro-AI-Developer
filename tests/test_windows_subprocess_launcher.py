@@ -717,3 +717,45 @@ class WindowsProcessTreeLifecycleRegressionTests(unittest.TestCase):
         self.assertTrue(result.terminated)
         self.assertFalse(result.timed_out)
         self.assertIn(b"parent-exiting", result.stdout)
+
+
+    @unittest.skipUnless(os.name == "nt", "requires the Windows kernel")
+    def test_repeated_short_workers_do_not_accumulate_process_handles(self):
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.GetProcessHandleCount.argtypes = [
+            wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.GetProcessHandleCount.restype = wintypes.BOOL
+        current_process = kernel32.GetCurrentProcess()
+
+        def handle_count():
+            count = wintypes.DWORD()
+            if not kernel32.GetProcessHandleCount(current_process, ctypes.byref(count)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            return int(count.value)
+
+        before = handle_count()
+        for _ in range(6):
+            launcher = WindowsSubprocessLauncher(
+                cwd=os.getcwd(),
+                environment={
+                    "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
+                    "WINDIR": os.environ.get("WINDIR", r"C:\Windows"),
+                    "PATH": os.environ.get("PATH", ""),
+                    "TEMP": os.environ.get("TEMP", r"C:\Windows\Temp"),
+                    "TMP": os.environ.get("TMP", r"C:\Windows\Temp"),
+                },
+            )
+            result = supervise_process(
+                (sys.executable, "-c", "print('ok')"), launcher,
+                timeout_seconds=5, output_limit_bytes=128,
+                on_started=lambda handle: handle.close_stdin(),
+            )
+            self.assertEqual(result.stdout.strip(), b"ok")
+            time.sleep(0.05)
+
+        self.assertLessEqual(handle_count(), before + 4)
