@@ -81,5 +81,45 @@ class WorkerChildEntryTests(unittest.TestCase):
             self.assertNotIn(b"must-not-pass", output.getvalue())
 
 
+    def test_postgresql_probe_failure_exits_without_leaking_dsn_or_traceback(self):
+        dsn = "postgresql://worker:probe-secret@db.example/app"
+        spec = WorkerProcessSpec(
+            worker_id="entrypoint-pg-probe-failure",
+            backend="postgresql",
+            provider_id="openrouter",
+            model_id="openai/gpt-oss-120b:free",
+            api_key_env="OPENROUTER_API_KEY",
+            database_url_env="WORKER_DATABASE_URL",
+            output_limit_bytes=4096,
+        )
+        request = io.BytesIO()
+        write_ipc_frame(request, spec.to_json().encode("utf-8"), max_bytes=16_384)
+        output = io.BytesIO()
+        stderr = io.StringIO()
+        fake_stdin = SimpleNamespace(buffer=io.BytesIO(request.getvalue()))
+        fake_stdout = SimpleNamespace(buffer=output)
+
+        with patch.object(__import__("sys"), "stdin", fake_stdin), patch.object(
+            __import__("sys"), "stdout", fake_stdout
+        ), patch.object(__import__("sys"), "stderr", stderr), patch.dict(
+            os.environ,
+            {
+                "OPENROUTER_API_KEY": "provider-secret",
+                "WORKER_DATABASE_URL": dsn,
+                "_FURNITUREPRO_PARENT_PID": str(os.getpid()),
+            },
+            clear=True,
+        ), patch("orchestrator.worker_child_entry.install_linux_parent_death_signal"), patch(
+            "orchestrator.worker_child_entry._connect_postgresql",
+            side_effect=RuntimeError(f"connection failed for {dsn}"),
+        ):
+            self.assertEqual(main(), 2)
+
+        self.assertEqual(output.getvalue(), b"")
+        self.assertEqual(stderr.getvalue(), "")
+        self.assertNotIn(dsn, stderr.getvalue())
+        self.assertNotIn("probe-secret", stderr.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
