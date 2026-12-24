@@ -1,8 +1,9 @@
-"""Linux parent-death signal installation for the fixed worker child.
+"""Linux parent-death and isolated-process-group cleanup for the fixed worker.
 
-PR_SET_PDEATHSIG is deliberately installed before importing the worker runtime.
-It is a process-lifecycle guard, not a process-tree sandbox: descendants do not
-inherit the setting, and Linux ties the signal to the parent thread's lifetime.
+PR_SET_PDEATHSIG is installed before importing the worker runtime. The parent
+death signal invokes a handler that kills the worker's isolated process group,
+including ordinary descendants that do not inherit PDEATHSIG. This is not a
+cgroup boundary: a descendant that deliberately creates a new session can escape.
 """
 from __future__ import annotations
 
@@ -45,7 +46,7 @@ def install_linux_parent_death_signal(
     expected_parent_tid: str | int,
     expected_parent_starttime: str | int,
 ) -> bool:
-    """Install SIGKILL-on-parent-thread-death and close process/thread races.
+    """Install parent-death group cleanup and close process/thread races.
 
     Returns False on non-Linux POSIX systems, where PR_SET_PDEATHSIG is absent.
     On Linux this fails closed unless both the expected parent process and the
