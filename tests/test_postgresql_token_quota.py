@@ -378,11 +378,11 @@ class PostgreSQLTokenBudgetTests(unittest.TestCase):
         self.assertIn("started.model_id=%s", sql)
         self.assertIn("(started.occurred_at at time zone 'utc')::date=%s", sql)
         terminal = next(
-            params for statement, params in connection.statements
+            (statement, params) for statement, params in connection.statements
             if statement.startswith("insert into provider_token_reservation_events")
         )
-        self.assertIn("not_sent", terminal)
-        self.assertEqual(terminal[-1], "attempt-9")
+        self.assertIn("'not_sent'", terminal[0])
+        self.assertEqual(terminal[1][-1], "attempt-9")
         self.assertTrue(any(
             statement.startswith("delete from provider_token_reservations")
             for statement, _ in connection.statements
