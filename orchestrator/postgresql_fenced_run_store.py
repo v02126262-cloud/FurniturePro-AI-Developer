@@ -54,18 +54,34 @@ class PostgreSQLFencedRunStore:
         self._connection_factory = connection_factory
 
     def _connect(self):
-        connection = self._connection_factory()
-        if not callable(getattr(connection, "cursor", None)):
+        try:
+            connection = self._connection_factory()
+        except Exception as exc:
+            raise RunStoreError(
+                f"Could not connect to PostgreSQL run store: {type(exc).__name__}"
+            ) from exc
+
+        def close_after_validation_failure():
             try:
-                connection.close()
+                close = getattr(connection, "close", None)
+                if callable(close):
+                    close()
             except Exception:
                 pass
+
+        try:
+            cursor_factory = getattr(connection, "cursor", None)
+            autocommit = getattr(connection, "autocommit", False)
+        except Exception as exc:
+            close_after_validation_failure()
+            raise RunStoreError(
+                f"Could not validate PostgreSQL run-store connection: {type(exc).__name__}"
+            ) from exc
+        if not callable(cursor_factory):
+            close_after_validation_failure()
             raise RunStoreError("Connection factory must return a DB-API connection.")
-        if getattr(connection, "autocommit", False):
-            try:
-                connection.close()
-            except Exception:
-                pass
+        if autocommit:
+            close_after_validation_failure()
             raise RunStoreError(
                 "PostgreSQL fenced run-store connections must have autocommit disabled."
             )
