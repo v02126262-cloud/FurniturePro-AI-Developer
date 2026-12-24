@@ -13,7 +13,6 @@ from threading import Event
 from typing import Callable
 
 from .process_supervisor import ProcessCancelled
-from .worker_child import WorkerChildError
 from .worker_process_client import (
     WorkerProcessRun,
     run_trusted_postgresql_openrouter_child,
@@ -164,7 +163,8 @@ def run_supervised_worker_fleet(
                 )
 
     ordered = tuple(results[worker_id] for worker_id in ids)
-    started = sum(item.run is not None or item.error_code not in {None, "ProcessCancelled"} for item in ordered)
+    # Counts non-cancelled dispatch attempts; a launch failure may occur before OS process creation.
+    started = sum(item.error_code != "ProcessCancelled" for item in ordered)
     succeeded = sum(item.run is not None and item.error_code is None for item in ordered)
     failed = sum(item.error_code not in {None, "ProcessCancelled"} for item in ordered)
     return SupervisedFleetReport(
