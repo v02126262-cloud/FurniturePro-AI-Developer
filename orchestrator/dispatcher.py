@@ -128,6 +128,14 @@ def validate_run_snapshot(run: TaskRun) -> None:
             raise DispatchError("TaskRun artifact history has a forged, duplicate, or out-of-phase record.")
         seen_ids.add(artifact.artifact_id)
         seen_outputs.add(key)
+    # A role's outputs are persisted as one complete result. A partial set in
+    # durable history must never make the controller treat that role as done.
+    for role, assignment_phase in assignment_by_role.items():
+        role_kinds = {kind for artifact_role, kind in seen_outputs if artifact_role == role}
+        if role_kinds and role_kinds != set(
+            next(item.required_outputs for item in ROLE_CATALOG if item.role == role)
+        ):
+            raise DispatchError("TaskRun contains an incomplete role output set.")
     for flag in ("human_plan_approved", "human_implementation_approved", "qa_passed",
                  "independent_review_passed", "human_final_accepted"):
         if not isinstance(getattr(run.workflow, flag), bool):
