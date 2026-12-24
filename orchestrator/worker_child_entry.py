@@ -21,6 +21,11 @@ def _connect_postgresql(database_url: str):
         database_url,
         connect_timeout=10,
         application_name="furniturepro-worker-child",
+        options=(
+            "-c statement_timeout=90000 "
+            "-c lock_timeout=30000 "
+            "-c idle_in_transaction_session_timeout=120000"
+        ),
     )
 
 
