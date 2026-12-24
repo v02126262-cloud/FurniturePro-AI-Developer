@@ -393,6 +393,7 @@ class PostgreSQLTokenBudgetTests(unittest.TestCase):
     def test_confirmed_not_sent_release_fails_closed_without_matching_journal_row(self):
         connection = FakeConnection(
             reservation=("provider-a", "model-a", date(2026, 12, 20), "attempt-10"),
+            journal_row=None,
         )
         ledger = PostgreSQLDailyTokenUsageLedger(lambda: connection)
 
