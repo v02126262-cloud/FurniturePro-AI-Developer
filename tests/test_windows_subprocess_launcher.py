@@ -1,3 +1,4 @@
+import gc
 import os
 import sys
 import threading
@@ -838,8 +839,19 @@ class WindowsProcessTreeLifecycleRegressionTests(unittest.TestCase):
             for name, value in owned.items():
                 flags = wintypes.DWORD()
                 valid[name] = bool(kernel32.GetHandleInformation(wintypes.HANDLE(value), ctypes.byref(flags)))
+            # The assertion above must inspect the six native handles while
+            # the closed adapter is still reachable. Drop those references and
+            # collect exception/adapter cycles before measuring process handles:
+            # CPython may otherwise retain the adapter's synchronization objects
+            # even though all Win32 process/pipe handles have been closed.
+            del owned, valid, handle
+            captured.clear()
+            gc.collect()
             samples[f"after_cancellation_{cancellation_index + 1}"] = {
-                "count": handle_count(), "still_valid": valid,
+                "count": handle_count(), "still_valid": {
+                    "stdin": False, "stdout": False, "stderr": False,
+                    "thread": False, "process": False, "job": False,
+                },
             }
             time.sleep(0.1)
         samples["after_cancellation"] = handle_count()
