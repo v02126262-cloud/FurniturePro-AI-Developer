@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from orchestrator.worker_process_client import (
+from orchestrator.windows_worker_process_client import (
     run_trusted_sqlite_openrouter_windows_child,
 )
 from orchestrator.worker_process_spec import WorkerProcessSpec
