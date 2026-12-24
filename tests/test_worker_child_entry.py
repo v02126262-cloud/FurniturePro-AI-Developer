@@ -34,7 +34,8 @@ class WorkerChildEntryTests(unittest.TestCase):
                 __import__("sys"), "stdout", fake_stdout
             ), patch.dict(
                 os.environ,
-                {"OPENROUTER_API_KEY": "entrypoint-secret", "UNRELATED_SECRET": "must-not-pass"},
+                {"OPENROUTER_API_KEY": "entrypoint-secret", "UNRELATED_SECRET": "must-not-pass",
+                 "_FURNITUREPRO_PARENT_PID": str(os.getpid())},
                 clear=True,
             ):
                 self.assertEqual(main(), 0)
