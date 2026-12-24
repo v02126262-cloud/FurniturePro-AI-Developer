@@ -25,12 +25,30 @@ class PostgreSQLFreeTierRegistry:
             connection = self._connection_factory()
         except Exception as exc:
             raise RuntimeError(f"Could not connect to PostgreSQL: {type(exc).__name__}") from exc
-        if not callable(getattr(connection, "cursor", None)):
+        def close_after_validation_failure():
             try:
-                connection.close()
+                close = getattr(connection, "close", None)
+                if callable(close):
+                    close()
             except Exception:
                 pass
+
+        try:
+            cursor_factory = getattr(connection, "cursor", None)
+            autocommit = getattr(connection, "autocommit", False)
+        except Exception as exc:
+            close_after_validation_failure()
+            raise RuntimeError(
+                f"Could not validate PostgreSQL free-tier registry connection: {type(exc).__name__}"
+            ) from exc
+        if not callable(cursor_factory):
+            close_after_validation_failure()
             raise RuntimeError("Connection factory must return a DB-API connection.")
+        if autocommit:
+            close_after_validation_failure()
+            raise RuntimeError(
+                "PostgreSQL free-tier registry connections must have autocommit disabled."
+            )
         return connection
 
     def record_verification(self, *, provider_id: str, model_id: str, status: str,
