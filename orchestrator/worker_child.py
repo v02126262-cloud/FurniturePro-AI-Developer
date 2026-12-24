@@ -194,8 +194,9 @@ class _PostgreSQLConnectionFactory:
         # reachable or the trusted connector does not return a DB-API connection.
         probe = connect()
         try:
-            if not callable(getattr(probe, "cursor", None)):
-                raise WorkerChildError("PostgreSQL connector must return a DB-API connection.")
+            if (not callable(getattr(probe, "cursor", None))
+                    or not callable(getattr(probe, "close", None))):
+                raise WorkerChildError("PostgreSQL connector must return a closable DB-API connection.")
             if getattr(probe, "autocommit", False):
                 raise WorkerChildError("PostgreSQL connections must have autocommit disabled.")
         except BaseException:
@@ -213,12 +214,15 @@ class _PostgreSQLConnectionFactory:
 
     def __call__(self):
         connection = self.__connect()
-        if not callable(getattr(connection, "cursor", None)):
+        if (not callable(getattr(connection, "cursor", None))
+                or not callable(getattr(connection, "close", None))):
             try:
-                connection.close()
+                close = getattr(connection, "close", None)
+                if callable(close):
+                    close()
             except BaseException:
                 pass
-            raise WorkerChildError("PostgreSQL connector must return a DB-API connection.")
+            raise WorkerChildError("PostgreSQL connector must return a closable DB-API connection.")
         if getattr(connection, "autocommit", False):
             try:
                 connection.close()
