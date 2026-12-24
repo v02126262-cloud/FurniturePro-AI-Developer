@@ -142,7 +142,7 @@ class PosixSubprocessAdapterTests(unittest.TestCase):
             def close(self):
                 raise OSError("selector close failure")
 
-        with patch("orchestrator.subprocess_adapter.subprocess.Popen", side_effect=recording_popen), \\
+        with patch("orchestrator.subprocess_adapter.subprocess.Popen", side_effect=recording_popen), \
                 patch("orchestrator.subprocess_adapter.selectors.DefaultSelector", FailingSelector):
             with self.assertRaisesRegex(RuntimeError, "original registration failure") as raised:
                 self.launcher((self.executable, "-c", "import time; time.sleep(30)"))
