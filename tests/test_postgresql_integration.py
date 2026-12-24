@@ -4157,6 +4157,72 @@ COMMIT;
             )
 
 
+    def test_confirmed_not_sent_journal_releases_dispatch_marked_reservation(self):
+        token_ledger = PostgreSQLDailyTokenUsageLedger(self.connect)
+        journal = PostgreSQLProviderUsageLedger(self.connect)
+        provider = "confirmed-not-sent-" + uuid.uuid4().hex[:8]
+        model = "model-confirmed-not-sent"
+        attempt_id = journal.begin_request(
+            provider_id=provider, model_id=model, role="qa", now=self.now,
+        )
+        reservation = token_ledger.reserve(
+            provider, model, 100, 40, now=self.now, attempt_id=attempt_id,
+        )
+        token_ledger.mark_dispatch_intent(reservation, now=self.now)
+        journal.finish_request(
+            attempt_id, "not_sent", now=self.now + timedelta(seconds=1),
+        )
+
+        self.assertTrue(token_ledger.release_confirmed_not_sent(
+            reservation, now=self.now + timedelta(seconds=2),
+        ))
+        # A retry after a lost acknowledgement is idempotent.
+        self.assertTrue(token_ledger.release_confirmed_not_sent(
+            reservation, now=self.now + timedelta(seconds=3),
+        ))
+        with self.connect() as connection:
+            active = connection.execute(
+                "SELECT COUNT(*) FROM provider_token_reservations WHERE reservation_id=%s",
+                (reservation,),
+            ).fetchone()[0]
+            history = connection.execute(
+                """SELECT event_type,attempt_id FROM provider_token_reservation_events
+                   WHERE reservation_id=%s ORDER BY event_id""",
+                (reservation,),
+            ).fetchall()
+        self.assertEqual(active, 0)
+        self.assertEqual(history, [
+            ("reserved", attempt_id),
+            ("dispatch_intent", attempt_id),
+            ("not_sent", attempt_id),
+        ])
+
+    def test_confirmed_not_sent_journal_must_match_provider_and_model(self):
+        token_ledger = PostgreSQLDailyTokenUsageLedger(self.connect)
+        journal = PostgreSQLProviderUsageLedger(self.connect)
+        provider = "confirmed-not-sent-mismatch-" + uuid.uuid4().hex[:8]
+        attempt_id = journal.begin_request(
+            provider_id=provider + "-other", model_id="other-model",
+            role="qa", now=self.now,
+        )
+        reservation = token_ledger.reserve(
+            provider, "model-a", 100, 40, now=self.now, attempt_id=attempt_id,
+        )
+        token_ledger.mark_dispatch_intent(reservation, now=self.now)
+        journal.finish_request(
+            attempt_id, "not_sent", now=self.now + timedelta(seconds=1),
+        )
+
+        self.assertFalse(token_ledger.release_confirmed_not_sent(
+            reservation, now=self.now + timedelta(seconds=2),
+        ))
+        with self.connect() as connection:
+            active = connection.execute(
+                "SELECT COUNT(*) FROM provider_token_reservations WHERE reservation_id=%s",
+                (reservation,),
+            ).fetchone()[0]
+        self.assertEqual(active, 1)
+
     def test_linked_token_reservation_cannot_settle_before_dispatch_intent(self):
         ledger = PostgreSQLDailyTokenUsageLedger(self.connect)
         provider = "dispatch-settlement-" + uuid.uuid4().hex[:8]

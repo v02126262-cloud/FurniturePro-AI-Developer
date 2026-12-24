@@ -99,19 +99,26 @@ BEGIN
         -- identity-matched provider journal terminal proving the request was not sent.
         IF NEW.attempt_id IS NULL
            OR NEW.token_count <> 0 OR NEW.usage_event_id IS NOT NULL
-           OR NOT EXISTS (
-               SELECT 1
-               FROM provider_request_events started
-               JOIN provider_request_events terminal
-                 ON terminal.attempt_id = started.attempt_id
-               WHERE started.attempt_id = NEW.attempt_id
-                 AND started.event_type = 'started'
-                 AND terminal.event_type = 'not_sent'
-                 AND started.provider_id = NEW.provider_id
-                 AND terminal.provider_id = NEW.provider_id
-                 AND started.model_id = NEW.model_id
-                 AND terminal.model_id = NEW.model_id
-                 AND (started.occurred_at AT TIME ZONE 'UTC')::date = NEW.utc_date
+           OR (
+               EXISTS (
+                   SELECT 1 FROM provider_token_reservation_events dispatched
+                   WHERE dispatched.reservation_id = NEW.reservation_id
+                     AND dispatched.event_type = 'dispatch_intent'
+               )
+               AND NOT EXISTS (
+                   SELECT 1
+                   FROM provider_request_events started
+                   JOIN provider_request_events terminal
+                     ON terminal.attempt_id = started.attempt_id
+                   WHERE started.attempt_id = NEW.attempt_id
+                     AND started.event_type = 'started'
+                     AND terminal.event_type = 'not_sent'
+                     AND started.provider_id = NEW.provider_id
+                     AND terminal.provider_id = NEW.provider_id
+                     AND started.model_id = NEW.model_id
+                     AND terminal.model_id = NEW.model_id
+                     AND (started.occurred_at AT TIME ZONE 'UTC')::date = NEW.utc_date
+               )
            ) THEN
             RAISE EXCEPTION 'Not-sent release requires matching immutable provider journal evidence'
                 USING ERRCODE = '55000';

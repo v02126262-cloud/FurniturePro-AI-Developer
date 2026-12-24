@@ -37,6 +37,8 @@ class FakeCursor:
             return self.connection.reservation_row
         if sql.startswith("select provider_id,model_id,utc_date,reserved_tokens"):
             return self.connection.reservation_row
+        if sql.startswith("select 1 from provider_request_events started"):
+            return self.connection.journal_row
         if sql.startswith("select 1 from provider_token_reservation_events"):
             return self.connection.dispatch_row
         if sql.startswith("select count(*)"):
@@ -52,7 +54,7 @@ class FakeCursor:
 class FakeConnection:
     def __init__(self, *, usage=(0, 0), reserved=(0,), reservation=None,
                  usage_summary=(0, 0, 0, 0), latest_limit=None,
-                 usage_event_id=41, dispatch_row=None,
+                 usage_event_id=41, dispatch_row=None, journal_row=(1,),
                  server_time=datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)):
         self.server_time = server_time
         self.usage_row = usage
@@ -62,6 +64,7 @@ class FakeConnection:
         self.latest_limit = latest_limit
         self.usage_event_id = usage_event_id
         self.dispatch_row = dispatch_row
+        self.journal_row = journal_row
         self.statements = []
         self.commits = 0
         self.rollbacks = 0
