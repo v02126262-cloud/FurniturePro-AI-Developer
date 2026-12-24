@@ -96,6 +96,7 @@ jobs:
     env:
       TEST_POSTGRES_DSN: postgresql://postgres:postgres@localhost:5432/postgres
       TEST_POSTGRES_VERSION: ${{ matrix.postgres-version }}
+      TEST_POSTGRES_SSLROOTCERT: ${{ runner.temp }}/postgres-test-root.crt
     steps:
       - name: Check out source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -106,6 +107,44 @@ jobs:
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
+
+      - name: Configure PostgreSQL TLS for verify-full worker integration
+        shell: bash
+        env:
+          POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
+          TEST_POSTGRES_SSLROOTCERT: ${{ runner.temp }}/postgres-test-root.crt
+        run: |
+          set -euo pipefail
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 \
+            -keyout "$RUNNER_TEMP/postgres-server.key" \
+            -out "$TEST_POSTGRES_SSLROOTCERT" \
+            -subj "/CN=localhost" \
+            -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
+            -addext "basicConstraints=critical,CA:TRUE" \
+            -addext "keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign" \
+            -addext "extendedKeyUsage=serverAuth"
+          chmod 600 "$RUNNER_TEMP/postgres-server.key"
+          docker cp "$TEST_POSTGRES_SSLROOTCERT" "$POSTGRES_CONTAINER_ID:/tmp/postgres-server.crt"
+          docker cp "$RUNNER_TEMP/postgres-server.key" "$POSTGRES_CONTAINER_ID:/tmp/postgres-server.key"
+          docker exec --user root "$POSTGRES_CONTAINER_ID" sh -c '
+            install -o postgres -g postgres -m 0644 /tmp/postgres-server.crt "$PGDATA/server.crt"
+            install -o postgres -g postgres -m 0600 /tmp/postgres-server.key "$PGDATA/server.key"
+          '
+          docker exec "$POSTGRES_CONTAINER_ID" psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+            -c "ALTER SYSTEM SET ssl = 'on'" \
+            -c "ALTER SYSTEM SET ssl_cert_file = 'server.crt'" \
+            -c "ALTER SYSTEM SET ssl_key_file = 'server.key'"
+          docker exec "$POSTGRES_CONTAINER_ID" sh -c 'pg_ctl reload -D "$PGDATA"'
+          for attempt in $(seq 1 20); do
+            output="$(openssl s_client -connect localhost:5432 -servername localhost \
+              -CAfile "$TEST_POSTGRES_SSLROOTCERT" -verify_return_error </dev/null 2>&1 || true)"
+            if printf '%s' "$output" | grep -q "Verify return code: 0 (ok)"; then
+              exit 0
+            fi
+            sleep 1
+          done
+          printf '%s\\n' "PostgreSQL TLS verify-full certificate check did not succeed."
+          exit 1
 
       - name: Install hash-locked PostgreSQL test driver
         run: 'python -m pip install --require-hashes --only-binary=:all: -r requirements-postgresql-py312-linux-x86_64.lock'
