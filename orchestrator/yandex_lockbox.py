@@ -215,4 +215,8 @@ def load_yandex_lockbox_secrets(
         max_bytes=_MAX_PAYLOAD_RESPONSE_BYTES,
     )
     payload = _decode_json(body, operation="Lockbox payload")
+    if version_id is not None and payload.get("versionId") != version_id:
+        raise YandexLockboxError(
+            "Lockbox returned a different secret version than the requested version."
+        )
     return _decode_secret_entries(payload)
