@@ -20,6 +20,13 @@ from .storage import SQLiteRunStore
 from .task_queue import SQLiteTaskQueue
 from .worker import run_worker_loop
 from .worker_process_spec import WorkerProcessSpec
+from .postgresql_approvals import PostgreSQLApprovalLedger
+from .postgresql_fenced_run_store import PostgreSQLFencedRunStore
+from .postgresql_free_tier_registry import PostgreSQLFreeTierRegistry
+from .postgresql_provider_usage import PostgreSQLProviderUsageLedger
+from .postgresql_quota_ledger import PostgreSQLDailyUsageLedger
+from .postgresql_task_queue import PostgreSQLTaskQueue
+from .postgresql_worker import run_postgresql_worker_loop
 
 
 _SUPPORTED_PROVIDER = "openrouter"
@@ -153,3 +160,130 @@ def run_trusted_sqlite_worker_runtime(
             "retry_scheduled": report.retry_scheduled,
             "stop_reason": report.stop_reason,
         }
+
+
+def run_trusted_postgresql_worker_runtime(
+    spec: WorkerProcessSpec,
+    connection_factory: object,
+    api_key: str,
+    execution_context,
+) -> dict[str, object]:
+    """Run the registered OpenRouter worker over trusted PostgreSQL adapters.
+
+    The caller supplies a child-private callable, never a DSN or connector
+    configuration. Schema migrations are deliberately operator-managed and
+    are never run by worker startup.
+    """
+    if not isinstance(spec, WorkerProcessSpec):
+        raise ValueError("A validated WorkerProcessSpec is required.")
+    if (spec.backend != "postgresql"
+            or spec.database_url_env != "WORKER_DATABASE_URL"
+            or spec.api_key_env != "OPENROUTER_API_KEY"):
+        raise ValueError("The PostgreSQL worker spec is outside the trusted profile.")
+    if spec.provider_id != _SUPPORTED_PROVIDER:
+        raise ValueError("The requested provider is not in the trusted child registry.")
+    if not isinstance(spec.model_id, str) or not spec.model_id.endswith(":free"):
+        raise ValueError("The trusted OpenRouter runtime accepts only :free model IDs.")
+    if not isinstance(api_key, str) or not api_key.strip():
+        raise ValueError("A resolved provider credential is required.")
+    if (not callable(getattr(execution_context, "raise_if_cancelled", None))
+            or not callable(getattr(execution_context, "remaining_seconds", None))):
+        raise ValueError("A bounded child execution context is required.")
+    if not callable(connection_factory) or not callable(
+        getattr(connection_factory, "close", None)
+    ):
+        raise ValueError("A child-owned PostgreSQL connection factory is required.")
+
+    queue = PostgreSQLTaskQueue(connection_factory)
+    store = PostgreSQLFencedRunStore(connection_factory)
+    approvals = PostgreSQLApprovalLedger(connection_factory)
+    request_quota = PostgreSQLDailyUsageLedger(connection_factory)
+    provider_usage = PostgreSQLProviderUsageLedger(connection_factory)
+    free_tier_registry = PostgreSQLFreeTierRegistry(connection_factory)
+
+    adapter = OpenRouterFreeAdapter(
+        model_id=spec.model_id,
+        api_key_value=api_key,
+        timeout_seconds=30.0,
+        max_response_bytes=256_000,
+        max_tokens=1024,
+    )
+    config = ProviderConfig(
+        provider_id=_SUPPORTED_PROVIDER,
+        model_id=spec.model_id,
+        free_tier_only=True,
+        require_verified_free_tier=True,
+        max_requests_per_run=_PROVIDER_REQUESTS_PER_RUN,
+        max_requests_per_day=_PROVIDER_REQUESTS_PER_DAY,
+        max_input_chars=20_000,
+        max_output_chars=8_000,
+        max_total_chars_per_run=60_000,
+        max_execution_seconds=min(
+            _MAX_PROVIDER_REQUEST_SECONDS,
+            spec.execution_timeout_seconds,
+        ),
+    )
+    gateway = ProviderGateway(
+        config,
+        adapter,
+        usage_ledger=request_quota,
+        telemetry_ledger=provider_usage,
+        free_tier_registry=free_tier_registry,
+    )
+
+    def should_stop() -> bool:
+        execution_context.raise_if_cancelled()
+        return False
+
+    def bounded_sleep(seconds: float) -> None:
+        execution_context.raise_if_cancelled()
+        remaining = execution_context.remaining_seconds()
+        time.sleep(min(float(seconds), remaining))
+        execution_context.raise_if_cancelled()
+
+    report = run_postgresql_worker_loop(
+        spec.worker_id,
+        gateway,
+        queue,
+        store,
+        approvals,
+        max_iterations=spec.max_iterations,
+        should_stop=should_stop,
+        idle_sleep_seconds=1.0,
+        max_idle_sleep_seconds=8.0,
+        idle_jitter_ratio=0.0,
+        jitter_source=lambda: 0.5,
+        sleeper=bounded_sleep,
+        lease_seconds=spec.lease_seconds,
+        connection_factory=connection_factory,
+    )
+    execution_context.raise_if_cancelled()
+    return {
+        "worker_id": report.worker_id,
+        "iterations": report.iterations,
+        "executed": report.executed,
+        "idle": report.idle,
+        "blocked": report.blocked,
+        "retry_scheduled": report.retry_scheduled,
+        "stop_reason": report.stop_reason,
+    }
+
+
+def run_trusted_worker_runtime(
+    spec: WorkerProcessSpec,
+    database_resource: object,
+    api_key: str,
+    execution_context,
+) -> dict[str, object]:
+    """Dispatch only to fixed, code-registered SQLite or PostgreSQL runtimes."""
+    if not isinstance(spec, WorkerProcessSpec):
+        raise ValueError("A validated WorkerProcessSpec is required.")
+    if spec.backend == "sqlite":
+        return run_trusted_sqlite_worker_runtime(
+            spec, database_resource, api_key, execution_context
+        )
+    if spec.backend == "postgresql":
+        return run_trusted_postgresql_worker_runtime(
+            spec, database_resource, api_key, execution_context
+        )
+    raise ValueError("The requested database backend is not registered.")
