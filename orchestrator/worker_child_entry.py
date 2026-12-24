@@ -7,10 +7,21 @@ import sys
 from .worker_parent_death import install_linux_parent_death_signal
 
 
-_ALLOWED_ENVIRONMENT_NAMES = ("OPENROUTER_API_KEY",)
+_ALLOWED_ENVIRONMENT_NAMES = ("OPENROUTER_API_KEY", "WORKER_DATABASE_URL")
 _PARENT_PID_ENVIRONMENT_NAME = "_FURNITUREPRO_PARENT_PID"
 _PARENT_TID_ENVIRONMENT_NAME = "_FURNITUREPRO_PARENT_TID"
 _PARENT_STARTTIME_ENVIRONMENT_NAME = "_FURNITUREPRO_PARENT_STARTTIME"
+
+
+def _connect_postgresql(database_url: str):
+    """Load the optional driver only when a PostgreSQL child is actually used."""
+    import psycopg
+
+    return psycopg.connect(
+        database_url,
+        connect_timeout=10,
+        application_name="furniturepro-worker-child",
+    )
 
 
 def main() -> int:
@@ -27,7 +38,7 @@ def main() -> int:
         # Fail closed without printing process metadata or environment values.
         return 2
     from .worker_child import serve_worker_child
-    from .worker_runtime import run_trusted_sqlite_worker_runtime
+    from .worker_runtime import run_trusted_worker_runtime
 
     environment = {
         name: os.environ[name]
@@ -40,7 +51,8 @@ def main() -> int:
             sys.stdout.buffer,
             environment=environment,
             allowed_environment_names=_ALLOWED_ENVIRONMENT_NAMES,
-            runtime_factory=run_trusted_sqlite_worker_runtime,
+            runtime_factory=run_trusted_worker_runtime,
+            postgresql_connect=_connect_postgresql,
         )
     except Exception:
         # Never print a traceback: process errors can contain paths or secrets.
