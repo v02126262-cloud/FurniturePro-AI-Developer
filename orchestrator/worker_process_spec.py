@@ -148,7 +148,7 @@ class WorkerProcessSpec:
         if not isinstance(data, dict) or set(data) - _ALLOWED_FIELDS:
             raise WorkerProcessSpecError("Worker process spec has unknown fields or invalid structure.")
         version = data.pop("version", None)
-        if isinstance(version, bool) or version != _SPEC_VERSION:
+        if type(version) is not int or version != _SPEC_VERSION:
             raise WorkerProcessSpecError("Unsupported worker process spec version.")
         required = {"worker_id", "backend", "provider_id", "model_id", "api_key_env"}
         if not required.issubset(data):
