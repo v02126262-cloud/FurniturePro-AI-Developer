@@ -90,6 +90,39 @@ def _close_partial_pipe_handles(close_handle, handles, primary_error: BaseExcept
     raise primary_error
 
 
+def _cleanup_created_process_after_attribute_failure(
+    terminate_process, wait_process, close_handle,
+    process: int, thread: int, primary_error: BaseException,
+) -> None:
+    """Reap a suspended child if temporary attribute-list cleanup fails.
+
+    CreateProcessW may already have succeeded when DeleteProcThreadAttributeList
+    raises. The caller therefore cannot simply propagate that exception: the
+    process and thread handles have not yet been transferred to the launcher.
+    Attempt termination, exit confirmation, and both closes independently.
+    """
+    failures: list[BaseException] = []
+    try:
+        terminate_process(process, 1)
+    except BaseException as exc:
+        failures.append(exc)
+    try:
+        if not wait_process(process, 5_000):
+            raise OSError("Created Windows child did not exit during attribute-list rollback.")
+    except BaseException as exc:
+        failures.append(exc)
+    for handle in (thread, process):
+        try:
+            close_handle(handle)
+        except BaseException as exc:
+            failures.append(exc)
+    error = OSError("DeleteProcThreadAttributeList failed after process creation; child rollback was attempted.")
+    for failure in failures:
+        if hasattr(error, "add_note"):
+            error.add_note(f"Rollback failure: {failure!r}")
+    raise error from primary_error
+
+
 def quote_windows_argument(argument: str) -> str:
     """Quote one argument using the Microsoft C runtime command-line rules."""
     if not isinstance(argument, str) or "\x00" in argument:
@@ -393,6 +426,8 @@ class CtypesWindowsProcessApi:
             k.InitializeProcThreadAttributeList(attribute_list, 1, 0, c.byref(required)),
             "InitializeProcThreadAttributeList",
         )
+        process_info = PROCESS_INFORMATION()
+        creation_error: BaseException | None = None
         try:
             self._check(
                 self._update_process_attribute(
@@ -407,7 +442,6 @@ class CtypesWindowsProcessApi:
             startup.StartupInfo.hStdInput = self._handle(stdin_read)
             startup.StartupInfo.hStdOutput = self._handle(stdout_write)
             startup.StartupInfo.hStdError = self._handle(stderr_write)
-            process_info = PROCESS_INFORMATION()
             mutable_command = c.create_unicode_buffer(command_line)
             flags = 0x00000004 | 0x00080000 | 0x00000400  # SUSPENDED | EXTENDED_STARTUPINFO | UNICODE_ENV
             self._check(
@@ -417,9 +451,29 @@ class CtypesWindowsProcessApi:
                 ),
                 "CreateProcessW",
             )
-            return int(process_info.hProcess), int(process_info.hThread)
-        finally:
+        except BaseException as exc:
+            creation_error = exc
+
+        attribute_error: BaseException | None = None
+        try:
             self._delete_process_attribute_list(attribute_list)
+        except BaseException as exc:
+            attribute_error = exc
+
+        if creation_error is not None:
+            if attribute_error is not None and hasattr(creation_error, "add_note"):
+                creation_error.add_note(
+                    f"Additional DeleteProcThreadAttributeList failure: {attribute_error!r}"
+                )
+            raise creation_error
+        if attribute_error is not None:
+            _cleanup_created_process_after_attribute_failure(
+                lambda process, code: self.terminate_process(process, code),
+                lambda process, timeout: self.wait_process(process, timeout),
+                lambda handle: self.close_handle(handle),
+                int(process_info.hProcess), int(process_info.hThread), attribute_error,
+            )
+        return int(process_info.hProcess), int(process_info.hThread)
 
     def assign_process_to_job(self, job: WinHandle, process: WinHandle) -> None:
         self._check(self._kernel32.AssignProcessToJobObject(self._handle(job), self._handle(process)), "AssignProcessToJobObject")
