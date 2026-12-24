@@ -248,11 +248,11 @@ class WindowsStdinWriterUnitTests(unittest.TestCase):
 
     def test_writer_thread_start_failure_keeps_stdin_owned_until_close(self):
         closed = []
-        real_start = threading.Thread.start
+        write_calls = []
 
         class FakeApi:
             def write_pipe(self, handle, payload):
-                self.fail("writer must not run when thread startup fails")
+                write_calls.append((handle, payload))
 
             def close_handle(self, handle):
                 closed.append(handle)
@@ -271,6 +271,7 @@ class WindowsStdinWriterUnitTests(unittest.TestCase):
 
         self.assertIsNone(handle._stdin_writer)
         self.assertTrue(handle._stdin_write_finished)
+        self.assertEqual(write_calls, [])
         self.assertNotIn(10, closed)
         with self.assertRaises(WindowsSubprocessLauncherError):
             handle.write_stdin(b"second-request")
