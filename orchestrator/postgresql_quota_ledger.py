@@ -58,10 +58,7 @@ class PostgreSQLDailyUsageLedger:
             if not isinstance(now, datetime) or now.tzinfo is None:
                 raise ValueError("now must be a timezone-aware datetime.")
             utc_day = now.astimezone(timezone.utc).date()
-        try:
-            connection = self._connection_factory()
-        except Exception as exc:
-            raise RuntimeError(f"Could not connect to PostgreSQL: {type(exc).__name__}") from exc
+        connection = self._connect()
         cursor = None
         try:
             cursor = connection.cursor()
