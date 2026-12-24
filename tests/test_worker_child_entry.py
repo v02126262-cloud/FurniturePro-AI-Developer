@@ -37,7 +37,7 @@ class WorkerChildEntryTests(unittest.TestCase):
                 {"OPENROUTER_API_KEY": "entrypoint-secret", "UNRELATED_SECRET": "must-not-pass",
                  "_FURNITUREPRO_PARENT_PID": str(os.getpid())},
                 clear=True,
-            ):
+            ), patch("orchestrator.worker_child_entry.install_linux_parent_death_signal"):
                 self.assertEqual(main(), 0)
             response = decode_worker_child_frame(
                 output.getvalue(),
