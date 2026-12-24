@@ -158,7 +158,10 @@ class LinuxParentDeathProtectionTests(unittest.TestCase):
                 "thread = threading.Thread(target=launch)\n"
                 "thread.start(); thread.join()\n"
                 "try: code = holder['child'].wait(timeout=5.0)\n"
-                "except subprocess.TimeoutExpired: os._exit(93)\n"
+                "except subprocess.TimeoutExpired:\n"
+                "    os.killpg(holder['child'].pid, signal.SIGKILL)\n"
+                "    holder['child'].wait()\n"
+                "    os._exit(93)\n"
                 "if code != 2: os._exit(94)\n"
                 "os._exit(0)\n"
             )
