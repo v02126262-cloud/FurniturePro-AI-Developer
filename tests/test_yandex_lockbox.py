@@ -5,6 +5,7 @@ from urllib.request import Request
 from orchestrator.yandex_lockbox import (
     YandexLockboxError,
     _RejectRedirectHandler,
+    _build_lockbox_opener,
     load_yandex_lockbox_secrets,
 )
 
@@ -34,6 +35,18 @@ class FakeResponse:
 
 
 class YandexLockboxTests(unittest.TestCase):
+    def test_default_opener_disables_ambient_proxies_and_redirects(self):
+        opener = _build_lockbox_opener()
+        proxy_handlers = [
+            handler for handler in opener.handlers
+            if handler.__class__.__name__ == "ProxyHandler"
+        ]
+        self.assertEqual(len(proxy_handlers), 1)
+        self.assertEqual(proxy_handlers[0].proxies, {})
+        self.assertTrue(
+            any(isinstance(handler, _RejectRedirectHandler) for handler in opener.handlers)
+        )
+
     def test_redirect_handler_refuses_to_follow_metadata_or_lockbox_redirects(self):
         handler = _RejectRedirectHandler()
         request = Request(
