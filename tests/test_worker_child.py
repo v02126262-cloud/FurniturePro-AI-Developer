@@ -186,14 +186,14 @@ class WorkerChildBootstrapTests(unittest.TestCase):
         connection = FakeConnection()
         connection.autocommit = True
         runtime_called = []
-        outcome = run_worker_child(
-            spec.to_json(),
-            environment={"OPENROUTER_API_KEY": "key", "WORKER_DATABASE_URL": "postgresql://worker@db.example/app"},
-            allowed_environment_names=("OPENROUTER_API_KEY", "WORKER_DATABASE_URL"),
-            runtime_factory=lambda *args: runtime_called.append(True),
-            postgresql_connect=lambda dsn: connection,
-        )
-        self.assertEqual(outcome.status, "error")
+        with self.assertRaises(WorkerChildError):
+            run_worker_child(
+                spec.to_json(),
+                environment={"OPENROUTER_API_KEY": "key", "WORKER_DATABASE_URL": "postgresql://worker@db.example/app"},
+                allowed_environment_names=("OPENROUTER_API_KEY", "WORKER_DATABASE_URL"),
+                runtime_factory=lambda *args: runtime_called.append(True),
+                postgresql_connect=lambda dsn: connection,
+            )
         self.assertTrue(connection.closed)
         self.assertEqual(runtime_called, [])
 
