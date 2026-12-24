@@ -28,10 +28,13 @@ stderr are explicit pipes; stdout and stderr are drained by bounded reader
 queues. The parent writes one bounded request to stdin and closes that pipe
 after handoff so the child can verify EOF.
 
-The adapter is POSIX-only. It fails closed on Windows; it does not pretend that
-POSIX process-group signalling is equivalent to Windows process-tree cleanup.
-A Windows Job Object backend is a separate required implementation before
-native Windows worker-child execution can be supported.
+The POSIX adapter is POSIX-only and fails closed on Windows; it does not
+pretend that POSIX process-group signalling is equivalent to Windows
+process-tree cleanup. A separate Windows Job Object backend is implemented
+and has passed the real-Windows CI suite, including process-tree, cancellation,
+timeout, and handle-cleanup tests. That backend remains opt-in: the current
+trusted convenience client and fixed child entry point are POSIX-only, so
+native Windows worker-child execution is not yet wired or enabled.
 
 On Linux, the fixed orchestrator.worker_child_entry installs
 PR_SET_PDEATHSIG(SIGKILL) before importing the worker bootstrap or runtime.
@@ -137,8 +140,12 @@ exists at the bootstrap boundary, but there is no trusted PostgreSQL runtime
 factory yet. The PostgreSQL connection factory is injected; this module does
 not choose or install a driver.
 
-Windows process-tree support is not implemented. The new child entry point and
-runtime are opt-in components and are not enabled in the default dispatcher.
+The Windows Job Object process backend is implemented and CI-tested, but
+remains opt-in pending final lifecycle/security review. The current trusted
+SQLite/OpenRouter child convenience path is POSIX-only; a Windows-specific
+trusted child launcher/entry-point integration is not yet implemented. The new
+child entry point and runtime are opt-in components and are not enabled in the
+default dispatcher.
 A real provider-call end-to-end test and operational deployment controls remain
 outstanding. A supervised child crash after a durable provider `started` event is
 covered by an integration test: the parent terminates the process group, the
