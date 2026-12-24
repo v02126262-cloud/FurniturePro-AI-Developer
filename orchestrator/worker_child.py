@@ -2,7 +2,7 @@
 
 The parent sends only a serialized WorkerProcessSpec over IPC. The child
 resolves the two explicitly named secrets from an operator-provided allowlist,
-opens its own database connection, and emits one bounded JSON result envelope.
+opens its own SQLite connection or private PostgreSQL connection factory, and emits one bounded JSON result envelope.
 This module does not launch a process or inherit the parent's runtime objects.
 """
 from __future__ import annotations
