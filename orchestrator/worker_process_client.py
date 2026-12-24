@@ -12,7 +12,6 @@ import os
 import sys
 from typing import Callable, Sequence
 from urllib.parse import urlsplit
-import re
 
 from .process_supervisor import ProcessCancelled, supervise_process
 from .subprocess_launcher import PosixSubprocessLauncher
@@ -306,88 +305,3 @@ def run_trusted_postgresql_openrouter_child(
         termination_grace_seconds=termination_grace_seconds,
         poll_interval_seconds=poll_interval_seconds,
     )
-
-def run_trusted_yandex_lockbox_postgresql_openrouter_child(
-    spec: WorkerProcessSpec,
-    lockbox_secret_id: str,
-    *,
-    cwd: str,
-    lockbox_version_id: str | None = None,
-    cancel_check: Callable[[], bool] | None = None,
-    termination_grace_seconds: float = 1.0,
-    poll_interval_seconds: float = 0.05,
-) -> WorkerProcessRun:
-    """Launch a trusted PostgreSQL child that resolves its secrets from Yandex Lockbox.
-
-    The parent receives and passes only non-secret Lockbox resource references.
-    The child uses the VM-attached service account to fetch the API key and
-    database DSN into memory. No provider credential or database URL is
-    accepted by this launcher or placed in the parent environment.
-    """
-    if not isinstance(spec, WorkerProcessSpec):
-        raise TypeError("spec must be a WorkerProcessSpec.")
-    if (
-        spec.backend != "postgresql"
-        or spec.provider_id != "openrouter"
-        or spec.api_key_env != "OPENROUTER_API_KEY"
-        or spec.database_url_env != "WORKER_DATABASE_URL"
-        or not isinstance(spec.model_id, str)
-        or not spec.model_id.endswith(":free")
-    ):
-        raise WorkerChildError(
-            "Worker spec is outside the trusted PostgreSQL/OpenRouter profile."
-        )
-    if (
-        not isinstance(lockbox_secret_id, str)
-        or re.fullmatch(r"[A-Za-z0-9_-]{1,50}", lockbox_secret_id) is None
-    ):
-        raise WorkerChildError("Yandex Lockbox secret reference is invalid.")
-    if lockbox_version_id is not None and (
-        not isinstance(lockbox_version_id, str)
-        or re.fullmatch(r"[A-Za-z0-9_-]{1,50}", lockbox_version_id) is None
-    ):
-        raise WorkerChildError("Yandex Lockbox version reference is invalid.")
-    if (
-        not isinstance(cwd, str)
-        or not Path(cwd).is_absolute()
-        or not Path(cwd).is_dir()
-    ):
-        raise ValueError("cwd must be an existing absolute project directory.")
-    try:
-        trusted_code_root = Path(__file__).resolve().parents[1]
-        requested_cwd = Path(cwd).resolve(strict=True)
-    except (OSError, RuntimeError):
-        raise ValueError("cwd must resolve to the trusted worker package root.") from None
-    if requested_cwd != trusted_code_root:
-        raise ValueError("cwd must resolve to the trusted worker package root.")
-    if os.name != "posix":
-        raise WorkerChildError("The trusted worker child launcher currently requires POSIX.")
-
-    environment = {
-        "FURNITUREPRO_YANDEX_LOCKBOX_SECRET_ID": lockbox_secret_id,
-    }
-    if lockbox_version_id is not None:
-        environment["FURNITUREPRO_YANDEX_LOCKBOX_VERSION_ID"] = lockbox_version_id
-    if sys.platform.startswith("linux"):
-        identity = current_linux_parent_thread_identity()
-        if identity is None:
-            raise WorkerChildError("Linux parent thread identity is unavailable.")
-        parent_tid, parent_starttime = identity
-        environment["_FURNITUREPRO_PARENT_PID"] = str(os.getpid())
-        environment["_FURNITUREPRO_PARENT_TID"] = str(parent_tid)
-        environment["_FURNITUREPRO_PARENT_STARTTIME"] = str(parent_starttime)
-
-    launcher = PosixSubprocessLauncher(
-        cwd=str(trusted_code_root),
-        environment=environment,
-    )
-    return run_supervised_worker_child(
-        spec,
-        (sys.executable, "-m", "orchestrator.worker_child_entry"),
-        launcher,
-        output_limit_bytes=spec.output_limit_bytes + 4,
-        cancel_check=cancel_check,
-        termination_grace_seconds=termination_grace_seconds,
-        poll_interval_seconds=poll_interval_seconds,
-    )
-
