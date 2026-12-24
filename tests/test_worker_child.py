@@ -383,6 +383,7 @@ class WorkerChildBootstrapTests(unittest.TestCase):
             b'{"version":1,"worker_id":"other","status":"ok","result":null}',
             b'{"version":true,"worker_id":"worker-child-a","status":"ok","result":null}',
             b'{"version":2,"worker_id":"worker-child-a","status":"ok","result":null}',
+            b'{"version":1.0,"worker_id":"worker-child-a","status":"ok","result":null}',
             b'{"version":1,"worker_id":"worker-child-a","status":"ok","result":null,"extra":1}',
         )
         for payload in payloads:
