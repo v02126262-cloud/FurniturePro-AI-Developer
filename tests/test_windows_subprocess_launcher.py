@@ -246,6 +246,58 @@ class WindowsStdinWriterUnitTests(unittest.TestCase):
         handle.close()
 
 
+    def test_writer_thread_start_failure_keeps_stdin_owned_until_close(self):
+        closed = []
+        real_start = threading.Thread.start
+
+        class FakeApi:
+            def write_pipe(self, handle, payload):
+                self.fail("writer must not run when thread startup fails")
+
+            def close_handle(self, handle):
+                closed.append(handle)
+
+        api = FakeApi()
+        resources = WindowsProcessResources(api, 1, 2, 3)
+        handle = WindowsProcessHandle(api, resources, 10, 11, 12)
+
+        from unittest.mock import patch
+        with patch.object(
+            threading.Thread, "start",
+            side_effect=RuntimeError("injected writer startup failure"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "writer startup failure"):
+                handle.write_stdin(b"request")
+
+        self.assertIsNone(handle._stdin_writer)
+        self.assertTrue(handle._stdin_write_finished)
+        self.assertNotIn(10, closed)
+        with self.assertRaises(WindowsSubprocessLauncherError):
+            handle.write_stdin(b"second-request")
+        handle.close_stdin()
+        self.assertEqual(closed.count(10), 1)
+        handle.close()
+        self.assertEqual(closed.count(10), 1)
+
+    def test_stdin_close_failure_is_not_retried_after_ambiguous_close(self):
+        closed = []
+
+        class FakeApi:
+            def close_handle(self, handle):
+                closed.append(handle)
+                if handle == 10:
+                    raise OSError("ambiguous stdin close failure")
+
+        api = FakeApi()
+        resources = WindowsProcessResources(api, 1, 2, 3)
+        handle = WindowsProcessHandle(api, resources, 10, 11, 12)
+        with self.assertRaisesRegex(OSError, "ambiguous stdin close"):
+            handle.close_stdin()
+        handle.close_stdin()
+        handle.close()
+        self.assertEqual(closed.count(10), 1)
+
+
     def test_stdin_write_failure_is_reported_to_supervisor(self):
         class FakeApi:
             def write_pipe(self, handle, payload):
