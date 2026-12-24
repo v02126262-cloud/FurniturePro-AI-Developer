@@ -50,7 +50,7 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
             "output_limit_bytes": 4096,
         }
         if backend == "sqlite":
-            values["sqlite_database_path"] = "/tmp/furniture-worker-test.sqlite"
+            values["sqlite_database_path"] = os.path.abspath("furniture-worker-test.sqlite")
         else:
             values["database_url_env"] = "WORKER_DATABASE_URL"
         return WorkerProcessSpec(**values)
