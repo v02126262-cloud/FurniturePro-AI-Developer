@@ -11,6 +11,7 @@ from pathlib import Path
 import os
 import sys
 from typing import Callable, Sequence
+from urllib.parse import urlsplit
 
 from .process_supervisor import ProcessCancelled, supervise_process
 from .subprocess_launcher import PosixSubprocessLauncher
@@ -203,6 +204,98 @@ def run_trusted_sqlite_openrouter_child(
         environment["_FURNITUREPRO_PARENT_TID"] = str(parent_tid)
         environment["_FURNITUREPRO_PARENT_STARTTIME"] = str(parent_starttime)
     launcher = PosixSubprocessLauncher(cwd=str(trusted_code_root), environment=environment)
+    return run_supervised_worker_child(
+        spec,
+        (sys.executable, "-m", "orchestrator.worker_child_entry"),
+        launcher,
+        output_limit_bytes=spec.output_limit_bytes + 4,
+        cancel_check=cancel_check,
+        termination_grace_seconds=termination_grace_seconds,
+        poll_interval_seconds=poll_interval_seconds,
+    )
+
+
+def run_trusted_postgresql_openrouter_child(
+    spec: WorkerProcessSpec,
+    api_key: str,
+    database_url: str,
+    *,
+    cwd: str,
+    cancel_check: Callable[[], bool] | None = None,
+    termination_grace_seconds: float = 1.0,
+    poll_interval_seconds: float = 0.05,
+) -> WorkerProcessRun:
+    """Launch the fixed PostgreSQL/OpenRouter child with a minimal secret environment.
+
+    The DSN is passed only as the value of the one allowlisted child environment
+    variable. It is never serialized into the process spec, argv, or IPC frame.
+    This convenience path remains POSIX-only, like the fixed child entry point.
+    """
+    if not isinstance(spec, WorkerProcessSpec):
+        raise TypeError("spec must be a WorkerProcessSpec.")
+    if (
+        spec.backend != "postgresql"
+        or spec.provider_id != "openrouter"
+        or spec.api_key_env != "OPENROUTER_API_KEY"
+        or spec.database_url_env != "WORKER_DATABASE_URL"
+        or not isinstance(spec.model_id, str)
+        or not spec.model_id.endswith(":free")
+    ):
+        raise WorkerChildError("Worker spec is outside the trusted PostgreSQL/OpenRouter profile.")
+    try:
+        key_size = len(api_key.encode("utf-8", errors="strict")) if isinstance(api_key, str) else 0
+        dsn_size = len(database_url.encode("utf-8", errors="strict")) if isinstance(database_url, str) else 0
+    except UnicodeEncodeError:
+        raise WorkerChildError("Worker credentials are invalid Unicode.") from None
+    if (
+        not isinstance(api_key, str) or not api_key.strip() or key_size > 8192
+        or any(ch in api_key for ch in "\\r\\n\\x00")
+    ):
+        raise WorkerChildError("Provider credential is invalid for the trusted child profile.")
+    if (
+        not isinstance(database_url, str) or not database_url.strip()
+        or dsn_size > 8192 or any(ch in database_url for ch in "\\r\\n\\x00")
+    ):
+        raise WorkerChildError("Database credential is invalid for the trusted child profile.")
+    try:
+        parsed = urlsplit(database_url)
+        valid_dsn = (
+            parsed.scheme in {"postgres", "postgresql"}
+            and bool(parsed.hostname)
+            and parsed.path not in {"", "/"}
+            and not parsed.fragment
+        )
+        _ = parsed.port
+    except ValueError:
+        valid_dsn = False
+    if not valid_dsn:
+        raise WorkerChildError("Database credential is invalid for the trusted child profile.")
+    if not isinstance(cwd, str) or not Path(cwd).is_absolute() or not Path(cwd).is_dir():
+        raise ValueError("cwd must be an existing absolute project directory.")
+    try:
+        trusted_code_root = Path(__file__).resolve().parents[1]
+        requested_cwd = Path(cwd).resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise ValueError("cwd must resolve to the trusted worker package root.") from None
+    if requested_cwd != trusted_code_root:
+        raise ValueError("cwd must resolve to the trusted worker package root.")
+    if os.name != "posix":
+        raise WorkerChildError("The trusted worker child launcher currently requires POSIX.")
+    environment = {
+        "OPENROUTER_API_KEY": api_key,
+        "WORKER_DATABASE_URL": database_url,
+    }
+    if sys.platform.startswith("linux"):
+        identity = current_linux_parent_thread_identity()
+        if identity is None:
+            raise WorkerChildError("Linux parent thread identity is unavailable.")
+        parent_tid, parent_starttime = identity
+        environment["_FURNITUREPRO_PARENT_PID"] = str(os.getpid())
+        environment["_FURNITUREPRO_PARENT_TID"] = str(parent_tid)
+        environment["_FURNITUREPRO_PARENT_STARTTIME"] = str(parent_starttime)
+    launcher = PosixSubprocessLauncher(
+        cwd=str(trusted_code_root), environment=environment
+    )
     return run_supervised_worker_child(
         spec,
         (sys.executable, "-m", "orchestrator.worker_child_entry"),
