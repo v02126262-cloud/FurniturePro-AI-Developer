@@ -85,8 +85,17 @@ secret environment variables are rejected when Lockbox mode is selected;
 there is no fallback. Values remain in memory and are passed to the child
 bootstrap's immutable allowlist, not written to a file or logged. The resolver
 is covered by fake-transport unit tests; a real Yandex VM/IAM/Lockbox staging
-verification is still required. The PostgreSQL driver is imported lazily
-only when a PostgreSQL connection is requested.
+verification is still required. For the supervised Yandex path, the parent
+uses `run_trusted_yandex_lockbox_postgresql_openrouter_child` from
+`orchestrator.worker_process_client`. That launcher accepts only the secret ID
+and optional pinned version ID, and places only those non-secret references
+in the child's minimal environment. The parent never accepts or handles the
+API key or database DSN in this mode. The child then resolves both values
+through the VM service-account metadata and Lockbox payload APIs before the
+existing allowlisted bootstrap. The launcher is still POSIX-only and requires
+a trusted Yandex Compute Cloud VM with an attached, narrowly scoped service
+account. The PostgreSQL driver is imported lazily only when a PostgreSQL
+connection is requested.
 
 
 `orchestrator.worker_process_client.run_supervised_worker_child` now composes
