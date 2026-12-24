@@ -181,6 +181,56 @@ class LinuxParentDeathProtectionTests(unittest.TestCase):
                     helper.kill()
                     helper.wait(timeout=5.0)
 
+    def test_spawning_thread_exit_after_install_kills_worker_while_process_lives(self):
+        project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with tempfile.TemporaryDirectory() as directory:
+            ready = os.path.join(directory, "thread-installed")
+            child_code = (
+                "import os, sys, time\n"
+                "from orchestrator.worker_parent_death import install_linux_parent_death_signal\n"
+                "install_linux_parent_death_signal(sys.argv[1], sys.argv[2], sys.argv[3])\n"
+                "with open(sys.argv[4], 'w', encoding='ascii') as marker: marker.write('READY')\n"
+                "time.sleep(60)\n"
+            )
+            helper_code = (
+                "import os, signal, subprocess, sys, threading, time\n"
+                "from orchestrator.worker_parent_death import current_linux_parent_thread_identity\n"
+                "root, ready, child_code = sys.argv[1:]\n"
+                "env = dict(os.environ); env['PYTHONPATH'] = root\n"
+                "holder = {}\n"
+                "def launch():\n"
+                "    tid, start = current_linux_parent_thread_identity()\n"
+                "    child = subprocess.Popen((sys.executable, '-c', child_code, str(os.getpid()), str(tid), str(start), ready), cwd=root, env=env, close_fds=True, start_new_session=True)\n"
+                "    holder['child'] = child\n"
+                "    deadline = time.monotonic() + 5.0\n"
+                "    while time.monotonic() < deadline and not os.path.exists(ready): time.sleep(0.01)\n"
+                "    if not os.path.exists(ready): os._exit(91)\n"
+                "thread = threading.Thread(target=launch)\n"
+                "thread.start(); thread.join()\n"
+                "try: code = holder['child'].wait(timeout=3.0)\n"
+                "except subprocess.TimeoutExpired:\n"
+                "    os.killpg(holder['child'].pid, signal.SIGKILL)\n"
+                "    holder['child'].wait()\n"
+                "    os._exit(93)\n"
+                "if code != -signal.SIGKILL: os._exit(94)\n"
+                "os._exit(0)\n"
+            )
+            helper_env = dict(os.environ)
+            helper_env["PYTHONPATH"] = project_root
+            helper = subprocess.Popen(
+                (sys.executable, "-c", helper_code, project_root, ready, child_code),
+                cwd=project_root,
+                env=helper_env,
+                close_fds=True,
+            )
+            try:
+                self.assertEqual(helper.wait(timeout=10.0), 0)
+                self.assertTrue(os.path.exists(ready))
+            finally:
+                if helper.poll() is None:
+                    helper.kill()
+                    helper.wait(timeout=5.0)
+
     def test_parent_crash_after_durable_provider_start_keeps_attempt_ambiguous(self):
         project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with tempfile.TemporaryDirectory() as directory:
