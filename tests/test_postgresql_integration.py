@@ -49,6 +49,9 @@ from orchestrator.postgresql_quota_ledger import PostgreSQLDailyUsageLedger
 from orchestrator.postgresql_task_queue import PostgreSQLTaskQueue
 from orchestrator.postgresql_token_quota import PostgreSQLDailyTokenUsageLedger
 from orchestrator.postgresql_worker import run_one_postgresql_iteration
+from orchestrator.provider_execution import ProviderExecutionContext
+from orchestrator.worker_process_spec import WorkerProcessSpec
+from orchestrator.worker_runtime import run_trusted_postgresql_worker_runtime
 from orchestrator.providers import ProviderConfig, ProviderGateway
 from orchestrator.quota_ledger import DailyQuotaExceeded
 from orchestrator.storage import RunStoreError, SQLiteRunStore
@@ -355,6 +358,48 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(cls.schema))
         )
         cls.admin.commit()
+
+    def test_trusted_postgresql_child_runtime_runs_idle_iteration_without_provider_call(self):
+        model_id = "openai/gpt-oss-120b:free"
+        registry = PostgreSQLFreeTierRegistry(self.connect)
+        registry.record_verification(
+            provider_id="openrouter",
+            model_id=model_id,
+            status="free",
+            verified_at=self.now,
+            recheck_after=self.now + timedelta(days=1),
+            source_name="integration-test-operator-evidence",
+            source_url="https://example.com/operator-free-tier-evidence",
+        )
+
+        def connection_factory():
+            return self.connect()
+        connection_factory.close = lambda: None
+
+        spec = WorkerProcessSpec(
+            worker_id="trusted-pg-runtime",
+            backend="postgresql",
+            provider_id="openrouter",
+            model_id=model_id,
+            api_key_env="OPENROUTER_API_KEY",
+            database_url_env="WORKER_DATABASE_URL",
+            max_iterations=1,
+            lease_seconds=60,
+            execution_timeout_seconds=10,
+            output_limit_bytes=4096,
+        )
+        result = run_trusted_postgresql_worker_runtime(
+            spec,
+            connection_factory,
+            "integration-test-placeholder-key",
+            ProviderExecutionContext.start(10),
+        )
+        self.assertEqual(result["worker_id"], "trusted-pg-runtime")
+        self.assertEqual(result["iterations"], 1)
+        self.assertEqual(result["idle"], 1)
+        self.assertEqual(result["executed"], 0)
+        self.assertEqual(result["stop_reason"], "iteration_limit")
+        connection_factory.close()
 
     def test_postgresql_handoff_journal_is_idempotent_append_only_and_concurrency_safe(self):
         journal = PostgreSQLHandoffJournal(self.connect)
