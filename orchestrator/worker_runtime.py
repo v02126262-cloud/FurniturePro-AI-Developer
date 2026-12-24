@@ -1,4 +1,4 @@
-"""Trusted SQLite worker runtime registry for supervised child processes.
+"""Trusted SQLite/PostgreSQL runtime registry for supervised child processes.
 
 Only the fixed OpenRouter HTTPS adapter is registered. Model IDs must carry
 the :free suffix and must also have a current operator verification in the
