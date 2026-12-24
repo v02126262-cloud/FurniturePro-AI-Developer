@@ -619,9 +619,6 @@ class WindowsSubprocessLauncherPlatformGuardTests(unittest.TestCase):
             WindowsSubprocessLauncher(cwd=os.getcwd(), environment={})
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 class WindowsReaderDrainTests(unittest.TestCase):
     def test_partial_reads_preserve_each_stream_bytes_before_eof(self):
         payloads = {11: [b"stdout-first", b"-second"], 12: [b"stderr-first", b"-second"]}
@@ -758,4 +755,48 @@ class WindowsProcessTreeLifecycleRegressionTests(unittest.TestCase):
             self.assertEqual(result.stdout.strip(), b"ok")
             time.sleep(0.05)
 
+        # Exercise the same ownership path after forced termination and cancellation.
+        for _ in range(2):
+            launcher = WindowsSubprocessLauncher(
+                cwd=os.getcwd(),
+                environment={
+                    "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
+                    "WINDIR": os.environ.get("WINDIR", r"C:\Windows"),
+                    "PATH": os.environ.get("PATH", ""),
+                    "TEMP": os.environ.get("TEMP", r"C:\Windows\Temp"),
+                    "TMP": os.environ.get("TMP", r"C:\Windows\Temp"),
+                },
+            )
+            timed_out = supervise_process(
+                (sys.executable, "-c", "import time; time.sleep(10)"), launcher,
+                timeout_seconds=0.05, output_limit_bytes=128,
+                termination_grace_seconds=0.1,
+                on_started=lambda handle: handle.close_stdin(),
+            )
+            self.assertTrue(timed_out.timed_out)
+
+        for _ in range(2):
+            launcher = WindowsSubprocessLauncher(
+                cwd=os.getcwd(),
+                environment={
+                    "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
+                    "WINDIR": os.environ.get("WINDIR", r"C:\Windows"),
+                    "PATH": os.environ.get("PATH", ""),
+                    "TEMP": os.environ.get("TEMP", r"C:\Windows\Temp"),
+                    "TMP": os.environ.get("TMP", r"C:\Windows\Temp"),
+                },
+            )
+            with self.assertRaises(ProcessCancelled):
+                supervise_process(
+                    (sys.executable, "-c", "import time; time.sleep(10)"), launcher,
+                    timeout_seconds=5, output_limit_bytes=128,
+                    termination_grace_seconds=0.1,
+                    cancel_check=lambda: True,
+                    on_started=lambda handle: handle.close_stdin(),
+                )
+
         self.assertLessEqual(handle_count(), before + 4)
+
+
+if __name__ == "__main__":
+    unittest.main()
