@@ -345,6 +345,58 @@ class WindowsReaderStartupFailureTests(unittest.TestCase):
         self.assertIsNone(handle._threads[1].ident)
 
 
+class WindowsReaderStartupCloseRaceTests(unittest.TestCase):
+    def test_close_waits_for_reader_startup_then_joins_started_readers(self):
+        startup_entered = threading.Event()
+        release_startup = threading.Event()
+        readers_released = threading.Event()
+        real_start = threading.Thread.start
+        failures = []
+
+        class FakeApi:
+            def read_pipe_available(self, handle, max_bytes):
+                readers_released.wait(2)
+                return None
+
+            def close_handle(self, handle):
+                if handle in (11, 12):
+                    readers_released.set()
+
+        api = FakeApi()
+        resources = WindowsProcessResources(api, 1, 2, 3)
+        handle = WindowsProcessHandle(api, resources, 10, 11, 12)
+
+        def delayed_start(thread):
+            if thread in handle._threads and thread is handle._threads[0]:
+                startup_entered.set()
+                if not release_startup.wait(2):
+                    raise TimeoutError("reader startup release timed out")
+            return real_start(thread)
+
+        from unittest.mock import patch
+        def read():
+            try:
+                handle.read_available(0.1, 1024)
+            except BaseException as exc:
+                failures.append(exc)
+
+        with patch.object(threading.Thread, "start", new=delayed_start):
+            reader = threading.Thread(target=read)
+            reader.start()
+            self.assertTrue(startup_entered.wait(1))
+            closer = threading.Thread(target=handle.close)
+            closer.start()
+            self.assertTrue(closer.is_alive())
+            release_startup.set()
+            reader.join(1)
+            closer.join(1)
+
+        self.assertFalse(reader.is_alive())
+        self.assertFalse(closer.is_alive())
+        self.assertEqual(failures, [])
+        self.assertTrue(all(not thread.is_alive() for thread in handle._threads))
+
+
 class WindowsConcurrentCloseTests(unittest.TestCase):
     def test_concurrent_close_claims_resource_cleanup_once(self):
         close_entered = threading.Event()
