@@ -14,13 +14,26 @@ from orchestrator.worker_process_spec import WorkerProcessSpec
 
 class WorkerChildEntryTests(unittest.TestCase):
     def test_postgresql_connector_enforces_verify_full_before_connecting(self):
-        with self.assertRaises(WorkerChildError):
-            _connect_postgresql("postgresql://worker@db.example/app?sslmode=require")
-
+        invalid_dsns = (
+            "postgresql://worker@db.example/app",
+            "postgresql://worker@db.example/app?sslmode=disable",
+            "postgresql://worker@db.example/app?sslmode=require",
+            "postgresql://worker@db.example/app?sslmode=verify-ca",
+            "postgresql://worker@db.example/app?sslmode=verify-full&sslmode=disable",
+            "postgresql://worker@db.example/app?%73slmode=verify-full&sslmode=verify-full",
+        )
         calls = []
         fake_driver = SimpleNamespace(
             connect=lambda *args, **kwargs: calls.append((args, kwargs)) or object()
         )
+        with patch.dict("sys.modules", {"psycopg": fake_driver}):
+            for dsn in invalid_dsns:
+                with self.subTest(dsn=dsn):
+                    with self.assertRaises(WorkerChildError):
+                        _connect_postgresql(dsn)
+        # Rejected DSNs must fail before importing/using libpq's connector.
+        self.assertEqual(calls, [])
+
         dsn = "postgresql://worker@db.example/app?sslmode=verify-full"
         with patch.dict("sys.modules", {"psycopg": fake_driver}):
             connection = _connect_postgresql(dsn)
