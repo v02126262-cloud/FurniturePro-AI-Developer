@@ -51,7 +51,8 @@ from orchestrator.postgresql_token_quota import PostgreSQLDailyTokenUsageLedger
 from orchestrator.postgresql_worker import run_one_postgresql_iteration
 from orchestrator.provider_execution import ProviderExecutionContext
 from orchestrator.worker_process_spec import WorkerProcessSpec
-from orchestrator.worker_runtime import run_trusted_postgresql_worker_runtime
+from orchestrator.worker_runtime import run_trusted_worker_runtime
+from orchestrator.worker_child import run_worker_child
 from orchestrator.providers import ProviderConfig, ProviderGateway
 from orchestrator.quota_ledger import DailyQuotaExceeded
 from orchestrator.storage import RunStoreError, SQLiteRunStore
@@ -372,10 +373,6 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             source_url="https://example.com/operator-free-tier-evidence",
         )
 
-        def connection_factory():
-            return self.connect()
-        connection_factory.close = lambda: None
-
         spec = WorkerProcessSpec(
             worker_id="trusted-pg-runtime",
             backend="postgresql",
@@ -388,18 +385,27 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             execution_timeout_seconds=10,
             output_limit_bytes=4096,
         )
-        result = run_trusted_postgresql_worker_runtime(
-            spec,
-            connection_factory,
-            "integration-test-placeholder-key",
-            ProviderExecutionContext.start(10),
+        outcome = run_worker_child(
+            spec.to_json(),
+            environment={
+                "OPENROUTER_API_KEY": "integration-test-placeholder-key",
+                "WORKER_DATABASE_URL": DSN,
+            },
+            allowed_environment_names=("OPENROUTER_API_KEY", "WORKER_DATABASE_URL"),
+            runtime_factory=run_trusted_worker_runtime,
+            postgresql_connect=lambda received_dsn: (
+                self.connect() if received_dsn == DSN
+                else (_ for _ in ()).throw(AssertionError("Unexpected DSN passed to connector."))
+            ),
         )
+        self.assertEqual(outcome.status, "ok")
+        result = json.loads(outcome.payload)["result"]
         self.assertEqual(result["worker_id"], "trusted-pg-runtime")
         self.assertEqual(result["iterations"], 1)
         self.assertEqual(result["idle"], 1)
         self.assertEqual(result["executed"], 0)
         self.assertEqual(result["stop_reason"], "iteration_limit")
-        connection_factory.close()
+        self.assertNotIn(DSN.encode("utf-8"), outcome.payload)
 
     def test_postgresql_handoff_journal_is_idempotent_append_only_and_concurrency_safe(self):
         journal = PostgreSQLHandoffJournal(self.connect)
