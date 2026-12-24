@@ -13,7 +13,11 @@ from orchestrator.task_queue import SQLiteTaskQueue
 
 
 def make_run():
-    spec = TaskSpec("Build safe storage", "Demo", ("src/storage.py",))
+    spec = TaskSpec(
+        "Build safe storage", "Demo", ("src/storage.py",),
+        required_capabilities=("postgresql",),
+        required_roles=("technical_lead",), priority=17,
+    )
     run = create_run(spec, "persist-001")
     run = record_role_outputs(run, Role.COORDINATOR, {
         "task_record": "Task accepted", "status_report": "Ready for planning",
