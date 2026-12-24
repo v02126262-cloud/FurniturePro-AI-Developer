@@ -1,0 +1,10 @@
+# PostgreSQL driver lock for CPython 3.12, Linux x86_64 (manylinux/glibc).
+# Install with:
+#   python -m pip install --require-hashes --only-binary=:all: -r requirements-postgresql-py312-linux-x86_64.lock
+# SHA-256 values are copied from the exact PyPI release files.
+# These PyPI files currently report no provenance attestations; hashes verify
+# downloaded bytes but do not replace trusted build provenance or review.
+psycopg==3.3.11 \
+    --hash=sha256:df7bcaeacddfe33dd05bf8d83b1ea575af3a1f79346f6a675f5f78d32eccc94e
+psycopg-binary==3.3.11 \
+    --hash=sha256:c90031a8381eab3f9229cf1a2e1926a009c646b8af234789542e994e8473b6e4
