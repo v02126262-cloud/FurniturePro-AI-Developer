@@ -284,6 +284,7 @@ class WindowsNativeApiSmokeTests(unittest.TestCase):
         stdin_read, stdin_write = api.create_pipe(child_reads=True)
         stdout_read, stdout_write = api.create_pipe(child_reads=False)
         stderr_read, stderr_write = api.create_pipe(child_reads=False)
+        owned_pipes = [stdin_read, stdin_write, stdout_read, stdout_write, stderr_read, stderr_write]
         resources = None
         try:
             environment = {
@@ -299,8 +300,9 @@ class WindowsNativeApiSmokeTests(unittest.TestCase):
                 stdin_read=stdin_read, stdout_write=stdout_write,
                 stderr_write=stderr_write,
             )
-            # Parent must close its copies of all child-side endpoints.
+            # Relinquish ownership before CloseHandle: a failed close is ambiguous.
             for handle in (stdin_read, stdout_write, stderr_write):
+                owned_pipes.remove(handle)
                 api.close_handle(handle)
             self.assertTrue(api.wait_process(resources.process, 10_000))
             self.assertTrue(api.wait_job_empty(resources.job, 10_000))
@@ -308,7 +310,7 @@ class WindowsNativeApiSmokeTests(unittest.TestCase):
         finally:
             if resources is not None:
                 resources.close()
-            for handle in (stdin_read, stdin_write, stdout_read, stdout_write, stderr_read, stderr_write):
+            for handle in owned_pipes:
                 try:
                     api.close_handle(handle)
                 except OSError:
