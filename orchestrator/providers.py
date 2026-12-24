@@ -371,11 +371,15 @@ class ProviderGateway:
                     raise ProviderError("Token reservation could not be settled after provider failure; request remains available for manual reconciliation.") from ledger_exc
             if request_attempt_id is not None:
                 try:
-                    terminal_event = {
-                        "not_sent": "not_sent",
-                        "rejected": "provider_rejected",
-                        "ambiguous": "transport_error_unknown",
-                    }[failure.request_outcome]
+                    # This exception is raised after entering the adapter. Even
+                    # an adapter's local "not_sent" classification is not sufficient
+                    # for the pre-dispatch release proof; retain the reservation as
+                    # unknown unless the adapter returned normally with exact usage.
+                    terminal_event = (
+                        "provider_rejected"
+                        if failure.request_outcome == "rejected"
+                        else "transport_error_unknown"
+                    )
                     self.telemetry_ledger.finish_request(request_attempt_id, terminal_event)
                 except (ProviderUsageLedgerError, ValueError) as ledger_exc:
                     raise ProviderError("Provider failure could not be journaled; reconcile manually.") from ledger_exc

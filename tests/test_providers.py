@@ -265,7 +265,7 @@ class ProviderGatewayTests(unittest.TestCase):
         self.assertEqual(adapter.calls, 1)
         self.assertEqual([event[0] for event in telemetry.requests], ["started"])
 
-    def test_confirmed_not_sent_provider_failure_is_journaled_as_not_sent(self):
+    def test_adapter_not_sent_failure_is_conservatively_journaled_as_unknown(self):
         from orchestrator.providers import ProviderFailure
 
         adapter = FakeAdapter(error=ProviderFailure(
@@ -283,7 +283,7 @@ class ProviderGatewayTests(unittest.TestCase):
             gateway.generate(GenerationRequest("qa", "task"))
 
         self.assertEqual(adapter.calls, 1)
-        self.assertEqual([event[0] for event in telemetry.requests], ["started", "not_sent"])
+        self.assertEqual([event[0] for event in telemetry.requests], ["started", "transport_error_unknown"])
         self.assertEqual(tokens.settlements, [("reservation-1", None, None)])
 
     def test_provider_failure_token_settlement_error_keeps_request_open(self):
