@@ -128,6 +128,56 @@ class LinuxParentDeathProtectionTests(unittest.TestCase):
                 pass
 
 
+    def test_spawning_thread_exit_before_install_is_detected_while_process_lives(self):
+        project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with tempfile.TemporaryDirectory() as directory:
+            ready = os.path.join(directory, "thread-ready")
+            pid_file = os.path.join(directory, "thread-child.pid")
+            child_code = (
+                "import os, sys, time\n"
+                "from orchestrator.worker_parent_death import install_linux_parent_death_signal, ParentDeathProtectionError\n"
+                "time.sleep(0.5)\n"
+                "try:\n"
+                "    install_linux_parent_death_signal(sys.argv[1], sys.argv[2], sys.argv[3])\n"
+                "except ParentDeathProtectionError:\n"
+                "    sys.exit(2)\n"
+                "with open(sys.argv[4], 'w', encoding='ascii') as marker: marker.write('READY')\n"
+                "time.sleep(60)\n"
+            )
+            helper_code = (
+                "import os, subprocess, sys, threading\n"
+                "from orchestrator.worker_parent_death import current_linux_parent_thread_identity\n"
+                "root, ready, pid_file, child_code = sys.argv[1:]\n"
+                "env = dict(os.environ); env['PYTHONPATH'] = root\n"
+                "holder = {}\n"
+                "def launch():\n"
+                "    tid, start = current_linux_parent_thread_identity()\n"
+                "    child = subprocess.Popen((sys.executable, '-c', child_code, str(os.getpid()), str(tid), str(start), ready), cwd=root, env=env, close_fds=True, start_new_session=True)\n"
+                "    holder['child'] = child\n"
+                "    with open(pid_file, 'w', encoding='ascii') as marker: marker.write(str(child.pid))\n"
+                "thread = threading.Thread(target=launch)\n"
+                "thread.start(); thread.join()\n"
+                "try: code = holder['child'].wait(timeout=5.0)\n"
+                "except subprocess.TimeoutExpired: os._exit(93)\n"
+                "if code != 2: os._exit(94)\n"
+                "os._exit(0)\n"
+            )
+            helper_env = dict(os.environ)
+            helper_env["PYTHONPATH"] = project_root
+            helper = subprocess.Popen(
+                (sys.executable, "-c", helper_code, project_root, ready, pid_file, child_code),
+                cwd=project_root,
+                env=helper_env,
+                close_fds=True,
+            )
+            try:
+                self.assertEqual(helper.wait(timeout=10.0), 0)
+                self.assertFalse(os.path.exists(ready))
+            finally:
+                if helper.poll() is None:
+                    helper.kill()
+                    helper.wait(timeout=5.0)
+
     def test_parent_crash_after_durable_provider_start_keeps_attempt_ambiguous(self):
         project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with tempfile.TemporaryDirectory() as directory:
