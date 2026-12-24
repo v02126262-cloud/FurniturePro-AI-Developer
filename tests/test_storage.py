@@ -1,4 +1,5 @@
 from dataclasses import replace
+import json
 import sqlite3
 import tempfile
 from datetime import datetime, timedelta, timezone
@@ -144,6 +145,30 @@ class SQLiteRunStoreTests(unittest.TestCase):
                          run.artifacts[0].kind, "second result", run.artifacts[0].phase.value),
                     )
 
+
+    def test_legacy_task_spec_snapshot_can_be_reloaded_and_saved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'legacy-spec.sqlite3'
+            current = make_run()
+            legacy_spec = TaskSpec(current.spec.task, current.spec.project, current.spec.allowed_paths)
+            legacy_run = replace(current, spec=legacy_spec)
+            with SQLiteRunStore(path) as store:
+                store.save(legacy_run)
+            legacy_json = json.dumps({
+                'task': legacy_spec.task,
+                'project': legacy_spec.project,
+                'allowed_paths': list(legacy_spec.allowed_paths),
+            }, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+            with sqlite3.connect(path) as connection:
+                connection.execute(
+                    'UPDATE task_runs SET spec_json=? WHERE task_id=?',
+                    (legacy_json, legacy_run.task_id),
+                )
+            with SQLiteRunStore(path) as store:
+                restored = store.load(legacy_run.task_id)
+                self.assertEqual(restored, legacy_run)
+                store.save(restored)
+                self.assertEqual(store.load(legacy_run.task_id), legacy_run)
 
     def test_specification_is_immutable_after_first_save(self):
         with tempfile.TemporaryDirectory() as directory:
