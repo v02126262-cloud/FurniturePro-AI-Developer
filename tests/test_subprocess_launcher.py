@@ -230,14 +230,15 @@ class PosixSubprocessLauncherTests(unittest.TestCase):
             project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             marker = os.path.join(directory, "child.pid")
             helper_code = (
-                "import os, sys; "
-                "from orchestrator.subprocess_launcher import PosixSubprocessLauncher; "
-                "launcher=PosixSubprocessLauncher(cwd=sys.argv[1], environment={'PATH':'/usr/bin:/bin'}); "
-                "handle=launcher((sys.executable, '-c', 'import time; time.sleep(30)')); "
-                "with open(sys.argv[2], 'w', encoding='ascii') as marker_file: "
-                "marker_file.write(str(handle._process.pid)); "
-                "marker_file.flush(); os.fsync(marker_file.fileno()); "
-                "os._exit(0)"
+                "import os, sys\n"
+                "from orchestrator.subprocess_launcher import PosixSubprocessLauncher\n"
+                "launcher = PosixSubprocessLauncher(cwd=sys.argv[1], environment={'PATH': '/usr/bin:/bin'})\n"
+                "handle = launcher((sys.executable, '-c', 'import time; time.sleep(30)'))\n"
+                "with open(sys.argv[2], 'w', encoding='ascii') as marker_file:\n"
+                "    marker_file.write(str(handle._process.pid))\n"
+                "    marker_file.flush()\n"
+                "    os.fsync(marker_file.fileno())\n"
+                "os._exit(0)\n"
             )
             helper_environment = dict(os.environ)
             helper_environment["PYTHONPATH"] = project_root
