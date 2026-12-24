@@ -384,16 +384,23 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             execution_timeout_seconds=10,
             output_limit_bytes=4096,
         )
+        # The child boundary requires verify-full even in tests. This injected
+        # connector deliberately reuses the schema-scoped CI connection rather
+        # than opening a TLS socket; _connect_postgresql TLS behavior is tested
+        # separately at the real libpq connection boundary.
+        worker_dsn = os.environ["TEST_POSTGRES_DSN"]
+        worker_dsn += "&" if "?" in worker_dsn else "?"
+        worker_dsn += "sslmode=verify-full"
         outcome = run_worker_child(
             spec.to_json(),
             environment={
                 "OPENROUTER_API_KEY": "integration-test-placeholder-key",
-                "WORKER_DATABASE_URL": os.environ["TEST_POSTGRES_DSN"],
+                "WORKER_DATABASE_URL": worker_dsn,
             },
             allowed_environment_names=("OPENROUTER_API_KEY", "WORKER_DATABASE_URL"),
             runtime_factory=run_trusted_worker_runtime,
             postgresql_connect=lambda received_dsn: (
-                self.connect() if received_dsn == os.environ["TEST_POSTGRES_DSN"]
+                self.connect() if received_dsn == worker_dsn
                 else (_ for _ in ()).throw(AssertionError("Unexpected DSN passed to connector."))
             ),
         )
