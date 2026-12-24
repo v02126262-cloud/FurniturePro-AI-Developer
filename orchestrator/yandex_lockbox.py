@@ -11,7 +11,7 @@ import json
 import re
 from typing import Callable
 from urllib.parse import quote, urlencode
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 
 _METADATA_TOKEN_URL = (
@@ -32,6 +32,17 @@ _REQUEST_TIMEOUT_SECONDS = 5.0
 
 class YandexLockboxError(RuntimeError):
     """Raised when VM identity or Lockbox secret retrieval is unsafe."""
+
+
+class _RejectRedirectHandler(HTTPRedirectHandler):
+    """Do not allow metadata or credential-bearing API requests to redirect."""
+
+    def redirect_request(self, request, response, code, message, headers, new_url):
+        return None
+
+
+def _open_without_redirect(request: Request, *, timeout: float):
+    return build_opener(_RejectRedirectHandler()).open(request, timeout=timeout)
 
 
 def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -181,7 +192,7 @@ def load_yandex_lockbox_secrets(
     if version_id is not None:
         version_id = _validate_resource_id(version_id, name="Lockbox version ID")
     if opener is None:
-        opener = urlopen
+        opener = _open_without_redirect
     if not callable(opener):
         raise YandexLockboxError("A trusted HTTP opener is required.")
 
