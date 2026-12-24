@@ -1,8 +1,8 @@
-"""Parent-side client for one supervised worker-child protocol exchange.
+"""Parent-side client and fixed launchers for supervised worker children.
 
-This joins the bounded spec, one-shot stdin handoff, process supervisor, and
-strict response decoder. It does not choose an executable, build an environment,
-or enable the opt-in trusted worker runtimes.
+The generic exchange helper joins the bounded spec, one-shot stdin handoff,
+process supervisor, and strict response decoder. Fixed convenience launchers
+select the package entry point and construct minimal allowlisted environments.
 """
 from __future__ import annotations
 
