@@ -54,12 +54,16 @@ def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
+def _reject_json_constant(_value: str) -> object:
+    raise ValueError("non-standard JSON constant")
+
+
 def _decode_json(body: bytes, *, operation: str) -> dict[str, object]:
     try:
         value = json.loads(
             body.decode("utf-8", errors="strict"),
             object_pairs_hook=_unique_json_object,
-            parse_constant=lambda _value: (_ for _ in ()).throw(ValueError()),
+            parse_constant=_reject_json_constant,
         )
     except (UnicodeDecodeError, ValueError, json.JSONDecodeError):
         raise YandexLockboxError(
@@ -130,7 +134,10 @@ def _get_access_token(*, opener: Callable[..., object]) -> str:
     payload = _decode_json(body, operation="VM service-account token")
     token = payload.get("access_token")
     try:
-        token_size = len(token.encode("utf-8", errors="strict")) if isinstance(token, str) else 0
+        token_size = (
+            len(token.encode("utf-8", errors="strict"))
+            if isinstance(token, str) else 0
+        )
     except UnicodeEncodeError:
         token_size = 0
     if (not isinstance(token, str) or not token.strip()
@@ -158,7 +165,11 @@ def _decode_secret_entries(payload: dict[str, object]) -> dict[str, str]:
         if "binaryValue" in entry or "textValue" not in entry:
             raise YandexLockboxError("Lockbox worker secrets must be text values.")
         value = entry.get("textValue")
-        limit = _MAX_API_KEY_BYTES if key == "OPENROUTER_API_KEY" else _MAX_DATABASE_URL_BYTES
+        limit = (
+            _MAX_API_KEY_BYTES
+            if key == "OPENROUTER_API_KEY"
+            else _MAX_DATABASE_URL_BYTES
+        )
         if not isinstance(value, str) or not value.strip() or "\x00" in value:
             raise YandexLockboxError("Lockbox payload contains an invalid secret value.")
         try:
