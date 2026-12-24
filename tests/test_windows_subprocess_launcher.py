@@ -755,6 +755,7 @@ class WindowsProcessTreeLifecycleRegressionTests(unittest.TestCase):
         self.assertEqual(warmup_result.stdout.strip(), b"warmup")
         time.sleep(0.2)
         before = handle_count()
+        samples = {"baseline": before}
 
         for _ in range(6):
             launcher = WindowsSubprocessLauncher(
@@ -774,6 +775,7 @@ class WindowsProcessTreeLifecycleRegressionTests(unittest.TestCase):
             )
             self.assertEqual(result.stdout.strip(), b"ok")
             time.sleep(0.05)
+        samples["after_normal"] = handle_count()
 
         # Exercise the same ownership path after forced termination and cancellation.
         for _ in range(2):
@@ -794,6 +796,7 @@ class WindowsProcessTreeLifecycleRegressionTests(unittest.TestCase):
                 on_started=lambda handle: handle.close_stdin(),
             )
             self.assertTrue(timed_out.timed_out)
+        samples["after_timeout"] = handle_count()
 
         for _ in range(2):
             launcher = WindowsSubprocessLauncher(
@@ -814,8 +817,12 @@ class WindowsProcessTreeLifecycleRegressionTests(unittest.TestCase):
                     cancel_check=lambda: True,
                     on_started=lambda handle: handle.close_stdin(),
                 )
-
-        self.assertLessEqual(handle_count(), before + 2)
+        samples["after_cancellation"] = handle_count()
+        final_count = handle_count()
+        self.assertLessEqual(
+            final_count, before + 2,
+            f"handle counts by phase: {samples}; final={final_count}",
+        )
 
 
 if __name__ == "__main__":
