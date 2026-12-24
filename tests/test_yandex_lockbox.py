@@ -1,5 +1,6 @@
 import json
 import unittest
+from urllib.request import Request
 
 from orchestrator.yandex_lockbox import (
     YandexLockboxError,
@@ -35,7 +36,7 @@ class FakeResponse:
 class YandexLockboxTests(unittest.TestCase):
     def test_redirect_handler_refuses_to_follow_metadata_or_lockbox_redirects(self):
         handler = _RejectRedirectHandler()
-        request = __import__("urllib.request").request.Request(
+        request = Request(
             "https://payload.lockbox.api.cloud.yandex.net/lockbox/v1/secrets/secret/payload"
         )
         self.assertIsNone(
