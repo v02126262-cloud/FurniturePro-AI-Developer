@@ -12,6 +12,9 @@ supervisor is alive, its timeout, cancellation, and error paths can terminate
 that group. If the supervisor disappears abruptly, the process group itself
 does not disappear. The direct Worker dies from its parent-death signal, but a
 grandchild may remain in the group and keep inherited pipe descriptors open.
+A Linux integration test deliberately verifies this limitation: the direct
+Worker is killed after supervisor exit while its same-group grandchild remains
+alive until the test explicitly cleans up the process group.
 
 These are lifecycle controls, not a sandbox. No arbitrary code execution is
 enabled by this worker profile.
