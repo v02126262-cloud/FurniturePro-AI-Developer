@@ -92,8 +92,6 @@ def supervise_process(
         raise ValueError("on_started must be callable when supplied.")
 
     handle = launcher(tuple(argv))
-    started = clock()
-    deadline = started + float(timeout_seconds)
     stdout = bytearray()
     stderr = bytearray()
     output_bytes = 0
@@ -105,6 +103,10 @@ def supervise_process(
     exited_at: float | None = None
     process_group_stopped = False
     try:
+        # The handle is already owned here: even a failing injected clock must
+        # pass through the same process-group termination and close path.
+        started = clock()
+        deadline = started + float(timeout_seconds)
         if on_started is not None:
             on_started(handle)
         while not eof or handle.poll() is None:
