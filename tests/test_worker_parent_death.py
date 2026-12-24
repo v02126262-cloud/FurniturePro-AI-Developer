@@ -138,30 +138,30 @@ class LinuxParentDeathProtectionTests(unittest.TestCase):
                 pass
 
             child_code = (
-                "import os, sys, time\\n"
-                "from orchestrator.worker_parent_death import install_linux_parent_death_signal\\n"
-                "install_linux_parent_death_signal(sys.argv[1])\\n"
-                "from orchestrator.provider_usage import SQLiteProviderUsageLedger\\n"
-                "ledger = SQLiteProviderUsageLedger(sys.argv[3])\\n"
-                "ledger.begin_request(provider_id='offline', model_id='fixture', role='TECHNICAL_LEAD', task_id=sys.argv[4], phase=sys.argv[5])\\n"
-                "ledger.close()\\n"
-                "with open(sys.argv[2], 'w', encoding='ascii') as marker:\\n"
-                "    marker.write('STARTED')\\n"
-                "    marker.flush()\\n"
-                "    os.fsync(marker.fileno())\\n"
-                "time.sleep(60)\\n"
+                "import os, sys, time\n"
+                "from orchestrator.worker_parent_death import install_linux_parent_death_signal\n"
+                "install_linux_parent_death_signal(sys.argv[1])\n"
+                "from orchestrator.provider_usage import SQLiteProviderUsageLedger\n"
+                "ledger = SQLiteProviderUsageLedger(sys.argv[3])\n"
+                "ledger.begin_request(provider_id='offline', model_id='fixture', role='TECHNICAL_LEAD', task_id=sys.argv[4], phase=sys.argv[5])\n"
+                "ledger.close()\n"
+                "with open(sys.argv[2], 'w', encoding='ascii') as marker:\n"
+                "    marker.write('STARTED')\n"
+                "    marker.flush()\n"
+                "    os.fsync(marker.fileno())\n"
+                "time.sleep(60)\n"
             )
             helper_code = (
-                "import os, subprocess, sys, time\\n"
-                "root, ready, pid_file, child_code, provider_db, task_id, phase = sys.argv[1:]\\n"
-                "env = dict(os.environ); env['PYTHONPATH'] = root\\n"
-                "child = subprocess.Popen((sys.executable, '-c', child_code, str(os.getpid()), ready, provider_db, task_id, phase), cwd=root, env=env, close_fds=True, start_new_session=True)\\n"
-                "with open(pid_file, 'w', encoding='ascii') as marker:\\n"
-                "    marker.write(str(child.pid)); marker.flush(); os.fsync(marker.fileno())\\n"
-                "deadline = time.monotonic() + 8.0\\n"
-                "while time.monotonic() < deadline and not os.path.exists(ready): time.sleep(0.01)\\n"
-                "if not os.path.exists(ready): os._exit(92)\\n"
-                "os._exit(0)\\n"
+                "import os, subprocess, sys, time\n"
+                "root, ready, pid_file, child_code, provider_db, task_id, phase = sys.argv[1:]\n"
+                "env = dict(os.environ); env['PYTHONPATH'] = root\n"
+                "child = subprocess.Popen((sys.executable, '-c', child_code, str(os.getpid()), ready, provider_db, task_id, phase), cwd=root, env=env, close_fds=True, start_new_session=True)\n"
+                "with open(pid_file, 'w', encoding='ascii') as marker:\n"
+                "    marker.write(str(child.pid)); marker.flush(); os.fsync(marker.fileno())\n"
+                "deadline = time.monotonic() + 8.0\n"
+                "while time.monotonic() < deadline and not os.path.exists(ready): time.sleep(0.01)\n"
+                "if not os.path.exists(ready): os._exit(92)\n"
+                "os._exit(0)\n"
             )
             helper_env = dict(os.environ)
             helper_env["PYTHONPATH"] = project_root
@@ -185,7 +185,7 @@ class LinuxParentDeathProtectionTests(unittest.TestCase):
                     if helper.poll() is not None:
                         break
                     time.sleep(0.01)
-                self.assertIsNotNone(worker_pid, "guardian test helper did not publish Worker PID")
+                self.assertIsNotNone(worker_pid, "parent-crash helper did not publish Worker PID")
                 self.assertEqual(helper.wait(timeout=10.0), 0)
 
                 deadline = time.monotonic() + 3.0
