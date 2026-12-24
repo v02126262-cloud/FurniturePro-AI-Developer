@@ -9,7 +9,7 @@ from .agents import Phase, ROLE_CATALOG, Role, WorkflowState
 from .dispatcher import Artifact, Assignment, TaskRun, validate_run_snapshot
 from .storage import (
     RunStoreError, _artifact_data, _assignments_data, _json,
-    _spec_data, _workflow_data,
+    _spec_data, _stored_spec_matches, _workflow_data,
 )
 from .task_contract import TaskSpec
 from .storage_interfaces import FencedRunStore
@@ -54,18 +54,34 @@ class PostgreSQLFencedRunStore:
         self._connection_factory = connection_factory
 
     def _connect(self):
-        connection = self._connection_factory()
-        if not callable(getattr(connection, "cursor", None)):
+        try:
+            connection = self._connection_factory()
+        except Exception as exc:
+            raise RunStoreError(
+                f"Could not connect to PostgreSQL run store: {type(exc).__name__}"
+            ) from exc
+
+        def close_after_validation_failure():
             try:
-                connection.close()
+                close = getattr(connection, "close", None)
+                if callable(close):
+                    close()
             except Exception:
                 pass
+
+        try:
+            cursor_factory = getattr(connection, "cursor", None)
+            autocommit = getattr(connection, "autocommit", False)
+        except Exception as exc:
+            close_after_validation_failure()
+            raise RunStoreError(
+                f"Could not validate PostgreSQL run-store connection: {type(exc).__name__}"
+            ) from exc
+        if not callable(cursor_factory):
+            close_after_validation_failure()
             raise RunStoreError("Connection factory must return a DB-API connection.")
-        if getattr(connection, "autocommit", False):
-            try:
-                connection.close()
-            except Exception:
-                pass
+        if autocommit:
+            close_after_validation_failure()
             raise RunStoreError(
                 "PostgreSQL fenced run-store connections must have autocommit disabled."
             )
@@ -129,6 +145,9 @@ class PostgreSQLFencedRunStore:
                 spec=TaskSpec(
                     task=spec_data["task"], project=spec_data["project"],
                     allowed_paths=tuple(spec_data["allowed_paths"]),
+                    required_capabilities=tuple(spec_data.get("required_capabilities", ())),
+                    required_roles=tuple(spec_data.get("required_roles", ())),
+                    priority=spec_data.get("priority", 0),
                 ),
                 workflow=WorkflowState(
                     phase=Phase(workflow_data["phase"]),
@@ -243,7 +262,7 @@ class PostgreSQLFencedRunStore:
                     (task_id, spec_json, workflow_json, assignments_json),
                 )
             else:
-                if existing[0] != spec_json or existing[1] != assignments_json:
+                if not _stored_spec_matches(existing[0], run.spec) or existing[1] != assignments_json:
                     raise RunStoreError(
                         "A saved task's specification and assignments are immutable."
                     )
@@ -254,7 +273,7 @@ class PostgreSQLFencedRunStore:
 
             cursor.execute(
                 """SELECT artifact_id,task_id,role,kind,content,phase
-                   FROM artifacts WHERE task_id=%s ORDER BY artifact_id FOR UPDATE""",
+                   FROM artifacts WHERE task_id=%s ORDER BY artifact_id""",
                 (task_id,),
             )
             stored_rows = cursor.fetchall()

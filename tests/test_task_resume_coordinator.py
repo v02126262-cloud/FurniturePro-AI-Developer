@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from orchestrator.task_resume_coordinator import inspect_task_resume_state
+from orchestrator.agents import Phase, Role
 
 
 class TaskResumeCoordinatorTests(unittest.TestCase):
@@ -110,6 +111,20 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
         self.assertEqual(item["classification"], "provider_outcome_unknown")
         self.assertEqual(item["recommendation"], "manual_provider_reconciliation_no_reissue")
 
+    def test_confirmed_not_sent_attempt_is_safe_for_normal_dispatch(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider(events=("started", "not_sent"))
+        report = self.report()
+        self.assertTrue(report["ok"], report.get("issues"))
+        item = report["items"][0]
+        self.assertEqual(item["provider_safety"], "no_prior_provider_request")
+        self.assertEqual(item["classification"], "ready_for_normal_dispatch")
+        self.assertEqual(
+            item["recommendation"],
+            "dispatch_through_existing_approval_and_budget_gates",
+        )
+
     def test_response_without_saved_artifact_must_not_be_reissued(self):
         self.add_task()
         self.add_run()
@@ -128,6 +143,28 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
         item = self.report()["items"][0]
         self.assertEqual(item["classification"], "saved_artifacts_available")
         self.assertEqual(item["artifact_count"], 1)
+
+    def test_incomplete_assigned_role_outputs_fail_closed(self):
+        self.add_task()
+        self.add_run()
+        assignments = [{
+            'role': Role.SPECIALIST_ENGINEER.value,
+            'phase': Phase.SPECIALIST_WORK.value,
+        }]
+        with sqlite3.connect(self.runs) as db:
+            db.execute(
+                'UPDATE task_runs SET assignments_json=? WHERE task_id=?',
+                (json.dumps(assignments), 'task-1'),
+            )
+            db.execute(
+                'INSERT INTO artifacts VALUES(?,?,?,?,?)',
+                ('partial-output', 'task-1', Role.SPECIALIST_ENGINEER.value,
+                 'implementation_proposal', Phase.SPECIALIST_WORK.value),
+            )
+        report = self.report()
+        self.assertFalse(report['ok'])
+        self.assertEqual(report['reason'], 'run_state_invalid')
+        self.assertEqual(report['issues'][0]['code'], 'incomplete_role_output_set')
 
     def test_terminal_task_is_never_resumed(self):
         self.add_task(status="completed")

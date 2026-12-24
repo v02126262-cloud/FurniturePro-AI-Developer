@@ -234,6 +234,16 @@ class DailyTokenUsageLedger:
                         ) THEN RAISE(ABORT, 'not-sent release requires proof of no dispatch intent')
                     END;
                     SELECT CASE
+                        WHEN NEW.event_type IN ('settled', 'unknown')
+                         AND NEW.attempt_id IS NOT NULL
+                         AND NOT EXISTS (
+                            SELECT 1 FROM provider_token_reservation_events sent
+                            WHERE sent.reservation_id = NEW.reservation_id
+                              AND sent.event_type = 'dispatch_intent'
+                              AND sent.attempt_id IS NEW.attempt_id
+                         ) THEN RAISE(ABORT, 'linked reservation cannot settle before dispatch intent')
+                    END;
+                    SELECT CASE
                         WHEN NEW.event_type = 'unknown' AND NEW.token_count <> 0
                         THEN RAISE(ABORT, 'unknown outcome must have zero token count')
                     END;

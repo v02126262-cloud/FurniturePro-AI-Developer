@@ -11,6 +11,8 @@ import json
 import sqlite3
 from urllib.parse import quote
 
+from .agents import ROLE_CATALOG
+
 _MAX_ROWS = 100_000
 _MAX_ITEMS = 1_000
 _QUEUE_TABLES = {"queued_tasks", "queue_events"}
@@ -211,12 +213,12 @@ def inspect_task_resume_state(
         for attempt_id, item in attempts.items():
             types = item["event_types"]
             if not types or types[0] != "started" or len(types) > 2 or any(
-                value not in ("started", "response_received", "transport_error_unknown", "provider_rejected")
+                value not in ("started", "response_received", "transport_error_unknown", "provider_rejected", "not_sent")
                 for value in types
             ) or (len(types) == 2 and types[1] == "started"):
                 issues.append({"code": "invalid_provider_event_sequence", "detail": attempt_id[:80]})
             if item["task_id"] is None and item["phase"] is None:
-                if not any(value in types for value in ("response_received", "provider_rejected")) and (
+                if not any(value in types for value in ("response_received", "provider_rejected", "not_sent")) and (
                     "transport_error_unknown" in types
                     or attempt_id not in reconciliation_by_attempt
                     or reconciliation_by_attempt[attempt_id]["resolution"] != "confirmed_not_received"
@@ -258,6 +260,25 @@ def inspect_task_resume_state(
                         raise ValueError
                 except (TypeError, ValueError, KeyError, json.JSONDecodeError):
                     return _fail("run_state_invalid", [{"code": "invalid_run_json", "detail": task_id}])
+                assigned_roles = {
+                    item.get("role") for item in assignments
+                    if isinstance(item, dict) and isinstance(item.get("role"), str)
+                }
+                required_by_role = {
+                    item.role.value: set(item.required_outputs) for item in ROLE_CATALOG
+                }
+                kinds_by_role: dict[str, set[str]] = {}
+                for artifact in artifacts:
+                    role = artifact["role"]
+                    if role in assigned_roles:
+                        kinds_by_role.setdefault(role, set()).add(artifact["kind"])
+                for role, kinds in kinds_by_role.items():
+                    required = required_by_role.get(role)
+                    if required is None or kinds != required:
+                        return _fail("run_state_invalid", [{
+                            "code": "incomplete_role_output_set",
+                            "detail": f"{task_id}:{role}",
+                        }])
                 phase_attempts = attempts_by_task_phase.get((task_id, current_phase), [])
             else:
                 phase_attempts = [
@@ -269,7 +290,7 @@ def inspect_task_resume_state(
             unresolved = [
                 attempt for attempt in phase_attempts
                 if attempt["resolution"] != "confirmed_not_received"
-                and not any(value in attempt["event_types"] for value in ("response_received", "provider_rejected"))
+                and not any(value in attempt["event_types"] for value in ("response_received", "provider_rejected", "not_sent"))
             ]
             response_without_artifact = [
                 attempt for attempt in phase_attempts
@@ -297,7 +318,12 @@ def inspect_task_resume_state(
                 if expiry > moment:
                     classification, recommendation = "active_lease", "wait_for_lease_or_operator_review"
                 else:
-                    classification, recommendation = "expired_lease", "operator_may_reclaim_with_fencing"
+                    classification = "expired_lease"
+                    recommendation = (
+                        "manual_provider_reconciliation_no_reissue"
+                        if provider_safety == "manual_reconciliation_required"
+                        else "operator_may_reclaim_with_fencing"
+                    )
             elif task["next_attempt_at"] is not None and datetime.fromisoformat(
                 task["next_attempt_at"]
             ).astimezone(timezone.utc) > moment:

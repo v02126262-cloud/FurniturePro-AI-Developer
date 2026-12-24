@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from orchestrator.execution_recovery_journal import (
@@ -30,6 +31,39 @@ class RecoveryJournalVerifierTests(unittest.TestCase):
         self.assertEqual(report["execution_count"], 1)
         self.assertEqual(report["event_count"], 3)
         self.assertEqual(report["issues"], [])
+
+    def test_integrity_and_journal_reads_share_one_snapshot(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
+
+        statements = []
+        real_connect = sqlite3.connect
+
+        def traced_connect(*args, **kwargs):
+            connection = real_connect(*args, **kwargs)
+            connection.set_trace_callback(
+                lambda statement: statements.append(statement.strip().upper())
+            )
+            return connection
+
+        with patch(
+            "orchestrator.recovery_journal_verifier.sqlite3.connect",
+            side_effect=traced_connect,
+        ):
+            report = verify_recovery_journal(self.path)
+
+        self.assertTrue(report["ok"], report["issues"])
+        begin_index = statements.index("BEGIN")
+        integrity_index = statements.index("PRAGMA INTEGRITY_CHECK")
+        self.assertLess(begin_index, integrity_index)
+        self.assertIn(
+            "SELECT COUNT(*) FROM DOCKER_RECOVERY_EXECUTIONS",
+            statements[begin_index + 1:],
+        )
+        self.assertIn(
+            "SELECT * FROM DOCKER_RECOVERY_EVENTS ORDER BY EVENT_ID",
+            statements[begin_index + 1:],
+        )
 
     def test_expired_generation_history_passes(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:

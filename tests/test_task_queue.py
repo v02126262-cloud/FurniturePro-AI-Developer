@@ -1,4 +1,8 @@
+import json
+import os
 import sqlite3
+import subprocess
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 import tempfile
@@ -69,12 +73,90 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             results = list(pool.map(claim, ("race-a", "race-b")))
         winners = [item for item in results if item is not None]
         self.assertEqual(len(winners), 1)
-        self.assertEqual(winners[0].lease_generation, 1)
+        winner = winners[0]
+        self.assertIn(winner.worker_id, {"race-a", "race-b"})
+        self.assertEqual(winner.lease_generation, 1)
+        self.assertTrue(winner.lease_until)
         with SQLiteTaskQueue(self.path) as queue:
+            events = queue.events_for("race-one")
             self.assertEqual(
-                [event.event_type for event in queue.events_for("race-one")],
+                [event.event_type for event in events],
                 ["enqueued", "claimed"],
             )
+            self.assertEqual(events[1].actor_id, winner.worker_id)
+            self.assertEqual(events[1].lease_generation, 1)
+            self.assertEqual(events[1].attempt, 1)
+            self.assertEqual(queue.get("race-one").worker_id, winner.worker_id)
+            self.assertEqual(queue.get("race-one").lease_generation, 1)
+
+    def test_competing_processes_cannot_claim_the_same_task(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("process-race", TASK, now=self.now)
+
+        project_root = str(Path(__file__).resolve().parents[1])
+        start_file = str(self.path.with_suffix(".start"))
+        script = (
+            "import json, os, sys, time\n"
+            "from orchestrator.task_queue import SQLiteTaskQueue\n"
+            "db, worker_id, ready_file, start_file, result_file = sys.argv[1:]\n"
+            "with open(ready_file, 'w', encoding='ascii') as marker: marker.write('ready')\n"
+            "deadline = time.monotonic() + 10.0\n"
+            "while time.monotonic() < deadline and not os.path.exists(start_file): time.sleep(0.005)\n"
+            "if not os.path.exists(start_file): sys.exit(91)\n"
+            "with SQLiteTaskQueue(db) as queue:\n"
+            "    claim = queue.claim_next_fenced(worker_id)\n"
+            "with open(result_file, 'w', encoding='utf-8') as marker:\n"
+            "    json.dump(None if claim is None else {'worker_id': claim.worker_id, 'generation': claim.lease_generation}, marker)\n"
+        )
+        environment = dict(os.environ)
+        environment["PYTHONPATH"] = project_root
+        processes = []
+        ready_files = [str(self.path.with_suffix(f".{name}.ready")) for name in ("a", "b")]
+        result_files = [str(self.path.with_suffix(f".{name}.result")) for name in ("a", "b")]
+        try:
+            for worker_id, ready_file, result_file in zip(
+                ("process-a", "process-b"), ready_files, result_files
+            ):
+                processes.append(subprocess.Popen(
+                    (sys.executable, "-c", script, str(self.path), worker_id,
+                     ready_file, start_file, result_file),
+                    cwd=project_root, env=environment, close_fds=True,
+                ))
+
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                if all(os.path.exists(path) for path in ready_files):
+                    break
+                if any(process.poll() is not None for process in processes):
+                    self.fail("A competing worker process exited before the claim barrier.")
+                time.sleep(0.005)
+            else:
+                self.fail("Competing worker processes did not reach the claim barrier.")
+
+            Path(start_file).write_text("go", encoding="ascii")
+            for process in processes:
+                self.assertEqual(process.wait(timeout=10.0), 0)
+
+            with open(result_files[0], encoding="utf-8") as first_file:
+                first = json.load(first_file)
+            with open(result_files[1], encoding="utf-8") as second_file:
+                second = json.load(second_file)
+            winners = [claim for claim in (first, second) if claim is not None]
+            self.assertEqual(len(winners), 1)
+            self.assertEqual(winners[0]["generation"], 1)
+            with SQLiteTaskQueue(self.path) as queue:
+                task = queue.get("process-race")
+                self.assertEqual(task.worker_id, winners[0]["worker_id"])
+                self.assertEqual(task.lease_generation, 1)
+                self.assertEqual(
+                    [event.event_type for event in queue.events_for("process-race")],
+                    ["enqueued", "claimed"],
+                )
+        finally:
+            for process in processes:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5.0)
 
     def test_claim_is_reclaimed_at_exact_lease_expiry_boundary(self):
         with SQLiteTaskQueue(self.path) as queue:

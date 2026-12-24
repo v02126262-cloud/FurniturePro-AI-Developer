@@ -7,7 +7,7 @@ from pathlib import Path
 
 from orchestrator.agents import Role, WorkflowState
 from orchestrator.approvals import ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
-from orchestrator.controller import ControllerError, build_run_report, build_learning_report, execute_current_phase, resume_task, resume_claimed_task, resume_claimed_execution
+from orchestrator.controller import ControllerError, LeaseLostError, build_run_report, build_learning_report, execute_current_phase, resume_task, resume_claimed_task, resume_claimed_execution
 from orchestrator.dispatcher import advance_run, create_run
 from orchestrator.agents import Phase
 from orchestrator.providers import ProviderConfig, ProviderGateway
@@ -230,6 +230,98 @@ class ResumableControllerTests(unittest.TestCase):
         self.assertEqual(len([a for a in self.store.load(self.run.task_id).artifacts if a.role == Role.COORDINATOR]), 2)
         self.assertEqual(second_adapter.calls, 1)
 
+    def test_crash_after_artifact_persistence_repairs_missing_handoff_without_provider_replay(self):
+        from unittest.mock import patch
+        from orchestrator.handoff_journal import verify_handoff_journal
+
+        gateway, first_adapter = make_gateway([coordinator_output()])
+        with patch(
+            "orchestrator.controller._ensure_role_handoff",
+            side_effect=RuntimeError("simulated crash after artifact commit"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "simulated crash"):
+                execute_current_phase(self.run, gateway, self.store)
+
+        persisted = self.store.load(self.run.task_id)
+        self.assertEqual(len(persisted.artifacts), 2)
+        before_recovery = verify_handoff_journal(self.store.db_path)
+        self.assertTrue(before_recovery["ok"], before_recovery["issues"])
+        self.assertEqual(before_recovery["event_count"], 0)
+        self.assertEqual(first_adapter.calls, 1)
+
+        recovery_gateway, recovery_adapter = make_gateway([])
+        resumed = resume_task(self.run.task_id, recovery_gateway, self.store)
+
+        self.assertEqual(resumed.completed_roles, ())
+        self.assertEqual(resumed.skipped_roles, (Role.COORDINATOR.value,))
+        self.assertEqual(recovery_adapter.calls, 0)
+        after_recovery = verify_handoff_journal(self.store.db_path)
+        self.assertTrue(after_recovery["ok"], after_recovery["issues"])
+        self.assertEqual(after_recovery["event_count"], 1)
+        from orchestrator.handoff_journal import SQLiteHandoffJournal
+        with SQLiteHandoffJournal(self.store.db_path) as journal:
+            events = journal.events(self.run.task_id)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(
+            events[0]["idempotency_key"],
+            f"role:{self.run.task_id}:{self.run.workflow.phase.value}:{Role.COORDINATOR.value}",
+        )
+
+    def test_crash_after_local_handoff_before_external_anchor_advance_recovers_without_replay(self):
+        from unittest.mock import patch
+        from orchestrator.handoff_journal import verify_handoff_journal
+        from orchestrator.handoff_anchor_runtime import verify_and_advance_handoff_anchor as advance_anchor
+
+        remote_store = MemoryAnchorStore()
+        anchor = SignedHandoffAnchor(remote_store, b"z" * 32)
+        journal_id = "controller-global-journal"
+        # Bootstrap requires the journal schema and append-only triggers to exist,
+        # even when the verified journal is intentionally empty.
+        from orchestrator.handoff_journal import SQLiteHandoffJournal
+        with SQLiteHandoffJournal(self.store.db_path):
+            pass
+        initial = initialize_handoff_anchor(anchor, self.store.db_path, journal_id)
+        self.assertEqual(initial.sequence, 0)
+
+        gateway, first_adapter = make_gateway([coordinator_output()])
+        calls = 0
+
+        def fail_after_local_append(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise RuntimeError("simulated crash before external anchor advance")
+            return advance_anchor(*args, **kwargs)
+
+        with patch(
+            "orchestrator.controller.verify_and_advance_handoff_anchor",
+            side_effect=fail_after_local_append,
+        ):
+            with self.assertRaisesRegex(ControllerError, "external handoff checkpoint"):
+                execute_current_phase(
+                    self.run, gateway, self.store,
+                    handoff_anchor=anchor, anchor_journal_id=journal_id,
+                )
+
+        self.assertEqual(first_adapter.calls, 1)
+        self.assertEqual(anchor.read_trusted(journal_id).sequence, 0)
+        local_after_crash = verify_handoff_journal(self.store.db_path)
+        self.assertTrue(local_after_crash["ok"], local_after_crash["issues"])
+        self.assertEqual(local_after_crash["event_count"], 1)
+
+        recovery_gateway, recovery_adapter = make_gateway([])
+        resumed = resume_task(
+            self.run.task_id, recovery_gateway, self.store,
+            handoff_anchor=anchor, anchor_journal_id=journal_id,
+        )
+
+        self.assertEqual(recovery_adapter.calls, 0)
+        self.assertEqual(resumed.skipped_roles, (Role.COORDINATOR.value,))
+        self.assertEqual(anchor.read_trusted(journal_id).sequence, 1)
+        recovered_journal = verify_handoff_journal(self.store.db_path)
+        self.assertTrue(recovered_journal["ok"], recovered_journal["issues"])
+        self.assertEqual(recovered_journal["event_count"], 1)
+
     def test_interruption_preserves_completed_role_for_resume(self):
         gateway, adapter = make_gateway([coordinator_output()])
         first = execute_current_phase(self.run, gateway, self.store)
@@ -310,6 +402,54 @@ class ResumableControllerTests(unittest.TestCase):
             self.assertEqual(
                 execution_store.get(self.run.task_id).status, QueueStatus.CLAIMED
             )
+        finally:
+            execution_store.close()
+
+    def test_unified_fenced_resume_propagates_typed_lease_loss(self):
+        from unittest.mock import patch
+        import threading
+        from orchestrator.sqlite_execution_store import SQLiteFencedExecutionStore
+
+        path = Path(self.temp.name) / "unified-lease-loss.sqlite"
+        execution_store = SQLiteFencedExecutionStore(path)
+        try:
+            execution_store.runs.save(self.run)
+            execution_store.enqueue(self.run.task_id, {
+                "task": self.run.spec.task,
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            claim = execution_store.claim_next_fenced("unified-worker")
+            gateway, adapter = make_gateway([coordinator_output()])
+
+            class LostHeartbeat:
+                cancel_event = threading.Event()
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc, traceback):
+                    return None
+
+                def require_live(self):
+                    self.cancel_event.set()
+                    raise RuntimeError("simulated unified lease loss")
+
+            heartbeat = LostHeartbeat()
+            with SQLiteApprovalLedger(Path(self.temp.name) / "unified-loss-approval.sqlite") as approvals:
+                approvals.record_decision(
+                    self.run.task_id, ApprovalStage.INTAKE, "human-reviewer",
+                    scope_fingerprint(self.run.spec), True,
+                )
+                with patch.object(execution_store, "heartbeat", return_value=heartbeat):
+                    with self.assertRaises(LeaseLostError):
+                        resume_claimed_execution(
+                            self.run.task_id, "unified-worker", gateway,
+                            execution_store, approvals, lease_claim=claim,
+                        )
+            # The heartbeat is checked before the provider call; lease loss must fail closed.
+            self.assertEqual(adapter.calls, 0)
+            self.assertEqual(execution_store.load_run(self.run.task_id).artifacts, ())
         finally:
             execution_store.close()
 
@@ -454,7 +594,8 @@ class ResumableControllerTests(unittest.TestCase):
             def lose_lease_during_provider(request):
                 self.assertIs(request.cancel_event, heartbeat_instances[0].cancel_event)
                 heartbeat_instances[0].cancel_event.set()
-                return original_generate(request)
+                original_generate(request)
+                raise RuntimeError("simulated provider cancellation after lease loss")
 
             adapter.generate = lose_lease_during_provider
 
@@ -470,7 +611,7 @@ class ResumableControllerTests(unittest.TestCase):
                     LostAfterProviderHeartbeat,
                 ):
                     with self.assertRaisesRegex(
-                        ControllerError, "refusing to persist provider output"
+                        LeaseLostError, "refusing to persist provider output"
                     ):
                         resume_claimed_task(
                             self.run.task_id, "worker-heartbeat", gateway,

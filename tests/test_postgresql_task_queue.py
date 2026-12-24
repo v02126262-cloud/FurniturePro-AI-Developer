@@ -102,6 +102,27 @@ class PostgreSQLTaskQueueContractTests(unittest.TestCase):
         self.assertEqual(connection.rollbacks, 0)
         self.assertTrue(connection.closed)
 
+    def test_lost_connection_during_validation_is_closed_and_next_call_reconnects(self):
+        class DisconnectedConnection(FakeConnection):
+            @property
+            def autocommit(self):
+                raise RuntimeError("socket is already closed")
+
+        disconnected = DisconnectedConnection()
+        recovered = FakeConnection()
+        connections = iter((disconnected, recovered))
+        queue = PostgreSQLTaskQueue(lambda: next(connections))
+
+        with self.assertRaisesRegex(QueueError, "validate PostgreSQL task queue connection"):
+            queue.claim_next_fenced("worker-a", lease_seconds=60, now=STAMP)
+
+        self.assertTrue(disconnected.closed)
+        self.assertEqual(disconnected.statements, [])
+
+        claim = queue.claim_next_fenced("worker-a", lease_seconds=60, now=STAMP)
+        self.assertEqual(claim.task_id, "task-1")
+        self.assertTrue(recovered.closed)
+
     def test_adapter_implements_portable_fenced_queue_protocol(self):
         connection = FakeConnection()
         queue = PostgreSQLTaskQueue(lambda: connection)

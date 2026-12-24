@@ -336,8 +336,20 @@ class ProviderGateway:
                     pass
                 if request_attempt_id is not None:
                     try:
+                        # The journal write may commit even if its acknowledgement
+                        # is lost. Always attempt the guarded release afterward; it
+                        # succeeds only if the immutable terminal is actually visible.
                         self.telemetry_ledger.finish_request(request_attempt_id, "not_sent")
-                    except (ProviderUsageLedgerError, ValueError):
+                    except (ProviderUsageLedgerError, ValueError, RuntimeError):
+                        pass
+                    try:
+                        confirmed_release = getattr(
+                            self.token_usage_ledger, "release_confirmed_not_sent", None
+                        )
+                        if callable(confirmed_release):
+                            confirmed_release(token_reservation)
+                    except (ProviderUsageLedgerError, ValueError, RuntimeError):
+                        # Keep capacity reserved if evidence or release is uncertain.
                         pass
                 raise ProviderError("Token dispatch intent could not be durably recorded; provider adapter was not invoked.") from exc
         execution = None
@@ -356,8 +368,17 @@ class ProviderGateway:
                 f"Selected provider failed: {type(exc).__name__}",
                 failure_class="unknown", request_outcome="ambiguous",
             )
+            if token_reservation is not None:
+                try:
+                    self.token_usage_ledger.settle(token_reservation, None, None)
+                except (RuntimeError, ValueError) as ledger_exc:
+                    raise ProviderError("Token reservation could not be settled after provider failure; request remains available for manual reconciliation.") from ledger_exc
             if request_attempt_id is not None:
                 try:
+                    # This exception is raised after entering the adapter. Even
+                    # an adapter's local "not_sent" classification is not sufficient
+                    # for the pre-dispatch release proof; retain the reservation as
+                    # unknown unless the adapter returned normally with exact usage.
                     terminal_event = (
                         "provider_rejected"
                         if failure.request_outcome == "rejected"
@@ -366,23 +387,10 @@ class ProviderGateway:
                     self.telemetry_ledger.finish_request(request_attempt_id, terminal_event)
                 except (ProviderUsageLedgerError, ValueError) as ledger_exc:
                     raise ProviderError("Provider failure could not be journaled; reconcile manually.") from ledger_exc
-            if token_reservation is not None:
-                try:
-                    self.token_usage_ledger.settle(token_reservation, None, None)
-                except (RuntimeError, ValueError) as ledger_exc:
-                    raise ProviderError("Token reservation could not be settled after provider failure.") from ledger_exc
             self._record_attempt(request, 0, "provider_error", type(exc).__name__)
             if isinstance(exc, ProviderFailure):
                 raise
             raise failure from exc
-
-        if request_attempt_id is not None:
-            try:
-                self.telemetry_ledger.finish_request(
-                    request_attempt_id, "response_received"
-                )
-            except (ProviderUsageLedgerError, ValueError) as exc:
-                raise ProviderError("Provider response arrived but its receipt could not be journaled; reconcile manually.") from exc
 
         if isinstance(raw_output, AdapterResponse):
             output = raw_output.text
@@ -396,7 +404,14 @@ class ProviderGateway:
                 try:
                     self.token_usage_ledger.settle(token_reservation, None, None)
                 except (RuntimeError, ValueError) as exc:
-                    raise ProviderError("Token reservation could not be settled after invalid provider output.") from exc
+                    raise ProviderError("Token reservation could not be settled after invalid provider output; reconcile manually.") from exc
+            if request_attempt_id is not None:
+                try:
+                    self.telemetry_ledger.finish_request(
+                        request_attempt_id, "response_received"
+                    )
+                except (ProviderUsageLedgerError, ValueError) as exc:
+                    raise ProviderError("Provider response arrived but its receipt could not be journaled; reconcile manually.") from exc
             self._record_attempt(request, 0, "output_rejected", "OutputTypeError")
             raise ProviderError("Provider output must be text or AdapterResponse.")
 
@@ -404,7 +419,15 @@ class ProviderGateway:
             try:
                 token_state = self.token_usage_ledger.settle(token_reservation, input_tokens, output_tokens)
             except (RuntimeError, ValueError) as exc:
-                raise ProviderError("Exact token usage could not be persisted; further token-budgeted calls are unsafe.") from exc
+                raise ProviderError("Exact token usage could not be persisted; provider request remains available for manual reconciliation.") from exc
+        if request_attempt_id is not None:
+            try:
+                self.telemetry_ledger.finish_request(
+                    request_attempt_id, "response_received"
+                )
+            except (ProviderUsageLedgerError, ValueError) as exc:
+                raise ProviderError("Provider response arrived but its receipt could not be journaled; reconcile manually.") from exc
+        if token_reservation is not None:
             if token_state["unmetered_attempts"]:
                 raise ProviderError("Provider omitted exact token counts; token-budgeted calls are paused.")
             if input_tokens + output_tokens > self.config.max_tokens_per_request:

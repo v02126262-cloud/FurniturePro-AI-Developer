@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from orchestrator.approvals import ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
-from orchestrator.dispatcher import Artifact, create_run
+from orchestrator.dispatcher import create_run, record_role_outputs
 from orchestrator.agents import Phase, Role
 from orchestrator.providers import ProviderConfig, ProviderFailure, ProviderGateway
 from orchestrator.task_contract import TaskSpec
@@ -255,14 +255,58 @@ class WorkerIterationTests(unittest.TestCase):
             )
         self.assertIsNone(self.queue.get("unrelated-task"))
 
+    def test_worker_rejects_partial_saved_role_before_claim_or_provider_call(self):
+        from orchestrator.worker import WorkerError
+        task_id = 'worker-incomplete-history'
+        spec = TaskSpec('Resume only complete role output sets', 'AI Developer', ('orchestrator/worker.py',))
+        run = create_run(spec, task_id)
+        run = record_role_outputs(run, Role.COORDINATOR, {
+            'task_record': 'Task accepted',
+            'status_report': 'Ready for planning',
+        })
+        self.store.save(run)
+        self.queue.enqueue(task_id, {
+            'task': spec.task, 'project': spec.project,
+            'allowed_paths': list(spec.allowed_paths),
+        })
+        with sqlite3.connect(self.db) as connection:
+            connection.execute('DROP TRIGGER artifacts_no_delete')
+            connection.execute(
+                'DELETE FROM artifacts WHERE artifact_id=?',
+                (f'{task_id}:{Role.COORDINATOR.value}:status_report',),
+            )
+
+        class CountingAdapter:
+            provider_id = 'offline'
+            model_id = 'fixture'
+
+            def __init__(self):
+                self.calls = 0
+
+            def generate(self, request):
+                self.calls += 1
+                raise AssertionError('Provider must not be called for incomplete saved history.')
+
+        adapter = CountingAdapter()
+        gateway = ProviderGateway(
+            ProviderConfig('offline', 'fixture', free_tier_only=False),
+            adapter, usage_ledger=self.quota, telemetry_ledger=self.provider_usage,
+        )
+        with self.assertRaises(WorkerError):
+            run_one_iteration(
+                'worker-incomplete-history', gateway, self.queue, self.store, self.approvals,
+            )
+        self.assertEqual(adapter.calls, 0)
+        self.assertEqual(self.queue.get(task_id).status, QueueStatus.PENDING)
+
     def test_worker_rejects_missing_handoff_journal_when_artifacts_exist(self):
         from orchestrator.worker import WorkerError
         spec = TaskSpec("Existing artifact task", "AI Developer", ("src/a.py",))
         run = create_run(spec, "legacy-artifact-task")
-        run = replace(run, artifacts=(Artifact(
-            "legacy-artifact-1", run.task_id, Role.COORDINATOR,
-            "task_record", "Captured task scope", Phase.INTAKE,
-        ),))
+        run = record_role_outputs(run, Role.COORDINATOR, {
+            "task_record": "Captured task scope",
+            "status_report": "Existing saved coordinator result",
+        })
         self.store.save(run)
         with sqlite3.connect(self.db) as connection:
             connection.execute("DROP TABLE IF EXISTS agent_handoff_events")
@@ -421,6 +465,25 @@ class WorkerLoopTests(unittest.TestCase):
             self.assertIsNone(row)
         finally:
             fleet.close()
+
+    def test_lease_loss_aborts_worker_invocation_without_claiming_another_task(self):
+        from orchestrator.controller import LeaseLostError
+        from orchestrator.worker import run_worker_loop
+
+        calls = []
+        def lost_lease_iteration(*args, **kwargs):
+            calls.append("iteration")
+            raise LeaseLostError("queue claim was lost")
+
+        with self.assertRaisesRegex(LeaseLostError, "claim was lost"):
+            run_worker_loop(
+                "worker-lost-lease", NeverCalledGateway(),
+                self.queue, self.store, self.approvals,
+                max_iterations=5,
+                iteration_runner=lost_lease_iteration,
+                sleeper=lambda _: self.fail("worker must not continue polling"),
+            )
+        self.assertEqual(calls, ["iteration"])
 
     def test_worker_loop_rejects_non_boolean_cancellation_signal_before_claiming(self):
         from orchestrator.worker import WorkerError, run_worker_loop

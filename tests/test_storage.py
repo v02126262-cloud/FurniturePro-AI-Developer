@@ -1,4 +1,5 @@
 from dataclasses import replace
+import json
 import sqlite3
 import tempfile
 from datetime import datetime, timedelta, timezone
@@ -13,7 +14,11 @@ from orchestrator.task_queue import SQLiteTaskQueue
 
 
 def make_run():
-    spec = TaskSpec("Build safe storage", "Demo", ("src/storage.py",))
+    spec = TaskSpec(
+        "Build safe storage", "Demo", ("src/storage.py",),
+        required_capabilities=("postgresql",),
+        required_roles=("technical_lead",), priority=17,
+    )
     run = create_run(spec, "persist-001")
     run = record_role_outputs(run, Role.COORDINATOR, {
         "task_record": "Task accepted", "status_report": "Ready for planning",
@@ -141,6 +146,30 @@ class SQLiteRunStoreTests(unittest.TestCase):
                     )
 
 
+    def test_legacy_task_spec_snapshot_can_be_reloaded_and_saved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'legacy-spec.sqlite3'
+            current = make_run()
+            legacy_spec = TaskSpec(current.spec.task, current.spec.project, current.spec.allowed_paths)
+            legacy_run = replace(current, spec=legacy_spec)
+            with SQLiteRunStore(path) as store:
+                store.save(legacy_run)
+            legacy_json = json.dumps({
+                'task': legacy_spec.task,
+                'project': legacy_spec.project,
+                'allowed_paths': list(legacy_spec.allowed_paths),
+            }, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+            with sqlite3.connect(path) as connection:
+                connection.execute(
+                    'UPDATE task_runs SET spec_json=? WHERE task_id=?',
+                    (legacy_json, legacy_run.task_id),
+                )
+            with SQLiteRunStore(path) as store:
+                restored = store.load(legacy_run.task_id)
+                self.assertEqual(restored, legacy_run)
+                store.save(restored)
+                self.assertEqual(store.load(legacy_run.task_id), legacy_run)
+
     def test_specification_is_immutable_after_first_save(self):
         with tempfile.TemporaryDirectory() as directory:
             with SQLiteRunStore(Path(directory) / "runs.sqlite3") as store:
@@ -221,6 +250,31 @@ class SQLiteRunStoreTests(unittest.TestCase):
             now = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
             with SQLiteTaskQueue(path) as queue, SQLiteRunStore(path) as store:
                 assert_fenced_run_store_contract(self, queue, store, now=now)
+
+
+    def test_save_rejects_incomplete_role_output_set(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with SQLiteRunStore(Path(directory) / "incomplete-save.sqlite3") as store:
+                run = make_run()
+                partial = replace(run, artifacts=run.artifacts[:-1])
+                with self.assertRaises(RunStoreError):
+                    store.save(partial)
+
+    def test_load_rejects_incomplete_role_output_set_in_corrupt_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "corrupt-history.sqlite3"
+            run = make_run()
+            with SQLiteRunStore(path) as store:
+                store.save(run)
+            with sqlite3.connect(path) as connection:
+                connection.execute("DROP TRIGGER artifacts_no_delete")
+                connection.execute(
+                    "DELETE FROM artifacts WHERE artifact_id=?",
+                    (run.artifacts[-1].artifact_id,),
+                )
+            with SQLiteRunStore(path) as store:
+                with self.assertRaises(RunStoreError):
+                    store.load(run.task_id)
 
 
 if __name__ == "__main__":

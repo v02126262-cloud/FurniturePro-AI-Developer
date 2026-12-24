@@ -1,8 +1,14 @@
+import io
+import json
 import unittest
+from contextlib import redirect_stdout
+from os import environ
+from unittest.mock import patch
 
 from orchestrator.persistence_config import (
     PersistenceConfigurationError,
     load_persistence_configuration,
+    main as persistence_main,
 )
 
 
@@ -53,6 +59,22 @@ class PersistenceConfigurationTests(unittest.TestCase):
         with self.assertRaisesRegex(PersistenceConfigurationError, "DATABASE_URL is required"):
             load_persistence_configuration({"AI_DEV_PERSISTENCE_BACKEND": "postgresql"})
 
+    def test_postgres_preflight_returns_documented_blocked_exit_code_three(self):
+        values = {
+            "AI_DEV_PERSISTENCE_BACKEND": "postgresql",
+            "DATABASE_URL": "postgresql://worker:secret@db.example.test/app?sslmode=verify-full",
+        }
+        output = io.StringIO()
+        with patch.dict(environ, values, clear=True), redirect_stdout(output):
+            exit_code = persistence_main()
+        self.assertEqual(exit_code, 3)
+        report = json.loads(output.getvalue())
+        self.assertFalse(report["ready"])
+        self.assertEqual(report["backend"], "postgresql")
+        self.assertIn("least-privilege", report["blocker"])
+        self.assertIn("secret provisioning", report["blocker"])
+        self.assertNotIn("worker:secret", output.getvalue())
+
     def test_postgres_requires_tls(self):
         with self.assertRaisesRegex(PersistenceConfigurationError, "sslmode"):
             load_persistence_configuration({
@@ -83,14 +105,31 @@ class PersistenceConfigurationTests(unittest.TestCase):
         self.assertNotIn("do-not-print", rendered)
         self.assertNotIn(secret_uri, rendered)
 
-    def test_postgres_accepts_required_tls_modes(self):
-        for mode in ("require", "verify-ca", "verify-full"):
-            with self.subTest(mode=mode):
-                config = load_persistence_configuration({
-                    "AI_DEV_PERSISTENCE_BACKEND": "postgresql",
-                    "DATABASE_URL": f"postgres://db.example.test/app?sslmode={mode}",
-                })
-                self.assertEqual(config.database_host, "db.example.test")
+    def test_postgres_requires_verify_full_and_rejects_weak_or_duplicate_modes(self):
+        invalid_urls = (
+            "postgres://db.example.test/app",
+            "postgres://db.example.test/app?sslmode=disable",
+            "postgres://db.example.test/app?sslmode=allow",
+            "postgres://db.example.test/app?sslmode=prefer",
+            "postgres://db.example.test/app?sslmode=require",
+            "postgres://db.example.test/app?sslmode=verify-ca",
+            "postgres://db.example.test/app?sslmode=verify-full&sslmode=disable",
+            "postgres://db.example.test/app?%73slmode=verify-full&sslmode=verify-full",
+        )
+        for database_url in invalid_urls:
+            with self.subTest(database_url=database_url):
+                with self.assertRaisesRegex(PersistenceConfigurationError, "verify-full"):
+                    load_persistence_configuration({
+                        "AI_DEV_PERSISTENCE_BACKEND": "postgresql",
+                        "DATABASE_URL": database_url,
+                    })
+
+    def test_postgres_accepts_only_verify_full(self):
+        config = load_persistence_configuration({
+            "AI_DEV_PERSISTENCE_BACKEND": "postgresql",
+            "DATABASE_URL": "postgres://db.example.test/app?sslmode=verify-full",
+        })
+        self.assertEqual(config.database_host, "db.example.test")
 
 
 if __name__ == "__main__":

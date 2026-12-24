@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Protocol, Sequence
 import time
+import sys
 
 
 class ProcessSupervisorError(RuntimeError):
@@ -63,10 +64,11 @@ def supervise_process(
     poll_interval_seconds: float = 0.05,
     clock: Callable[[], float] = time.monotonic,
     cancel_check: Callable[[], bool] | None = None,
+    on_started: Callable[[ProcessHandle], None] | None = None,
 ) -> ProcessResult:
     """Launch through an injected trusted adapter and enforce hard wall/output limits.
 
-    The launcher must use shell=False, stdin=DEVNULL, a minimal environment,
+    The launcher must use shell=False, a bounded one-shot stdin request pipe, a minimal environment,
     closed inherited descriptors, and a new process session. Its wait_group()
     must confirm every process in that session has exited, not just the launcher.
     This module deliberately does not implement a host or Docker launcher.
@@ -86,10 +88,10 @@ def supervise_process(
 
     if cancel_check is not None and not callable(cancel_check):
         raise ValueError("cancel_check must be callable when supplied.")
+    if on_started is not None and not callable(on_started):
+        raise ValueError("on_started must be callable when supplied.")
 
     handle = launcher(tuple(argv))
-    started = clock()
-    deadline = started + float(timeout_seconds)
     stdout = bytearray()
     stderr = bytearray()
     output_bytes = 0
@@ -101,6 +103,12 @@ def supervise_process(
     exited_at: float | None = None
     process_group_stopped = False
     try:
+        # The handle is already owned here: even a failing injected clock must
+        # pass through the same process-group termination and close path.
+        started = clock()
+        deadline = started + float(timeout_seconds)
+        if on_started is not None:
+            on_started(handle)
         while not eof or handle.poll() is None:
             if cancel_check is not None:
                 cancelled = cancel_check()
@@ -153,6 +161,13 @@ def supervise_process(
                 exit_code = code
             if eof and code is not None:
                 exit_code = code
+                # EOF only proves that the captured pipes were closed. A child
+                # may have redirected its descriptors and remained in the
+                # session, so normal launcher exit must also prove group exit.
+                if not handle.wait_group(0.0):
+                    terminated = True
+                    exit_code = _stop_process(handle, float(termination_grace_seconds))
+                process_group_stopped = True
                 break
 
         if exit_code is None:
@@ -172,9 +187,19 @@ def supervise_process(
                 _stop_process(handle, float(termination_grace_seconds))
                 process_group_stopped = True
             except BaseException as cleanup_error:
-                raise ProcessSupervisorError(
-                    "Process supervision failed and process-group termination could not be confirmed."
-                ) from cleanup_error
+                # Preserve the original failure as the exception callers see;
+                # retain the failed cleanup as its explicit chained cause.
+                raise primary_error from cleanup_error
         raise primary_error
     finally:
-        handle.close()
+        # Cleanup failure must not replace the exception that caused cleanup.
+        # On an otherwise successful run, however, a failed close is itself a
+        # supervision failure and must remain visible to the caller.
+        active_exception = sys.exc_info()[0] is not None
+        try:
+            handle.close()
+        except BaseException as close_error:
+            if not active_exception:
+                raise ProcessSupervisorError(
+                    "Process handle could not be closed cleanly."
+                ) from close_error

@@ -37,6 +37,8 @@ class FakeCursor:
             return self.connection.reservation_row
         if sql.startswith("select provider_id,model_id,utc_date,reserved_tokens"):
             return self.connection.reservation_row
+        if sql.startswith("select 1 from provider_request_events started"):
+            return self.connection.journal_row
         if sql.startswith("select 1 from provider_token_reservation_events"):
             return self.connection.dispatch_row
         if sql.startswith("select count(*)"):
@@ -52,7 +54,7 @@ class FakeCursor:
 class FakeConnection:
     def __init__(self, *, usage=(0, 0), reserved=(0,), reservation=None,
                  usage_summary=(0, 0, 0, 0), latest_limit=None,
-                 usage_event_id=41, dispatch_row=None,
+                 usage_event_id=41, dispatch_row=None, journal_row=(1,),
                  server_time=datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)):
         self.server_time = server_time
         self.usage_row = usage
@@ -62,6 +64,7 @@ class FakeConnection:
         self.latest_limit = latest_limit
         self.usage_event_id = usage_event_id
         self.dispatch_row = dispatch_row
+        self.journal_row = journal_row
         self.statements = []
         self.commits = 0
         self.rollbacks = 0
@@ -355,6 +358,54 @@ class PostgreSQLTokenBudgetTests(unittest.TestCase):
         self.assertFalse(any(
             statement.startswith("insert into provider_token_reservation_events")
             for statement in statements
+        ))
+        self.assertEqual(connection.commits, 0)
+        self.assertEqual(connection.rollbacks, 1)
+
+    def test_confirmed_not_sent_release_requires_journal_evidence_and_is_retry_safe(self):
+        connection = FakeConnection(
+            reservation=("provider-a", "model-a", date(2026, 12, 20), "attempt-9"),
+        )
+        ledger = PostgreSQLDailyTokenUsageLedger(lambda: connection)
+
+        released = ledger.release_confirmed_not_sent("reservation-9", now=STAMP)
+
+        self.assertTrue(released)
+        sql = " ".join(statement for statement, _ in connection.statements)
+        self.assertIn("from provider_request_events started", sql)
+        self.assertIn("terminal.event_type='not_sent'", sql)
+        self.assertIn("started.provider_id=%s", sql)
+        self.assertIn("started.model_id=%s", sql)
+        self.assertIn("(started.occurred_at at time zone 'utc')::date=%s", sql)
+        terminal = next(
+            (statement, params) for statement, params in connection.statements
+            if statement.startswith("insert into provider_token_reservation_events")
+        )
+        self.assertIn("'not_sent'", terminal[0])
+        self.assertEqual(terminal[1][-1], "attempt-9")
+        self.assertTrue(any(
+            statement.startswith("delete from provider_token_reservations")
+            for statement, _ in connection.statements
+        ))
+        self.assertEqual(connection.commits, 1)
+        self.assertEqual(connection.rollbacks, 0)
+
+    def test_confirmed_not_sent_release_fails_closed_without_matching_journal_row(self):
+        connection = FakeConnection(
+            reservation=("provider-a", "model-a", date(2026, 12, 20), "attempt-10"),
+            journal_row=None,
+        )
+        ledger = PostgreSQLDailyTokenUsageLedger(lambda: connection)
+
+        self.assertFalse(ledger.release_confirmed_not_sent("reservation-10", now=STAMP))
+
+        self.assertFalse(any(
+            statement.startswith("insert into provider_token_reservation_events")
+            for statement, _ in connection.statements
+        ))
+        self.assertFalse(any(
+            statement.startswith("delete from provider_token_reservations")
+            for statement, _ in connection.statements
         ))
         self.assertEqual(connection.commits, 0)
         self.assertEqual(connection.rollbacks, 1)

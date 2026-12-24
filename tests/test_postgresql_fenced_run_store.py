@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 import unittest
 from datetime import datetime, timezone
 
@@ -8,7 +9,7 @@ from orchestrator.postgresql_fenced_run_store import PostgreSQLFencedRunStore
 from orchestrator.storage_interfaces import FencedRunStore
 from orchestrator.task_contract import TaskSpec
 from orchestrator.task_queue import LeaseClaim
-from orchestrator.storage import RunStoreError
+from orchestrator.storage import RunStoreError, _artifact_data, _assignments_data, _spec_data, _workflow_data
 
 
 STAMP = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
@@ -16,7 +17,11 @@ STAMP = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
 
 def make_run():
     run = create_run(
-        TaskSpec("Build safe storage", "Demo", ("src/storage.py",)),
+        TaskSpec(
+            "Build safe storage", "Demo", ("src/storage.py",),
+            required_capabilities=("postgresql",),
+            required_roles=("technical_lead",), priority=17,
+        ),
         "persist-001",
     )
     run = record_role_outputs(run, Role.COORDINATOR, {
@@ -115,6 +120,28 @@ class PostgreSQLFencedRunStoreTests(unittest.TestCase):
         self.assertEqual(connection.statements, [])
         self.assertTrue(connection.closed)
 
+    def test_lost_connection_during_validation_is_closed_and_next_call_reconnects(self):
+        class DisconnectedConnection(FakeConnection):
+            @property
+            def autocommit(self):
+                raise RuntimeError("socket is already closed")
+
+        disconnected = DisconnectedConnection(
+            ("claimed", "worker-a", STAMP, 4)
+        )
+        recovered = self._connection()
+        connections = iter((disconnected, recovered))
+        adapter = PostgreSQLFencedRunStore(lambda: next(connections))
+
+        with self.assertRaisesRegex(RunStoreError, "validate PostgreSQL run-store connection"):
+            adapter.load("missing-task")
+
+        self.assertTrue(disconnected.closed)
+        self.assertEqual(disconnected.statements, [])
+
+        self.assertIsNone(adapter.load("missing-task"))
+        self.assertTrue(recovered.closed)
+
     def test_adapter_implements_portable_fenced_run_contract(self):
         connection = self._connection()
         adapter = PostgreSQLFencedRunStore(lambda: connection)
@@ -135,6 +162,69 @@ class PostgreSQLFencedRunStoreTests(unittest.TestCase):
         self.assertEqual(connection.commits, 1)
         self.assertEqual(connection.rollbacks, 0)
         self.assertTrue(connection.closed)
+
+    def test_load_restores_full_task_specification_and_artifact_snapshot(self):
+        run = make_run()
+        connection = self._connection()
+        connection.run_row = (
+            run.task_id,
+            json.dumps(_spec_data(run.spec), sort_keys=True, separators=(',', ':')),
+            json.dumps(_workflow_data(run.workflow), sort_keys=True, separators=(',', ':')),
+            json.dumps(_assignments_data(run.assignments), sort_keys=True, separators=(',', ':')),
+        )
+        connection.artifacts = [
+            tuple(data[key] for key in ('artifact_id', 'task_id', 'role', 'kind', 'content', 'phase'))
+            for data in (_artifact_data(item) for item in run.artifacts)
+        ]
+        restored = PostgreSQLFencedRunStore(lambda: connection).load(run.task_id)
+        self.assertEqual(restored, run)
+        self.assertEqual(restored.spec.required_capabilities, ('postgresql',))
+        self.assertEqual(restored.spec.required_roles, ('technical_lead',))
+        self.assertEqual(restored.spec.priority, 17)
+        self.assertEqual(connection.commits, 1)
+        self.assertEqual(connection.rollbacks, 0)
+        self.assertTrue(connection.closed)
+
+    def test_load_rejects_incomplete_persisted_role_output_set(self):
+        run = make_run()
+        connection = self._connection()
+        connection.run_row = (
+            run.task_id,
+            json.dumps(_spec_data(run.spec), sort_keys=True, separators=(',', ':')),
+            json.dumps(_workflow_data(run.workflow), sort_keys=True, separators=(',', ':')),
+            json.dumps(_assignments_data(run.assignments), sort_keys=True, separators=(',', ':')),
+        )
+        connection.artifacts = [
+            tuple(data[key] for key in ('artifact_id', 'task_id', 'role', 'kind', 'content', 'phase'))
+            for data in (_artifact_data(item) for item in run.artifacts[:-1])
+        ]
+        with self.assertRaisesRegex(RunStoreError, 'Could not load PostgreSQL task run'):
+            PostgreSQLFencedRunStore(lambda: connection).load(run.task_id)
+        self.assertEqual(connection.commits, 0)
+        self.assertEqual(connection.rollbacks, 1)
+        self.assertTrue(connection.closed)
+
+    def test_save_accepts_legacy_task_spec_with_omitted_default_fields(self):
+        current = make_run()
+        legacy_spec = TaskSpec(current.spec.task, current.spec.project, current.spec.allowed_paths)
+        legacy_run = replace(current, spec=legacy_spec)
+        connection = self._connection()
+        legacy_json = json.dumps({
+            'task': legacy_spec.task,
+            'project': legacy_spec.project,
+            'allowed_paths': list(legacy_spec.allowed_paths),
+        }, sort_keys=True, separators=(',', ':'))
+        connection.existing_run = (
+            legacy_json,
+            json.dumps(_assignments_data(legacy_run.assignments), sort_keys=True, separators=(',', ':')),
+        )
+        claim = LeaseClaim(legacy_run.task_id, 'worker-a', 4, '2026-12-20T12:05:00+00:00')
+        PostgreSQLFencedRunStore(lambda: connection).save_if_claim_owned(legacy_run, claim, now=STAMP)
+        statements = [statement for statement, _ in connection.statements]
+        self.assertFalse(any(statement.startswith('insert into task_runs') for statement in statements))
+        self.assertTrue(any(statement.startswith('update task_runs') for statement in statements))
+        self.assertEqual(connection.commits, 1)
+        self.assertEqual(connection.rollbacks, 0)
 
     def test_load_rolls_back_snapshot_when_row_decoding_fails(self):
         connection = self._connection()
@@ -188,6 +278,12 @@ class PostgreSQLFencedRunStoreTests(unittest.TestCase):
             len(run.artifacts),
         )
         self.assertTrue(any("lease_until > clock_timestamp()" in sql for sql, _ in connection.statements))
+        artifact_reads = [
+            sql.lower() for sql, _ in connection.statements
+            if "from artifacts" in sql.lower()
+        ]
+        self.assertTrue(artifact_reads)
+        self.assertTrue(all("for update" not in sql for sql in artifact_reads))
         self.assertEqual(connection.commits, 1)
         self.assertEqual(connection.rollbacks, 0)
         self.assertTrue(connection.closed)

@@ -78,10 +78,10 @@ FROM schema_migrations
 ORDER BY version;
 
 SELECT
-  count(*) = 10
+  count(*) = 13
   AND min(version) = 1
-  AND max(version) = 10
-  AND count(DISTINCT version) = 10 AS expected_migration_prefix
+  AND max(version) = 13
+  AND count(DISTINCT version) = 13 AS expected_migration_prefix
 FROM schema_migrations;
 
 SELECT status, count(*)
@@ -102,7 +102,7 @@ SELECT
   (SELECT count(*) FROM provider_token_reservations) AS active_token_reservations;
 ```
 
-The expected migration prefix above is for the current ten-migration repository revision. Compare each ledger name and checksum with the exact migration files from the deployed release; a matching row count alone is insufficient. Run application-level read-only smoke checks against the restored target and confirm expected critical task, artifact, approval, quota, and provider-journal records with the system owner. Do not dispatch tasks or call providers as part of validation.
+The expected migration prefix above is for the current thirteen-migration repository revision. Compare each ledger name and checksum with the exact migration files from the deployed release; a matching row count alone is insufficient. Run application-level read-only smoke checks against the restored target and confirm expected critical task, artifact, approval, quota, and provider-journal records with the system owner. Do not dispatch tasks or call providers as part of validation.
 
 6. Record the measured restore duration and validation result. A rehearsal is successful only when schema checksums, required records, foreign-key constraints, and application-level invariants have been verified—not merely when `pg_restore` exits successfully.
 7. For an actual incident, obtain explicit operator approval before changing the production connection target. Preserve the failed source for investigation where safe, point the application to the validated restored database, and keep dispatch disabled until an authorized smoke test and stop-control check pass.

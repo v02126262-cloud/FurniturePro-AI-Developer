@@ -35,11 +35,31 @@ class PosixSubprocessHandle(ProcessHandle):
         self._process_group = process.pid
         self._selector = selectors.DefaultSelector()
         self._streams = {"stdout": process.stdout, "stderr": process.stderr}
-        for stream in self._streams.values():
-            if stream is None:
-                raise SubprocessAdapterError("Subprocess output pipes were not created.")
-            os.set_blocking(stream.fileno(), False)
-            self._selector.register(stream, selectors.EVENT_READ)
+        try:
+            for stream in self._streams.values():
+                if stream is None:
+                    raise SubprocessAdapterError("Subprocess output pipes were not created.")
+                os.set_blocking(stream.fileno(), False)
+                self._selector.register(stream, selectors.EVENT_READ)
+        except BaseException as initialization_error:
+            # A partially initialized handle must not retain selector or pipe
+            # descriptors. Preserve the registration failure if cleanup itself
+            # also fails; the launcher owns termination of the child process.
+            try:
+                self._selector.close()
+            except BaseException as cleanup_error:
+                initialization_error.add_note(
+                    f"Selector cleanup also failed: {cleanup_error!r}"
+                )
+            for stream in self._streams.values():
+                if stream is not None and not stream.closed:
+                    try:
+                        stream.close()
+                    except BaseException as cleanup_error:
+                        initialization_error.add_note(
+                            f"Pipe cleanup also failed: {cleanup_error!r}"
+                        )
+            raise
 
     def poll(self) -> int | None:
         return self._process.poll()
@@ -183,6 +203,7 @@ class PosixSubprocessLauncher:
             # directory permissions prevent replacement by a different UID;
             # the Engine API probe separately verifies SO_PEERCRED.
             validate_docker_socket_path(docker_host[len("unix://"):])
+        process: subprocess.Popen[bytes] | None = None
         try:
             process = subprocess.Popen(
                 argv,
@@ -197,5 +218,34 @@ class PosixSubprocessLauncher:
                 bufsize=0,
             )
             return PosixSubprocessHandle(process)
-        except (OSError, ValueError) as exc:
-            raise SubprocessAdapterError("Trusted subprocess launch failed.") from exc
+        except BaseException as exc:
+            if process is not None:
+                # Popen has already created an isolated session. If handle
+                # initialization fails for any reason, terminate that session
+                # before propagating the original failure. Cleanup is best
+                # effort, but every failed step must remain visible: otherwise
+                # callers could mistake an orphaned child for a completed cleanup.
+                cleanup_errors: list[str] = []
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                except OSError as cleanup_error:
+                    cleanup_errors.append(f"Process-group kill also failed: {cleanup_error!r}")
+                try:
+                    process.wait(timeout=1.0)
+                except subprocess.TimeoutExpired as cleanup_error:
+                    cleanup_errors.append(f"Child process did not exit after launch cleanup: {cleanup_error!r}")
+                except OSError as cleanup_error:
+                    cleanup_errors.append(f"Child process wait also failed: {cleanup_error!r}")
+                for stream in (process.stdout, process.stderr, process.stdin):
+                    if stream is not None and not stream.closed:
+                        try:
+                            stream.close()
+                        except OSError as cleanup_error:
+                            cleanup_errors.append(f"Subprocess pipe cleanup also failed: {cleanup_error!r}")
+                for cleanup_error in cleanup_errors:
+                    exc.add_note(cleanup_error)
+            if isinstance(exc, (OSError, ValueError)):
+                raise SubprocessAdapterError("Trusted subprocess launch failed.") from exc
+            raise

@@ -50,6 +50,15 @@ class DispatcherTests(unittest.TestCase):
                 "unrequested_extra": "Extra",
             })
 
+    def test_rejects_incomplete_role_output_set_in_persisted_history(self):
+        from dataclasses import replace
+        run = start_planning("run-partial-role-output")
+        tampered = replace(run, artifacts=run.artifacts[:-1])
+        with self.assertRaises(DispatchError):
+            record_role_outputs(tampered, Role.TECHNICAL_LEAD, {
+                "technical_plan": "Plan", "acceptance_criteria": "Criteria",
+            })
+
     def test_outputs_are_recorded_as_immutable_artifacts(self):
         run = start_planning("run-004")
         updated = record_role_outputs(run, Role.TECHNICAL_LEAD, {

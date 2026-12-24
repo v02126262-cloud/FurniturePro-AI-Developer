@@ -49,6 +49,9 @@ from orchestrator.postgresql_quota_ledger import PostgreSQLDailyUsageLedger
 from orchestrator.postgresql_task_queue import PostgreSQLTaskQueue
 from orchestrator.postgresql_token_quota import PostgreSQLDailyTokenUsageLedger
 from orchestrator.postgresql_worker import run_one_postgresql_iteration
+from orchestrator.worker_process_spec import WorkerProcessSpec
+from orchestrator.worker_runtime import run_trusted_worker_runtime
+from orchestrator.worker_child import run_worker_child
 from orchestrator.providers import ProviderConfig, ProviderGateway
 from orchestrator.quota_ledger import DailyQuotaExceeded
 from orchestrator.storage import RunStoreError, SQLiteRunStore
@@ -345,7 +348,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             cls.connect, cls.migration_dir,
         )
         applied = self.migration_runner.apply_all()
-        if tuple(item.version for item in applied) != (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
+        if tuple(item.version for item in applied) != (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13):
             raise AssertionError("Fresh PostgreSQL schema did not apply all migrations.")
         self.now = datetime.now(timezone.utc)
 
@@ -355,6 +358,60 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(cls.schema))
         )
         cls.admin.commit()
+
+    def test_trusted_postgresql_child_runtime_runs_idle_iteration_without_provider_call(self):
+        model_id = "openai/gpt-oss-120b:free"
+        registry = PostgreSQLFreeTierRegistry(self.connect)
+        registry.record_verification(
+            provider_id="openrouter",
+            model_id=model_id,
+            status="free",
+            verified_at=self.now,
+            recheck_after=self.now + timedelta(days=1),
+            source_name="integration-test-operator-evidence",
+            source_url="https://example.com/operator-free-tier-evidence",
+        )
+
+        spec = WorkerProcessSpec(
+            worker_id="trusted-pg-runtime",
+            backend="postgresql",
+            provider_id="openrouter",
+            model_id=model_id,
+            api_key_env="OPENROUTER_API_KEY",
+            database_url_env="WORKER_DATABASE_URL",
+            max_iterations=1,
+            lease_seconds=60,
+            execution_timeout_seconds=10,
+            output_limit_bytes=4096,
+        )
+        # The child boundary requires verify-full even in tests. This injected
+        # connector deliberately reuses the schema-scoped CI connection rather
+        # than opening a TLS socket; _connect_postgresql TLS behavior is tested
+        # separately at the real libpq connection boundary.
+        worker_dsn = os.environ["TEST_POSTGRES_DSN"]
+        worker_dsn += "&" if "?" in worker_dsn else "?"
+        worker_dsn += "sslmode=verify-full"
+        outcome = run_worker_child(
+            spec.to_json(),
+            environment={
+                "OPENROUTER_API_KEY": "integration-test-placeholder-key",
+                "WORKER_DATABASE_URL": worker_dsn,
+            },
+            allowed_environment_names=("OPENROUTER_API_KEY", "WORKER_DATABASE_URL"),
+            runtime_factory=run_trusted_worker_runtime,
+            postgresql_connect=lambda received_dsn: (
+                self.connect() if received_dsn == worker_dsn
+                else (_ for _ in ()).throw(AssertionError("Unexpected DSN passed to connector."))
+            ),
+        )
+        self.assertEqual(outcome.status, "ok")
+        result = json.loads(outcome.payload)["result"]
+        self.assertEqual(result["worker_id"], "trusted-pg-runtime")
+        self.assertEqual(result["iterations"], 1)
+        self.assertEqual(result["idle"], 1)
+        self.assertEqual(result["executed"], 0)
+        self.assertEqual(result["stop_reason"], "iteration_limit")
+        self.assertNotIn(DSN.encode("utf-8"), outcome.payload)
 
     def test_postgresql_handoff_journal_is_idempotent_append_only_and_concurrency_safe(self):
         journal = PostgreSQLHandoffJournal(self.connect)
@@ -1309,7 +1366,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 "SELECT version,migration_name,checksum_sha256 FROM schema_migrations ORDER BY version"
             ).fetchall()
         tables = {row[0] for row in rows}
-        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
         self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
         self.assertTrue({
             "schema_migrations", "queued_tasks", "queue_events",
@@ -1323,7 +1380,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
     def test_migration_runner_upgrades_every_valid_applied_prefix(self):
         migration_files = sorted(self.migration_dir.glob("*.sql"))
         expected_names = [path.stem for path in migration_files]
-        self.assertEqual(len(migration_files), 11)
+        self.assertEqual(len(migration_files), 13)
 
         for prefix_length in range(1, len(migration_files)):
             with self.subTest(applied_prefix=prefix_length):
@@ -1660,12 +1717,12 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             applied_versions = sorted(
                 record.version for batch in results for record in batch
             )
-            self.assertEqual(applied_versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+            self.assertEqual(applied_versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
             with connect_isolated() as connection:
                 rows = connection.execute(
                     "SELECT version FROM schema_migrations ORDER BY version"
                 ).fetchall()
-            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
         finally:
             with psycopg.connect(DSN) as admin:
                 admin.execute(
@@ -1712,7 +1769,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect_source, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13))
 
             with connect_source() as connection:
                 connection.execute(
@@ -1836,7 +1893,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ("backup-restore-task",),
                 ).fetchone()[0]
                 expected_table_rows = {
-                    "schema_migrations": 11,
+                    "schema_migrations": 13,
                     "agent_handoff_events": 0,
                     "queued_tasks": 1,
                     "queue_events": 1,
@@ -1864,7 +1921,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ).fetchone()[0]
                     restored_table_rows[table_name] = count
             self.assertEqual(restored_table_rows, expected_table_rows)
-            self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+            self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
             self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
             self.assertEqual(run, ('{"task":"backup probe"}', '{"phase":"complete"}', '{"lead":"test"}'))
             self.assertEqual(artifact, ("durable evidence",))
@@ -3339,7 +3396,7 @@ COMMIT;
         try:
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13))
 
             task_id = "postgres-process-race-" + uuid.uuid4().hex[:12]
             run = make_run(task_id)
@@ -4101,6 +4158,60 @@ COMMIT;
             connection.close()
         self.assertEqual(count, 1)
 
+    def test_concurrent_provider_terminal_and_reconciliation_have_one_winner(self):
+        ledger = PostgreSQLProviderUsageLedger(self.connect)
+        attempt = ledger.begin_request(
+            provider_id="journal-race-provider",
+            model_id="journal-race-model",
+            role="specialist",
+            task_id="journal-race-task",
+            phase="implementation",
+            now=self.now,
+        )
+        barrier = Barrier(2)
+
+        def finish():
+            barrier.wait(timeout=10)
+            try:
+                ledger.finish_request(attempt, "response_received", now=self.now)
+                return "committed"
+            except ValueError:
+                return "rejected"
+
+        def reconcile():
+            barrier.wait(timeout=10)
+            try:
+                ledger.reconcile_request(
+                    attempt,
+                    actor_id="operator-race",
+                    resolution="confirmed_received",
+                    evidence_ref="ticket-race",
+                    now=self.now,
+                )
+                return "committed"
+            except ValueError:
+                return "rejected"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(lambda fn: fn(), (finish, reconcile)))
+
+        self.assertEqual(outcomes.count("committed"), 1)
+        self.assertEqual(outcomes.count("rejected"), 1)
+        history = ledger.request_attempt(attempt)
+        terminal_events = [
+            row for row in history
+            if row["event_type"] != "started"
+        ]
+        connection = self.connect()
+        try:
+            reconciliations = connection.execute(
+                "SELECT COUNT(*) FROM provider_request_reconciliations WHERE attempt_id=%s",
+                (attempt,),
+            ).fetchone()[0]
+        finally:
+            connection.close()
+        self.assertEqual(len(terminal_events) + reconciliations, 1)
+
     def test_provider_request_terminal_and_reconciliation_are_serialized(self):
         ledger = PostgreSQLProviderUsageLedger(self.connect)
         attempt = ledger.begin_request(
@@ -4155,6 +4266,109 @@ COMMIT;
             registry.require_current_free(
                 "free-provider", "free-model", now=self.now + timedelta(seconds=2),
             )
+
+
+    def test_confirmed_not_sent_journal_releases_dispatch_marked_reservation(self):
+        token_ledger = PostgreSQLDailyTokenUsageLedger(self.connect)
+        journal = PostgreSQLProviderUsageLedger(self.connect)
+        provider = "confirmed-not-sent-" + uuid.uuid4().hex[:8]
+        model = "model-confirmed-not-sent"
+        attempt_id = journal.begin_request(
+            provider_id=provider, model_id=model, role="qa", now=self.now,
+        )
+        reservation = token_ledger.reserve(
+            provider, model, 100, 40, now=self.now, attempt_id=attempt_id,
+        )
+        token_ledger.mark_dispatch_intent(reservation, now=self.now)
+        journal.finish_request(
+            attempt_id, "not_sent", now=self.now + timedelta(seconds=1),
+        )
+
+        self.assertTrue(token_ledger.release_confirmed_not_sent(
+            reservation, now=self.now + timedelta(seconds=2),
+        ))
+        # A retry after a lost acknowledgement is idempotent.
+        self.assertTrue(token_ledger.release_confirmed_not_sent(
+            reservation, now=self.now + timedelta(seconds=3),
+        ))
+        with self.connect() as connection:
+            active = connection.execute(
+                "SELECT COUNT(*) FROM provider_token_reservations WHERE reservation_id=%s",
+                (reservation,),
+            ).fetchone()[0]
+            history = connection.execute(
+                """SELECT event_type,attempt_id FROM provider_token_reservation_events
+                   WHERE reservation_id=%s ORDER BY event_id""",
+                (reservation,),
+            ).fetchall()
+        self.assertEqual(active, 0)
+        self.assertEqual(history, [
+            ("reserved", attempt_id),
+            ("dispatch_intent", attempt_id),
+            ("not_sent", attempt_id),
+        ])
+
+    def test_confirmed_not_sent_journal_must_match_provider_and_model(self):
+        token_ledger = PostgreSQLDailyTokenUsageLedger(self.connect)
+        journal = PostgreSQLProviderUsageLedger(self.connect)
+        provider = "confirmed-not-sent-mismatch-" + uuid.uuid4().hex[:8]
+        attempt_id = journal.begin_request(
+            provider_id=provider + "-other", model_id="other-model",
+            role="qa", now=self.now,
+        )
+        reservation = token_ledger.reserve(
+            provider, "model-a", 100, 40, now=self.now, attempt_id=attempt_id,
+        )
+        token_ledger.mark_dispatch_intent(reservation, now=self.now)
+        journal.finish_request(
+            attempt_id, "not_sent", now=self.now + timedelta(seconds=1),
+        )
+
+        self.assertFalse(token_ledger.release_confirmed_not_sent(
+            reservation, now=self.now + timedelta(seconds=2),
+        ))
+        with self.connect() as connection:
+            active = connection.execute(
+                "SELECT COUNT(*) FROM provider_token_reservations WHERE reservation_id=%s",
+                (reservation,),
+            ).fetchone()[0]
+        self.assertEqual(active, 1)
+
+    def test_linked_token_reservation_cannot_settle_before_dispatch_intent(self):
+        ledger = PostgreSQLDailyTokenUsageLedger(self.connect)
+        provider = "dispatch-settlement-" + uuid.uuid4().hex[:8]
+        reservation = ledger.reserve(
+            provider, "model-a", 100, 60, now=self.now,
+            attempt_id="attempt-" + uuid.uuid4().hex[:12],
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "Could not settle daily token reservation"):
+            ledger.settle(reservation, 20, 10, now=self.now + timedelta(seconds=1))
+
+        with self.connect() as connection:
+            active = connection.execute(
+                "SELECT reserved_tokens FROM provider_token_reservations WHERE reservation_id=%s",
+                (reservation,),
+            ).fetchone()
+            events = connection.execute(
+                "SELECT event_type FROM provider_token_reservation_events "
+                "WHERE reservation_id=%s ORDER BY event_id",
+                (reservation,),
+            ).fetchall()
+            usage_count = connection.execute(
+                "SELECT COUNT(*) FROM provider_daily_token_events "
+                "WHERE provider_id=%s AND model_id=%s",
+                (provider, "model-a"),
+            ).fetchone()[0]
+        self.assertEqual(active, (60,))
+        self.assertEqual(events, [("reserved",)])
+        self.assertEqual(usage_count, 0)
+
+        ledger.mark_dispatch_intent(reservation, now=self.now + timedelta(seconds=2))
+        usage = ledger.settle(
+            reservation, 20, 10, now=self.now + timedelta(seconds=3),
+        )
+        self.assertEqual(usage["total_tokens"], 30)
 
 
 if __name__ == "__main__":

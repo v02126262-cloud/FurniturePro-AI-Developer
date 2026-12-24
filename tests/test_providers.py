@@ -52,6 +52,7 @@ class FakeTokenBudgetStore:
         self.settlements = []
         self.dispatches = []
         self.releases = []
+        self.confirmed_releases = []
 
     def configure_limit(self, provider_id, model_id, daily_limit, now=None):
         self.configured.append((provider_id, model_id, daily_limit))
@@ -68,6 +69,10 @@ class FakeTokenBudgetStore:
 
     def release_not_dispatched(self, reservation_id, now=None):
         self.releases.append(reservation_id)
+        return True
+
+    def release_confirmed_not_sent(self, reservation_id, now=None):
+        self.confirmed_releases.append(reservation_id)
         return True
 
     def recover_not_dispatched(self, older_than):
@@ -246,6 +251,68 @@ class ProviderGatewayTests(unittest.TestCase):
                          ["started", "response_received"])
         self.assertEqual(len(telemetry.attempts), 1)
 
+    def test_token_settlement_failure_keeps_provider_request_reconcilable(self):
+        class FailingTokenStore(FakeTokenBudgetStore):
+            def settle(self, reservation_id, input_tokens, output_tokens, now=None):
+                raise RuntimeError("injected token settlement failure")
+
+        adapter = FakeAdapter(AdapterResponse("answer", 12, 7))
+        telemetry = FakeProviderUsageStore()
+        gateway = ProviderGateway(
+            self.config(max_tokens_per_day=100, max_tokens_per_request=50),
+            adapter, telemetry_ledger=telemetry,
+            token_usage_ledger=FailingTokenStore(),
+        )
+
+        with self.assertRaisesRegex(ProviderError, "manual reconciliation"):
+            gateway.generate(GenerationRequest("qa", "task"))
+
+        self.assertEqual(adapter.calls, 1)
+        self.assertEqual([event[0] for event in telemetry.requests], ["started"])
+
+    def test_adapter_not_sent_failure_is_conservatively_journaled_as_unknown(self):
+        from orchestrator.providers import ProviderFailure
+
+        adapter = FakeAdapter(error=ProviderFailure(
+            "local preflight rejected request",
+            failure_class="validation", request_outcome="not_sent",
+        ))
+        telemetry = FakeProviderUsageStore()
+        tokens = FakeTokenBudgetStore()
+        gateway = ProviderGateway(
+            self.config(max_tokens_per_day=100, max_tokens_per_request=50),
+            adapter, telemetry_ledger=telemetry, token_usage_ledger=tokens,
+        )
+
+        with self.assertRaises(ProviderError):
+            gateway.generate(GenerationRequest("qa", "task"))
+
+        self.assertEqual(adapter.calls, 1)
+        self.assertEqual([event[0] for event in telemetry.requests], ["started", "transport_error_unknown"])
+        self.assertEqual(tokens.settlements, [("reservation-1", None, None)])
+
+    def test_provider_failure_token_settlement_error_keeps_request_open(self):
+        from orchestrator.providers import ProviderFailure
+
+        class FailingTokenStore(FakeTokenBudgetStore):
+            def settle(self, reservation_id, input_tokens, output_tokens, now=None):
+                raise RuntimeError("injected token settlement failure")
+
+        adapter = FakeAdapter(error=ProviderFailure(
+            "transport outcome unknown",
+            failure_class="unknown", request_outcome="ambiguous",
+        ))
+        telemetry = FakeProviderUsageStore()
+        gateway = ProviderGateway(
+            self.config(max_tokens_per_day=100, max_tokens_per_request=50),
+            adapter, telemetry_ledger=telemetry, token_usage_ledger=FailingTokenStore(),
+        )
+
+        with self.assertRaisesRegex(ProviderError, "manual reconciliation"):
+            gateway.generate(GenerationRequest("qa", "task"))
+
+        self.assertEqual([event[0] for event in telemetry.requests], ["started"])
+
     def test_non_sqlite_free_tier_store_failure_blocks_provider_call(self):
         adapter = FakeAdapter()
         gateway = ProviderGateway(
@@ -284,6 +351,33 @@ class ProviderGatewayTests(unittest.TestCase):
         self.assertEqual(quota.reservations, 0)
         self.assertEqual(tokens.reservations, 0)
         self.assertEqual(tokens.settlements, [])
+
+    def test_dispatch_intent_failure_releases_only_after_not_sent_journal_commit(self):
+        class FailingDispatchStore(FakeTokenBudgetStore):
+            def mark_dispatch_intent(self, reservation_id, now=None):
+                self.dispatches.append(reservation_id)
+                raise RuntimeError("commit acknowledgement lost")
+
+        class LostJournalAck(FakeProviderUsageStore):
+            def finish_request(self, attempt_id, event_type, **kwargs):
+                super().finish_request(attempt_id, event_type, **kwargs)
+                raise ProviderUsageLedgerError("commit acknowledgement lost")
+
+        adapter = FakeAdapter()
+        telemetry = LostJournalAck()
+        tokens = FailingDispatchStore()
+        gateway = ProviderGateway(
+            self.config(max_tokens_per_day=100, max_tokens_per_request=50),
+            adapter, telemetry_ledger=telemetry, token_usage_ledger=tokens,
+        )
+
+        with self.assertRaisesRegex(ProviderError, "adapter was not invoked"):
+            gateway.generate(GenerationRequest("qa", "task"))
+
+        self.assertEqual(adapter.calls, 0)
+        self.assertEqual([event[0] for event in telemetry.requests],
+                         ["started", "not_sent"])
+        self.assertEqual(tokens.confirmed_releases, ["reservation-1"])
 
     def test_token_reservation_failure_is_journaled_as_not_sent(self):
         adapter = FakeAdapter()

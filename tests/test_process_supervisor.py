@@ -161,18 +161,64 @@ class ProcessSupervisorTests(unittest.TestCase):
         self.assertTrue(process.terminated)
         self.assertTrue(process.closed)
 
-    def test_callback_exception_fails_closed_if_group_cannot_be_stopped(self):
+    def test_callback_exception_preserved_when_group_cannot_be_stopped(self):
         class Unstoppable(FakeProcess):
             def wait_group(self, timeout_seconds):
                 return False
         process = Unstoppable(never_exit=True, stubborn=True)
-        with self.assertRaisesRegex(ProcessSupervisorError, "termination could not be confirmed"):
+        with self.assertRaisesRegex(RuntimeError, "callback failed") as raised:
             supervise_process(
                 ("trusted-tool",), lambda argv: process,
                 timeout_seconds=2, output_limit_bytes=20,
                 cancel_check=lambda: (_ for _ in ()).throw(RuntimeError("callback failed")),
             )
+        self.assertIsInstance(raised.exception.__cause__, ProcessSupervisorError)
+        self.assertIn("termination escalation", str(raised.exception.__cause__))
         self.assertTrue(process.killed)
+        self.assertTrue(process.closed)
+
+    def test_close_failure_does_not_mask_primary_callback_exception(self):
+        class CloseFails(FakeProcess):
+            def close(self):
+                raise OSError("close failed")
+
+        process = CloseFails(never_exit=True)
+
+        def broken_check():
+            raise RuntimeError("original callback failure")
+
+        with self.assertRaisesRegex(RuntimeError, "original callback failure"):
+            supervise_process(
+                ("trusted-tool",), lambda argv: process,
+                timeout_seconds=2, output_limit_bytes=20,
+                cancel_check=broken_check,
+            )
+
+    def test_close_failure_is_reported_after_successful_execution(self):
+        class CloseFails(FakeProcess):
+            def close(self):
+                raise OSError("close failed")
+
+        process = CloseFails()
+        with self.assertRaisesRegex(ProcessSupervisorError, "could not be closed"):
+            supervise_process(
+                ("trusted-tool",), lambda argv: process,
+                timeout_seconds=2, output_limit_bytes=20,
+            )
+
+    def test_clock_failure_after_launch_stops_and_closes_process(self):
+        process = FakeProcess(never_exit=True)
+
+        def broken_clock():
+            raise RuntimeError("monotonic clock unavailable")
+
+        with self.assertRaisesRegex(RuntimeError, "monotonic clock unavailable"):
+            supervise_process(
+                ("trusted-tool",), lambda argv: process,
+                timeout_seconds=2, output_limit_bytes=20,
+                clock=broken_clock,
+            )
+        self.assertTrue(process.terminated)
         self.assertTrue(process.closed)
 
     def test_rejects_invalid_cancellation_check_before_launch(self):
@@ -181,6 +227,31 @@ class ProcessSupervisorTests(unittest.TestCase):
             supervise_process(
                 ("trusted-tool",), lambda argv: called.append(argv),
                 timeout_seconds=1, output_limit_bytes=20, cancel_check=True,
+            )
+        self.assertEqual(called, [])
+
+
+    def test_startup_callback_exception_stops_process_before_close(self):
+        process = FakeProcess(never_exit=True)
+
+        def failed_handoff(handle):
+            raise RuntimeError("request handoff failed")
+
+        with self.assertRaisesRegex(RuntimeError, "request handoff failed"):
+            supervise_process(
+                ("trusted-tool",), lambda argv: process,
+                timeout_seconds=2, output_limit_bytes=20,
+                on_started=failed_handoff,
+            )
+        self.assertTrue(process.terminated)
+        self.assertTrue(process.closed)
+
+    def test_rejects_invalid_startup_callback_before_launch(self):
+        called = []
+        with self.assertRaises(ValueError):
+            supervise_process(
+                ("trusted-tool",), lambda argv: called.append(argv),
+                timeout_seconds=1, output_limit_bytes=20, on_started=True,
             )
         self.assertEqual(called, [])
 

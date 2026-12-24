@@ -1,5 +1,7 @@
 import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from orchestrator.worker_process_spec import (
     WorkerProcessSpec, WorkerProcessSpecError,
@@ -11,7 +13,7 @@ class WorkerProcessSpecTests(unittest.TestCase):
         values = {
             "worker_id": "worker-a",
             "backend": "sqlite",
-            "sqlite_database_path": "/srv/furniture/worker.sqlite3",
+            "sqlite_database_path": str(Path(tempfile.gettempdir()) / "worker.sqlite3"),
             "provider_id": "openrouter",
             "model_id": "openai/gpt-oss-120b",
             "api_key_env": "OPENROUTER_API_KEY",
@@ -26,6 +28,17 @@ class WorkerProcessSpecTests(unittest.TestCase):
         self.assertEqual(json.dumps(json.loads(encoded), sort_keys=True, separators=(",", ":")), encoded)
         self.assertIn("OPENROUTER_API_KEY", encoded)
         self.assertNotIn("secret-value", encoded)
+
+    def test_allows_only_the_free_model_suffix(self):
+        accepted = self.sqlite_spec(model_id="openai/gpt-oss-120b:free")
+        self.assertTrue(accepted.model_id.endswith(":free"))
+        for model_id in (
+            "openai/gpt-oss-120b:paid",
+            "openai/gpt-oss-120b:free:other",
+            "openai/gpt-oss-120b:",
+        ):
+            with self.subTest(model_id=model_id), self.assertRaises(WorkerProcessSpecError):
+                self.sqlite_spec(model_id=model_id)
 
     def test_postgresql_spec_references_dsn_environment_name_only(self):
         spec = WorkerProcessSpec(
@@ -73,6 +86,9 @@ class WorkerProcessSpecTests(unittest.TestCase):
             WorkerProcessSpec.from_json(json.dumps(data))
         data.pop("shell_command")
         data["version"] = 999
+        with self.assertRaises(WorkerProcessSpecError):
+            WorkerProcessSpec.from_json(json.dumps(data))
+        data["version"] = 1.0
         with self.assertRaises(WorkerProcessSpecError):
             WorkerProcessSpec.from_json(json.dumps(data))
 

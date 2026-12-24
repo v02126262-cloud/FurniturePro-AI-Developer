@@ -1,8 +1,8 @@
-"""Typed, secret-free contract for a future supervised worker child process.
+"""Typed, secret-free contract consumed by the supervised worker child process.
 
 This module deliberately does not launch processes or construct runtimes. It
-only validates a bounded declarative spec that a later child bootstrap can
-consume after resolving explicitly named environment variables.
+validates a bounded declarative spec that the trusted child bootstrap consumes
+after resolving explicitly named environment variables.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ _SPEC_VERSION = 1
 _MAX_SPEC_BYTES = 16_384
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 _ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]{0,127}$")
-_MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
+_MODEL_ID = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9._/-]{0,199}|[A-Za-z0-9][A-Za-z0-9._/-]{0,194}:free)$")
 _ALLOWED_FIELDS = frozenset({
     "version", "worker_id", "backend", "sqlite_database_path",
     "database_url_env", "provider_id", "model_id", "api_key_env",
@@ -148,7 +148,7 @@ class WorkerProcessSpec:
         if not isinstance(data, dict) or set(data) - _ALLOWED_FIELDS:
             raise WorkerProcessSpecError("Worker process spec has unknown fields or invalid structure.")
         version = data.pop("version", None)
-        if isinstance(version, bool) or version != _SPEC_VERSION:
+        if type(version) is not int or version != _SPEC_VERSION:
             raise WorkerProcessSpecError("Unsupported worker process spec version.")
         required = {"worker_id", "backend", "provider_id", "model_id", "api_key_env"}
         if not required.issubset(data):

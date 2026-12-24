@@ -51,6 +51,44 @@ class ProviderReconciliationCommandTests(unittest.TestCase):
             self.assertEqual(queue.get(task_id).status, QueueStatus.PENDING)
             self.assertEqual(queue.events_for(task_id)[-1].event_type, "requeued")
 
+    def test_existing_attestation_can_finish_queue_requeue_after_crash(self):
+        task_id = "reconcile-crash-gap"
+        self.make_blocked_task(task_id)
+        attempt = self.make_ambiguous_attempt(task_id)
+
+        # Simulate a process crash after the provider journal commits the
+        # attestation but before the separate queue database is updated.
+        with SQLiteProviderUsageLedger(self.provider_db) as ledger:
+            ledger.reconcile_request(
+                attempt, actor_id="operator-1",
+                resolution="confirmed_not_received",
+                evidence_ref="provider-case-106",
+            )
+
+        result = reconcile_provider_attempt(
+            str(self.provider_db), str(self.queue_db), attempt,
+            "operator-1", "confirmed_not_received", "provider-case-106",
+        )
+        self.assertTrue(result["reconciliation_reused"])
+        self.assertTrue(result["task_requeued"])
+        self.assertEqual(result["task_status"], "pending")
+        with SQLiteTaskQueue(self.queue_db) as queue:
+            self.assertEqual(queue.get(task_id).status, QueueStatus.PENDING)
+
+    def test_existing_attestation_rejects_conflicting_retry(self):
+        attempt = self.make_ambiguous_attempt()
+        with SQLiteProviderUsageLedger(self.provider_db) as ledger:
+            ledger.reconcile_request(
+                attempt, actor_id="operator-1",
+                resolution="confirmed_not_received",
+                evidence_ref="provider-case-107",
+            )
+        with self.assertRaisesRegex(ValueError, "different reconciliation attestation"):
+            reconcile_provider_attempt(
+                str(self.provider_db), str(self.queue_db), attempt,
+                "operator-2", "confirmed_received", "provider-case-108",
+            )
+
     def test_confirmed_received_never_requeues_or_reissues(self):
         task_id = "reconcile-received"
         self.make_blocked_task(task_id)

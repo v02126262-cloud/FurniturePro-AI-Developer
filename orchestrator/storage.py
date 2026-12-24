@@ -12,10 +12,18 @@ import sqlite3
 from typing import Any
 
 from .agents import Phase, Role, WorkflowState
-from .dispatcher import Artifact, Assignment, TaskRun
-from .task_contract import TaskSpec
+from .dispatcher import Artifact, Assignment, TaskRun, validate_run_snapshot
+from .task_contract import TaskSpec, parse_task
 
 SCHEMA_VERSION = 2
+
+
+def _stored_spec_matches(stored_json: str, expected: TaskSpec) -> bool:
+    """Compare semantic task contracts, including legacy JSON with omitted defaults."""
+    try:
+        return parse_task(json.loads(stored_json)) == expected
+    except (ValueError, TypeError, KeyError):
+        return False
 
 
 class RunStoreError(ValueError):
@@ -27,7 +35,13 @@ def _json(value: Any) -> str:
 
 
 def _spec_data(spec: TaskSpec) -> dict[str, Any]:
-    return {"task": spec.task, "project": spec.project, "allowed_paths": list(spec.allowed_paths)}
+    return {
+        "task": spec.task, "project": spec.project,
+        "allowed_paths": list(spec.allowed_paths),
+        "required_capabilities": list(spec.required_capabilities),
+        "required_roles": list(spec.required_roles),
+        "priority": spec.priority,
+    }
 
 
 def _workflow_data(state: WorkflowState) -> dict[str, Any]:
@@ -145,6 +159,10 @@ class SQLiteRunStore:
         """Atomically persist state; existing artifact rows can never be changed or removed."""
         if not isinstance(run, TaskRun):
             raise RunStoreError("save() requires a TaskRun.")
+        try:
+            validate_run_snapshot(run)
+        except Exception as exc:
+            raise RunStoreError("TaskRun failed persistence-boundary validation.") from exc
         spec_json = _json(_spec_data(run.spec))
         assignments_json = _json(_assignments_data(run.assignments))
         workflow_json = _json(_workflow_data(run.workflow))
@@ -164,7 +182,7 @@ class SQLiteRunStore:
                         (run.task_id, spec_json, workflow_json, assignments_json),
                     )
                 else:
-                    if existing["spec_json"] != spec_json or existing["assignments_json"] != assignments_json:
+                    if not _stored_spec_matches(existing["spec_json"], run.spec) or existing["assignments_json"] != assignments_json:
                         raise RunStoreError("A saved task's specification and assignments are immutable.")
                     self._connection.execute(
                         "UPDATE task_runs SET workflow_json = ? WHERE task_id = ?",
@@ -289,6 +307,9 @@ class SQLiteRunStore:
             spec = TaskSpec(
                 task=spec_data["task"], project=spec_data["project"],
                 allowed_paths=tuple(spec_data["allowed_paths"]),
+                required_capabilities=tuple(spec_data.get("required_capabilities", ())),
+                required_roles=tuple(spec_data.get("required_roles", ())),
+                priority=spec_data.get("priority", 0),
             )
             workflow = WorkflowState(
                 phase=Phase(workflow_data["phase"]),
@@ -311,7 +332,12 @@ class SQLiteRunStore:
                 )
                 for item in artifact_rows
             )
-            return TaskRun(task_id, spec, workflow, assignments, artifacts)
+            run = TaskRun(task_id, spec, workflow, assignments, artifacts)
+            try:
+                validate_run_snapshot(run)
+            except Exception as exc:
+                raise RunStoreError("Saved TaskRun failed integrity validation.") from exc
+            return run
         except (sqlite3.Error, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
             raise RunStoreError(f"Could not load task run: {exc}") from exc
 

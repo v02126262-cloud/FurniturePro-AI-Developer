@@ -44,10 +44,30 @@ def reconcile_provider_attempt(
         started = events[0]
         if len(events) > 2:
             raise ValueError("Provider attempt has an invalid event history.")
-        record = ledger.reconcile_request(
-            attempt_id, actor_id=actor_id,
-            resolution=resolution, evidence_ref=evidence_ref,
+        existing = next(
+            (item for item in ledger.list_reconciliations()
+             if item["attempt_id"] == attempt_id),
+            None,
         )
+        if existing is not None:
+            if (
+                existing["actor_id"] != actor_id
+                or existing["resolution"] != resolution
+                or existing["evidence_ref"] != evidence_ref
+            ):
+                raise ValueError(
+                    "Provider attempt already has a different reconciliation attestation."
+                )
+            # Reuse an identical durable attestation so a retry can finish the
+            # separate queue update if the process crashed after the ledger commit.
+            record = existing
+            reconciliation_reused = True
+        else:
+            record = ledger.reconcile_request(
+                attempt_id, actor_id=actor_id,
+                resolution=resolution, evidence_ref=evidence_ref,
+            )
+            reconciliation_reused = False
 
     task_id = started["task_id"]
     requeued = False
@@ -78,6 +98,7 @@ def reconcile_provider_attempt(
         "task_id": task_id,
         "task_status": task_status,
         "task_requeued": requeued,
+        "reconciliation_reused": reconciliation_reused,
         "provider_call_issued": False,
     }
 

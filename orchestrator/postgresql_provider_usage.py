@@ -9,8 +9,19 @@ import uuid
 from .provider_usage import ProviderUsageLedgerError
 
 
+_PROVIDER_ATTEMPT_LOCK_NAMESPACE = 731904223
+
+
 class PostgreSQLProviderUsageLedger:
     """Append-only request lifecycle, operator reconciliation, and telemetry."""
+
+    @staticmethod
+    def _lock_attempt(cursor, attempt_id: str) -> None:
+        """Serialize terminal and reconciliation writes without row-locking an append-only table."""
+        cursor.execute(
+            "SELECT pg_advisory_xact_lock(%s, hashtext(%s))",
+            (_PROVIDER_ATTEMPT_LOCK_NAMESPACE, attempt_id),
+        )
 
     def __init__(self, connection_factory: Callable[[], Any]):
         if not callable(connection_factory):
@@ -24,17 +35,27 @@ class PostgreSQLProviderUsageLedger:
             raise ProviderUsageLedgerError(
                 f"Could not connect to PostgreSQL: {type(exc).__name__}"
             ) from exc
-        if not callable(getattr(connection, "cursor", None)):
+        def close_after_validation_failure():
             try:
-                connection.close()
+                close = getattr(connection, "close", None)
+                if callable(close):
+                    close()
             except Exception:
                 pass
+
+        try:
+            cursor_factory = getattr(connection, "cursor", None)
+            autocommit = getattr(connection, "autocommit", False)
+        except Exception as exc:
+            close_after_validation_failure()
+            raise ProviderUsageLedgerError(
+                f"Could not validate PostgreSQL provider-journal connection: {type(exc).__name__}"
+            ) from exc
+        if not callable(cursor_factory):
+            close_after_validation_failure()
             raise ProviderUsageLedgerError("Connection factory must return a DB-API connection.")
-        if getattr(connection, "autocommit", False):
-            try:
-                connection.close()
-            except Exception:
-                pass
+        if autocommit:
+            close_after_validation_failure()
             raise ProviderUsageLedgerError(
                 "PostgreSQL provider-journal connections must have autocommit disabled."
             )
@@ -168,11 +189,12 @@ class PostgreSQLProviderUsageLedger:
         cursor = None
         try:
             cursor = connection.cursor()
+            self._lock_attempt(cursor, attempt_id)
             cursor.execute(
                 """SELECT provider_id,model_id,role,task_id,phase
                    FROM provider_request_events
                    WHERE attempt_id=%s AND event_type='started'
-                   ORDER BY event_id LIMIT 1 FOR UPDATE""",
+                   ORDER BY event_id LIMIT 1""",
                 (attempt_id,),
             )
             started = cursor.fetchone()
@@ -185,10 +207,10 @@ class PostgreSQLProviderUsageLedger:
             )
             if cursor.fetchone() is not None:
                 raise ValueError("Provider request attempt already has a terminal event.")
-            # Reconciliation is a final operator attestation. finish_request()
-            # and reconcile_request() both lock the started row, so this check
-            # is serialized with the attestation and prevents a contradictory
-            # late terminal event from being appended afterward.
+            # Reconciliation is a final operator attestation. Both operations
+            # acquire the same transaction-scoped advisory lock before reading
+            # the append-only journal, preventing a contradictory late terminal
+            # event without requiring UPDATE privileges on the journal table.
             cursor.execute(
                 """SELECT 1 FROM provider_request_reconciliations
                    WHERE attempt_id=%s""",
@@ -298,9 +320,10 @@ class PostgreSQLProviderUsageLedger:
         cursor = None
         try:
             cursor = connection.cursor()
+            self._lock_attempt(cursor, attempt_id)
             cursor.execute(
                 """SELECT 1 FROM provider_request_events
-                   WHERE attempt_id=%s AND event_type='started' FOR UPDATE""",
+                   WHERE attempt_id=%s AND event_type='started'""",
                 (attempt_id,),
             )
             if cursor.fetchone() is None:
