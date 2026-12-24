@@ -219,6 +219,48 @@ class WorkerChildBootstrapTests(unittest.TestCase):
         self.assertTrue(invalid_session.closed)
         self.assertEqual(runtime_called, [True])
 
+    def test_postgresql_factory_closes_session_when_connection_property_raises(self):
+        spec = WorkerProcessSpec(
+            worker_id="pg-property-failure-child",
+            backend="postgresql",
+            provider_id="openrouter",
+            model_id="model-x",
+            api_key_env="OPENROUTER_API_KEY",
+            database_url_env="WORKER_DATABASE_URL",
+        )
+        probe = FakeConnection()
+
+        class BrokenConnection(FakeConnection):
+            @property
+            def autocommit(self):
+                raise RuntimeError("connection state unavailable")
+
+        broken = BrokenConnection()
+        created = []
+
+        def connect(_dsn):
+            connection = probe if not created else broken
+            created.append(connection)
+            return connection
+
+        def runtime(_spec, factory, _api_key, _context):
+            factory()
+
+        outcome = run_worker_child(
+            spec.to_json(),
+            environment={
+                "OPENROUTER_API_KEY": "key",
+                "WORKER_DATABASE_URL": "postgresql://worker@db.example/app",
+            },
+            allowed_environment_names=("OPENROUTER_API_KEY", "WORKER_DATABASE_URL"),
+            runtime_factory=runtime,
+            postgresql_connect=connect,
+        )
+        self.assertEqual(outcome.status, "error")
+        self.assertEqual(json.loads(outcome.payload)["error_code"], "worker_failed")
+        self.assertTrue(probe.closed)
+        self.assertTrue(broken.closed)
+
     def test_postgresql_factory_is_closed_after_runtime_failure(self):
         spec = WorkerProcessSpec(
             worker_id="pg-factory-close-child",
