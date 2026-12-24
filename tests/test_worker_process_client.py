@@ -99,8 +99,8 @@ class WorkerProcessClientTests(unittest.TestCase):
             backend="postgresql",
             provider_id="openrouter",
             model_id="openai/gpt-oss-120b:free",
-            api_key_env="OPENAI_API_KEY",
-            database_url_env="DATABASE_URL",
+            api_key_env="OPENROUTER_API_KEY",
+            database_url_env="WORKER_DATABASE_URL",
             output_limit_bytes=1024,
         )
         captured = {}
