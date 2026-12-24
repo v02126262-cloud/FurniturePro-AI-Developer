@@ -67,6 +67,7 @@ class WindowsProcessHandle(ProcessHandle):
         self._stdin_writer: threading.Thread | None = None
         self._stdin_write_error: BaseException | None = None
         self._closed = False
+        self._close_lock = threading.Lock()
         self._events: queue.Queue[tuple[str, object]] = queue.Queue(maxsize=32)
         self._pending: deque[tuple[str, bytes]] = deque()
         self._eof_streams: set[str] = set()
@@ -270,9 +271,12 @@ class WindowsProcessHandle(ProcessHandle):
             time.sleep(0.005)
 
     def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
+        # Multiple owners may race to close a ProcessHandle. Claim cleanup
+        # atomically so no Win32 handle receives a second ambiguous close.
+        with self._close_lock:
+            if self._closed:
+                return
+            self._closed = True
         failures: list[BaseException] = []
         if not self._stdin_closed:
             try:
