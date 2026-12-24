@@ -177,6 +177,89 @@ class WorkerChildBootstrapTests(unittest.TestCase):
         self.assertNotIn(dsn.encode(), outcome.payload)
         self.assertNotIn(b"secret", outcome.payload)
 
+    def test_postgresql_factory_rejects_autocommit_on_reconnect_and_closes_session(self):
+        spec = WorkerProcessSpec(
+            worker_id="pg-autocommit-reconnect-child",
+            backend="postgresql",
+            provider_id="openrouter",
+            model_id="model-x",
+            api_key_env="OPENROUTER_API_KEY",
+            database_url_env="WORKER_DATABASE_URL",
+        )
+        probe = FakeConnection()
+        invalid_session = FakeConnection()
+        invalid_session.autocommit = True
+        created = []
+
+        def connect(_dsn):
+            connection = probe if not created else invalid_session
+            created.append(connection)
+            return connection
+
+        runtime_called = []
+
+        def runtime(_spec, factory, _api_key, _context):
+            runtime_called.append(True)
+            factory()
+
+        outcome = run_worker_child(
+            spec.to_json(),
+            environment={
+                "OPENROUTER_API_KEY": "key",
+                "WORKER_DATABASE_URL": "postgresql://worker@db.example/app",
+            },
+            allowed_environment_names=("OPENROUTER_API_KEY", "WORKER_DATABASE_URL"),
+            runtime_factory=runtime,
+            postgresql_connect=connect,
+        )
+        self.assertEqual(outcome.status, "error")
+        self.assertEqual(json.loads(outcome.payload)["error_code"], "worker_failed")
+        self.assertEqual(len(created), 2)
+        self.assertTrue(probe.closed)
+        self.assertTrue(invalid_session.closed)
+        self.assertEqual(runtime_called, [True])
+
+    def test_postgresql_factory_is_closed_after_runtime_failure(self):
+        spec = WorkerProcessSpec(
+            worker_id="pg-factory-close-child",
+            backend="postgresql",
+            provider_id="openrouter",
+            model_id="model-x",
+            api_key_env="OPENROUTER_API_KEY",
+            database_url_env="WORKER_DATABASE_URL",
+        )
+        created = []
+        retained = []
+
+        def connect(_dsn):
+            connection = FakeConnection()
+            created.append(connection)
+            return connection
+
+        def runtime(_spec, factory, _api_key, _context):
+            retained.append(factory)
+            session = factory()
+            session.close()
+            raise RuntimeError("intentional runtime failure")
+
+        outcome = run_worker_child(
+            spec.to_json(),
+            environment={
+                "OPENROUTER_API_KEY": "key",
+                "WORKER_DATABASE_URL": "postgresql://worker@db.example/app",
+            },
+            allowed_environment_names=("OPENROUTER_API_KEY", "WORKER_DATABASE_URL"),
+            runtime_factory=runtime,
+            postgresql_connect=connect,
+        )
+        self.assertEqual(outcome.status, "error")
+        self.assertEqual(json.loads(outcome.payload)["error_code"], "worker_failed")
+        self.assertEqual(len(created), 2)  # probe plus one runtime session
+        self.assertTrue(all(connection.closed for connection in created))
+        with self.assertRaises(WorkerChildError):
+            retained[0]()
+        self.assertEqual(len(created), 2)
+
     def test_postgresql_factory_rejects_autocommit_and_closes_probe(self):
         spec = WorkerProcessSpec(
             worker_id="pg-autocommit-child",
