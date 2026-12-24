@@ -118,9 +118,12 @@ def _get_access_token(*, opener: Callable[..., object]) -> str:
     )
     payload = _decode_json(body, operation="VM service-account token")
     token = payload.get("access_token")
+    try:
+        token_size = len(token.encode("utf-8", errors="strict")) if isinstance(token, str) else 0
+    except UnicodeEncodeError:
+        token_size = 0
     if (not isinstance(token, str) or not token.strip()
-            or len(token.encode("utf-8", errors="strict")) > 8_192
-            or "\x00" in token):
+            or token_size > 8_192 or token_size == 0 or "\\x00" in token):
         raise YandexLockboxError(
             "VM metadata did not provide a valid service-account access token."
         )
