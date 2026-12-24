@@ -735,7 +735,27 @@ class WindowsProcessTreeLifecycleRegressionTests(unittest.TestCase):
                 raise ctypes.WinError(ctypes.get_last_error())
             return int(count.value)
 
+        # Warm up Python's first thread/ctypes initialization before taking
+        # the baseline; the assertion is about cumulative per-run leakage.
+        warmup = WindowsSubprocessLauncher(
+            cwd=os.getcwd(),
+            environment={
+                "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
+                "WINDIR": os.environ.get("WINDIR", r"C:\Windows"),
+                "PATH": os.environ.get("PATH", ""),
+                "TEMP": os.environ.get("TEMP", r"C:\Windows\Temp"),
+                "TMP": os.environ.get("TMP", r"C:\Windows\Temp"),
+            },
+        )
+        warmup_result = supervise_process(
+            (sys.executable, "-c", "print('warmup')"), warmup,
+            timeout_seconds=5, output_limit_bytes=128,
+            on_started=lambda handle: handle.close_stdin(),
+        )
+        self.assertEqual(warmup_result.stdout.strip(), b"warmup")
+        time.sleep(0.2)
         before = handle_count()
+
         for _ in range(6):
             launcher = WindowsSubprocessLauncher(
                 cwd=os.getcwd(),
@@ -795,7 +815,7 @@ class WindowsProcessTreeLifecycleRegressionTests(unittest.TestCase):
                     on_started=lambda handle: handle.close_stdin(),
                 )
 
-        self.assertLessEqual(handle_count(), before + 4)
+        self.assertLessEqual(handle_count(), before + 2)
 
 
 if __name__ == "__main__":
