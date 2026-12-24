@@ -216,5 +216,58 @@ class PosixSubprocessLauncherTests(unittest.TestCase):
 
 
 
+    def test_process_group_survives_unexpected_supervisor_parent_exit(self):
+        """A POSIX session is not an OS-owned kill-on-parent-close job.
+
+        This deliberately records the boundary: normal supervisor cleanup can
+        kill the group, but an abrupt death of the process holding the handle
+        does not make the kernel terminate the isolated child session.
+        """
+        import subprocess
+        import time
+
+        with tempfile.TemporaryDirectory() as directory:
+            project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            marker = os.path.join(directory, "child.pid")
+            helper_code = (
+                "import os, sys; "
+                "from orchestrator.subprocess_launcher import PosixSubprocessLauncher; "
+                "launcher=PosixSubprocessLauncher(cwd=sys.argv[1], environment={'PATH':'/usr/bin:/bin'}); "
+                "handle=launcher((sys.executable, '-c', 'import time; time.sleep(30)')); "
+                "open(sys.argv[2], 'w', encoding='ascii').write(str(handle._process.pid)); "
+                "os._exit(0)"
+            )
+            helper_environment = dict(os.environ)
+            helper_environment["PYTHONPATH"] = project_root
+            helper = subprocess.Popen(
+                (sys.executable, "-c", helper_code, project_root, marker),
+                cwd=project_root,
+                env=helper_environment,
+                close_fds=True,
+            )
+            child_pid = None
+            try:
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline and not os.path.exists(marker):
+                    if helper.poll() is not None and helper.returncode != 0:
+                        self.fail("crash helper failed before publishing child PID")
+                    time.sleep(0.01)
+                self.assertTrue(os.path.exists(marker), "crash helper did not publish child PID")
+                child_pid = int(open(marker, encoding="ascii").read())
+                self.assertEqual(helper.wait(timeout=5.0), 0)
+
+                # The child is intentionally still alive after its owner exits.
+                os.kill(child_pid, 0)
+            finally:
+                if child_pid is not None:
+                    try:
+                        os.killpg(child_pid, 9)
+                    except ProcessLookupError:
+                        pass
+                if helper.poll() is None:
+                    helper.kill()
+                    helper.wait(timeout=5.0)
+
+
 if __name__ == "__main__":
     unittest.main()
