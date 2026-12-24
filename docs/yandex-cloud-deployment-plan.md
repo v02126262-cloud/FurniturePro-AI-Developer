@@ -113,9 +113,18 @@ Use [Monium](https://yandex.cloud/ru/docs/monium/) for new observability work. Y
 1. Finish current Worker child and PostgreSQL CI checks.
 2. Complete the PostgreSQL runtime/operator/database-role privilege matrix.
 3. Add a tested Lockbox bootstrap bridge that keeps secret values out of persistent files and logs.
-4. Add a reproducible Python dependency manifest with pinned/tested dependencies; the current repository has no root Dockerfile or standard Python project/dependency manifest.
+4. Complete a project-wide Python dependency manifest and build packaging. The new PostgreSQL driver lock is intentionally limited to CPython 3.12 on Linux x86_64; it is not a full application lock or a multi-platform release manifest.
 5. Add a deployment health/preflight command that checks configuration only and never starts a worker.
 6. Add real PostgreSQL TLS/hostname tests and an OS-level service-cgroup containment test.
+
+
+The PostgreSQL CI and a matching Linux x86_64 Python 3.12 staging VM can install the pinned driver set with:
+
+```bash
+python -m pip install --require-hashes --only-binary=:all: -r requirements-postgresql-py312-linux-x86_64.lock
+```
+
+This lock deliberately rejects source builds and verifies the SHA-256 of the supported wheels. It must not be used unchanged on another Python version, operating system, architecture, or libc target. The current PyPI release files report no provenance attestations; an approved build/provenance process is still a supply-chain gate.
 
 ### Phase B — isolated Yandex Cloud development environment
 1. The operator creates a separate non-production folder and confirms region availability, quotas, budget alerts and a maximum monthly spend.
@@ -138,7 +147,7 @@ The following are known repository-level blockers, not Yandex Cloud configuratio
 - A real provider-call end-to-end test and production service controls remain outstanding.
 - The least-privilege PostgreSQL role matrix and real-server privilege tests are not complete.
 - The Lockbox-to-child environment bootstrap bridge is not implemented.
-- There is no production deployment packaging workflow, Dockerfile, or standard root dependency lock/manifest in the repository.
+- There is no production deployment packaging workflow or Dockerfile. The PostgreSQL driver lock covers only CPython 3.12 Linux x86_64; it is not a complete project dependency lock. Its PyPI artifacts currently have no provenance attestations, so the recorded hashes verify downloaded bytes but do not establish trusted build provenance.
 - Linux process-group supervision alone is not full descendant containment after parent failure.
 - No Yandex Cloud resource IDs, billing limit, region, account permissions, or owner-approved production configuration have been supplied or verified.
 
