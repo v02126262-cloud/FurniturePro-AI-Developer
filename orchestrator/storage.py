@@ -12,7 +12,7 @@ import sqlite3
 from typing import Any
 
 from .agents import Phase, Role, WorkflowState
-from .dispatcher import Artifact, Assignment, TaskRun
+from .dispatcher import Artifact, Assignment, TaskRun, validate_run_snapshot
 from .task_contract import TaskSpec
 
 SCHEMA_VERSION = 2
@@ -145,6 +145,10 @@ class SQLiteRunStore:
         """Atomically persist state; existing artifact rows can never be changed or removed."""
         if not isinstance(run, TaskRun):
             raise RunStoreError("save() requires a TaskRun.")
+        try:
+            validate_run_snapshot(run)
+        except Exception as exc:
+            raise RunStoreError("TaskRun failed persistence-boundary validation.") from exc
         spec_json = _json(_spec_data(run.spec))
         assignments_json = _json(_assignments_data(run.assignments))
         workflow_json = _json(_workflow_data(run.workflow))
@@ -311,7 +315,12 @@ class SQLiteRunStore:
                 )
                 for item in artifact_rows
             )
-            return TaskRun(task_id, spec, workflow, assignments, artifacts)
+            run = TaskRun(task_id, spec, workflow, assignments, artifacts)
+            try:
+                validate_run_snapshot(run)
+            except Exception as exc:
+                raise RunStoreError("Saved TaskRun failed integrity validation.") from exc
+            return run
         except (sqlite3.Error, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
             raise RunStoreError(f"Could not load task run: {exc}") from exc
 
