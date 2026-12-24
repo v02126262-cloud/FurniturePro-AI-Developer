@@ -145,7 +145,7 @@ class LinuxParentDeathProtectionTests(unittest.TestCase):
                 "time.sleep(60)\n"
             )
             helper_code = (
-                "import os, subprocess, sys, threading\n"
+                "import os, signal, subprocess, sys, threading\n"
                 "from orchestrator.worker_parent_death import current_linux_parent_thread_identity\n"
                 "root, ready, pid_file, child_code = sys.argv[1:]\n"
                 "env = dict(os.environ); env['PYTHONPATH'] = root\n"
