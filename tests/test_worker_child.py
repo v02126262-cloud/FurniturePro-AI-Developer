@@ -22,6 +22,9 @@ class FakeConnection:
     def execute(self, sql):
         self.statements.append(sql)
 
+    def cursor(self):
+        return object()
+
     def close(self):
         self.closed = True
 
