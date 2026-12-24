@@ -72,12 +72,21 @@ The decoder checks framing, UTF-8 JSON, duplicate keys, protocol version,
 worker identity, exact status fields, and bounded error codes.
 
 `orchestrator.worker_child_entry` is the fixed one-request executable
-entry point. It passes only `OPENROUTER_API_KEY` and
-`WORKER_DATABASE_URL` from its environment to the child bootstrap and binds
-the code-defined `run_trusted_worker_runtime` dispatcher. The dispatcher
-selects only the fixed SQLite or PostgreSQL runtime; neither provider URLs
-nor adapter import paths are accepted from the process spec. The PostgreSQL
-driver is imported lazily only when a PostgreSQL connection is requested.
+entry point. It binds the code-defined `run_trusted_worker_runtime`
+dispatcher and selects only the fixed SQLite or PostgreSQL runtime; neither
+provider URLs nor adapter import paths are accepted from the process spec.
+Secrets can be supplied through the explicit local environment mode or,
+on a Yandex Compute Cloud VM, through the opt-in Lockbox resolver selected by
+`FURNITUREPRO_YANDEX_LOCKBOX_SECRET_ID` and optionally
+`FURNITUREPRO_YANDEX_LOCKBOX_VERSION_ID`. Lockbox mode obtains a short-lived
+VM service-account token from the fixed metadata endpoint and fetches only
+the two allowed text entries over the fixed HTTPS payload endpoint. Direct
+secret environment variables are rejected when Lockbox mode is selected;
+there is no fallback. Values remain in memory and are passed to the child
+bootstrap's immutable allowlist, not written to a file or logged. The resolver
+is covered by fake-transport unit tests; a real Yandex VM/IAM/Lockbox staging
+verification is still required. The PostgreSQL driver is imported lazily
+only when a PostgreSQL connection is requested.
 
 
 `orchestrator.worker_process_client.run_supervised_worker_child` now composes
@@ -110,9 +119,14 @@ probes one connection, then supplies a private callable that opens independent
 DB-API connections; the raw DSN is not passed to the runtime, serialized into
 the spec, placed in argv, or returned in the result. Connections must have
 autocommit disabled.
-- Provider credentials are resolved only when their variable names appear in
-  the immutable operator allowlist. The runtime factory receives the key
-  directly; it never receives the ambient environment mapping.
+- Provider credentials are resolved only through the immutable two-name
+  allowlist. Local mode reads explicitly named environment entries. Optional
+  Yandex Lockbox mode uses only a VM metadata IAM token and the fixed Lockbox
+  payload API; it requires exactly `OPENROUTER_API_KEY` and
+  `WORKER_DATABASE_URL`, rejects duplicate/unexpected/binary entries and
+  direct-environment fallback, and holds values in memory only. The runtime
+  factory receives the resolved provider key and private DB connection
+  factory; it never receives the ambient environment mapping or raw DSN.
 - The IPC transport uses a four-byte network-order length prefix, accepts one
   request frame only, rejects truncated/oversized/trailing data, and emits one
   versioned JSON result envelope with a strict byte cap. Exception text is
