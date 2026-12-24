@@ -152,5 +152,83 @@ class WorkerChildEntryTests(unittest.TestCase):
         self.assertNotIn("probe-secret", stderr.getvalue())
 
 
+    def test_fixed_entrypoint_loads_only_allowlisted_values_from_yandex_lockbox(self):
+        captured = {}
+
+        def fake_serve(input_stream, output_stream, **kwargs):
+            captured.update(kwargs)
+
+        lockbox_values = {
+            "OPENROUTER_API_KEY": "lockbox-provider-secret",
+            "WORKER_DATABASE_URL": (
+                "postgresql://worker:lockbox-db-secret@db.example/app?sslmode=verify-full"
+            ),
+        }
+        with patch("orchestrator.worker_child_entry.install_linux_parent_death_signal"), patch(
+            "orchestrator.worker_child.serve_worker_child", side_effect=fake_serve
+        ), patch(
+            "orchestrator.yandex_lockbox.load_yandex_lockbox_secrets",
+            return_value=lockbox_values,
+        ) as load_secrets, patch.dict(
+            os.environ,
+            {
+                "FURNITUREPRO_YANDEX_LOCKBOX_SECRET_ID": "lockbox-secret-123",
+                "FURNITUREPRO_YANDEX_LOCKBOX_VERSION_ID": "version-123",
+                "UNRELATED_SECRET": "must-not-pass",
+            },
+            clear=True,
+        ):
+            self.assertEqual(main(), 0)
+
+        load_secrets.assert_called_once_with(
+            "lockbox-secret-123",
+            version_id="version-123",
+        )
+        self.assertEqual(captured["environment"], lockbox_values)
+        self.assertEqual(
+            captured["allowed_environment_names"],
+            ("OPENROUTER_API_KEY", "WORKER_DATABASE_URL"),
+        )
+        self.assertNotIn(
+            "FURNITUREPRO_YANDEX_LOCKBOX_SECRET_ID",
+            captured["environment"],
+        )
+        self.assertNotIn("UNRELATED_SECRET", captured["environment"])
+
+    def test_lockbox_mode_fails_closed_without_falling_back_to_direct_environment_secrets(self):
+        serve_calls = []
+        with patch("orchestrator.worker_child_entry.install_linux_parent_death_signal"), patch(
+            "orchestrator.worker_child.serve_worker_child",
+            side_effect=lambda *args, **kwargs: serve_calls.append(True),
+        ), patch(
+            "orchestrator.yandex_lockbox.load_yandex_lockbox_secrets"
+        ) as load_secrets, patch.dict(
+            os.environ,
+            {
+                "FURNITUREPRO_YANDEX_LOCKBOX_SECRET_ID": "lockbox-secret-123",
+                "OPENROUTER_API_KEY": "environment-secret-must-not-be-used",
+                "WORKER_DATABASE_URL": "postgresql://worker@db.example/app?sslmode=verify-full",
+            },
+            clear=True,
+        ):
+            self.assertEqual(main(), 2)
+
+        load_secrets.assert_not_called()
+        self.assertEqual(serve_calls, [])
+
+    def test_lockbox_version_reference_requires_a_secret_id(self):
+        serve_calls = []
+        with patch("orchestrator.worker_child_entry.install_linux_parent_death_signal"), patch(
+            "orchestrator.worker_child.serve_worker_child",
+            side_effect=lambda *args, **kwargs: serve_calls.append(True),
+        ), patch.dict(
+            os.environ,
+            {"FURNITUREPRO_YANDEX_LOCKBOX_VERSION_ID": "version-123"},
+            clear=True,
+        ):
+            self.assertEqual(main(), 2)
+        self.assertEqual(serve_calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()
