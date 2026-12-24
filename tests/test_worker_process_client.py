@@ -8,7 +8,11 @@ from unittest.mock import patch
 from orchestrator.worker_child import WorkerChildError
 from orchestrator.process_supervisor import ProcessCancelled
 from orchestrator.subprocess_launcher import PosixSubprocessLauncher
-from orchestrator.worker_process_client import run_supervised_worker_child, run_trusted_postgresql_openrouter_child
+from orchestrator.worker_process_client import (
+    run_supervised_worker_child,
+    run_trusted_postgresql_openrouter_child,
+    run_trusted_yandex_lockbox_postgresql_openrouter_child,
+)
 from orchestrator.worker_process_spec import WorkerProcessSpec
 
 
@@ -88,6 +92,140 @@ class WorkerProcessClientTests(unittest.TestCase):
         )
         self.assertEqual(captured["environment"]["WORKER_DATABASE_URL"], dsn)
         self.assertNotIn("UNRELATED_SECRET", captured["environment"])
+
+    def test_yandex_lockbox_launcher_passes_only_non_secret_references(self):
+        spec = WorkerProcessSpec(
+            worker_id="pg-lockbox-worker-test",
+            backend="postgresql",
+            provider_id="openrouter",
+            model_id="openai/gpt-oss-120b:free",
+            api_key_env="OPENAI_API_KEY",
+            database_url_env="DATABASE_URL",
+            output_limit_bytes=1024,
+        )
+        captured = {}
+
+        class FakeLauncher:
+            def __init__(self, *, cwd, environment):
+                captured["cwd"] = cwd
+                captured["environment"] = environment
+
+        expected = object()
+        with patch(
+            "orchestrator.worker_process_client.PosixSubprocessLauncher",
+            FakeLauncher,
+        ), patch(
+            "orchestrator.worker_process_client.current_linux_parent_thread_identity",
+            return_value=(1234, 5678),
+        ), patch(
+            "orchestrator.worker_process_client.run_supervised_worker_child",
+            return_value=expected,
+        ) as run:
+            result = run_trusted_yandex_lockbox_postgresql_openrouter_child(
+                spec,
+                "lockbox-secret-123",
+                lockbox_version_id="lockbox-version-456",
+                cwd=str(Path(__file__).resolve().parents[1]),
+            )
+
+        self.assertIs(result, expected)
+        environment = captured["environment"]
+        self.assertEqual(
+            set(environment),
+            {
+                "FURNITUREPRO_YANDEX_LOCKBOX_SECRET_ID",
+                "FURNITUREPRO_YANDEX_LOCKBOX_VERSION_ID",
+                "_FURNITUREPRO_PARENT_PID",
+                "_FURNITUREPRO_PARENT_TID",
+                "_FURNITUREPRO_PARENT_STARTTIME",
+            },
+        )
+        self.assertEqual(
+            environment["FURNITUREPRO_YANDEX_LOCKBOX_SECRET_ID"],
+            "lockbox-secret-123",
+        )
+        self.assertEqual(
+            environment["FURNITUREPRO_YANDEX_LOCKBOX_VERSION_ID"],
+            "lockbox-version-456",
+        )
+        self.assertNotIn("OPENROUTER_API_KEY", environment)
+        self.assertNotIn("WORKER_DATABASE_URL", environment)
+        argv = run.call_args.args[1]
+        self.assertNotIn("lockbox-secret-123", argv)
+        self.assertNotIn("lockbox-version-456", argv)
+        self.assertNotIn("lockbox-secret-123", spec.to_json())
+        self.assertNotIn("lockbox-version-456", spec.to_json())
+
+    def test_yandex_lockbox_launcher_rejects_invalid_references_before_launch(self):
+        spec = WorkerProcessSpec(
+            worker_id="pg-lockbox-worker-test",
+            backend="postgresql",
+            provider_id="openrouter",
+            model_id="openai/gpt-oss-120b:free",
+            api_key_env="OPENROUTER_API_KEY",
+            database_url_env="WORKER_DATABASE_URL",
+            output_limit_bytes=1024,
+        )
+        with patch(
+            "orchestrator.worker_process_client.PosixSubprocessLauncher"
+        ) as launcher, patch(
+            "orchestrator.worker_process_client.run_supervised_worker_child"
+        ) as run:
+            for secret_id, version_id in (
+                ("../another-secret", "version-123"),
+                ("secret-123", "../another-version"),
+                ("", None),
+            ):
+                with self.subTest(secret_id=secret_id, version_id=version_id):
+                    with self.assertRaises(WorkerChildError):
+                        run_trusted_yandex_lockbox_postgresql_openrouter_child(
+                            spec,
+                            secret_id,
+                            lockbox_version_id=version_id,
+                            cwd=str(Path(__file__).resolve().parents[1]),
+                        )
+        launcher.assert_not_called()
+        run.assert_not_called()
+
+    def test_yandex_lockbox_launcher_can_follow_current_version_only_when_unpinned(self):
+        spec = WorkerProcessSpec(
+            worker_id="pg-lockbox-worker-test",
+            backend="postgresql",
+            provider_id="openrouter",
+            model_id="openai/gpt-oss-120b:free",
+            api_key_env="OPENROUTER_API_KEY",
+            database_url_env="WORKER_DATABASE_URL",
+            output_limit_bytes=1024,
+        )
+        captured = {}
+
+        class FakeLauncher:
+            def __init__(self, *, cwd, environment):
+                captured["environment"] = environment
+
+        with patch(
+            "orchestrator.worker_process_client.PosixSubprocessLauncher",
+            FakeLauncher,
+        ), patch(
+            "orchestrator.worker_process_client.current_linux_parent_thread_identity",
+            return_value=(1234, 5678),
+        ), patch(
+            "orchestrator.worker_process_client.run_supervised_worker_child",
+            return_value=object(),
+        ):
+            run_trusted_yandex_lockbox_postgresql_openrouter_child(
+                spec,
+                "lockbox-secret-123",
+                cwd=str(Path(__file__).resolve().parents[1]),
+            )
+        self.assertEqual(
+            captured["environment"]["FURNITUREPRO_YANDEX_LOCKBOX_SECRET_ID"],
+            "lockbox-secret-123",
+        )
+        self.assertNotIn(
+            "FURNITUREPRO_YANDEX_LOCKBOX_VERSION_ID",
+            captured["environment"],
+        )
 
     def test_trusted_postgresql_launcher_rejects_bad_dsn_before_launch(self):
         spec = WorkerProcessSpec(
