@@ -9,11 +9,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import os
+import re
 from urllib.parse import parse_qsl, urlsplit
 
 
 class PersistenceConfigurationError(ValueError):
     """Raised when persistence settings cannot safely support the worker topology."""
+
+
+_LOCKBOX_RESOURCE_ID = re.compile(r"[A-Za-z0-9_-]{1,50}")
 
 
 @dataclass(frozen=True)
@@ -25,6 +29,7 @@ class PersistenceConfiguration:
     github_actions: bool
     database_host: str | None = None
     database_url: str | None = field(default=None, repr=False)
+    database_secret_source: str = "none"
 
     @property
     def adapter_implemented(self) -> bool:
@@ -44,6 +49,7 @@ class PersistenceConfiguration:
             "worker_enabled": self.worker_enabled,
             "sqlite_path": self.sqlite_path if self.backend == "sqlite" else None,
             "database_host": self.database_host,
+            "database_secret_source": self.database_secret_source,
             "adapter_implemented": self.adapter_implemented,
             "runtime_ready": self.runtime_ready,
             "github_actions": self.github_actions,
@@ -101,7 +107,10 @@ def load_persistence_configuration(
       AI_DEV_WORKER_TOPOLOGY=single_host|multi_host
       AI_DEV_WORKER_ENABLED=true|false
       AI_DEV_SQLITE_PATH=path
-      DATABASE_URL=postgresql connection URI (TLS required)
+      AI_DEV_POSTGRES_SECRET_SOURCE=environment|yandex_lockbox
+      DATABASE_URL=postgresql connection URI (TLS required, environment mode)
+      FURNITUREPRO_YANDEX_LOCKBOX_SECRET_ID=Lockbox resource ID (Lockbox mode)
+      FURNITUREPRO_YANDEX_LOCKBOX_VERSION_ID=optional pinned version ID
     """
     env = os.environ if environ is None else environ
     backend = env.get("AI_DEV_PERSISTENCE_BACKEND", "sqlite").strip().lower()
@@ -142,6 +151,53 @@ def load_persistence_configuration(
             github_actions=github_actions,
         )
 
+    secret_source = env.get("AI_DEV_POSTGRES_SECRET_SOURCE", "environment").strip().lower()
+    if secret_source not in {"environment", "yandex_lockbox"}:
+        raise PersistenceConfigurationError(
+            "AI_DEV_POSTGRES_SECRET_SOURCE must be environment or yandex_lockbox."
+        )
+
+    lockbox_secret_id = env.get("FURNITUREPRO_YANDEX_LOCKBOX_SECRET_ID")
+    lockbox_version_id = env.get("FURNITUREPRO_YANDEX_LOCKBOX_VERSION_ID")
+    if secret_source == "yandex_lockbox":
+        if (not isinstance(lockbox_secret_id, str)
+                or _LOCKBOX_RESOURCE_ID.fullmatch(lockbox_secret_id) is None):
+            raise PersistenceConfigurationError(
+                "A valid FURNITUREPRO_YANDEX_LOCKBOX_SECRET_ID is required for Lockbox mode."
+            )
+        if lockbox_version_id is not None and (
+            not isinstance(lockbox_version_id, str)
+            or _LOCKBOX_RESOURCE_ID.fullmatch(lockbox_version_id) is None
+        ):
+            raise PersistenceConfigurationError(
+                "FURNITUREPRO_YANDEX_LOCKBOX_VERSION_ID is invalid."
+            )
+        if any(
+            name in env
+            for name in (
+                "DATABASE_URL",
+                "WORKER_DATABASE_URL",
+                "OPENROUTER_API_KEY",
+            )
+        ):
+            raise PersistenceConfigurationError(
+                "Direct PostgreSQL/provider credentials must not be combined with Lockbox mode."
+            )
+        return PersistenceConfiguration(
+            backend=backend,
+            topology=topology,
+            worker_enabled=worker_enabled,
+            sqlite_path=sqlite_path,
+            github_actions=github_actions,
+            database_host=None,
+            database_url=None,
+            database_secret_source="yandex_lockbox",
+        )
+
+    if lockbox_secret_id is not None or lockbox_version_id is not None:
+        raise PersistenceConfigurationError(
+            "Yandex Lockbox references require AI_DEV_POSTGRES_SECRET_SOURCE=yandex_lockbox."
+        )
     database_url = env.get("DATABASE_URL")
     database_host = _postgres_target(database_url)
     return PersistenceConfiguration(
@@ -152,6 +208,7 @@ def load_persistence_configuration(
         github_actions=github_actions,
         database_host=database_host,
         database_url=database_url,
+        database_secret_source="environment",
     )
 
 
@@ -167,6 +224,16 @@ def main() -> int:
         return 2
 
     summary = config.public_summary()
+    if config.backend == "postgresql":
+        summary["ready"] = False
+        summary["blocker"] = (
+            "PostgreSQL adapters and worker APIs exist, but runtime activation "
+            "is blocked pending least-privilege database roles, deployed TLS "
+            "verification, Lockbox/IAM validation, service containment, and "
+            "operator-reviewed recovery controls."
+        )
+        print(json.dumps(summary, sort_keys=True))
+        return 3
     if not config.adapter_implemented:
         summary["ready"] = False
         summary["blocker"] = (
