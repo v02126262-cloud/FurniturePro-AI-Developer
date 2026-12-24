@@ -132,6 +132,71 @@ class WorkerChildBootstrapTests(unittest.TestCase):
         self.assertEqual(returned["credential"], "[REDACTED]")
         self.assertEqual(returned["dsn"], "[REDACTED]")
 
+    def test_postgresql_runtime_receives_factory_not_dsn_and_can_reconnect(self):
+        spec = WorkerProcessSpec(
+            worker_id="pg-factory-child",
+            backend="postgresql",
+            provider_id="openrouter",
+            model_id="openai/gpt-oss-120b:free",
+            api_key_env="OPENROUTER_API_KEY",
+            database_url_env="WORKER_DATABASE_URL",
+            output_limit_bytes=1024,
+        )
+        created = []
+        dsn = "postgresql://worker:secret@db.example/app"
+
+        def connect(value):
+            self.assertEqual(value, dsn)
+            connection = FakeConnection()
+            created.append(connection)
+            return connection
+
+        def runtime(received_spec, factory, api_key, context):
+            self.assertEqual(received_spec, spec)
+            self.assertTrue(callable(factory))
+            self.assertFalse(isinstance(factory, str))
+            first = factory()
+            second = factory()
+            first.close()
+            second.close()
+            return {"reconnected": True}
+
+        outcome = run_worker_child(
+            spec.to_json(),
+            environment={"OPENROUTER_API_KEY": "api-secret", "WORKER_DATABASE_URL": dsn},
+            allowed_environment_names=("OPENROUTER_API_KEY", "WORKER_DATABASE_URL"),
+            runtime_factory=runtime,
+            postgresql_connect=connect,
+        )
+        self.assertEqual(outcome.status, "ok")
+        self.assertEqual(len(created), 3)  # startup probe plus two independent sessions
+        self.assertTrue(all(connection.closed for connection in created))
+        self.assertNotIn(dsn.encode(), outcome.payload)
+        self.assertNotIn(b"secret", outcome.payload)
+
+    def test_postgresql_factory_rejects_autocommit_and_closes_probe(self):
+        spec = WorkerProcessSpec(
+            worker_id="pg-autocommit-child",
+            backend="postgresql",
+            provider_id="openrouter",
+            model_id="model-x",
+            api_key_env="OPENROUTER_API_KEY",
+            database_url_env="WORKER_DATABASE_URL",
+        )
+        connection = FakeConnection()
+        connection.autocommit = True
+        runtime_called = []
+        outcome = run_worker_child(
+            spec.to_json(),
+            environment={"OPENROUTER_API_KEY": "key", "WORKER_DATABASE_URL": "postgresql://worker@db.example/app"},
+            allowed_environment_names=("OPENROUTER_API_KEY", "WORKER_DATABASE_URL"),
+            runtime_factory=lambda *args: runtime_called.append(True),
+            postgresql_connect=lambda dsn: connection,
+        )
+        self.assertEqual(outcome.status, "error")
+        self.assertTrue(connection.closed)
+        self.assertEqual(runtime_called, [])
+
     def test_postgresql_query_credentials_are_redacted_in_raw_and_decoded_forms(self):
         spec = WorkerProcessSpec(
             worker_id="pg-query-secret",
