@@ -100,6 +100,17 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
         self.assertEqual(maximum_active, 2)
         self.assertEqual(report.workers_attempted, 5)
 
+    def test_rejects_parallelism_above_per_dispatch_safety_ceiling(self):
+        with patch_sqlite_launcher() as launch:
+            with self.assertRaises(SupervisedFleetDispatchError):
+                run_supervised_worker_fleet(
+                    [f"worker-{index}" for index in range(5)],
+                    lambda worker_id: self.spec(worker_id),
+                    lambda worker_id: ("test-api-key", None),
+                    max_parallel_workers=5,
+                )
+        launch.assert_not_called()
+
     def test_dispatches_postgresql_worker_without_putting_dsn_in_spec(self):
         completed = object()
         dsn = "postgresql://worker:secret@db.example/app"
