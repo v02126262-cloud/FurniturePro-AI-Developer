@@ -1,5 +1,4 @@
 import unittest
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from orchestrator.worker_process_spec import WorkerProcessSpec
@@ -40,7 +39,7 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
                 max_parallel_workers=2,
             )
         self.assertEqual(report.workers_requested, 2)
-        self.assertEqual(report.workers_started, 2)
+        self.assertEqual(report.workers_attempted, 2)
         self.assertEqual(report.workers_succeeded, 2)
         self.assertEqual(report.workers_failed, 0)
         self.assertFalse(report.cancelled)
