@@ -75,6 +75,23 @@ def install_linux_parent_death_signal(
     if not parent_identity_matches():
         raise ParentDeathProtectionError("Worker parent thread exited before protection was installed.")
 
+    # The worker is launched as a new session/process-group leader. A distinct
+    # parent-death signal lets it kill the whole isolated group without changing
+    # the supervisor's normal SIGTERM grace-period behavior.
+    if os.getpgrp() != os.getpid():
+        raise ParentDeathProtectionError("Worker must own an isolated process group.")
+
+    def terminate_worker_process_group(_signum, _frame) -> None:
+        try:
+            os.killpg(os.getpgrp(), signal.SIGKILL)
+        except OSError:
+            os.kill(os.getpid(), signal.SIGKILL)
+
+    try:
+        signal.signal(signal.SIGUSR1, terminate_worker_process_group)
+    except (ValueError, OSError):
+        raise ParentDeathProtectionError("Worker process-group death handler could not be installed.") from None
+
     libc = ctypes.CDLL(None, use_errno=True)
     prctl = libc.prctl
     prctl.argtypes = (
@@ -85,9 +102,9 @@ def install_linux_parent_death_signal(
         ctypes.c_ulong,
     )
     prctl.restype = ctypes.c_int
-    # PR_SET_PDEATHSIG = 1. SIGKILL prevents a child from masking or deferring
-    # its own termination. It does not terminate grandchildren.
-    result = prctl(1, signal.SIGKILL, 0, 0, 0)
+    # PR_SET_PDEATHSIG = 1. SIGUSR1 is handled above by killing the isolated
+    # process group, including descendants that do not inherit PDEATHSIG.
+    result = prctl(1, signal.SIGUSR1, 0, 0, 0)
     if result != 0:
         error_number = ctypes.get_errno()
         raise ParentDeathProtectionError(
