@@ -4,15 +4,23 @@ from __future__ import annotations
 import os
 import sys
 
-from .worker_child import serve_worker_child
-from .worker_runtime import run_trusted_sqlite_worker_runtime
+from .worker_parent_death import install_linux_parent_death_signal
 
 
 _ALLOWED_ENVIRONMENT_NAMES = ("OPENROUTER_API_KEY",)
+_PARENT_PID_ENVIRONMENT_NAME = "_FURNITUREPRO_PARENT_PID"
 
 
 def main() -> int:
-    """Serve exactly one framed request using a deliberately minimal env map."""
+    """Install lifecycle protection, then serve exactly one framed request."""
+    # This must precede worker_child/worker_runtime imports. On Linux, absence
+    # of the trusted parent PID is a hard failure rather than a silent fallback.
+    install_linux_parent_death_signal(
+        os.environ.get(_PARENT_PID_ENVIRONMENT_NAME, "")
+    )
+    from .worker_child import serve_worker_child
+    from .worker_runtime import run_trusted_sqlite_worker_runtime
+
     environment = {
         name: os.environ[name]
         for name in _ALLOWED_ENVIRONMENT_NAMES
