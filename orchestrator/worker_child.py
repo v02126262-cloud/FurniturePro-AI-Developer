@@ -14,7 +14,7 @@ import re
 import sqlite3
 import struct
 from typing import BinaryIO, Callable, Mapping
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from .provider_execution import ProviderExecutionContext
 from .worker_process_spec import WorkerProcessSpec, WorkerProcessSpecError
@@ -215,6 +215,18 @@ def _secret_fragments(api_key: str, database_url: str | None) -> tuple[str, ...]
             if value:
                 fragments.add(value)
                 fragments.add(unquote(value))
+        # PostgreSQL URI clients also accept credentials in query parameters
+        # (for example password=...). Redact both raw and decoded forms so a
+        # runtime result cannot echo a credential extracted from the DSN.
+        for value in parse_qsl(parsed.query, keep_blank_values=False):
+            query_value = value[1]
+            if query_value:
+                fragments.add(query_value)
+        for item in parsed.query.split("&"):
+            _, separator, raw_value = item.partition("=")
+            if separator and raw_value:
+                fragments.add(raw_value)
+                fragments.add(unquote(raw_value))
     return tuple(sorted((value for value in fragments if value), key=len, reverse=True))
 
 
