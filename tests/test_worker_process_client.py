@@ -2,11 +2,13 @@ import os
 import sys
 import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from orchestrator.worker_child import WorkerChildError
 from orchestrator.process_supervisor import ProcessCancelled
 from orchestrator.subprocess_launcher import PosixSubprocessLauncher
-from orchestrator.worker_process_client import run_supervised_worker_child
+from orchestrator.worker_process_client import run_supervised_worker_child, run_trusted_postgresql_openrouter_child
 from orchestrator.worker_process_spec import WorkerProcessSpec
 
 
@@ -41,6 +43,69 @@ class WorkerProcessClientTests(unittest.TestCase):
             "payload=json.dumps(response,separators=(',',':')).encode(); "
             "sys.stdout.buffer.write(struct.pack('!I',len(payload))+payload)"
         )
+
+    def test_trusted_postgresql_launcher_keeps_dsn_out_of_spec_and_argv(self):
+        spec = WorkerProcessSpec(
+            worker_id="pg-worker-test",
+            backend="postgresql",
+            provider_id="openrouter",
+            model_id="openai/gpt-oss-120b:free",
+            api_key_env="OPENROUTER_API_KEY",
+            database_url_env="WORKER_DATABASE_URL",
+            output_limit_bytes=1024,
+        )
+        dsn = "postgresql://worker:db-secret@db.example/app"
+        captured = {}
+
+        class FakeLauncher:
+            def __init__(self, *, cwd, environment):
+                captured["cwd"] = cwd
+                captured["environment"] = environment
+
+        expected = object()
+        with patch("orchestrator.worker_process_client.PosixSubprocessLauncher", FakeLauncher), patch(
+            "orchestrator.worker_process_client.current_linux_parent_thread_identity",
+            return_value=(1234, 5678),
+        ), patch(
+            "orchestrator.worker_process_client.run_supervised_worker_child",
+            return_value=expected,
+        ) as run:
+            result = run_trusted_postgresql_openrouter_child(
+                spec, "api-secret", dsn,
+                cwd=str(Path(__file__).resolve().parents[1]),
+            )
+        self.assertIs(result, expected)
+        argv = run.call_args.args[1]
+        self.assertNotIn(dsn, argv)
+        self.assertNotIn(dsn, spec.to_json())
+        self.assertEqual(
+            set(captured["environment"]),
+            {
+                "OPENROUTER_API_KEY", "WORKER_DATABASE_URL",
+                "_FURNITUREPRO_PARENT_PID", "_FURNITUREPRO_PARENT_TID",
+                "_FURNITUREPRO_PARENT_STARTTIME",
+            },
+        )
+        self.assertEqual(captured["environment"]["WORKER_DATABASE_URL"], dsn)
+        self.assertNotIn("UNRELATED_SECRET", captured["environment"])
+
+    def test_trusted_postgresql_launcher_rejects_bad_dsn_before_launch(self):
+        spec = WorkerProcessSpec(
+            worker_id="pg-worker-test",
+            backend="postgresql",
+            provider_id="openrouter",
+            model_id="openai/gpt-oss-120b:free",
+            api_key_env="OPENROUTER_API_KEY",
+            database_url_env="WORKER_DATABASE_URL",
+            output_limit_bytes=1024,
+        )
+        with patch("orchestrator.worker_process_client.run_supervised_worker_child") as run:
+            with self.assertRaises(WorkerChildError):
+                run_trusted_postgresql_openrouter_child(
+                    spec, "api-secret", "https://not-postgres.invalid/db",
+                    cwd=str(Path(__file__).resolve().parents[1]),
+                )
+        run.assert_not_called()
 
     def test_runs_full_supervised_ipc_roundtrip(self):
         with tempfile.TemporaryDirectory() as directory:
