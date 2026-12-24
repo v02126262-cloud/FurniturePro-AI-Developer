@@ -21,19 +21,14 @@ Exit codes:
 | `AI_DEV_WORKER_TOPOLOGY` | `single_host` (default), `multi_host` | Where workers may run. |
 | `AI_DEV_WORKER_ENABLED` | `true` / `false` (default false) | Declares whether a worker process will be started. |
 | `AI_DEV_SQLITE_PATH` | filesystem path | Durable local SQLite file; defaults to `./data/ai_developer.sqlite`. |
-| `AI_DEV_POSTGRES_SECRET_SOURCE` | `environment` (default), `yandex_lockbox` | Selects whether the preflight expects a direct DSN or a Yandex Lockbox reference. |
-| `DATABASE_URL` | PostgreSQL URI | Required only when secret source is `environment`; exactly one `sslmode=verify-full` parameter is mandatory. |
-| `FURNITUREPRO_YANDEX_LOCKBOX_SECRET_ID` | Yandex Lockbox ID | Required for `yandex_lockbox`; only the non-secret resource reference is read by the parent preflight. |
-| `FURNITUREPRO_YANDEX_LOCKBOX_VERSION_ID` | Yandex Lockbox version ID | Optional version pin; recommended for staging and production. |
+| `DATABASE_URL` | PostgreSQL URI | Required for PostgreSQL; exactly one `sslmode=verify-full` parameter is mandatory. |
 
 ## Fail-closed rules
 
 - SQLite is supported only for a single-host deployment. A shared file may coordinate processes on one host; it is not a multi-host database.
 - An in-memory SQLite database is rejected when workers are enabled because independent connections do not share durable lease state.
 - SQLite workers are rejected on GitHub-hosted Actions when `GITHUB_ACTIONS=true`: each hosted runner is ephemeral and its local filesystem is not a cross-run queue.
-- PostgreSQL environment-secret mode requires exactly one `sslmode=verify-full` parameter in `DATABASE_URL`. This enables TLS with CA-chain and server-hostname verification; `require`, `verify-ca`, duplicate parameters, and weaker modes are rejected.
-- Yandex Lockbox mode is selected only by `AI_DEV_POSTGRES_SECRET_SOURCE=yandex_lockbox`. It requires a valid Lockbox secret ID and accepts an optional pinned version ID. It rejects direct `DATABASE_URL`, `WORKER_DATABASE_URL`, or `OPENROUTER_API_KEY` values so the preflight cannot silently fall back to local secrets.
-- The preflight does not contact Yandex, retrieve secrets, or prove IAM access. It only validates the non-secret resource references and reports `database_secret_source`; the supervised child launcher retrieves secret values later from the VM metadata service and Lockbox API.
+- PostgreSQL worker connections require exactly one `sslmode=verify-full` parameter in `DATABASE_URL`. This enables TLS with CA-chain and server-hostname verification; `require`, `verify-ca`, duplicate parameters, and weaker modes are rejected.
 - PostgreSQL preflight returns exit code `3` and `ready=false` even when its configuration is syntactically valid. This is intentional until deployed worker operations, least-privilege roles, TLS, process containment, and recovery controls are verified.
 - The fixed child entrypoint repeats this validation immediately before `psycopg.connect()`; the deployment preflight alone is not treated as a security boundary.
 - The CA must be trusted by libpq through the system trust store or an operator-configured `sslrootcert`. Do not disable certificate or hostname verification to work around certificate errors.
