@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 import uuid
 import unittest
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 try:
     import psycopg
@@ -52,6 +53,7 @@ from orchestrator.postgresql_worker import run_one_postgresql_iteration
 from orchestrator.worker_process_spec import WorkerProcessSpec
 from orchestrator.worker_runtime import run_trusted_worker_runtime
 from orchestrator.worker_child import run_worker_child
+from orchestrator.worker_process_client import run_trusted_postgresql_openrouter_child
 from orchestrator.providers import ProviderConfig, ProviderGateway
 from orchestrator.quota_ledger import DailyQuotaExceeded
 from orchestrator.storage import RunStoreError, SQLiteRunStore
@@ -359,7 +361,11 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         )
         cls.admin.commit()
 
-    def test_trusted_postgresql_child_runtime_runs_idle_iteration_without_provider_call(self):
+    def test_trusted_postgresql_child_process_runs_idle_iteration_with_verify_full(self):
+        ssl_root_cert = os.environ.get("TEST_POSTGRES_SSLROOTCERT")
+        if not ssl_root_cert:
+            self.skipTest("CI TLS root certificate is required for the real PostgreSQL child-process test.")
+
         model_id = "openai/gpt-oss-120b:free"
         registry = PostgreSQLFreeTierRegistry(self.connect)
         registry.record_verification(
@@ -372,46 +378,98 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             source_url="https://example.com/operator-free-tier-evidence",
         )
 
-        spec = WorkerProcessSpec(
-            worker_id="trusted-pg-runtime",
-            backend="postgresql",
-            provider_id="openrouter",
-            model_id=model_id,
-            api_key_env="OPENROUTER_API_KEY",
-            database_url_env="WORKER_DATABASE_URL",
-            max_iterations=1,
-            lease_seconds=60,
-            execution_timeout_seconds=10,
-            output_limit_bytes=4096,
+        # Give the child a dedicated least-privilege login whose default
+        # search_path is this test's isolated schema. The admin DSN is never
+        # passed to the child process.
+        role = "fp_worker_" + uuid.uuid4().hex[:20]
+        password = uuid.uuid4().hex + uuid.uuid4().hex
+        self.admin.execute(
+            sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
+                sql.Identifier(role), sql.Literal(password)
+            )
         )
-        # The child boundary requires verify-full even in tests. This injected
-        # connector deliberately reuses the schema-scoped CI connection rather
-        # than opening a TLS socket; _connect_postgresql TLS behavior is tested
-        # separately at the real libpq connection boundary.
-        worker_dsn = os.environ["TEST_POSTGRES_DSN"]
-        worker_dsn += "&" if "?" in worker_dsn else "?"
-        worker_dsn += "sslmode=verify-full"
-        outcome = run_worker_child(
-            spec.to_json(),
-            environment={
-                "OPENROUTER_API_KEY": "integration-test-placeholder-key",
-                "WORKER_DATABASE_URL": worker_dsn,
-            },
-            allowed_environment_names=("OPENROUTER_API_KEY", "WORKER_DATABASE_URL"),
-            runtime_factory=run_trusted_worker_runtime,
-            postgresql_connect=lambda received_dsn: (
-                self.connect() if received_dsn == worker_dsn
-                else (_ for _ in ()).throw(AssertionError("Unexpected DSN passed to connector."))
-            ),
+        self.admin.execute(
+            sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
+                sql.Identifier("postgres"), sql.Identifier(role)
+            )
         )
-        self.assertEqual(outcome.status, "ok")
-        result = json.loads(outcome.payload)["result"]
-        self.assertEqual(result["worker_id"], "trusted-pg-runtime")
-        self.assertEqual(result["iterations"], 1)
-        self.assertEqual(result["idle"], 1)
-        self.assertEqual(result["executed"], 0)
-        self.assertEqual(result["stop_reason"], "iteration_limit")
-        self.assertNotIn(DSN.encode("utf-8"), outcome.payload)
+        self.admin.execute(
+            sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(
+                sql.Identifier(type(self).schema), sql.Identifier(role)
+            )
+        )
+        self.admin.execute(
+            sql.SQL("GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA {} TO {}").format(
+                sql.Identifier(type(self).schema), sql.Identifier(role)
+            )
+        )
+        self.admin.execute(
+            sql.SQL("GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA {} TO {}").format(
+                sql.Identifier(type(self).schema), sql.Identifier(role)
+            )
+        )
+        self.admin.execute(
+            sql.SQL("ALTER ROLE {} IN DATABASE {} SET search_path = {}").format(
+                sql.Identifier(role),
+                sql.Identifier("postgres"),
+                sql.Literal(type(self).schema),
+            )
+        )
+        self.admin.commit()
+
+        try:
+            admin_url = urlsplit(os.environ["TEST_POSTGRES_DSN"])
+            if not admin_url.hostname or not admin_url.port:
+                raise AssertionError("The PostgreSQL integration DSN must include a host and port.")
+            child_query = dict(parse_qsl(admin_url.query, keep_blank_values=True))
+            child_query.update({
+                "sslmode": "verify-full",
+                "sslrootcert": ssl_root_cert,
+            })
+            child_dsn = urlunsplit((
+                admin_url.scheme,
+                f"{quote(role, safe='')}:{quote(password, safe='')}@{admin_url.hostname}:{admin_url.port}",
+                admin_url.path,
+                urlencode(child_query),
+                "",
+            ))
+
+            spec = WorkerProcessSpec(
+                worker_id="trusted-pg-child-" + uuid.uuid4().hex[:12],
+                backend="postgresql",
+                provider_id="openrouter",
+                model_id=model_id,
+                api_key_env="OPENROUTER_API_KEY",
+                database_url_env="WORKER_DATABASE_URL",
+                max_iterations=1,
+                lease_seconds=60,
+                execution_timeout_seconds=20,
+                output_limit_bytes=4096,
+            )
+            outcome = run_trusted_postgresql_openrouter_child(
+                spec,
+                "integration-test-placeholder-key",
+                child_dsn,
+                cwd=str(Path(__file__).resolve().parents[1]),
+            )
+            self.assertEqual(outcome.response.status, "ok")
+            self.assertEqual(outcome.response.worker_id, spec.worker_id)
+            self.assertEqual(outcome.response.result["worker_id"], spec.worker_id)
+            self.assertEqual(outcome.response.result["iterations"], 1)
+            self.assertEqual(outcome.response.result["idle"], 1)
+            self.assertEqual(outcome.response.result["executed"], 0)
+            self.assertEqual(outcome.response.result["stop_reason"], "iteration_limit")
+            self.assertEqual(outcome.process.exit_code, 0)
+            self.assertFalse(outcome.process.timed_out)
+            self.assertFalse(outcome.process.output_limited)
+        finally:
+            self.admin.execute(
+                sql.SQL("DROP OWNED BY {}").format(sql.Identifier(role))
+            )
+            self.admin.execute(
+                sql.SQL("DROP ROLE {}").format(sql.Identifier(role))
+            )
+            self.admin.commit()
 
     def test_postgresql_handoff_journal_is_idempotent_append_only_and_concurrency_safe(self):
         journal = PostgreSQLHandoffJournal(self.connect)
