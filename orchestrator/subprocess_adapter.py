@@ -35,11 +35,22 @@ class PosixSubprocessHandle(ProcessHandle):
         self._process_group = process.pid
         self._selector = selectors.DefaultSelector()
         self._streams = {"stdout": process.stdout, "stderr": process.stderr}
-        for stream in self._streams.values():
-            if stream is None:
-                raise SubprocessAdapterError("Subprocess output pipes were not created.")
-            os.set_blocking(stream.fileno(), False)
-            self._selector.register(stream, selectors.EVENT_READ)
+        try:
+            for stream in self._streams.values():
+                if stream is None:
+                    raise SubprocessAdapterError("Subprocess output pipes were not created.")
+                os.set_blocking(stream.fileno(), False)
+                self._selector.register(stream, selectors.EVENT_READ)
+        except BaseException:
+            # A partially initialized handle must not retain selector or pipe
+            # descriptors. The launcher owns termination of the child process.
+            try:
+                self._selector.close()
+            finally:
+                for stream in self._streams.values():
+                    if stream is not None and not stream.closed:
+                        stream.close()
+            raise
 
     def poll(self) -> int | None:
         return self._process.poll()
@@ -198,11 +209,11 @@ class PosixSubprocessLauncher:
                 bufsize=0,
             )
             return PosixSubprocessHandle(process)
-        except (OSError, ValueError) as exc:
+        except BaseException as exc:
             if process is not None:
                 # Popen has already created an isolated session. If handle
-                # initialization fails, terminate that session before
-                # returning the launch error; otherwise the child is orphaned.
+                # initialization fails for any reason, terminate that session
+                # before propagating the original failure.
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
@@ -214,9 +225,11 @@ class PosixSubprocessLauncher:
                 except (OSError, subprocess.TimeoutExpired):
                     pass
                 for stream in (process.stdout, process.stderr, process.stdin):
-                    if stream is not None:
+                    if stream is not None and not stream.closed:
                         try:
                             stream.close()
                         except OSError:
                             pass
-            raise SubprocessAdapterError("Trusted subprocess launch failed.") from exc
+            if isinstance(exc, (OSError, ValueError)):
+                raise SubprocessAdapterError("Trusted subprocess launch failed.") from exc
+            raise
