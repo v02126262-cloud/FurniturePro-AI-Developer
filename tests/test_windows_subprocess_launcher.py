@@ -654,3 +654,68 @@ class WindowsReaderDrainTests(unittest.TestCase):
             self.assertEqual(b"".join(stderr_parts), b"stderr-first-second")
         finally:
             handle.close()
+
+
+class WindowsProcessTreeLifecycleRegressionTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "requires the Windows kernel")
+    def test_cancellation_reaps_descendant_processes_in_job(self):
+        launcher = WindowsSubprocessLauncher(
+            cwd=os.getcwd(),
+            environment={
+                "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\\Windows"),
+                "WINDIR": os.environ.get("WINDIR", r"C:\\Windows"),
+                "PATH": os.environ.get("PATH", ""),
+                "TEMP": os.environ.get("TEMP", r"C:\\Windows\\Temp"),
+                "TMP": os.environ.get("TMP", r"C:\\Windows\\Temp"),
+            },
+        )
+        code = (
+            "import subprocess, sys, time; "
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+            "print('child-started', flush=True); time.sleep(30)"
+        )
+        checks = {"count": 0}
+
+        def cancel_after_startup():
+            checks["count"] += 1
+            return checks["count"] >= 3
+
+        with self.assertRaises(Exception) as raised:
+            supervise_process(
+                (sys.executable, "-c", code), launcher,
+                timeout_seconds=10, output_limit_bytes=4096,
+                termination_grace_seconds=0.2,
+                cancel_check=cancel_after_startup,
+                on_started=lambda handle: handle.close_stdin(),
+            )
+        from orchestrator.process_supervisor import ProcessCancelled
+        self.assertIsInstance(raised.exception, ProcessCancelled)
+        self.assertGreaterEqual(checks["count"], 3)
+
+    @unittest.skipUnless(os.name == "nt", "requires the Windows kernel")
+    def test_exited_parent_with_descendant_holding_output_pipes_is_reaped(self):
+        launcher = WindowsSubprocessLauncher(
+            cwd=os.getcwd(),
+            environment={
+                "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\\Windows"),
+                "WINDIR": os.environ.get("WINDIR", r"C:\\Windows"),
+                "PATH": os.environ.get("PATH", ""),
+                "TEMP": os.environ.get("TEMP", r"C:\\Windows\\Temp"),
+                "TMP": os.environ.get("TMP", r"C:\\Windows\\Temp"),
+            },
+        )
+        code = (
+            "import subprocess, sys; "
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+            "print('parent-exiting', flush=True)"
+        )
+        result = supervise_process(
+            (sys.executable, "-c", code), launcher,
+            timeout_seconds=5, output_limit_bytes=4096,
+            termination_grace_seconds=0.2,
+            on_started=lambda handle: handle.close_stdin(),
+        )
+        self.assertEqual(result.exit_code, 0)
+        self.assertTrue(result.terminated)
+        self.assertFalse(result.timed_out)
+        self.assertIn(b"parent-exiting", result.stdout)
