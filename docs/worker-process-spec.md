@@ -52,7 +52,10 @@ cancellation, and errors while the supervisor is alive. Automatic cleanup of
 arbitrary descendants after an abrupt supervisor crash remains unresolved and
 requires a separately supervised guardian or an OS-managed containment
 mechanism such as a delegated cgroup/systemd scope. Non-Linux POSIX platforms
-retain only the existing process-group behavior.
+retain only the existing process-group behavior. The guardian and cgroup
+alternatives, including their failure modes and required adversarial tests, are
+specified in [Linux worker descendant-containment design](linux-worker-containment-design.md).
+Neither stronger backend is implemented or enabled.
 
 The parent sends one bounded length-prefixed request through the launcher's
 explicit `write_stdin` method and must call `close_stdin` after the frame.
