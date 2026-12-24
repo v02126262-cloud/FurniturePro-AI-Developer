@@ -358,6 +358,33 @@ class WorkerChildBootstrapTests(unittest.TestCase):
         self.assertEqual(result["ssl_password"], "[REDACTED]")
         self.assertTrue(connection.closed)
 
+    def test_postgresql_probe_connection_failure_fails_before_runtime(self):
+        spec = WorkerProcessSpec(
+            worker_id="pg-probe-connect-failure-child",
+            backend="postgresql",
+            provider_id="openrouter",
+            model_id="model-x",
+            api_key_env="OPENROUTER_API_KEY",
+            database_url_env="WORKER_DATABASE_URL",
+        )
+        runtime_called = []
+
+        def connect(_dsn):
+            raise RuntimeError("database temporarily unavailable")
+
+        with self.assertRaisesRegex(RuntimeError, "database temporarily unavailable"):
+            run_worker_child(
+                spec.to_json(),
+                environment={
+                    "OPENROUTER_API_KEY": "key",
+                    "WORKER_DATABASE_URL": "postgresql://worker@db.example/app",
+                },
+                allowed_environment_names=("OPENROUTER_API_KEY", "WORKER_DATABASE_URL"),
+                runtime_factory=lambda *args: runtime_called.append(True),
+                postgresql_connect=connect,
+            )
+        self.assertEqual(runtime_called, [])
+
     def test_postgresql_requires_valid_dsn_and_connector(self):
         spec = WorkerProcessSpec(
             worker_id="pg-child",
