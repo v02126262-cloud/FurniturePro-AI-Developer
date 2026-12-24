@@ -1,8 +1,8 @@
-"""Typed, secret-free contract for a future supervised worker child process.
+"""Typed, secret-free contract consumed by the supervised worker child process.
 
 This module deliberately does not launch processes or construct runtimes. It
-only validates a bounded declarative spec that a later child bootstrap can
-consume after resolving explicitly named environment variables.
+validates a bounded declarative spec that the trusted child bootstrap consumes
+after resolving explicitly named environment variables.
 """
 from __future__ import annotations
 
