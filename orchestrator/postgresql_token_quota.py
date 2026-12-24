@@ -303,6 +303,83 @@ class PostgreSQLDailyTokenUsageLedger:
                 cursor.close()
             connection.close()
 
+    def release_confirmed_not_sent(self, reservation_id: str, now: datetime | None = None) -> bool:
+        """Release only when the immutable provider journal proves this attempt was not sent.
+
+        The operation is retry-safe: an already-written matching terminal event is
+        treated as success when the active reservation row has already been deleted.
+        """
+        if not isinstance(reservation_id, str) or not reservation_id:
+            raise ValueError("reservation_id must be non-empty text.")
+        connection = self._connect()
+        cursor = None
+        try:
+            cursor = connection.cursor()
+            cursor.execute(
+                """SELECT provider_id,model_id,utc_date,attempt_id
+                   FROM provider_token_reservations WHERE reservation_id=%s FOR UPDATE""",
+                (reservation_id,),
+            )
+            reservation = cursor.fetchone()
+            if reservation is None:
+                cursor.execute(
+                    """SELECT 1 FROM provider_token_reservation_events
+                       WHERE reservation_id=%s AND event_type='not_sent'""",
+                    (reservation_id,),
+                )
+                already_released = cursor.fetchone() is not None
+                connection.commit()
+                return already_released
+            provider_id, model_id, utc_day, attempt_id = reservation
+            if attempt_id is None:
+                connection.rollback()
+                return False
+            self._lock_budget(cursor, provider_id, model_id)
+            cursor.execute(
+                """SELECT 1
+                   FROM provider_request_events started
+                   JOIN provider_request_events terminal
+                     ON terminal.attempt_id=started.attempt_id
+                   WHERE started.attempt_id=%s
+                     AND started.event_type='started'
+                     AND terminal.event_type='not_sent'
+                     AND started.provider_id=%s AND terminal.provider_id=%s
+                     AND started.model_id=%s AND terminal.model_id=%s
+                     AND (started.occurred_at AT TIME ZONE 'UTC')::date=%s
+                   LIMIT 1""",
+                (attempt_id,provider_id,provider_id,model_id,model_id,utc_day),
+            )
+            if cursor.fetchone() is None:
+                connection.rollback()
+                return False
+            _, moment = _database_identity(cursor, provider_id, model_id, now)
+            cursor.execute(
+                """INSERT INTO provider_token_reservation_events(
+                       reservation_id,provider_id,model_id,utc_date,event_type,
+                       token_count,recorded_at,attempt_id
+                   ) VALUES (%s,%s,%s,%s,'not_sent',0,%s,%s)""",
+                (reservation_id,provider_id,model_id,utc_day,moment,attempt_id),
+            )
+            cursor.execute(
+                "DELETE FROM provider_token_reservations WHERE reservation_id=%s",
+                (reservation_id,),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("Token reservation changed during confirmed not-sent release.")
+            connection.commit()
+            return True
+        except Exception as exc:
+            connection.rollback()
+            if isinstance(exc, ValueError):
+                raise
+            raise RuntimeError(
+                f"Could not release confirmed not-sent token reservation: {type(exc).__name__}"
+            ) from exc
+        finally:
+            if cursor is not None:
+                cursor.close()
+            connection.close()
+
     def recover_not_dispatched(self, older_than: datetime) -> tuple[str, ...]:
         """Idempotently release stale active reservations with no dispatch marker."""
         if not isinstance(older_than, datetime) or older_than.tzinfo is None:

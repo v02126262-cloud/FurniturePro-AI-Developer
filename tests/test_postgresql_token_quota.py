@@ -359,6 +359,53 @@ class PostgreSQLTokenBudgetTests(unittest.TestCase):
         self.assertEqual(connection.commits, 0)
         self.assertEqual(connection.rollbacks, 1)
 
+    def test_confirmed_not_sent_release_requires_journal_evidence_and_is_retry_safe(self):
+        connection = FakeConnection(
+            reservation=("provider-a", "model-a", date(2026, 12, 20), "attempt-9"),
+        )
+        ledger = PostgreSQLDailyTokenUsageLedger(lambda: connection)
+
+        released = ledger.release_confirmed_not_sent("reservation-9", now=STAMP)
+
+        self.assertTrue(released)
+        sql = " ".join(statement for statement, _ in connection.statements)
+        self.assertIn("from provider_request_events started", sql)
+        self.assertIn("terminal.event_type='not_sent'", sql)
+        self.assertIn("started.provider_id=%s", sql)
+        self.assertIn("started.model_id=%s", sql)
+        self.assertIn("(started.occurred_at at time zone 'utc')::date=%s", sql)
+        terminal = next(
+            params for statement, params in connection.statements
+            if statement.startswith("insert into provider_token_reservation_events")
+        )
+        self.assertIn("not_sent", terminal)
+        self.assertEqual(terminal[-1], "attempt-9")
+        self.assertTrue(any(
+            statement.startswith("delete from provider_token_reservations")
+            for statement, _ in connection.statements
+        ))
+        self.assertEqual(connection.commits, 1)
+        self.assertEqual(connection.rollbacks, 0)
+
+    def test_confirmed_not_sent_release_fails_closed_without_matching_journal_row(self):
+        connection = FakeConnection(
+            reservation=("provider-a", "model-a", date(2026, 12, 20), "attempt-10"),
+        )
+        ledger = PostgreSQLDailyTokenUsageLedger(lambda: connection)
+
+        self.assertFalse(ledger.release_confirmed_not_sent("reservation-10", now=STAMP))
+
+        self.assertFalse(any(
+            statement.startswith("insert into provider_token_reservation_events")
+            for statement, _ in connection.statements
+        ))
+        self.assertFalse(any(
+            statement.startswith("delete from provider_token_reservations")
+            for statement, _ in connection.statements
+        ))
+        self.assertEqual(connection.commits, 0)
+        self.assertEqual(connection.rollbacks, 1)
+
     def test_record_returns_usage_from_same_transaction_connection(self):
         connection = FakeConnection(usage_summary=(1, 0, 10, 5))
         calls = []

@@ -336,8 +336,16 @@ class ProviderGateway:
                     pass
                 if request_attempt_id is not None:
                     try:
+                        # The immutable journal terminal is the cross-ledger proof
+                        # required before releasing a possibly committed reservation.
                         self.telemetry_ledger.finish_request(request_attempt_id, "not_sent")
-                    except (ProviderUsageLedgerError, ValueError):
+                        confirmed_release = getattr(
+                            self.token_usage_ledger, "release_confirmed_not_sent", None
+                        )
+                        if callable(confirmed_release):
+                            confirmed_release(token_reservation)
+                    except (ProviderUsageLedgerError, ValueError, RuntimeError):
+                        # Keep capacity reserved if either proof or release is uncertain.
                         pass
                 raise ProviderError("Token dispatch intent could not be durably recorded; provider adapter was not invoked.") from exc
         execution = None

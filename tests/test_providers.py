@@ -347,6 +347,28 @@ class ProviderGatewayTests(unittest.TestCase):
         self.assertEqual(tokens.reservations, 0)
         self.assertEqual(tokens.settlements, [])
 
+    def test_dispatch_intent_failure_releases_only_after_not_sent_journal_commit(self):
+        class FailingDispatchStore(FakeTokenBudgetStore):
+            def mark_dispatch_intent(self, reservation_id, now=None):
+                self.dispatches.append(reservation_id)
+                raise RuntimeError("commit acknowledgement lost")
+
+        adapter = FakeAdapter()
+        telemetry = FakeProviderUsageStore()
+        tokens = FailingDispatchStore()
+        gateway = ProviderGateway(
+            self.config(max_tokens_per_day=100, max_tokens_per_request=50),
+            adapter, telemetry_ledger=telemetry, token_usage_ledger=tokens,
+        )
+
+        with self.assertRaisesRegex(ProviderError, "adapter was not invoked"):
+            gateway.generate(GenerationRequest("qa", "task"))
+
+        self.assertEqual(adapter.calls, 0)
+        self.assertEqual([event[0] for event in telemetry.requests],
+                         ["started", "not_sent"])
+        self.assertEqual(tokens.confirmed_releases, ["reservation-1"])
+
     def test_token_reservation_failure_is_journaled_as_not_sent(self):
         adapter = FakeAdapter()
         quota = FakeRequestQuotaStore()
