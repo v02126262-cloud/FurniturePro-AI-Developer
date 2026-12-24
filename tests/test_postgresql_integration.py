@@ -393,7 +393,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             allowed_environment_names=("OPENROUTER_API_KEY", "WORKER_DATABASE_URL"),
             runtime_factory=run_trusted_worker_runtime,
             postgresql_connect=lambda received_dsn: (
-                self.connect() if received_dsn == DSN
+                self.connect() if received_dsn == os.environ["TEST_POSTGRES_DSN"]
                 else (_ for _ in ()).throw(AssertionError("Unexpected DSN passed to connector."))
             ),
         )
