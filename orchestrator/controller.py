@@ -16,7 +16,7 @@ from typing import Callable
 from .approvals import ApprovalError, ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
 from .storage_interfaces import ApprovalStore, FencedExecutionStore, FencedRunStore, FencedTaskQueueStore, ProviderUsageStore, RequestQuotaStore, RunStore, TaskQueueStore
 from .agents import Phase
-from .dispatcher import TaskRun, current_assignments, artifacts_for_role
+from .dispatcher import TaskRun, current_assignments, artifacts_for_role, validate_run_snapshot
 from .engine import AgentExecution, execute_current_role
 from .providers import ProviderGateway
 from .storage import SQLiteRunStore, RunStoreError
@@ -226,6 +226,11 @@ def execute_current_phase(
             raise ControllerError("External handoff anchoring currently requires SQLiteRunStore.")
         if not isinstance(anchor_journal_id, str) or not anchor_journal_id.strip():
             raise ControllerError("A non-empty external anchor journal ID is required.")
+    try:
+        validate_run_snapshot(run)
+    except Exception as exc:
+        raise ControllerError("The task run failed integrity validation; refusing to resume execution.") from exc
+
     if approval_ledger is not None:
         required_stage = {
             Phase.INTAKE: ApprovalStage.INTAKE,
