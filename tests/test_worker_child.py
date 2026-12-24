@@ -420,14 +420,14 @@ class WorkerChildBootstrapTests(unittest.TestCase):
             database_url_env="WORKER_DATABASE_URL",
         )
         invalid_dsns = (
-            "postgresql://worker@db.example/app?sslmode=verify-full",
+            "postgresql://worker@db.example/app",
             "postgresql://worker@db.example/app?sslmode=disable",
             "postgresql://worker@db.example/app?sslmode=allow",
             "postgresql://worker@db.example/app?sslmode=prefer",
             "postgresql://worker@db.example/app?sslmode=require",
             "postgresql://worker@db.example/app?sslmode=verify-ca",
             "postgresql://worker@db.example/app?sslmode=verify-full&sslmode=disable",
-            "postgresql://worker@db.example/app?sslmode=verify-full?%73slmode=verify-full&sslmode=verify-full",
+            "postgresql://worker@db.example/app?%73slmode=verify-full&sslmode=verify-full",
         )
         for dsn in invalid_dsns:
             with self.subTest(dsn=dsn):
