@@ -84,7 +84,50 @@ The repository uses one connection-factory identity across PostgreSQL worker ada
 
 Managed PostgreSQL supports automatic and manual backups and point-in-time recovery. Configure retention to match the project's agreed recovery objectives, and rehearse a restore into a separate cluster before storing important production state. A backup being enabled is not the same as a tested recovery process. See [Managed PostgreSQL backups and PITR](https://yandex.cloud/ru/docs/managed-postgresql/concepts/backup).
 
-## 5. VM lifecycle and operating-system boundary
+## 5. Supervised Lockbox launch path
+
+The application-level integration is now available through
+`orchestrator.worker_process_client.run_trusted_yandex_lockbox_postgresql_openrouter_child`.
+The parent creates the normal immutable PostgreSQL `WorkerProcessSpec` with
+the fixed references `OPENROUTER_API_KEY` and `WORKER_DATABASE_URL`, then
+passes only the Lockbox resource IDs to the launcher:
+
+```python
+import os
+from pathlib import Path
+
+from orchestrator.worker_process_client import (
+    run_trusted_yandex_lockbox_postgresql_openrouter_child,
+)
+
+result = run_trusted_yandex_lockbox_postgresql_openrouter_child(
+    spec,
+    os.environ["FURNITUREPRO_YANDEX_LOCKBOX_SECRET_ID"],
+    lockbox_version_id=os.environ["FURNITUREPRO_YANDEX_LOCKBOX_VERSION_ID"],
+    cwd=str(Path(__file__).resolve().parents[1]),
+)
+```
+
+The example intentionally reads only resource references from the parent
+environment. The launcher rejects any secret ID/version ID outside the
+bounded resource-ID format and constructs a minimal environment containing
+only those references plus Linux parent-lifecycle metadata. The parent does
+not accept, log, serialize, or pass the provider key or PostgreSQL DSN. The
+child fetches them after startup and validates the exact pinned `versionId`
+before entering the existing trusted runtime. Do not set direct
+`OPENROUTER_API_KEY` or `WORKER_DATABASE_URL` environment values in
+Lockbox mode.
+
+The helper is a code path, not proof of a cloud deployment. Its CI tests use
+a fake launcher and fake HTTP transport. The first Yandex staging test must
+run on a dedicated VM with no untrusted shell users or generated-code
+execution, verify the attached service account's exact-secret permission,
+fetch the pinned Lockbox version, connect to a test Managed PostgreSQL
+cluster with `sslmode=verify-full`, and prove denied access fails closed.
+Keep the worker disabled until those checks and the OS-level cgroup
+containment test pass.
+
+## 6. VM lifecycle and operating-system boundary
 
 The proposed first VM is Linux, with a dedicated unprivileged OS user and a systemd unit controlling the parent supervisor. The service manager should own the complete process cgroup so that stopping or restarting the service terminates its worker descendants, including descendants that leave the original POSIX process group. The worker must not be able to write to cgroup control files, delegate a subtree, gain privileged capabilities, or create a separate service scope.
 
@@ -99,7 +142,7 @@ The service should start only after all of the following are true:
 - Recovery tests prove leases are reclaimed safely and ambiguous provider calls are never automatically reissued.
 - The operator can disable the unit and revoke the runtime service-account access quickly.
 
-## 6. Observability and audit
+## 7. Observability and audit
 
 Use Monium for resource/application metrics, structured logs, dashboards and alerting. Candidate alerts include worker process restarts, repeated child exits, oldest pending task age, repeated lease reclamation, blocked-task growth, unresolved provider attempts, database connection failures, database storage pressure, and backup/restore failures. Never log DSNs, passwords, API keys, raw Lockbox payloads, or full provider prompts/responses.
 
@@ -107,7 +150,7 @@ Use Audit Trails for cloud control-plane activity, including IAM/service-account
 
 Use [Monium](https://yandex.cloud/ru/docs/monium/) for new observability work. Yandex announced that new Cloud Logging connections stopped being available to new customers from October 22, 2026; its current documentation directs new users to Monium. See [migration from Cloud Logging to Monium](https://yandex.cloud/ru/docs/logging/migration-to-monium), [Monium alerting](https://yandex.cloud/ru/docs/monium/concepts/alerting), and [Audit Trails](https://yandex.cloud/ru/docs/audit-trails/concepts/).
 
-## 7. Deployment phases and go/no-go gates
+## 8. Deployment phases and go/no-go gates
 
 ### Phase A — repository readiness (no cloud resources)
 1. Finish current Worker child and PostgreSQL CI checks.
@@ -138,7 +181,7 @@ This lock deliberately rejects source builds and verifies the SHA-256 of the sup
 ### Phase C — production, only after separate approval
 Require a production-specific capacity/cost plan, availability design, database HA and restore objectives, reviewed IAM and database grants, incident/rollback procedures, monitored maintenance windows, security sign-off, and explicit approval to enable the service. Do not promote the development folder or its secrets into production by simply changing environment variables.
 
-## 8. Current blockers — deployment is not ready
+## 9. Current blockers — deployment is not ready
 
 The following are known repository-level blockers, not Yandex Cloud configuration problems:
 
@@ -153,7 +196,7 @@ The following are known repository-level blockers, not Yandex Cloud configuratio
 
 Therefore: **do not create a cloud VM, database, network, secrets, or public endpoint yet; do not activate autonomous workers.** The next code work should close the repository-level blockers first. Actual resource creation requires a separate explicit provisioning decision because it can incur charges and change account resources.
 
-## 9. Official Yandex Cloud references
+## 10. Official Yandex Cloud references
 
 - [Compute Cloud VMs](https://yandex.cloud/ru/docs/compute/concepts/vm)
 - [VM service accounts](https://yandex.cloud/ru/docs/compute/operations/vm-control/vm-connect-sa)
