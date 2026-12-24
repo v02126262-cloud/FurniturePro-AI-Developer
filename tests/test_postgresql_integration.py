@@ -1323,7 +1323,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
     def test_migration_runner_upgrades_every_valid_applied_prefix(self):
         migration_files = sorted(self.migration_dir.glob("*.sql"))
         expected_names = [path.stem for path in migration_files]
-        self.assertEqual(len(migration_files), 12)
+        self.assertEqual(len(migration_files), 13)
 
         for prefix_length in range(1, len(migration_files)):
             with self.subTest(applied_prefix=prefix_length):
@@ -1836,7 +1836,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ("backup-restore-task",),
                 ).fetchone()[0]
                 expected_table_rows = {
-                    "schema_migrations": 12,
+                    "schema_migrations": 13,
                     "agent_handoff_events": 0,
                     "queued_tasks": 1,
                     "queue_events": 1,
