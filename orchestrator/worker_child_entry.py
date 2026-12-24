@@ -19,7 +19,9 @@ def main() -> int:
     # of the trusted parent PID is a hard failure rather than a silent fallback.
     try:
         install_linux_parent_death_signal(
-            os.environ.get(_PARENT_PID_ENVIRONMENT_NAME, "")
+            os.environ.get(_PARENT_PID_ENVIRONMENT_NAME, ""),
+            os.environ.get(_PARENT_TID_ENVIRONMENT_NAME, ""),
+            os.environ.get(_PARENT_STARTTIME_ENVIRONMENT_NAME, ""),
         )
     except Exception:
         # Fail closed without printing process metadata or environment values.
