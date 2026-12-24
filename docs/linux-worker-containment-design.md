@@ -2,19 +2,25 @@
 
 ## Current guarantees
 
-The fixed Linux Worker installs `PR_SET_PDEATHSIG(SIGKILL)` before importing
-its runtime. The parent PID is checked before and after `prctl`, so a parent
-that exits during bootstrap causes the Worker to fail closed. This signal is
-tied to the thread that created the Worker and is not inherited by descendants.
+The fixed Linux Worker installs `PR_SET_PDEATHSIG(SIGUSR1)` before importing
+its runtime. The parent PID and exact spawning-thread identity are checked
+before and after `prctl`, so a parent or spawning thread that exits during
+bootstrap causes the Worker to fail closed. The signal is tied to the thread
+that created the Worker and is not inherited by descendants. Its handler sends
+`SIGKILL` to the Worker's isolated process group, which also terminates ordinary
+same-group descendants that do not deliberately escape into another session or
+process group.
 
 The POSIX launcher also creates a dedicated session/process group. While the
 supervisor is alive, its timeout, cancellation, and error paths can terminate
-that group. If the supervisor disappears abruptly, the process group itself
-does not disappear. The direct Worker dies from its parent-death signal, but a
-grandchild may remain in the group and keep inherited pipe descriptors open.
-A Linux integration test deliberately verifies this limitation: the direct
-Worker is killed after supervisor exit while its same-group grandchild remains
-alive until the test explicitly cleans up the process group.
+that group. If the supervisor disappears abruptly, the kernel delivers the configured
+parent-death signal to the direct Worker when its spawning thread exits. The
+Worker's signal handler then kills its isolated process group, including
+ordinary same-group descendants. A real Linux test verifies that both the
+Worker and a same-group grandchild stop after supervisor exit. This is still
+not a complete process-tree boundary: a descendant that deliberately creates
+a new session or process group can escape, and descendants do not inherit the
+Worker's parent-death signal themselves.
 
 These are lifecycle controls, not a sandbox. No arbitrary code execution is
 enabled by this worker profile.
@@ -79,8 +85,8 @@ there must be no silent fallback that claims equivalent guarantees.
 
 ## Required tests before enabling guardian mode
 
-- Supervisor exits abruptly after Worker and grandchild start: both processes
-  in the Worker group must be gone within the configured grace + kill window.
+- Supervisor exits abruptly after Worker and same-group grandchild start: the
+  parent-death handler must kill both; verify bounded disappearance.
 - Supervisor exits before guardian starts Worker: no orphan Worker is created.
 - Supervisor closes the control pipe during bootstrap: guardian fails closed.
 - Worker exits normally: guardian reaps it and does not kill unrelated groups.
@@ -88,7 +94,7 @@ there must be no silent fallback that claims equivalent guarantees.
   remaining group.
 - Guardian receives SIGTERM: it completes bounded group cleanup before exit.
 - Guardian is killed with SIGKILL: document and test the remaining limitation;
-  do not assert that process-group cleanup is automatic.
+  do not assert that guardian-mediated cleanup is automatic.
 - Descendant creates a new session: demonstrate that guardian/process-group
   mode cannot contain it; this remains a cgroup requirement.
 - Repeated start/stop/crash cycles: no leaked processes, descriptors, reader
