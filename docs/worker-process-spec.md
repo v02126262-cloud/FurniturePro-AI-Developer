@@ -33,6 +33,27 @@ POSIX process-group signalling is equivalent to Windows process-tree cleanup.
 A Windows Job Object backend is a separate required implementation before
 native Windows worker-child execution can be supported.
 
+On Linux, the fixed orchestrator.worker_child_entry installs
+PR_SET_PDEATHSIG(SIGKILL) before importing the worker bootstrap or runtime.
+The trusted parent launcher supplies its PID in a private, non-secret
+environment entry; the child checks getppid() before and after prctl to
+close the race where the parent exits before signal installation. Failure to
+validate or install the guard aborts the child. The parent PID entry is not
+forwarded to the runtime's secret allowlist. The signal is tied by Linux to the
+specific parent thread that created the child, not merely to the lifetime of
+the parent process; the current convenience launcher supervises synchronously
+on that same calling thread, so that thread remains active for the child run.
+
+This is a direct-worker lifecycle guard, not process-tree containment.
+PR_SET_PDEATHSIG is not inherited by forked descendants, and a descendant
+that creates a new session can outlive both the worker and the supervisor.
+The existing process-group cleanup still handles ordinary timeout,
+cancellation, and errors while the supervisor is alive. Automatic cleanup of
+arbitrary descendants after an abrupt supervisor crash remains unresolved and
+requires a separately supervised guardian or an OS-managed containment
+mechanism such as a delegated cgroup/systemd scope. Non-Linux POSIX platforms
+retain only the existing process-group behavior.
+
 The parent sends one bounded length-prefixed request through the launcher's
 explicit `write_stdin` method and must call `close_stdin` after the frame.
 The supervisor's `on_started` hook supports this handoff while retaining
