@@ -17,9 +17,12 @@ class LinuxParentDeathProtectionTests(unittest.TestCase):
             pid_file = os.path.join(directory, "child.pid")
             child_code = (
                 "import os, sys, time\n"
-                "from orchestrator.worker_parent_death import install_linux_parent_death_signal\n"
+                "from orchestrator.worker_parent_death import install_linux_parent_death_signal, ParentDeathProtectionError\n"
                 f"time.sleep({delay_before_install!r})\n"
-                "install_linux_parent_death_signal(sys.argv[1])\n"
+                "try:\n"
+                "    install_linux_parent_death_signal(sys.argv[1])\n"
+                "except ParentDeathProtectionError:\n"
+                "    sys.exit(2)\n"
                 "with open(sys.argv[2], 'w', encoding='ascii') as marker:\n"
                 "    marker.write('READY')\n"
                 "    marker.flush()\n"
