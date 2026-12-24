@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from orchestrator.approvals import ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
-from orchestrator.dispatcher import Artifact, create_run
+from orchestrator.dispatcher import create_run, record_role_outputs
 from orchestrator.agents import Phase, Role
 from orchestrator.providers import ProviderConfig, ProviderFailure, ProviderGateway
 from orchestrator.task_contract import TaskSpec
@@ -259,10 +259,10 @@ class WorkerIterationTests(unittest.TestCase):
         from orchestrator.worker import WorkerError
         spec = TaskSpec("Existing artifact task", "AI Developer", ("src/a.py",))
         run = create_run(spec, "legacy-artifact-task")
-        run = replace(run, artifacts=(Artifact(
-            "legacy-artifact-1", run.task_id, Role.COORDINATOR,
-            "task_record", "Captured task scope", Phase.INTAKE,
-        ),))
+        run = record_role_outputs(run, Role.COORDINATOR, {
+            "task_record": "Captured task scope",
+            "status_report": "Existing saved coordinator result",
+        })
         self.store.save(run)
         with sqlite3.connect(self.db) as connection:
             connection.execute("DROP TABLE IF EXISTS agent_handoff_events")
