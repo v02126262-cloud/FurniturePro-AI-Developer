@@ -798,7 +798,7 @@ class WindowsProcessTreeLifecycleRegressionTests(unittest.TestCase):
             self.assertTrue(timed_out.timed_out)
         samples["after_timeout"] = handle_count()
 
-        for _ in range(2):
+        for cancellation_index in range(2):
             launcher = WindowsSubprocessLauncher(
                 cwd=os.getcwd(),
                 environment={
@@ -817,6 +817,8 @@ class WindowsProcessTreeLifecycleRegressionTests(unittest.TestCase):
                     cancel_check=lambda: True,
                     on_started=lambda handle: handle.close_stdin(),
                 )
+            time.sleep(0.1)
+            samples[f"after_cancellation_{cancellation_index + 1}"] = handle_count()
         samples["after_cancellation"] = handle_count()
         final_count = handle_count()
         self.assertLessEqual(
