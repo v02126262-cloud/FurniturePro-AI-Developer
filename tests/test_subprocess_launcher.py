@@ -278,5 +278,49 @@ class PosixSubprocessLauncherTests(unittest.TestCase):
                     helper.wait(timeout=5.0)
 
 
+    def test_normal_parent_exit_stops_descendant_that_closes_inherited_pipes(self):
+        import signal
+        import time
+
+        with tempfile.TemporaryDirectory() as directory:
+            child_code = (
+                "import os, signal, subprocess, sys; "
+                "grandchild_code = \"import os, signal, time; "
+                "os.close(0); os.close(1); os.close(2); "
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)\"; "
+                "grandchild = subprocess.Popen([sys.executable, '-c', grandchild_code]); "
+                "print(grandchild.pid, flush=True)"
+            )
+            result = supervise_process(
+                (sys.executable, "-c", child_code),
+                self.make_launcher(directory),
+                timeout_seconds=3,
+                output_limit_bytes=1024,
+                termination_grace_seconds=0.1,
+                poll_interval_seconds=0.01,
+            )
+            self.assertEqual(result.exit_code, 0)
+            self.assertTrue(result.terminated)
+            grandchild_pid = int(result.stdout.strip())
+            try:
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline:
+                    try:
+                        with open(f"/proc/{grandchild_pid}/stat", encoding="ascii") as status:
+                            state = status.read().rsplit(")", 1)[1].strip().split()[0]
+                    except FileNotFoundError:
+                        break
+                    if state in {"Z", "X"}:
+                        break
+                    time.sleep(0.02)
+                else:
+                    self.fail("Descendant survived normal launcher exit.")
+            finally:
+                try:
+                    os.kill(grandchild_pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+
 if __name__ == "__main__":
     unittest.main()
