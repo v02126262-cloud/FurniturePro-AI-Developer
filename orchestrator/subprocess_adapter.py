@@ -41,15 +41,24 @@ class PosixSubprocessHandle(ProcessHandle):
                     raise SubprocessAdapterError("Subprocess output pipes were not created.")
                 os.set_blocking(stream.fileno(), False)
                 self._selector.register(stream, selectors.EVENT_READ)
-        except BaseException:
+        except BaseException as initialization_error:
             # A partially initialized handle must not retain selector or pipe
-            # descriptors. The launcher owns termination of the child process.
+            # descriptors. Preserve the registration failure if cleanup itself
+            # also fails; the launcher owns termination of the child process.
             try:
                 self._selector.close()
-            finally:
-                for stream in self._streams.values():
-                    if stream is not None and not stream.closed:
+            except BaseException as cleanup_error:
+                initialization_error.add_note(
+                    f"Selector cleanup also failed: {cleanup_error!r}"
+                )
+            for stream in self._streams.values():
+                if stream is not None and not stream.closed:
+                    try:
                         stream.close()
+                    except BaseException as cleanup_error:
+                        initialization_error.add_note(
+                            f"Pipe cleanup also failed: {cleanup_error!r}"
+                        )
             raise
 
     def poll(self) -> int | None:
