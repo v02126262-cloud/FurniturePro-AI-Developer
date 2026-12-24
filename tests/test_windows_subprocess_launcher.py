@@ -727,6 +727,10 @@ class WindowsProcessTreeLifecycleRegressionTests(unittest.TestCase):
             wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD),
         ]
         kernel32.GetProcessHandleCount.restype = wintypes.BOOL
+        kernel32.GetHandleInformation.argtypes = [
+            wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.GetHandleInformation.restype = wintypes.BOOL
         current_process = kernel32.GetCurrentProcess()
 
         def handle_count():
@@ -809,16 +813,35 @@ class WindowsProcessTreeLifecycleRegressionTests(unittest.TestCase):
                     "TMP": os.environ.get("TMP", r"C:\Windows\Temp"),
                 },
             )
+            captured = {}
+            def capture_handle(handle):
+                captured["handle"] = handle
+                handle.close_stdin()
             with self.assertRaises(ProcessCancelled):
                 supervise_process(
                     (sys.executable, "-c", "import time; time.sleep(10)"), launcher,
                     timeout_seconds=5, output_limit_bytes=128,
                     termination_grace_seconds=0.1,
                     cancel_check=lambda: True,
-                    on_started=lambda handle: handle.close_stdin(),
+                    on_started=capture_handle,
                 )
+            handle = captured["handle"]
+            owned = {
+                "stdin": handle._stdin_write,
+                "stdout": handle._stdout_read,
+                "stderr": handle._stderr_read,
+                "thread": handle._resources.thread,
+                "process": handle._resources.process,
+                "job": handle._resources.job,
+            }
+            valid = {}
+            for name, value in owned.items():
+                flags = wintypes.DWORD()
+                valid[name] = bool(kernel32.GetHandleInformation(wintypes.HANDLE(value), ctypes.byref(flags)))
+            samples[f"after_cancellation_{cancellation_index + 1}"] = {
+                "count": handle_count(), "still_valid": valid,
+            }
             time.sleep(0.1)
-            samples[f"after_cancellation_{cancellation_index + 1}"] = handle_count()
         samples["after_cancellation"] = handle_count()
         final_count = handle_count()
         self.assertLessEqual(
