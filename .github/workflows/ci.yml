@@ -134,7 +134,7 @@ jobs:
             -c "ALTER SYSTEM SET ssl = 'on'" \
             -c "ALTER SYSTEM SET ssl_cert_file = 'server.crt'" \
             -c "ALTER SYSTEM SET ssl_key_file = 'server.key'"
-          docker exec "$POSTGRES_CONTAINER_ID" sh -c 'pg_ctl reload -D "$PGDATA"'
+          docker exec --user postgres "$POSTGRES_CONTAINER_ID" sh -c 'pg_ctl reload -D "$PGDATA"'
           for attempt in $(seq 1 20); do
             output="$(openssl s_client -connect localhost:5432 -servername localhost \
               -CAfile "$TEST_POSTGRES_SSLROOTCERT" -verify_return_error </dev/null 2>&1 || true)"
