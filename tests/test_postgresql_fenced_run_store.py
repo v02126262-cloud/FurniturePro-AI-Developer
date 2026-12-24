@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 import unittest
 from datetime import datetime, timezone
 
@@ -161,6 +162,28 @@ class PostgreSQLFencedRunStoreTests(unittest.TestCase):
         self.assertEqual(connection.commits, 1)
         self.assertEqual(connection.rollbacks, 0)
         self.assertTrue(connection.closed)
+
+    def test_save_accepts_legacy_task_spec_with_omitted_default_fields(self):
+        current = make_run()
+        legacy_spec = TaskSpec(current.spec.task, current.spec.project, current.spec.allowed_paths)
+        legacy_run = replace(current, spec=legacy_spec)
+        connection = self._connection()
+        legacy_json = json.dumps({
+            'task': legacy_spec.task,
+            'project': legacy_spec.project,
+            'allowed_paths': list(legacy_spec.allowed_paths),
+        }, sort_keys=True, separators=(',', ':'))
+        connection.existing_run = (
+            legacy_json,
+            json.dumps(_assignments_data(legacy_run.assignments), sort_keys=True, separators=(',', ':')),
+        )
+        claim = LeaseClaim(legacy_run.task_id, 'worker-a', 4, '2026-12-20T12:05:00+00:00')
+        PostgreSQLFencedRunStore(lambda: connection).save_if_claim_owned(legacy_run, claim, now=STAMP)
+        statements = [statement for statement, _ in connection.statements]
+        self.assertFalse(any(statement.startswith('insert into task_runs') for statement in statements))
+        self.assertTrue(any(statement.startswith('update task_runs') for statement in statements))
+        self.assertEqual(connection.commits, 1)
+        self.assertEqual(connection.rollbacks, 0)
 
     def test_load_rolls_back_snapshot_when_row_decoding_fails(self):
         connection = self._connection()
