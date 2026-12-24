@@ -172,11 +172,15 @@ class PostgreSQLProviderUsageTests(unittest.TestCase):
             ledger.finish_request("attempt-1", "response_received", now=STAMP)
 
         statements = [statement for statement, _ in connection.statements]
-        self.assertTrue(any("for update" in statement for statement in statements))
+        self.assertEqual(
+            statements[0],
+            "select pg_advisory_xact_lock(%s, hashtext(%s))",
+        )
         self.assertIn(
             "select 1 from provider_request_reconciliations where attempt_id=%s",
             statements,
         )
+        self.assertFalse(any("for update" in statement for statement in statements))
         self.assertFalse(any(
             statement.startswith("insert into provider_request_events")
             and "returning event_id" in statement
@@ -198,7 +202,8 @@ class PostgreSQLProviderUsageTests(unittest.TestCase):
         self.assertEqual(event_id, 42)
         sql = " ".join(statement for statement, _ in connection.statements)
         self.assertIn("event_type", sql)
-        self.assertIn("for update", sql)
+        self.assertIn("select pg_advisory_xact_lock(%s, hashtext(%s))", sql)
+        self.assertNotIn("for update", sql)
         self.assertEqual(connection.commits, 2)
         self.assertTrue(connection.closed)
 
