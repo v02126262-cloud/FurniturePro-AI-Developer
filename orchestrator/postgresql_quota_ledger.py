@@ -15,6 +15,38 @@ class PostgreSQLDailyUsageLedger:
             raise ValueError("An explicit PostgreSQL connection factory is required.")
         self._connection_factory = connection_factory
 
+    def _connect(self):
+        try:
+            connection = self._connection_factory()
+        except Exception as exc:
+            raise RuntimeError(f"Could not connect to PostgreSQL: {type(exc).__name__}") from exc
+
+        def close_after_validation_failure():
+            try:
+                close = getattr(connection, "close", None)
+                if callable(close):
+                    close()
+            except Exception:
+                pass
+
+        try:
+            cursor_factory = getattr(connection, "cursor", None)
+            autocommit = getattr(connection, "autocommit", False)
+        except Exception as exc:
+            close_after_validation_failure()
+            raise RuntimeError(
+                f"Could not validate PostgreSQL daily quota connection: {type(exc).__name__}"
+            ) from exc
+        if not callable(cursor_factory):
+            close_after_validation_failure()
+            raise RuntimeError("Connection factory must return a DB-API connection.")
+        if autocommit:
+            close_after_validation_failure()
+            raise RuntimeError(
+                "PostgreSQL daily quota connections must have autocommit disabled."
+            )
+        return connection
+
     def reserve(self, provider_id: str, daily_limit: int,
                 now: datetime | None = None) -> int:
         if not isinstance(provider_id, str) or not provider_id.strip():
