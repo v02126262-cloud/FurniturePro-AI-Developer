@@ -228,3 +228,5 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p "test_windows_subprocess_launcher.py" -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p "test_windows_worker_process_client.py" -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
