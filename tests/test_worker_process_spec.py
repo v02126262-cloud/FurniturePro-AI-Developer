@@ -88,6 +88,9 @@ class WorkerProcessSpecTests(unittest.TestCase):
         data["version"] = 999
         with self.assertRaises(WorkerProcessSpecError):
             WorkerProcessSpec.from_json(json.dumps(data))
+        data["version"] = 1.0
+        with self.assertRaises(WorkerProcessSpecError):
+            WorkerProcessSpec.from_json(json.dumps(data))
 
     def test_rejects_duplicate_json_keys(self):
         with self.assertRaises(WorkerProcessSpecError):
