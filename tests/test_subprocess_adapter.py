@@ -126,6 +126,34 @@ class PosixSubprocessAdapterTests(unittest.TestCase):
         self.assertTrue(process.stdout.closed)
         self.assertTrue(process.stderr.closed)
 
+    def test_selector_cleanup_failure_does_not_mask_initialization_error(self):
+        launched = []
+        real_popen = __import__("subprocess").Popen
+
+        def recording_popen(*args, **kwargs):
+            process = real_popen(*args, **kwargs)
+            launched.append(process)
+            return process
+
+        class FailingSelector:
+            def register(self, *args, **kwargs):
+                raise RuntimeError("original registration failure")
+
+            def close(self):
+                raise OSError("selector close failure")
+
+        with patch("orchestrator.subprocess_adapter.subprocess.Popen", side_effect=recording_popen), \\
+                patch("orchestrator.subprocess_adapter.selectors.DefaultSelector", FailingSelector):
+            with self.assertRaisesRegex(RuntimeError, "original registration failure") as raised:
+                self.launcher((self.executable, "-c", "import time; time.sleep(30)"))
+
+        self.assertTrue(any("Selector cleanup also failed" in note for note in raised.exception.__notes__))
+        self.assertEqual(len(launched), 1)
+        process = launched[0]
+        self.assertIsNotNone(process.poll())
+        self.assertTrue(process.stdout.closed)
+        self.assertTrue(process.stderr.closed)
+
     def test_rejects_executable_outside_exact_allowlist(self):
         with self.assertRaises(SubprocessAdapterError):
             self.launcher(("/bin/echo", "unsafe"))
