@@ -206,6 +206,21 @@ class ProcessSupervisorTests(unittest.TestCase):
                 timeout_seconds=2, output_limit_bytes=20,
             )
 
+    def test_clock_failure_after_launch_stops_and_closes_process(self):
+        process = FakeProcess(never_exit=True)
+
+        def broken_clock():
+            raise RuntimeError("monotonic clock unavailable")
+
+        with self.assertRaisesRegex(RuntimeError, "monotonic clock unavailable"):
+            supervise_process(
+                ("trusted-tool",), lambda argv: process,
+                timeout_seconds=2, output_limit_bytes=20,
+                clock=broken_clock,
+            )
+        self.assertTrue(process.terminated)
+        self.assertTrue(process.closed)
+
     def test_rejects_invalid_cancellation_check_before_launch(self):
         called = []
         with self.assertRaises(ValueError):
