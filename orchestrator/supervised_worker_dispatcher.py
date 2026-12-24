@@ -9,7 +9,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock
 from typing import Callable
 
 from .process_supervisor import ProcessCancelled
@@ -35,7 +35,7 @@ class SupervisedWorkerResult:
 @dataclass(frozen=True)
 class SupervisedFleetReport:
     workers_requested: int
-    workers_started: int
+    workers_attempted: int
     workers_succeeded: int
     workers_failed: int
     results: tuple[SupervisedWorkerResult, ...]
@@ -93,6 +93,7 @@ def run_supervised_worker_fleet(
 
     code_root = str(Path(__file__).resolve().parents[1])
     stop_event = Event()
+    stop_callback_lock = Lock()
 
     def cancellation_requested() -> bool:
         if stop_event.is_set():
@@ -100,7 +101,8 @@ def run_supervised_worker_fleet(
         if should_stop is None:
             return False
         try:
-            requested = should_stop()
+            with stop_callback_lock:
+                requested = should_stop()
         except Exception:
             stop_event.set()
             return True
@@ -164,12 +166,12 @@ def run_supervised_worker_fleet(
 
     ordered = tuple(results[worker_id] for worker_id in ids)
     # Counts non-cancelled dispatch attempts; a launch failure may occur before OS process creation.
-    started = sum(item.error_code != "ProcessCancelled" for item in ordered)
+    attempted = sum(item.error_code != "ProcessCancelled" for item in ordered)
     succeeded = sum(item.run is not None and item.error_code is None for item in ordered)
     failed = sum(item.error_code not in {None, "ProcessCancelled"} for item in ordered)
     return SupervisedFleetReport(
         workers_requested=len(ids),
-        workers_started=started,
+        workers_attempted=attempted,
         workers_succeeded=succeeded,
         workers_failed=failed,
         results=ordered,
