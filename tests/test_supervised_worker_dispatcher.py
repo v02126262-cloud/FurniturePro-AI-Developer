@@ -1,0 +1,114 @@
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from orchestrator.worker_process_spec import WorkerProcessSpec
+from orchestrator.supervised_worker_dispatcher import (
+    SupervisedFleetDispatchError,
+    run_supervised_worker_fleet,
+)
+
+
+class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
+    def spec(self, worker_id, backend="sqlite"):
+        values = {
+            "worker_id": worker_id,
+            "backend": backend,
+            "provider_id": "openrouter",
+            "model_id": "openai/gpt-oss-120b:free",
+            "api_key_env": "OPENROUTER_API_KEY",
+            "max_iterations": 1,
+            "execution_timeout_seconds": 10,
+            "output_limit_bytes": 4096,
+        }
+        if backend == "sqlite":
+            values["sqlite_database_path"] = "/tmp/furniture-worker-test.sqlite"
+        else:
+            values["database_url_env"] = "WORKER_DATABASE_URL"
+        return WorkerProcessSpec(**values)
+
+    def test_dispatches_sqlite_workers_through_fixed_supervised_launcher(self):
+        completed = object()
+        with patch(
+            "orchestrator.supervised_worker_dispatcher.run_trusted_sqlite_openrouter_child",
+            return_value=completed,
+        ) as launch:
+            report = run_supervised_worker_fleet(
+                ["worker-a", "worker-b"],
+                lambda worker_id: self.spec(worker_id),
+                lambda worker_id: ("test-api-key", None),
+                max_parallel_workers=2,
+            )
+        self.assertEqual(report.workers_requested, 2)
+        self.assertEqual(report.workers_started, 2)
+        self.assertEqual(report.workers_succeeded, 2)
+        self.assertEqual(report.workers_failed, 0)
+        self.assertFalse(report.cancelled)
+        self.assertEqual([item.run for item in report.results], [completed, completed])
+        self.assertEqual(launch.call_count, 2)
+        self.assertTrue(all(call.kwargs["cwd"] for call in launch.call_args_list))
+
+    def test_dispatches_postgresql_worker_without_putting_dsn_in_spec(self):
+        completed = object()
+        dsn = "postgresql://worker:secret@db.example/app"
+        with patch(
+            "orchestrator.supervised_worker_dispatcher.run_trusted_postgresql_openrouter_child",
+            return_value=completed,
+        ) as launch:
+            report = run_supervised_worker_fleet(
+                ["worker-pg"],
+                lambda worker_id: self.spec(worker_id, "postgresql"),
+                lambda worker_id: ("test-api-key", dsn),
+                max_parallel_workers=1,
+            )
+        self.assertEqual(report.workers_succeeded, 1)
+        self.assertEqual(launch.call_args.args[2], dsn)
+        self.assertNotIn("secret", launch.call_args.args[0].to_json())
+
+    def test_cancellation_prevents_launch_and_secret_resolution(self):
+        with patch(
+            "orchestrator.supervised_worker_dispatcher.run_trusted_sqlite_openrouter_child"
+        ) as launch:
+            report = run_supervised_worker_fleet(
+                ["worker-a"],
+                lambda worker_id: self.spec(worker_id),
+                lambda worker_id: self.fail("credentials must not be resolved"),
+                max_parallel_workers=1,
+                should_stop=lambda: True,
+            )
+        launch.assert_not_called()
+        self.assertTrue(report.cancelled)
+        self.assertEqual(report.workers_started, 0)
+        self.assertEqual(report.results[0].error_code, "ProcessCancelled")
+
+    def test_credential_errors_are_redacted_to_exception_type(self):
+        with patch(
+            "orchestrator.supervised_worker_dispatcher.run_trusted_sqlite_openrouter_child"
+        ) as launch:
+            report = run_supervised_worker_fleet(
+                ["worker-a"],
+                lambda worker_id: self.spec(worker_id),
+                lambda worker_id: (_ for _ in ()).throw(RuntimeError("private-secret-value")),
+                max_parallel_workers=1,
+            )
+        launch.assert_not_called()
+        self.assertEqual(report.workers_failed, 1)
+        self.assertEqual(report.results[0].error_code, "RuntimeError")
+        self.assertNotIn("private-secret-value", repr(report))
+
+    def test_rejects_mismatched_worker_spec_before_any_launch(self):
+        with patch(
+            "orchestrator.supervised_worker_dispatcher.run_trusted_sqlite_openrouter_child"
+        ) as launch:
+            with self.assertRaises(SupervisedFleetDispatchError):
+                run_supervised_worker_fleet(
+                    ["worker-a"],
+                    lambda worker_id: self.spec("different-worker"),
+                    lambda worker_id: ("test-api-key", None),
+                    max_parallel_workers=1,
+                )
+        launch.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
