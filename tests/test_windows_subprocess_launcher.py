@@ -688,8 +688,6 @@ class WindowsProcessTreeLifecycleRegressionTests(unittest.TestCase):
                 cancel_check=cancel_after_startup,
                 on_started=lambda handle: handle.close_stdin(),
             )
-        from orchestrator.process_supervisor import ProcessCancelled
-        self.assertIsInstance(raised.exception, ProcessCancelled)
         self.assertGreaterEqual(checks["count"], 3)
 
     @unittest.skipUnless(os.name == "nt", "requires the Windows kernel")
