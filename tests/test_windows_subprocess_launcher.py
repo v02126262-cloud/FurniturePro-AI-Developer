@@ -4,7 +4,7 @@ import threading
 import time
 import unittest
 
-from orchestrator.process_supervisor import supervise_process
+from orchestrator.process_supervisor import ProcessCancelled, supervise_process
 from orchestrator.worker_process_client import run_supervised_worker_child
 from orchestrator.worker_process_spec import WorkerProcessSpec
 from orchestrator.windows_process_launcher import WindowsProcessResources
@@ -662,11 +662,11 @@ class WindowsProcessTreeLifecycleRegressionTests(unittest.TestCase):
         launcher = WindowsSubprocessLauncher(
             cwd=os.getcwd(),
             environment={
-                "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\\Windows"),
-                "WINDIR": os.environ.get("WINDIR", r"C:\\Windows"),
+                "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
+                "WINDIR": os.environ.get("WINDIR", r"C:\Windows"),
                 "PATH": os.environ.get("PATH", ""),
-                "TEMP": os.environ.get("TEMP", r"C:\\Windows\\Temp"),
-                "TMP": os.environ.get("TMP", r"C:\\Windows\\Temp"),
+                "TEMP": os.environ.get("TEMP", r"C:\Windows\Temp"),
+                "TMP": os.environ.get("TMP", r"C:\Windows\Temp"),
             },
         )
         code = (
@@ -680,7 +680,7 @@ class WindowsProcessTreeLifecycleRegressionTests(unittest.TestCase):
             checks["count"] += 1
             return checks["count"] >= 3
 
-        with self.assertRaises(Exception) as raised:
+        with self.assertRaises(ProcessCancelled):
             supervise_process(
                 (sys.executable, "-c", code), launcher,
                 timeout_seconds=10, output_limit_bytes=4096,
@@ -697,11 +697,11 @@ class WindowsProcessTreeLifecycleRegressionTests(unittest.TestCase):
         launcher = WindowsSubprocessLauncher(
             cwd=os.getcwd(),
             environment={
-                "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\\Windows"),
-                "WINDIR": os.environ.get("WINDIR", r"C:\\Windows"),
+                "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
+                "WINDIR": os.environ.get("WINDIR", r"C:\Windows"),
                 "PATH": os.environ.get("PATH", ""),
-                "TEMP": os.environ.get("TEMP", r"C:\\Windows\\Temp"),
-                "TMP": os.environ.get("TMP", r"C:\\Windows\\Temp"),
+                "TEMP": os.environ.get("TEMP", r"C:\Windows\Temp"),
+                "TMP": os.environ.get("TMP", r"C:\Windows\Temp"),
             },
         )
         code = (
