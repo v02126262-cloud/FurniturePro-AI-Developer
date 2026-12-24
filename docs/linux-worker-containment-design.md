@@ -107,6 +107,7 @@ Do not replace the current launcher with an untested guardian in this change.
 The direct Worker parent-death guard is a useful, tested improvement. Guardian
 mode requires a distinct adapter lifecycle and adversarial process tests; it
 must be delivered as a separate feature. Cgroup mode remains optional and
-deployment-dependent. Until one of these stronger boundaries is available,
-the supported statement is limited to direct Worker death plus best-effort
-process-group cleanup while the supervisor remains alive.
+deployment-dependent. Until one of these stronger boundaries is available, the supported
+statement is limited to direct Worker death plus cleanup of ordinary
+descendants that remain in its isolated process group. Descendants that create
+a new session or process group are outside this guarantee.
