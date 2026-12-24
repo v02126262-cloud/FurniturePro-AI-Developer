@@ -172,7 +172,7 @@ def main() -> int:
         summary["blocker"] = (
             "PostgreSQL adapters and worker APIs exist, but runtime activation "
             "is blocked pending least-privilege database roles, deployed TLS "
-            "verification, Lockbox/IAM validation, service containment, and "
+            "verification, secret provisioning, service containment, and "
             "operator-reviewed recovery controls."
         )
         print(json.dumps(summary, sort_keys=True))
