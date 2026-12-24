@@ -120,6 +120,28 @@ class PostgreSQLFencedRunStoreTests(unittest.TestCase):
         self.assertEqual(connection.statements, [])
         self.assertTrue(connection.closed)
 
+    def test_lost_connection_during_validation_is_closed_and_next_call_reconnects(self):
+        class DisconnectedConnection(FakeConnection):
+            @property
+            def autocommit(self):
+                raise RuntimeError("socket is already closed")
+
+        disconnected = DisconnectedConnection(
+            ("claimed", "worker-a", STAMP, 4)
+        )
+        recovered = self._connection()
+        connections = iter((disconnected, recovered))
+        adapter = PostgreSQLFencedRunStore(lambda: next(connections))
+
+        with self.assertRaisesRegex(RunStoreError, "validate PostgreSQL run-store connection"):
+            adapter.load("missing-task")
+
+        self.assertTrue(disconnected.closed)
+        self.assertEqual(disconnected.statements, [])
+
+        self.assertIsNone(adapter.load("missing-task"))
+        self.assertTrue(recovered.closed)
+
     def test_adapter_implements_portable_fenced_run_contract(self):
         connection = self._connection()
         adapter = PostgreSQLFencedRunStore(lambda: connection)
