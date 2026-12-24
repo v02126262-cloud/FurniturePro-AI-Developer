@@ -1,4 +1,6 @@
+import os
 import unittest
+from contextlib import contextmanager
 from threading import Lock
 from time import sleep
 from unittest.mock import patch
@@ -8,6 +10,31 @@ from orchestrator.supervised_worker_dispatcher import (
     SupervisedFleetDispatchError,
     run_supervised_worker_fleet,
 )
+
+
+
+@contextmanager
+def patch_sqlite_launcher(**kwargs):
+    with patch(
+        "orchestrator.supervised_worker_dispatcher.run_trusted_sqlite_openrouter_child",
+        **kwargs,
+    ) as posix_launcher, patch(
+        "orchestrator.supervised_worker_dispatcher.run_trusted_sqlite_openrouter_windows_child",
+        **kwargs,
+    ) as windows_launcher:
+        yield windows_launcher if os.name == "nt" else posix_launcher
+
+
+@contextmanager
+def patch_postgresql_launcher(**kwargs):
+    with patch(
+        "orchestrator.supervised_worker_dispatcher.run_trusted_postgresql_openrouter_child",
+        **kwargs,
+    ) as posix_launcher, patch(
+        "orchestrator.supervised_worker_dispatcher.run_trusted_postgresql_openrouter_windows_child",
+        **kwargs,
+    ) as windows_launcher:
+        yield windows_launcher if os.name == "nt" else posix_launcher
 
 
 class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
@@ -30,10 +57,7 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
 
     def test_dispatches_sqlite_workers_through_fixed_supervised_launcher(self):
         completed = object()
-        with patch(
-            "orchestrator.supervised_worker_dispatcher.run_trusted_sqlite_openrouter_child",
-            return_value=completed,
-        ) as launch:
+        with patch_sqlite_launcher(return_value=completed) as launch:
             report = run_supervised_worker_fleet(
                 ["worker-a", "worker-b"],
                 lambda worker_id: self.spec(worker_id),
@@ -64,10 +88,7 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
                 active -= 1
             return object()
 
-        with patch(
-            "orchestrator.supervised_worker_dispatcher.run_trusted_sqlite_openrouter_child",
-            side_effect=launch,
-        ):
+        with patch_sqlite_launcher(side_effect=launch):
             report = run_supervised_worker_fleet(
                 ["worker-a", "worker-b", "worker-c", "worker-d", "worker-e"],
                 lambda worker_id: self.spec(worker_id),
@@ -82,10 +103,7 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
     def test_dispatches_postgresql_worker_without_putting_dsn_in_spec(self):
         completed = object()
         dsn = "postgresql://worker:secret@db.example/app"
-        with patch(
-            "orchestrator.supervised_worker_dispatcher.run_trusted_postgresql_openrouter_child",
-            return_value=completed,
-        ) as launch:
+        with patch_postgresql_launcher(return_value=completed) as launch:
             report = run_supervised_worker_fleet(
                 ["worker-pg"],
                 lambda worker_id: self.spec(worker_id, "postgresql"),
@@ -97,9 +115,7 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
         self.assertNotIn("secret", launch.call_args.args[0].to_json())
 
     def test_cancellation_prevents_launch_and_secret_resolution(self):
-        with patch(
-            "orchestrator.supervised_worker_dispatcher.run_trusted_sqlite_openrouter_child"
-        ) as launch:
+        with patch_sqlite_launcher() as launch:
             report = run_supervised_worker_fleet(
                 ["worker-a"],
                 lambda worker_id: self.spec(worker_id),
@@ -113,9 +129,7 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
         self.assertEqual(report.results[0].error_code, "ProcessCancelled")
 
     def test_credential_errors_are_redacted_to_exception_type(self):
-        with patch(
-            "orchestrator.supervised_worker_dispatcher.run_trusted_sqlite_openrouter_child"
-        ) as launch:
+        with patch_sqlite_launcher() as launch:
             report = run_supervised_worker_fleet(
                 ["worker-a"],
                 lambda worker_id: self.spec(worker_id),
@@ -128,9 +142,7 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
         self.assertNotIn("private-secret-value", repr(report))
 
     def test_rejects_mismatched_worker_spec_before_any_launch(self):
-        with patch(
-            "orchestrator.supervised_worker_dispatcher.run_trusted_sqlite_openrouter_child"
-        ) as launch:
+        with patch_sqlite_launcher() as launch:
             with self.assertRaises(SupervisedFleetDispatchError):
                 run_supervised_worker_fleet(
                     ["worker-a"],
