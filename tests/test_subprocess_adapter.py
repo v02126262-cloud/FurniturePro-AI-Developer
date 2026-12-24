@@ -176,12 +176,17 @@ class PosixSubprocessAdapterTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "original selector failure") as raised:
                 self.launcher((self.executable, "-c", "import time; time.sleep(30)"))
 
-        self.assertTrue(any("Process-group kill also failed" in note for note in raised.exception.__notes__))
         self.assertEqual(len(launched), 1)
         process = launched[0]
-        self.assertIsNotNone(process.poll())
-        self.assertTrue(process.stdout.closed)
-        self.assertTrue(process.stderr.closed)
+        try:
+            self.assertTrue(any("Process-group kill also failed" in note for note in raised.exception.__notes__))
+            self.assertIsNone(process.poll(), "the injected kill failure should leave cleanup unconfirmed")
+            self.assertTrue(process.stdout.closed)
+            self.assertTrue(process.stderr.closed)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5.0)
 
     def test_rejects_executable_outside_exact_allowlist(self):
         with self.assertRaises(SubprocessAdapterError):
