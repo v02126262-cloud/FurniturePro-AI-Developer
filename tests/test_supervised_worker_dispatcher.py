@@ -1,4 +1,6 @@
 import unittest
+from threading import Lock
+from time import sleep
 from unittest.mock import patch
 
 from orchestrator.worker_process_spec import WorkerProcessSpec
@@ -46,6 +48,36 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
         self.assertEqual([item.run for item in report.results], [completed, completed])
         self.assertEqual(launch.call_count, 2)
         self.assertTrue(all(call.kwargs["cwd"] for call in launch.call_args_list))
+
+    def test_parallelism_never_exceeds_configured_worker_limit(self):
+        lock = Lock()
+        active = 0
+        maximum_active = 0
+
+        def launch(*args, **kwargs):
+            nonlocal active, maximum_active
+            with lock:
+                active += 1
+                maximum_active = max(maximum_active, active)
+            sleep(0.03)
+            with lock:
+                active -= 1
+            return object()
+
+        with patch(
+            "orchestrator.supervised_worker_dispatcher.run_trusted_sqlite_openrouter_child",
+            side_effect=launch,
+        ):
+            report = run_supervised_worker_fleet(
+                ["worker-a", "worker-b", "worker-c", "worker-d", "worker-e"],
+                lambda worker_id: self.spec(worker_id),
+                lambda worker_id: ("test-api-key", None),
+                max_parallel_workers=2,
+            )
+
+        self.assertEqual(report.workers_succeeded, 5)
+        self.assertEqual(maximum_active, 2)
+        self.assertEqual(report.workers_attempted, 5)
 
     def test_dispatches_postgresql_worker_without_putting_dsn_in_spec(self):
         completed = object()
