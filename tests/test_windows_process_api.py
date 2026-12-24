@@ -262,9 +262,10 @@ class WindowsNativeApiSmokeTests(unittest.TestCase):
                 stdin_read=stdin_read, stdout_write=stdout_write,
                 stderr_write=stderr_write,
             )
+            # Relinquish ownership before CloseHandle: a failed close is ambiguous.
             for handle in (stdin_read, stdout_write, stderr_write):
-                api.close_handle(handle)
                 owned_pipes.remove(handle)
+                api.close_handle(handle)
             self.assertTrue(api.wait_process(resources.process, 10_000))
             self.assertTrue(api.wait_job_empty(resources.job, 10_000))
             self.assertEqual(api.get_exit_code(resources.process), 0)
