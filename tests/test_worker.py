@@ -255,6 +255,50 @@ class WorkerIterationTests(unittest.TestCase):
             )
         self.assertIsNone(self.queue.get("unrelated-task"))
 
+    def test_worker_rejects_partial_saved_role_before_claim_or_provider_call(self):
+        from orchestrator.worker import WorkerError
+        task_id = 'worker-incomplete-history'
+        spec = TaskSpec('Resume only complete role output sets', 'AI Developer', ('orchestrator/worker.py',))
+        run = create_run(spec, task_id)
+        run = record_role_outputs(run, Role.COORDINATOR, {
+            'task_record': 'Task accepted',
+            'status_report': 'Ready for planning',
+        })
+        self.store.save(run)
+        self.queue.enqueue(task_id, {
+            'task': spec.task, 'project': spec.project,
+            'allowed_paths': list(spec.allowed_paths),
+        })
+        with sqlite3.connect(self.db) as connection:
+            connection.execute('DROP TRIGGER artifacts_no_delete')
+            connection.execute(
+                'DELETE FROM artifacts WHERE artifact_id=?',
+                (f'{task_id}:{Role.COORDINATOR.value}:status_report',),
+            )
+
+        class CountingAdapter:
+            provider_id = 'offline'
+            model_id = 'fixture'
+
+            def __init__(self):
+                self.calls = 0
+
+            def generate(self, request):
+                self.calls += 1
+                raise AssertionError('Provider must not be called for incomplete saved history.')
+
+        adapter = CountingAdapter()
+        gateway = ProviderGateway(
+            ProviderConfig('offline', 'fixture', free_tier_only=False),
+            adapter, usage_ledger=self.quota, telemetry_ledger=self.provider_usage,
+        )
+        with self.assertRaises(WorkerError):
+            run_one_iteration(
+                'worker-incomplete-history', gateway, self.queue, self.store, self.approvals,
+            )
+        self.assertEqual(adapter.calls, 0)
+        self.assertEqual(self.queue.get(task_id).status, QueueStatus.PENDING)
+
     def test_worker_rejects_missing_handoff_journal_when_artifacts_exist(self):
         from orchestrator.worker import WorkerError
         spec = TaskSpec("Existing artifact task", "AI Developer", ("src/a.py",))
