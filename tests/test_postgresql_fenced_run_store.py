@@ -8,7 +8,7 @@ from orchestrator.postgresql_fenced_run_store import PostgreSQLFencedRunStore
 from orchestrator.storage_interfaces import FencedRunStore
 from orchestrator.task_contract import TaskSpec
 from orchestrator.task_queue import LeaseClaim
-from orchestrator.storage import RunStoreError
+from orchestrator.storage import RunStoreError, _artifact_data, _assignments_data, _spec_data, _workflow_data
 
 
 STAMP = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
@@ -16,7 +16,11 @@ STAMP = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
 
 def make_run():
     run = create_run(
-        TaskSpec("Build safe storage", "Demo", ("src/storage.py",)),
+        TaskSpec(
+            "Build safe storage", "Demo", ("src/storage.py",),
+            required_capabilities=("postgresql",),
+            required_roles=("technical_lead",), priority=17,
+        ),
         "persist-001",
     )
     run = record_role_outputs(run, Role.COORDINATOR, {
@@ -132,6 +136,28 @@ class PostgreSQLFencedRunStoreTests(unittest.TestCase):
             "set transaction isolation level repeatable read, read only",
         )
         self.assertTrue(statements[1].startswith("select task_id,spec_json"))
+        self.assertEqual(connection.commits, 1)
+        self.assertEqual(connection.rollbacks, 0)
+        self.assertTrue(connection.closed)
+
+    def test_load_restores_full_task_specification_and_artifact_snapshot(self):
+        run = make_run()
+        connection = self._connection()
+        connection.run_row = (
+            run.task_id,
+            json.dumps(_spec_data(run.spec), sort_keys=True, separators=(',', ':')),
+            json.dumps(_workflow_data(run.workflow), sort_keys=True, separators=(',', ':')),
+            json.dumps(_assignments_data(run.assignments), sort_keys=True, separators=(',', ':')),
+        )
+        connection.artifacts = [
+            tuple(data[key] for key in ('artifact_id', 'task_id', 'role', 'kind', 'content', 'phase'))
+            for data in (_artifact_data(item) for item in run.artifacts)
+        ]
+        restored = PostgreSQLFencedRunStore(lambda: connection).load(run.task_id)
+        self.assertEqual(restored, run)
+        self.assertEqual(restored.spec.required_capabilities, ('postgresql',))
+        self.assertEqual(restored.spec.required_roles, ('technical_lead',))
+        self.assertEqual(restored.spec.priority, 17)
         self.assertEqual(connection.commits, 1)
         self.assertEqual(connection.rollbacks, 0)
         self.assertTrue(connection.closed)
