@@ -37,25 +37,25 @@ class AutocommitConnection(FakeConnection):
 
 
 class PostgreSQLConnectionRecoveryTests(unittest.TestCase):
-    def adapters(self, connector):
+    def adapter_factories(self):
         return (
-            ("task queue", PostgreSQLTaskQueue(connector), QueueError),
-            ("fenced run store", PostgreSQLFencedRunStore(connector), RunStoreError),
-            ("approval ledger", PostgreSQLApprovalLedger(connector), ApprovalError),
-            ("daily request quota", PostgreSQLDailyUsageLedger(connector), RuntimeError),
-            ("daily token quota", PostgreSQLDailyTokenUsageLedger(connector), RuntimeError),
-            ("provider journal", PostgreSQLProviderUsageLedger(connector), ProviderUsageLedgerError),
-            ("free-tier registry", PostgreSQLFreeTierRegistry(connector), RuntimeError),
-            ("handoff journal", PostgreSQLHandoffJournal(connector), HandoffJournalError),
+            ("task queue", PostgreSQLTaskQueue, QueueError),
+            ("fenced run store", PostgreSQLFencedRunStore, RunStoreError),
+            ("approval ledger", PostgreSQLApprovalLedger, ApprovalError),
+            ("daily request quota", PostgreSQLDailyUsageLedger, RuntimeError),
+            ("daily token quota", PostgreSQLDailyTokenUsageLedger, RuntimeError),
+            ("provider journal", PostgreSQLProviderUsageLedger, ProviderUsageLedgerError),
+            ("free-tier registry", PostgreSQLFreeTierRegistry, RuntimeError),
+            ("handoff journal", PostgreSQLHandoffJournal, HandoffJournalError),
         )
 
     def test_validation_disconnect_closes_session_and_next_call_reconnects(self):
-        for name, adapter_type, error_type in self.adapters(lambda: FakeConnection()):
+        for name, adapter_class, error_type in self.adapter_factories():
             with self.subTest(adapter=name):
                 disconnected = DisconnectedDuringValidation()
                 recovered = FakeConnection()
                 connections = iter((disconnected, recovered))
-                adapter = type(adapter_type)(lambda: next(connections))
+                adapter = adapter_class(lambda: next(connections))
 
                 with self.assertRaisesRegex(error_type, "Could not validate PostgreSQL"):
                     adapter._connect()
@@ -63,14 +63,14 @@ class PostgreSQLConnectionRecoveryTests(unittest.TestCase):
                 self.assertTrue(disconnected.closed)
                 self.assertFalse(recovered.closed)
                 self.assertIs(adapter._connect(), recovered)
-                self.assertTrue(recovered.closed is False)
+                self.assertFalse(recovered.closed)
                 recovered.close()
 
     def test_autocommit_is_rejected_and_session_is_closed_by_every_adapter(self):
-        for name, adapter_type, error_type in self.adapters(lambda: FakeConnection()):
+        for name, adapter_class, error_type in self.adapter_factories():
             with self.subTest(adapter=name):
                 connection = AutocommitConnection()
-                adapter = type(adapter_type)(lambda: connection)
+                adapter = adapter_class(lambda: connection)
 
                 with self.assertRaisesRegex(error_type, "autocommit disabled"):
                     adapter._connect()
