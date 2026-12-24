@@ -222,23 +222,30 @@ class PosixSubprocessLauncher:
             if process is not None:
                 # Popen has already created an isolated session. If handle
                 # initialization fails for any reason, terminate that session
-                # before propagating the original failure.
+                # before propagating the original failure. Cleanup is best
+                # effort, but every failed step must remain visible: otherwise
+                # callers could mistake an orphaned child for a completed cleanup.
+                cleanup_errors: list[str] = []
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-                except OSError:
-                    pass
+                except OSError as cleanup_error:
+                    cleanup_errors.append(f"Process-group kill also failed: {cleanup_error!r}")
                 try:
                     process.wait(timeout=1.0)
-                except (OSError, subprocess.TimeoutExpired):
-                    pass
+                except subprocess.TimeoutExpired as cleanup_error:
+                    cleanup_errors.append(f"Child process did not exit after launch cleanup: {cleanup_error!r}")
+                except OSError as cleanup_error:
+                    cleanup_errors.append(f"Child process wait also failed: {cleanup_error!r}")
                 for stream in (process.stdout, process.stderr, process.stdin):
                     if stream is not None and not stream.closed:
                         try:
                             stream.close()
-                        except OSError:
-                            pass
+                        except OSError as cleanup_error:
+                            cleanup_errors.append(f"Subprocess pipe cleanup also failed: {cleanup_error!r}")
+                for cleanup_error in cleanup_errors:
+                    exc.add_note(cleanup_error)
             if isinstance(exc, (OSError, ValueError)):
                 raise SubprocessAdapterError("Trusted subprocess launch failed.") from exc
             raise
