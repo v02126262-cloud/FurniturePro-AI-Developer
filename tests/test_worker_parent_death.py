@@ -10,7 +10,7 @@ import unittest
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux PR_SET_PDEATHSIG only")
 class LinuxParentDeathProtectionTests(unittest.TestCase):
-    def _run_crash_helper(self, *, delay_before_install: float) -> tuple[int, str]:
+    def _run_crash_helper(self, *, delay_before_install: float) -> tuple[int, bool]:
         project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with tempfile.TemporaryDirectory() as directory:
             ready = os.path.join(directory, "ready")
