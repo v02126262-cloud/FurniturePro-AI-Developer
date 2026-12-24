@@ -223,5 +223,30 @@ class SQLiteRunStoreTests(unittest.TestCase):
                 assert_fenced_run_store_contract(self, queue, store, now=now)
 
 
+    def test_save_rejects_incomplete_role_output_set(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with SQLiteRunStore(Path(directory) / "incomplete-save.sqlite3") as store:
+                run = make_run()
+                partial = replace(run, artifacts=run.artifacts[:-1])
+                with self.assertRaises(RunStoreError):
+                    store.save(partial)
+
+    def test_load_rejects_incomplete_role_output_set_in_corrupt_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "corrupt-history.sqlite3"
+            run = make_run()
+            with SQLiteRunStore(path) as store:
+                store.save(run)
+            with sqlite3.connect(path) as connection:
+                connection.execute("DROP TRIGGER artifacts_no_delete")
+                connection.execute(
+                    "DELETE FROM artifacts WHERE artifact_id=?",
+                    (run.artifacts[-1].artifact_id,),
+                )
+            with SQLiteRunStore(path) as store:
+                with self.assertRaises(RunStoreError):
+                    store.load(run.task_id)
+
+
 if __name__ == "__main__":
     unittest.main()
