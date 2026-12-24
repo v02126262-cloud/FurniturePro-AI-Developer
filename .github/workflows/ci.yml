@@ -107,8 +107,8 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install PostgreSQL test driver
-        run: python -m pip install "psycopg[binary]>=3.2,<4"
+      - name: Install hash-locked PostgreSQL test driver
+        run: python -m pip install --require-hashes --only-binary=:all: -r requirements-postgresql-py312-linux-x86_64.lock
 
       - name: Run real PostgreSQL integration tests
         timeout-minutes: 27
