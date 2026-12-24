@@ -100,7 +100,7 @@ def decode_worker_child_frame(
     if set(envelope) != expected_fields:
         raise WorkerChildError("Worker response envelope fields do not match its status.")
     version = envelope.get("version")
-    if isinstance(version, bool) or version != _PROTOCOL_VERSION:
+    if type(version) is not int or version != _PROTOCOL_VERSION:
         raise WorkerChildError("Worker response protocol version is unsupported.")
     worker_id = envelope.get("worker_id")
     if worker_id != expected_worker_id:
