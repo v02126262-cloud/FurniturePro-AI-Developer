@@ -214,21 +214,20 @@ class _PostgreSQLConnectionFactory:
 
     def __call__(self):
         connection = self.__connect()
-        if (not callable(getattr(connection, "cursor", None))
-                or not callable(getattr(connection, "close", None))):
+        try:
+            if (not callable(getattr(connection, "cursor", None))
+                    or not callable(getattr(connection, "close", None))):
+                raise WorkerChildError("PostgreSQL connector must return a closable DB-API connection.")
+            if getattr(connection, "autocommit", False):
+                raise WorkerChildError("PostgreSQL connections must have autocommit disabled.")
+        except BaseException:
             try:
                 close = getattr(connection, "close", None)
                 if callable(close):
                     close()
             except BaseException:
                 pass
-            raise WorkerChildError("PostgreSQL connector must return a closable DB-API connection.")
-        if getattr(connection, "autocommit", False):
-            try:
-                connection.close()
-            except BaseException:
-                pass
-            raise WorkerChildError("PostgreSQL connections must have autocommit disabled.")
+            raise
         return connection
 
     def close(self) -> None:
