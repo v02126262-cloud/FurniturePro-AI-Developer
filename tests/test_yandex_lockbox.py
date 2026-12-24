@@ -1,6 +1,7 @@
 import json
 import unittest
-from urllib.request import Request
+from unittest.mock import patch
+from urllib.request import ProxyHandler, Request
 
 from orchestrator.yandex_lockbox import (
     YandexLockboxError,
@@ -36,15 +37,21 @@ class FakeResponse:
 
 class YandexLockboxTests(unittest.TestCase):
     def test_default_opener_disables_ambient_proxies_and_redirects(self):
-        opener = _build_lockbox_opener()
+        with patch(
+            "orchestrator.yandex_lockbox.build_opener",
+            return_value=object(),
+        ) as build_opener:
+            _build_lockbox_opener()
+
+        handlers = build_opener.call_args.args
         proxy_handlers = [
-            handler for handler in opener.handlers
-            if handler.__class__.__name__ == "ProxyHandler"
+            handler for handler in handlers
+            if isinstance(handler, ProxyHandler)
         ]
         self.assertEqual(len(proxy_handlers), 1)
         self.assertEqual(proxy_handlers[0].proxies, {})
         self.assertTrue(
-            any(isinstance(handler, _RejectRedirectHandler) for handler in opener.handlers)
+            any(isinstance(handler, _RejectRedirectHandler) for handler in handlers)
         )
 
     def test_redirect_handler_refuses_to_follow_metadata_or_lockbox_redirects(self):
