@@ -163,6 +163,25 @@ class PostgreSQLFencedRunStoreTests(unittest.TestCase):
         self.assertEqual(connection.rollbacks, 0)
         self.assertTrue(connection.closed)
 
+    def test_load_rejects_incomplete_persisted_role_output_set(self):
+        run = make_run()
+        connection = self._connection()
+        connection.run_row = (
+            run.task_id,
+            json.dumps(_spec_data(run.spec), sort_keys=True, separators=(',', ':')),
+            json.dumps(_workflow_data(run.workflow), sort_keys=True, separators=(',', ':')),
+            json.dumps(_assignments_data(run.assignments), sort_keys=True, separators=(',', ':')),
+        )
+        connection.artifacts = [
+            tuple(data[key] for key in ('artifact_id', 'task_id', 'role', 'kind', 'content', 'phase'))
+            for data in (_artifact_data(item) for item in run.artifacts[:-1])
+        ]
+        with self.assertRaisesRegex(RunStoreError, 'Could not load PostgreSQL task run'):
+            PostgreSQLFencedRunStore(lambda: connection).load(run.task_id)
+        self.assertEqual(connection.commits, 0)
+        self.assertEqual(connection.rollbacks, 1)
+        self.assertTrue(connection.closed)
+
     def test_save_accepts_legacy_task_spec_with_omitted_default_fields(self):
         current = make_run()
         legacy_spec = TaskSpec(current.spec.task, current.spec.project, current.spec.allowed_paths)
