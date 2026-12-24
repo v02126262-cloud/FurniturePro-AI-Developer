@@ -11,6 +11,8 @@ import json
 import sqlite3
 from urllib.parse import quote
 
+from .agents import ROLE_CATALOG
+
 _MAX_ROWS = 100_000
 _MAX_ITEMS = 1_000
 _QUEUE_TABLES = {"queued_tasks", "queue_events"}
@@ -258,6 +260,25 @@ def inspect_task_resume_state(
                         raise ValueError
                 except (TypeError, ValueError, KeyError, json.JSONDecodeError):
                     return _fail("run_state_invalid", [{"code": "invalid_run_json", "detail": task_id}])
+                assigned_roles = {
+                    item.get("role") for item in assignments
+                    if isinstance(item, dict) and isinstance(item.get("role"), str)
+                }
+                required_by_role = {
+                    item.role.value: set(item.required_outputs) for item in ROLE_CATALOG
+                }
+                kinds_by_role: dict[str, set[str]] = {}
+                for artifact in artifacts:
+                    role = artifact["role"]
+                    if role in assigned_roles:
+                        kinds_by_role.setdefault(role, set()).add(artifact["kind"])
+                for role, kinds in kinds_by_role.items():
+                    required = required_by_role.get(role)
+                    if required is None or kinds != required:
+                        return _fail("run_state_invalid", [{
+                            "code": "incomplete_role_output_set",
+                            "detail": f"{task_id}:{role}",
+                        }])
                 phase_attempts = attempts_by_task_phase.get((task_id, current_phase), [])
             else:
                 phase_attempts = [
