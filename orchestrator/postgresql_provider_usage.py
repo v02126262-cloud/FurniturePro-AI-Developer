@@ -197,10 +197,10 @@ class PostgreSQLProviderUsageLedger:
             )
             if cursor.fetchone() is not None:
                 raise ValueError("Provider request attempt already has a terminal event.")
-            # Reconciliation is a final operator attestation. finish_request()
-            # and reconcile_request() both lock the started row, so this check
-            # is serialized with the attestation and prevents a contradictory
-            # late terminal event from being appended afterward.
+            # Reconciliation is a final operator attestation. Both operations
+            # acquire the same transaction-scoped advisory lock before reading
+            # the append-only journal, preventing a contradictory late terminal
+            # event without requiring UPDATE privileges on the journal table.
             cursor.execute(
                 """SELECT 1 FROM provider_request_reconciliations
                    WHERE attempt_id=%s""",
