@@ -358,8 +358,13 @@ class ProviderGatewayTests(unittest.TestCase):
                 self.dispatches.append(reservation_id)
                 raise RuntimeError("commit acknowledgement lost")
 
+        class LostJournalAck(FakeProviderUsageStore):
+            def finish_request(self, attempt_id, event_type, **kwargs):
+                super().finish_request(attempt_id, event_type, **kwargs)
+                raise ProviderUsageLedgerError("commit acknowledgement lost")
+
         adapter = FakeAdapter()
-        telemetry = FakeProviderUsageStore()
+        telemetry = LostJournalAck()
         tokens = FailingDispatchStore()
         gateway = ProviderGateway(
             self.config(max_tokens_per_day=100, max_tokens_per_request=50),
