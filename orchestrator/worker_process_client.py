@@ -249,12 +249,12 @@ def run_trusted_postgresql_openrouter_child(
         raise WorkerChildError("Worker credentials are invalid Unicode.") from None
     if (
         not isinstance(api_key, str) or not api_key.strip() or key_size > 8192
-        or any(ch in api_key for ch in "\\r\\n\\x00")
+        or any(ch in api_key for ch in "\r\n\x00")
     ):
         raise WorkerChildError("Provider credential is invalid for the trusted child profile.")
     if (
         not isinstance(database_url, str) or not database_url.strip()
-        or dsn_size > 8192 or any(ch in database_url for ch in "\\r\\n\\x00")
+        or dsn_size > 8192 or any(ch in database_url for ch in "\r\n\x00")
     ):
         raise WorkerChildError("Database credential is invalid for the trusted child profile.")
     try:
