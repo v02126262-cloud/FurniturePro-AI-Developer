@@ -388,7 +388,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             spec.to_json(),
             environment={
                 "OPENROUTER_API_KEY": "integration-test-placeholder-key",
-                "WORKER_DATABASE_URL": DSN,
+                "WORKER_DATABASE_URL": os.environ["TEST_POSTGRES_DSN"],
             },
             allowed_environment_names=("OPENROUTER_API_KEY", "WORKER_DATABASE_URL"),
             runtime_factory=run_trusted_worker_runtime,
