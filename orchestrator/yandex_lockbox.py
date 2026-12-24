@@ -11,7 +11,7 @@ import json
 import re
 from typing import Callable
 from urllib.parse import quote, urlencode
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
 _METADATA_TOKEN_URL = (
@@ -41,8 +41,13 @@ class _RejectRedirectHandler(HTTPRedirectHandler):
         return None
 
 
+def _build_lockbox_opener():
+    """Use direct VM-to-Yandex traffic; never inherit ambient proxy settings."""
+    return build_opener(ProxyHandler({}), _RejectRedirectHandler())
+
+
 def _open_without_redirect(request: Request, *, timeout: float):
-    return build_opener(_RejectRedirectHandler()).open(request, timeout=timeout)
+    return _build_lockbox_opener().open(request, timeout=timeout)
 
 
 def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
