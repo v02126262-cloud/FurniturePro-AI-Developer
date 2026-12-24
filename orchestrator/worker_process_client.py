@@ -191,6 +191,10 @@ def run_trusted_sqlite_openrouter_child(
     if os.name != "posix":
         raise WorkerChildError("The trusted worker child launcher currently requires POSIX.")
     environment = {"OPENROUTER_API_KEY": api_key}
+    if sys.platform.startswith("linux"):
+        # The child uses this only to bind PR_SET_PDEATHSIG to this launcher
+        # process. The child entrypoint never forwards it to the worker runtime.
+        environment["_FURNITUREPRO_PARENT_PID"] = str(os.getpid())
     launcher = PosixSubprocessLauncher(cwd=str(trusted_code_root), environment=environment)
     return run_supervised_worker_child(
         spec,
