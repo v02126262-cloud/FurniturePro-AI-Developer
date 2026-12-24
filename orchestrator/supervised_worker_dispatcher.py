@@ -1,12 +1,12 @@
-"""Process-backed worker fleet dispatcher.
+"""Cross-platform process-backed worker fleet dispatcher.
 
-This is an opt-in POSIX execution path. It supervises one isolated child per
-worker while retaining bounded concurrency and per-worker result isolation.
-It deliberately does not retry failed or ambiguous provider executions.
+The POSIX and Windows paths use fixed trusted launchers with bounded
+concurrency, per-worker result isolation, and no automatic retries.
 """
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event, Lock
@@ -19,6 +19,10 @@ from .worker_process_client import (
     run_trusted_sqlite_openrouter_child,
 )
 from .worker_process_spec import WorkerProcessSpec
+from .windows_worker_process_client import (
+    run_trusted_postgresql_openrouter_windows_child,
+    run_trusted_sqlite_openrouter_windows_child,
+)
 
 
 class SupervisedFleetDispatchError(ValueError):
@@ -128,14 +132,22 @@ def run_supervised_worker_fleet(
             if spec.backend == "sqlite":
                 if database_url is not None:
                     raise SupervisedFleetDispatchError("SQLite workers must not receive a database URL.")
-                run = run_trusted_sqlite_openrouter_child(
+                launcher = (
+                    run_trusted_sqlite_openrouter_windows_child
+                    if os.name == "nt" else run_trusted_sqlite_openrouter_child
+                )
+                run = launcher(
                     spec, api_key, cwd=code_root,
                     cancel_check=cancellation_requested,
                 )
             elif spec.backend == "postgresql":
                 if not isinstance(database_url, str):
                     raise SupervisedFleetDispatchError("PostgreSQL workers require a database URL.")
-                run = run_trusted_postgresql_openrouter_child(
+                launcher = (
+                    run_trusted_postgresql_openrouter_windows_child
+                    if os.name == "nt" else run_trusted_postgresql_openrouter_child
+                )
+                run = launcher(
                     spec, api_key, database_url, cwd=code_root,
                     cancel_check=cancellation_requested,
                 )
