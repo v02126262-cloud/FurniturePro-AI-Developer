@@ -256,6 +256,12 @@ class PostgreSQLFencedRunStoreTests(unittest.TestCase):
             len(run.artifacts),
         )
         self.assertTrue(any("lease_until > clock_timestamp()" in sql for sql, _ in connection.statements))
+        artifact_reads = [
+            sql.lower() for sql, _ in connection.statements
+            if "from artifacts" in sql.lower()
+        ]
+        self.assertTrue(artifact_reads)
+        self.assertTrue(all("for update" not in sql for sql in artifact_reads))
         self.assertEqual(connection.commits, 1)
         self.assertEqual(connection.rollbacks, 0)
         self.assertTrue(connection.closed)

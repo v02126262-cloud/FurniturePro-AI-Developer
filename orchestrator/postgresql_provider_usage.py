@@ -9,8 +9,19 @@ import uuid
 from .provider_usage import ProviderUsageLedgerError
 
 
+_PROVIDER_ATTEMPT_LOCK_NAMESPACE = 731904223
+
+
 class PostgreSQLProviderUsageLedger:
     """Append-only request lifecycle, operator reconciliation, and telemetry."""
+
+    @staticmethod
+    def _lock_attempt(cursor, attempt_id: str) -> None:
+        """Serialize terminal and reconciliation writes without row-locking an append-only table."""
+        cursor.execute(
+            "SELECT pg_advisory_xact_lock(%s, hashtext(%s))",
+            (_PROVIDER_ATTEMPT_LOCK_NAMESPACE, attempt_id),
+        )
 
     def __init__(self, connection_factory: Callable[[], Any]):
         if not callable(connection_factory):
@@ -168,11 +179,12 @@ class PostgreSQLProviderUsageLedger:
         cursor = None
         try:
             cursor = connection.cursor()
+            self._lock_attempt(cursor, attempt_id)
             cursor.execute(
                 """SELECT provider_id,model_id,role,task_id,phase
                    FROM provider_request_events
                    WHERE attempt_id=%s AND event_type='started'
-                   ORDER BY event_id LIMIT 1 FOR UPDATE""",
+                   ORDER BY event_id LIMIT 1""",
                 (attempt_id,),
             )
             started = cursor.fetchone()
@@ -298,9 +310,10 @@ class PostgreSQLProviderUsageLedger:
         cursor = None
         try:
             cursor = connection.cursor()
+            self._lock_attempt(cursor, attempt_id)
             cursor.execute(
                 """SELECT 1 FROM provider_request_events
-                   WHERE attempt_id=%s AND event_type='started' FOR UPDATE""",
+                   WHERE attempt_id=%s AND event_type='started'""",
                 (attempt_id,),
             )
             if cursor.fetchone() is None:

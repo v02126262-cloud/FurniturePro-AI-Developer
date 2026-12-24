@@ -4151,6 +4151,60 @@ COMMIT;
             connection.close()
         self.assertEqual(count, 1)
 
+    def test_concurrent_provider_terminal_and_reconciliation_have_one_winner(self):
+        ledger = PostgreSQLProviderUsageLedger(self.connect)
+        attempt = ledger.begin_request(
+            provider_id="journal-race-provider",
+            model_id="journal-race-model",
+            role="specialist",
+            task_id="journal-race-task",
+            phase="implementation",
+            now=self.now,
+        )
+        barrier = Barrier(2)
+
+        def finish():
+            barrier.wait(timeout=10)
+            try:
+                ledger.finish_request(attempt, "response_received", now=self.now)
+                return "committed"
+            except ValueError:
+                return "rejected"
+
+        def reconcile():
+            barrier.wait(timeout=10)
+            try:
+                ledger.reconcile_request(
+                    attempt,
+                    actor_id="operator-race",
+                    resolution="confirmed_received",
+                    evidence_ref="ticket-race",
+                    now=self.now,
+                )
+                return "committed"
+            except ValueError:
+                return "rejected"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(lambda fn: fn(), (finish, reconcile)))
+
+        self.assertEqual(outcomes.count("committed"), 1)
+        self.assertEqual(outcomes.count("rejected"), 1)
+        history = ledger.request_attempt(attempt)
+        terminal_events = [
+            row for row in history
+            if row["event_type"] != "started"
+        ]
+        connection = self.connect()
+        try:
+            reconciliations = connection.execute(
+                "SELECT COUNT(*) FROM provider_request_reconciliations WHERE attempt_id=%s",
+                (attempt,),
+            ).fetchone()[0]
+        finally:
+            connection.close()
+        self.assertEqual(len(terminal_events) + reconciliations, 1)
+
     def test_provider_request_terminal_and_reconciliation_are_serialized(self):
         ledger = PostgreSQLProviderUsageLedger(self.connect)
         attempt = ledger.begin_request(

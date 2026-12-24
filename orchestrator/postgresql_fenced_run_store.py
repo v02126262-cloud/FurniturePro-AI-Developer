@@ -257,7 +257,7 @@ class PostgreSQLFencedRunStore:
 
             cursor.execute(
                 """SELECT artifact_id,task_id,role,kind,content,phase
-                   FROM artifacts WHERE task_id=%s ORDER BY artifact_id FOR UPDATE""",
+                   FROM artifacts WHERE task_id=%s ORDER BY artifact_id""",
                 (task_id,),
             )
             stored_rows = cursor.fetchall()
