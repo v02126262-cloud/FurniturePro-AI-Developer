@@ -124,7 +124,7 @@ The PostgreSQL CI and a matching Linux x86_64 Python 3.12 staging VM can install
 python -m pip install --require-hashes --only-binary=:all: -r requirements-postgresql-py312-linux-x86_64.lock
 ```
 
-This lock deliberately rejects source builds and verifies the SHA-256 of the supported wheels. It must not be used unchanged on another Python version, operating system, architecture, or libc target. The current PyPI release files report no provenance attestations; an approved build/provenance process is still a supply-chain gate.
+This lock deliberately rejects source builds and verifies the SHA-256 of the supported wheels. It must not be used unchanged on another Python version, operating system, architecture, or libc target. The pinned `psycopg` and `psycopg-binary` artifacts currently have no PyPI provenance attestations; the pinned `typing-extensions` wheel does. An approved build/provenance process is still a supply-chain gate.
 
 ### Phase B — isolated Yandex Cloud development environment
 1. The operator creates a separate non-production folder and confirms region availability, quotas, budget alerts and a maximum monthly spend.
