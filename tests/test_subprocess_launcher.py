@@ -234,7 +234,9 @@ class PosixSubprocessLauncherTests(unittest.TestCase):
                 "from orchestrator.subprocess_launcher import PosixSubprocessLauncher; "
                 "launcher=PosixSubprocessLauncher(cwd=sys.argv[1], environment={'PATH':'/usr/bin:/bin'}); "
                 "handle=launcher((sys.executable, '-c', 'import time; time.sleep(30)')); "
-                "open(sys.argv[2], 'w', encoding='ascii').write(str(handle._process.pid)); "
+                "with open(sys.argv[2], 'w', encoding='ascii') as marker_file: "
+                "marker_file.write(str(handle._process.pid)); "
+                "marker_file.flush(); os.fsync(marker_file.fileno()); "
                 "os._exit(0)"
             )
             helper_environment = dict(os.environ)
@@ -248,12 +250,18 @@ class PosixSubprocessLauncherTests(unittest.TestCase):
             child_pid = None
             try:
                 deadline = time.monotonic() + 5.0
-                while time.monotonic() < deadline and not os.path.exists(marker):
+                marker_contents = ""
+                while time.monotonic() < deadline:
+                    if os.path.exists(marker):
+                        with open(marker, encoding="ascii") as marker_file:
+                            marker_contents = marker_file.read().strip()
+                        if marker_contents:
+                            break
                     if helper.poll() is not None and helper.returncode != 0:
                         self.fail("crash helper failed before publishing child PID")
                     time.sleep(0.01)
-                self.assertTrue(os.path.exists(marker), "crash helper did not publish child PID")
-                child_pid = int(open(marker, encoding="ascii").read())
+                self.assertTrue(marker_contents, "crash helper did not publish child PID")
+                child_pid = int(marker_contents)
                 self.assertEqual(helper.wait(timeout=5.0), 0)
 
                 # The child is intentionally still alive after its owner exits.
