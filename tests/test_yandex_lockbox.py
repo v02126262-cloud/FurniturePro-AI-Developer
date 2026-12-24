@@ -119,6 +119,23 @@ class YandexLockboxTests(unittest.TestCase):
             [16_385, 32_769],
         )
 
+    def test_rejects_lockbox_payload_for_a_different_pinned_version(self):
+        payload = json.dumps({
+            "versionId": "unexpected-version",
+            "entries": [
+                {"key": "OPENROUTER_API_KEY", "textValue": "provider-secret"},
+                {"key": "WORKER_DATABASE_URL", "textValue": "postgresql://worker@db/app?sslmode=verify-full"},
+            ],
+        }).encode("utf-8")
+        opener, _calls, responses = self._successful_opener(payload=payload)
+        with self.assertRaisesRegex(YandexLockboxError, "different secret version"):
+            load_yandex_lockbox_secrets(
+                "secret-id",
+                version_id="expected-version",
+                opener=opener,
+            )
+        self.assertTrue(all(response.closed for response in responses))
+
     def test_rejects_bad_secret_id_before_any_network_request(self):
         calls = []
         with self.assertRaises(YandexLockboxError):
