@@ -1,8 +1,14 @@
+import io
+import json
 import unittest
+from contextlib import redirect_stdout
+from os import environ
+from unittest.mock import patch
 
 from orchestrator.persistence_config import (
     PersistenceConfigurationError,
     load_persistence_configuration,
+    main as persistence_main,
 )
 
 
@@ -52,6 +58,88 @@ class PersistenceConfigurationTests(unittest.TestCase):
     def test_postgres_requires_database_url(self):
         with self.assertRaisesRegex(PersistenceConfigurationError, "DATABASE_URL is required"):
             load_persistence_configuration({"AI_DEV_PERSISTENCE_BACKEND": "postgresql"})
+
+    def test_postgres_lockbox_source_does_not_require_parent_database_url(self):
+        config = load_persistence_configuration({
+            "AI_DEV_PERSISTENCE_BACKEND": "postgresql",
+            "AI_DEV_WORKER_TOPOLOGY": "multi_host",
+            "AI_DEV_POSTGRES_SECRET_SOURCE": "yandex_lockbox",
+            "FURNITUREPRO_YANDEX_LOCKBOX_SECRET_ID": "lockbox-secret-123",
+            "FURNITUREPRO_YANDEX_LOCKBOX_VERSION_ID": "lockbox-version-456",
+        })
+        self.assertEqual(config.database_host, None)
+        self.assertIsNone(config.database_url)
+        self.assertEqual(config.database_secret_source, "yandex_lockbox")
+        self.assertFalse(config.runtime_ready)
+        summary = config.public_summary()
+        self.assertEqual(summary["database_secret_source"], "yandex_lockbox")
+        rendered = repr(config) + str(summary)
+        self.assertNotIn("lockbox-secret-123", rendered)
+        self.assertNotIn("lockbox-version-456", rendered)
+
+    def test_postgres_lockbox_rejects_direct_credentials_and_fallback_values(self):
+        for direct_values in (
+            {"DATABASE_URL": "postgresql://worker:secret@db/app?sslmode=verify-full"},
+            {"WORKER_DATABASE_URL": "postgresql://worker:secret@db/app?sslmode=verify-full"},
+            {"OPENROUTER_API_KEY": "provider-secret"},
+        ):
+            with self.subTest(direct_values=tuple(direct_values)):
+                with self.assertRaisesRegex(PersistenceConfigurationError, "must not be combined"):
+                    load_persistence_configuration({
+                        "AI_DEV_PERSISTENCE_BACKEND": "postgresql",
+                        "AI_DEV_POSTGRES_SECRET_SOURCE": "yandex_lockbox",
+                        "FURNITUREPRO_YANDEX_LOCKBOX_SECRET_ID": "lockbox-secret-123",
+                        **direct_values,
+                    })
+
+    def test_postgres_lockbox_requires_a_valid_secret_id_and_valid_optional_version(self):
+        invalid_configurations = (
+            {
+                "AI_DEV_POSTGRES_SECRET_SOURCE": "yandex_lockbox",
+                "FURNITUREPRO_YANDEX_LOCKBOX_SECRET_ID": "../other-secret",
+            },
+            {
+                "AI_DEV_POSTGRES_SECRET_SOURCE": "yandex_lockbox",
+                "FURNITUREPRO_YANDEX_LOCKBOX_SECRET_ID": "lockbox-secret-123",
+                "FURNITUREPRO_YANDEX_LOCKBOX_VERSION_ID": "../other-version",
+            },
+            {
+                "AI_DEV_POSTGRES_SECRET_SOURCE": "yandex_lockbox",
+                "FURNITUREPRO_YANDEX_LOCKBOX_VERSION_ID": "version-without-secret",
+            },
+        )
+        for values in invalid_configurations:
+            with self.subTest(values=tuple(values)):
+                with self.assertRaises(PersistenceConfigurationError):
+                    load_persistence_configuration({
+                        "AI_DEV_PERSISTENCE_BACKEND": "postgresql",
+                        **values,
+                    })
+
+    def test_postgres_lockbox_references_require_explicit_lockbox_source(self):
+        with self.assertRaisesRegex(PersistenceConfigurationError, "require AI_DEV_POSTGRES_SECRET_SOURCE"):
+            load_persistence_configuration({
+                "AI_DEV_PERSISTENCE_BACKEND": "postgresql",
+                "FURNITUREPRO_YANDEX_LOCKBOX_SECRET_ID": "lockbox-secret-123",
+            })
+
+    def test_postgres_preflight_returns_documented_blocked_exit_code_three(self):
+        values = {
+            "AI_DEV_PERSISTENCE_BACKEND": "postgresql",
+            "AI_DEV_POSTGRES_SECRET_SOURCE": "yandex_lockbox",
+            "FURNITUREPRO_YANDEX_LOCKBOX_SECRET_ID": "lockbox-secret-123",
+            "FURNITUREPRO_YANDEX_LOCKBOX_VERSION_ID": "lockbox-version-456",
+        }
+        output = io.StringIO()
+        with patch.dict(environ, values, clear=True), redirect_stdout(output):
+            exit_code = persistence_main()
+        self.assertEqual(exit_code, 3)
+        report = json.loads(output.getvalue())
+        self.assertFalse(report["ready"])
+        self.assertEqual(report["database_secret_source"], "yandex_lockbox")
+        self.assertIn("least-privilege", report["blocker"])
+        self.assertNotIn("lockbox-secret-123", output.getvalue())
+        self.assertNotIn("lockbox-version-456", output.getvalue())
 
     def test_postgres_requires_tls(self):
         with self.assertRaisesRegex(PersistenceConfigurationError, "sslmode"):
