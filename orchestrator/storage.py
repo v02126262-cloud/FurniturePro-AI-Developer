@@ -27,7 +27,13 @@ def _json(value: Any) -> str:
 
 
 def _spec_data(spec: TaskSpec) -> dict[str, Any]:
-    return {"task": spec.task, "project": spec.project, "allowed_paths": list(spec.allowed_paths)}
+    return {
+        "task": spec.task, "project": spec.project,
+        "allowed_paths": list(spec.allowed_paths),
+        "required_capabilities": list(spec.required_capabilities),
+        "required_roles": list(spec.required_roles),
+        "priority": spec.priority,
+    }
 
 
 def _workflow_data(state: WorkflowState) -> dict[str, Any]:
@@ -293,6 +299,9 @@ class SQLiteRunStore:
             spec = TaskSpec(
                 task=spec_data["task"], project=spec_data["project"],
                 allowed_paths=tuple(spec_data["allowed_paths"]),
+                required_capabilities=tuple(spec_data.get("required_capabilities", ())),
+                required_roles=tuple(spec_data.get("required_roles", ())),
+                priority=spec_data.get("priority", 0),
             )
             workflow = WorkflowState(
                 phase=Phase(workflow_data["phase"]),
