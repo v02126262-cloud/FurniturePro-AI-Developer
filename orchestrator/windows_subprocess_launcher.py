@@ -105,19 +105,25 @@ class WindowsProcessHandle(ProcessHandle):
                 self._emit((name, self._EOF))
 
     def _start_pumps(self) -> None:
-        if self._threads_started:
-            return
-        # Mark the one-shot startup attempt before starting either thread. If
-        # the second start fails, the first may already be running; the normal
-        # handle.close() path owns stopping and joining every started thread.
-        self._threads_started = True
-        try:
-            for thread in self._threads:
-                thread.start()
-        except Exception as exc:
-            raise WindowsSubprocessLauncherError(
-                "Windows output reader threads could not be started."
-            ) from exc
+        # Serialize startup with close(): otherwise close() could inspect an
+        # unstarted reader, return, and then have read_available start it.
+        with self._close_lock:
+            if self._closed:
+                raise WindowsSubprocessLauncherError(
+                    "Windows process handle is already closed."
+                )
+            if self._threads_started:
+                return
+            # Mark the one-shot startup attempt before starting either thread.
+            # If the second start fails, close() owns joining the first.
+            self._threads_started = True
+            try:
+                for thread in self._threads:
+                    thread.start()
+            except Exception as exc:
+                raise WindowsSubprocessLauncherError(
+                    "Windows output reader threads could not be started."
+                ) from exc
 
     def _close_stdin_handle(self) -> None:
         with self._stdin_lock:
