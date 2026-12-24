@@ -3,6 +3,7 @@ name: AI Developer Foundation CI
 on:
   push:
     branches:
+      - feature/supervised-worker-fleet-refresh-3
       - feature/approved-orphan-cleanup
       - feature/docker-cli-container-id-guard
       - feature/durable-remediation-dispatch
