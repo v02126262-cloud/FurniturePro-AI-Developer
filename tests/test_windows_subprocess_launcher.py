@@ -358,6 +358,40 @@ class WindowsStdinWriterUnitTests(unittest.TestCase):
         handle.close()
 
 
+class WindowsReaderBackpressureTests(unittest.TestCase):
+    def test_bounded_event_queue_stops_reader_cleanly_on_close(self):
+        reads = {11: 0, 12: 0}
+        reads_lock = threading.Lock()
+        both_reading = threading.Event()
+
+        class FakeApi:
+            def read_pipe_available(self, handle, max_bytes):
+                with reads_lock:
+                    reads[handle] += 1
+                    if all(value > 0 for value in reads.values()):
+                        both_reading.set()
+                return b"x" * max_bytes
+
+            def close_handle(self, handle):
+                pass
+
+        api = FakeApi()
+        resources = WindowsProcessResources(api, 1, 2, 3)
+        handle = WindowsProcessHandle(api, resources, 10, 11, 12)
+        handle._events = __import__("queue").Queue(maxsize=2)
+        handle.read_available(0, 1)
+        self.assertTrue(both_reading.wait(1))
+
+        deadline = time.monotonic() + 1
+        while handle._events.qsize() < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(handle._events.qsize(), 2)
+
+        handle.close()
+        self.assertTrue(all(not thread.is_alive() for thread in handle._threads))
+        self.assertEqual(handle._events.qsize(), 2)
+
+
 class WindowsReaderStartupFailureTests(unittest.TestCase):
     def test_partial_reader_startup_failure_is_reported_and_started_reader_is_joined(self):
         release = threading.Event()
