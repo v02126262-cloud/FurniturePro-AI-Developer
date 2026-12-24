@@ -2,7 +2,7 @@
 
 This joins the bounded spec, one-shot stdin handoff, process supervisor, and
 strict response decoder. It does not choose an executable, build an environment,
-or enable a production worker runtime.
+or enable the opt-in trusted worker runtimes.
 """
 from __future__ import annotations
 
