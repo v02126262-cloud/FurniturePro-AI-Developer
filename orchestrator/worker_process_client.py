@@ -20,6 +20,7 @@ from .worker_child import (
     decode_worker_child_frame,
 )
 from .worker_process_spec import WorkerProcessSpec
+from .worker_parent_death import current_linux_parent_thread_identity
 
 _MAX_REQUEST_FRAME_BYTES = 16_384
 _MAX_SUPERVISED_OUTPUT_BYTES = 10_000_000
