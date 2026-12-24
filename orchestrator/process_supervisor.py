@@ -161,6 +161,13 @@ def supervise_process(
                 exit_code = code
             if eof and code is not None:
                 exit_code = code
+                # EOF only proves that the captured pipes were closed. A child
+                # may have redirected its descriptors and remained in the
+                # session, so normal launcher exit must also prove group exit.
+                if not handle.wait_group(float(termination_grace_seconds)):
+                    terminated = True
+                    exit_code = _stop_process(handle, float(termination_grace_seconds))
+                process_group_stopped = True
                 break
 
         if exit_code is None:
