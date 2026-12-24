@@ -149,10 +149,12 @@ class PosixWorkerParentCrashRecoveryTests(unittest.TestCase):
                 )
                 self.assertFalse(report["automatic_provider_retry"])
 
-                with SQLiteTaskQueue(queue_db) as recovery_queue, \\
-                        SQLiteRunStore(queue_db) as recovery_store, \\
-                        SQLiteApprovalLedger(queue_db) as approvals, \\
-                        SQLiteProviderUsageLedger(provider_db) as ledger:
+                with (
+                    SQLiteTaskQueue(queue_db) as recovery_queue,
+                    SQLiteRunStore(queue_db) as recovery_store,
+                    SQLiteApprovalLedger(queue_db) as approvals,
+                    SQLiteProviderUsageLedger(provider_db) as ledger,
+                ):
                     gateway = type("RecoveryGateway", (), {"telemetry_ledger": ledger})()
                     recovery = run_one_iteration(
                         "worker-after-parent-crash", gateway, recovery_queue,
