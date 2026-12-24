@@ -104,7 +104,7 @@ class LinuxParentDeathProtectionTests(unittest.TestCase):
                 pass
 
     def test_parent_crash_before_install_is_detected_by_ppid_recheck(self):
-        child_pid, ready_seen = self._run_crash_helper(delay_before_install=0.2)
+        child_pid, ready_seen = self._run_crash_helper(delay_before_install=1.0)
         try:
             self.assertFalse(ready_seen, "child installed protection after its parent was gone")
             deadline = time.monotonic() + 3.0
