@@ -25,6 +25,10 @@ from .windows_worker_process_client import (
 )
 
 
+# Per-dispatch safety ceiling; this is not a cross-process/global fleet quota.
+MAX_SUPERVISED_FLEET_PARALLEL_WORKERS = 4
+
+
 class SupervisedFleetDispatchError(ValueError):
     """Raised when a supervised fleet plan is invalid."""
 
@@ -77,9 +81,11 @@ def run_supervised_worker_fleet(
     if (
         isinstance(max_parallel_workers, bool)
         or not isinstance(max_parallel_workers, int)
-        or not 1 <= max_parallel_workers <= len(ids)
+        or not 1 <= max_parallel_workers <= min(len(ids), MAX_SUPERVISED_FLEET_PARALLEL_WORKERS)
     ):
-        raise SupervisedFleetDispatchError("max_parallel_workers is outside the worker count.")
+        raise SupervisedFleetDispatchError(
+            "max_parallel_workers must be between 1 and the per-dispatch safety ceiling."
+        )
     if should_stop is not None and not callable(should_stop):
         raise SupervisedFleetDispatchError("should_stop must be callable when supplied.")
 
