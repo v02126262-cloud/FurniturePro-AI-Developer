@@ -15,9 +15,13 @@ def main() -> int:
     """Install lifecycle protection, then serve exactly one framed request."""
     # This must precede worker_child/worker_runtime imports. On Linux, absence
     # of the trusted parent PID is a hard failure rather than a silent fallback.
-    install_linux_parent_death_signal(
-        os.environ.get(_PARENT_PID_ENVIRONMENT_NAME, "")
-    )
+    try:
+        install_linux_parent_death_signal(
+            os.environ.get(_PARENT_PID_ENVIRONMENT_NAME, "")
+        )
+    except Exception:
+        # Fail closed without printing process metadata or environment values.
+        return 2
     from .worker_child import serve_worker_child
     from .worker_runtime import run_trusted_sqlite_worker_runtime
 
