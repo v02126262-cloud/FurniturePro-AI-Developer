@@ -147,8 +147,8 @@ reissuing the provider call. A `not_sent` terminal event is treated as evidence
 that the request did not reach the provider and therefore does not require
 manual reconciliation. Lease-loss propagation is covered at the controller,
 worker-loop, and parent-child response boundaries. The fixed parent launcher constructs a minimal environment containing
-`OPENROUTER_API_KEY` and, on Linux, the non-secret parent PID bootstrap value;
-the credential remains the only value forwarded to the worker runtime. This
+`OPENROUTER_API_KEY` and, on Linux, the non-secret parent PID/TID/starttime
+bootstrap values; the credential remains the only value forwarded to the worker runtime. This
 path is implemented but remains opt-in. Until
 those checks are complete, the existing thread dispatcher remains the
 supported default. No autonomous worker service or deployment is enabled.
