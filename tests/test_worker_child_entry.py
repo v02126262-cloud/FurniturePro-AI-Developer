@@ -12,6 +12,37 @@ from orchestrator.worker_process_spec import WorkerProcessSpec
 
 
 class WorkerChildEntryTests(unittest.TestCase):
+    def test_fixed_entrypoint_allowlists_postgresql_dsn_for_trusted_runtime_only(self):
+        captured = {}
+        def fake_serve(input_stream, output_stream, **kwargs):
+            captured.update(kwargs)
+
+        with patch("orchestrator.worker_child_entry.install_linux_parent_death_signal"), patch(
+            "orchestrator.worker_child.serve_worker_child", side_effect=fake_serve
+        ), patch.dict(
+            os.environ,
+            {
+                "OPENROUTER_API_KEY": "provider-secret",
+                "WORKER_DATABASE_URL": "postgresql://worker:db-secret@db.example/app",
+                "UNRELATED_SECRET": "must-not-pass",
+            },
+            clear=True,
+        ):
+            self.assertEqual(main(), 0)
+        self.assertEqual(
+            captured["allowed_environment_names"],
+            ("OPENROUTER_API_KEY", "WORKER_DATABASE_URL"),
+        )
+        self.assertEqual(
+            set(captured["environment"]),
+            {"OPENROUTER_API_KEY", "WORKER_DATABASE_URL"},
+        )
+        self.assertEqual(
+            captured["runtime_factory"].__name__, "run_trusted_worker_runtime"
+        )
+        self.assertTrue(callable(captured["postgresql_connect"]))
+        self.assertNotIn("UNRELATED_SECRET", captured["environment"])
+
     def test_fixed_entrypoint_runs_one_sqlite_runtime_request_with_minimal_environment(self):
         with tempfile.TemporaryDirectory() as directory:
             spec = WorkerProcessSpec(
