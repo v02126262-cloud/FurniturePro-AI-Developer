@@ -183,6 +183,7 @@ class PosixSubprocessLauncher:
             # directory permissions prevent replacement by a different UID;
             # the Engine API probe separately verifies SO_PEERCRED.
             validate_docker_socket_path(docker_host[len("unix://"):])
+        process: subprocess.Popen[bytes] | None = None
         try:
             process = subprocess.Popen(
                 argv,
@@ -198,4 +199,24 @@ class PosixSubprocessLauncher:
             )
             return PosixSubprocessHandle(process)
         except (OSError, ValueError) as exc:
+            if process is not None:
+                # Popen has already created an isolated session. If handle
+                # initialization fails, terminate that session before
+                # returning the launch error; otherwise the child is orphaned.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                except OSError:
+                    pass
+                try:
+                    process.wait(timeout=1.0)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+                for stream in (process.stdout, process.stderr, process.stdin):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except OSError:
+                            pass
             raise SubprocessAdapterError("Trusted subprocess launch failed.") from exc
