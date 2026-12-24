@@ -52,6 +52,7 @@ class FakeTokenBudgetStore:
         self.settlements = []
         self.dispatches = []
         self.releases = []
+        self.confirmed_releases = []
 
     def configure_limit(self, provider_id, model_id, daily_limit, now=None):
         self.configured.append((provider_id, model_id, daily_limit))
@@ -68,6 +69,10 @@ class FakeTokenBudgetStore:
 
     def release_not_dispatched(self, reservation_id, now=None):
         self.releases.append(reservation_id)
+        return True
+
+    def release_confirmed_not_sent(self, reservation_id, now=None):
+        self.confirmed_releases.append(reservation_id)
         return True
 
     def recover_not_dispatched(self, older_than):
