@@ -11,7 +11,7 @@ import json
 import re
 from typing import Callable
 from urllib.parse import quote, urlencode
-from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 _METADATA_TOKEN_URL = (
@@ -134,7 +134,7 @@ def _get_access_token(*, opener: Callable[..., object]) -> str:
     except UnicodeEncodeError:
         token_size = 0
     if (not isinstance(token, str) or not token.strip()
-            or token_size > 8_192 or token_size == 0 or "\\x00" in token):
+            or token_size > 8_192 or token_size == 0 or "\x00" in token):
         raise YandexLockboxError(
             "VM metadata did not provide a valid service-account access token."
         )
