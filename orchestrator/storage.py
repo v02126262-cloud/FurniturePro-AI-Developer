@@ -13,9 +13,17 @@ from typing import Any
 
 from .agents import Phase, Role, WorkflowState
 from .dispatcher import Artifact, Assignment, TaskRun, validate_run_snapshot
-from .task_contract import TaskSpec
+from .task_contract import TaskSpec, parse_task
 
 SCHEMA_VERSION = 2
+
+
+def _stored_spec_matches(stored_json: str, expected: TaskSpec) -> bool:
+    """Compare semantic task contracts, including legacy JSON with omitted defaults."""
+    try:
+        return parse_task(json.loads(stored_json)) == expected
+    except (ValueError, TypeError, KeyError):
+        return False
 
 
 class RunStoreError(ValueError):
@@ -174,7 +182,7 @@ class SQLiteRunStore:
                         (run.task_id, spec_json, workflow_json, assignments_json),
                     )
                 else:
-                    if existing["spec_json"] != spec_json or existing["assignments_json"] != assignments_json:
+                    if not _stored_spec_matches(existing["spec_json"], run.spec) or existing["assignments_json"] != assignments_json:
                         raise RunStoreError("A saved task's specification and assignments are immutable.")
                     self._connection.execute(
                         "UPDATE task_runs SET workflow_json = ? WHERE task_id = ?",
