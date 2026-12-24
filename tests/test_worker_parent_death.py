@@ -70,17 +70,12 @@ class LinuxParentDeathProtectionTests(unittest.TestCase):
                     time.sleep(0.01)
                 self.assertIsNotNone(child_pid, "crash helper did not publish child PID")
                 self.assertEqual(helper.wait(timeout=5.0), 0)
-                return child_pid, ready
+                ready_seen = os.path.exists(ready)
+                return child_pid, ready_seen
             finally:
                 if helper.poll() is None:
                     helper.kill()
                     helper.wait(timeout=5.0)
-                # The child has its own process group, so cleanup is precise.
-                if child_pid is not None:
-                    try:
-                        os.killpg(child_pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
 
     @staticmethod
     def _process_state(pid: int) -> str | None:
@@ -92,25 +87,38 @@ class LinuxParentDeathProtectionTests(unittest.TestCase):
         return raw.rsplit(")", 1)[1].strip().split()[0]
 
     def test_parent_crash_after_install_kills_worker(self):
-        child_pid, _ = self._run_crash_helper(delay_before_install=0.0)
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline:
-            state = self._process_state(child_pid)
-            if state is None or state in {"Z", "X"}:
-                return
-            time.sleep(0.02)
-        self.fail("Worker remained alive after its parent process exited.")
+        child_pid, ready_seen = self._run_crash_helper(delay_before_install=0.0)
+        try:
+            self.assertTrue(ready_seen, "child did not confirm protection before parent exit")
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                state = self._process_state(child_pid)
+                if state is None or state in {"Z", "X"}:
+                    return
+                time.sleep(0.02)
+            self.fail("Worker remained alive after its parent process exited.")
+        finally:
+            try:
+                os.killpg(child_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
     def test_parent_crash_before_install_is_detected_by_ppid_recheck(self):
-        child_pid, ready = self._run_crash_helper(delay_before_install=0.2)
-        self.assertFalse(os.path.exists(ready), "child installed protection after its parent was gone")
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline:
-            state = self._process_state(child_pid)
-            if state is None or state in {"Z", "X"}:
-                return
-            time.sleep(0.02)
-        self.fail("Late-starting worker did not fail closed after parent exit.")
+        child_pid, ready_seen = self._run_crash_helper(delay_before_install=0.2)
+        try:
+            self.assertFalse(ready_seen, "child installed protection after its parent was gone")
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                state = self._process_state(child_pid)
+                if state is None or state in {"Z", "X"}:
+                    return
+                time.sleep(0.02)
+            self.fail("Late-starting worker did not fail closed after parent exit.")
+        finally:
+            try:
+                os.killpg(child_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
 
 if __name__ == "__main__":
