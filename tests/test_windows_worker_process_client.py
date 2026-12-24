@@ -46,7 +46,7 @@ class TrustedWindowsWorkerClientTests(unittest.TestCase):
         env = kwargs["environment"]
         self.assertEqual(env["OPENROUTER_API_KEY"], "unit-test-key")
         self.assertNotIn("WORKER_DATABASE_URL", env)
-        self.assertNotIn("PATH", ())  # argv is fixed below, not environment-derived
+        self.assertLessEqual(set(env), {"SYSTEMROOT", "WINDIR", "PATH", "TEMP", "TMP", "OPENROUTER_API_KEY"})
         argv = run_child.call_args.args[1]
         self.assertEqual(argv[1:], ("-m", "orchestrator.worker_child_entry"))
         self.assertNotIn("unit-test-key", argv)
