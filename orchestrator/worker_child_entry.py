@@ -14,7 +14,12 @@ _PARENT_STARTTIME_ENVIRONMENT_NAME = "_FURNITUREPRO_PARENT_STARTTIME"
 
 
 def _connect_postgresql(database_url: str):
-    """Load the optional driver only when a PostgreSQL child is actually used."""
+    """Open PostgreSQL only after enforcing certificate and hostname verification."""
+    # Keep the check at the actual connection boundary as defense in depth;
+    # the child bootstrap also validates the DSN before constructing runtime.
+    from .worker_child import _validate_database_url
+
+    _validate_database_url(database_url)
     import psycopg
 
     return psycopg.connect(

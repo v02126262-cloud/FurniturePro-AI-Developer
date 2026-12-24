@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import os
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 
 class PersistenceConfigurationError(ValueError):
@@ -70,7 +70,7 @@ def _postgres_target(database_url: str | None) -> str:
         parsed = urlsplit(database_url.strip())
         # Accessing .port also validates malformed port values.
         _ = parsed.port
-        query = parse_qs(parsed.query, keep_blank_values=True)
+        query_pairs = parse_qsl(parsed.query, keep_blank_values=True)
     except ValueError as exc:
         raise PersistenceConfigurationError(
             "DATABASE_URL is malformed; connection details were not displayed."
@@ -83,12 +83,10 @@ def _postgres_target(database_url: str | None) -> str:
         raise PersistenceConfigurationError(
             "DATABASE_URL must not contain a fragment."
         )
-    ssl_modes = query.get("sslmode", [])
-    if len(ssl_modes) != 1 or ssl_modes[0] not in {
-        "require", "verify-ca", "verify-full"
-    }:
+    ssl_modes = [value for key, value in query_pairs if key.lower() == "sslmode"]
+    if ssl_modes != ["verify-full"]:
         raise PersistenceConfigurationError(
-            "PostgreSQL DATABASE_URL must set sslmode=require, verify-ca, or verify-full."
+            "PostgreSQL DATABASE_URL must set exactly one sslmode=verify-full parameter."
         )
     return parsed.hostname
 

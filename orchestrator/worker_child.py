@@ -138,10 +138,18 @@ def _validate_database_url(value: str) -> None:
         )
         # Force parsing of the port here; malformed ports raise ValueError.
         _ = parsed.port
+        query_pairs = parse_qsl(parsed.query, keep_blank_values=True)
     except ValueError as exc:
         raise WorkerChildError("Database connection reference is malformed.") from exc
     if not valid:
         raise WorkerChildError("PostgreSQL requires a valid database URL.")
+    # Treat case variants and percent-encoded parameter names as sslmode too.
+    # This rejects ambiguous libpq connection strings before any socket opens.
+    ssl_modes = [value for key, value in query_pairs if key.lower() == "sslmode"]
+    if ssl_modes != ["verify-full"]:
+        raise WorkerChildError(
+            "PostgreSQL worker connections require exactly one sslmode=verify-full parameter."
+        )
 
 
 def _resolve_child_secrets(

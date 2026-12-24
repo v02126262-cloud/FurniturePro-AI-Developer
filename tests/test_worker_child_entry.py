@@ -6,12 +6,30 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from orchestrator.worker_child import decode_worker_child_frame, write_ipc_frame
+from orchestrator.worker_child import WorkerChildError, decode_worker_child_frame, write_ipc_frame
+from orchestrator.worker_child_entry import _connect_postgresql
 from orchestrator.worker_child_entry import main
 from orchestrator.worker_process_spec import WorkerProcessSpec
 
 
 class WorkerChildEntryTests(unittest.TestCase):
+    def test_postgresql_connector_enforces_verify_full_before_connecting(self):
+        with self.assertRaises(WorkerChildError):
+            _connect_postgresql("postgresql://worker@db.example/app?sslmode=require")
+
+        calls = []
+        fake_driver = SimpleNamespace(
+            connect=lambda *args, **kwargs: calls.append((args, kwargs)) or object()
+        )
+        dsn = "postgresql://worker@db.example/app?sslmode=verify-full"
+        with patch.dict("sys.modules", {"psycopg": fake_driver}):
+            connection = _connect_postgresql(dsn)
+        self.assertIsNotNone(connection)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], (dsn,))
+        self.assertEqual(calls[0][1]["connect_timeout"], 10)
+        self.assertEqual(calls[0][1]["application_name"], "furniturepro-worker-child")
+
     def test_fixed_entrypoint_allowlists_postgresql_dsn_for_trusted_runtime_only(self):
         captured = {}
         def fake_serve(input_stream, output_stream, **kwargs):
@@ -23,7 +41,7 @@ class WorkerChildEntryTests(unittest.TestCase):
             os.environ,
             {
                 "OPENROUTER_API_KEY": "provider-secret",
-                "WORKER_DATABASE_URL": "postgresql://worker:db-secret@db.example/app",
+                "WORKER_DATABASE_URL": "postgresql://worker:db-secret@db.example/app?sslmode=verify-full",
                 "UNRELATED_SECRET": "must-not-pass",
             },
             clear=True,
@@ -82,7 +100,7 @@ class WorkerChildEntryTests(unittest.TestCase):
 
 
     def test_postgresql_probe_failure_exits_without_leaking_dsn_or_traceback(self):
-        dsn = "postgresql://worker:probe-secret@db.example/app"
+        dsn = "postgresql://worker:probe-secret@db.example/app?sslmode=verify-full"
         spec = WorkerProcessSpec(
             worker_id="entrypoint-pg-probe-failure",
             backend="postgresql",

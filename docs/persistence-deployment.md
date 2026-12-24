@@ -21,13 +21,16 @@ Exit codes:
 | `AI_DEV_WORKER_TOPOLOGY` | `single_host` (default), `multi_host` | Where workers may run. |
 | `AI_DEV_WORKER_ENABLED` | `true` / `false` (default false) | Declares whether a worker process will be started. |
 | `AI_DEV_SQLITE_PATH` | filesystem path | Durable local SQLite file; defaults to `./data/ai_developer.sqlite`. |
-| `DATABASE_URL` | PostgreSQL URI | Required for PostgreSQL; TLS via `sslmode=require`, `verify-ca`, or `verify-full` is mandatory. |
+| `DATABASE_URL` | PostgreSQL URI | Required for PostgreSQL; exactly one `sslmode=verify-full` parameter is mandatory. |
 
 ## Fail-closed rules
 
 - SQLite is supported only for a single-host deployment. A shared file may coordinate processes on one host; it is not a multi-host database.
 - An in-memory SQLite database is rejected when workers are enabled because independent connections do not share durable lease state.
 - SQLite workers are rejected on GitHub-hosted Actions when `GITHUB_ACTIONS=true`: each hosted runner is ephemeral and its local filesystem is not a cross-run queue.
+- PostgreSQL worker connections require exactly one `sslmode=verify-full` parameter. This enables TLS with CA-chain and server-hostname verification; `require`, `verify-ca`, duplicate parameters, and weaker modes are rejected.
+- The fixed child entrypoint repeats this validation immediately before `psycopg.connect()`; the deployment preflight alone is not treated as a security boundary.
+- The CA must be trusted by libpq through the system trust store or an operator-configured `sslrootcert`. Do not disable certificate or hostname verification to work around certificate errors.
 - Multi-host workers require a PostgreSQL configuration with TLS. Passing this check validates configuration syntax only; it does not authorize or start workers.
 - PostgreSQL adapter availability is reported accurately, but `runtime_ready` remains false until the bounded worker API passes the full CI matrix and the deployed service has operator-reviewed stop controls, shared database credentials, restore drills, and least-privilege enforcement.
 - Diagnostics expose the database hostname only. They never print the connection URI, username, password, or query credentials.

@@ -83,14 +83,31 @@ class PersistenceConfigurationTests(unittest.TestCase):
         self.assertNotIn("do-not-print", rendered)
         self.assertNotIn(secret_uri, rendered)
 
-    def test_postgres_accepts_required_tls_modes(self):
-        for mode in ("require", "verify-ca", "verify-full"):
-            with self.subTest(mode=mode):
-                config = load_persistence_configuration({
-                    "AI_DEV_PERSISTENCE_BACKEND": "postgresql",
-                    "DATABASE_URL": f"postgres://db.example.test/app?sslmode={mode}",
-                })
-                self.assertEqual(config.database_host, "db.example.test")
+    def test_postgres_requires_verify_full_and_rejects_weak_or_duplicate_modes(self):
+        invalid_urls = (
+            "postgres://db.example.test/app",
+            "postgres://db.example.test/app?sslmode=disable",
+            "postgres://db.example.test/app?sslmode=allow",
+            "postgres://db.example.test/app?sslmode=prefer",
+            "postgres://db.example.test/app?sslmode=require",
+            "postgres://db.example.test/app?sslmode=verify-ca",
+            "postgres://db.example.test/app?sslmode=verify-full&sslmode=disable",
+            "postgres://db.example.test/app?%73slmode=verify-full&sslmode=verify-full",
+        )
+        for database_url in invalid_urls:
+            with self.subTest(database_url=database_url):
+                with self.assertRaisesRegex(PersistenceConfigurationError, "verify-full"):
+                    load_persistence_configuration({
+                        "AI_DEV_PERSISTENCE_BACKEND": "postgresql",
+                        "DATABASE_URL": database_url,
+                    })
+
+    def test_postgres_accepts_only_verify_full(self):
+        config = load_persistence_configuration({
+            "AI_DEV_PERSISTENCE_BACKEND": "postgresql",
+            "DATABASE_URL": "postgres://db.example.test/app?sslmode=verify-full",
+        })
+        self.assertEqual(config.database_host, "db.example.test")
 
 
 if __name__ == "__main__":
