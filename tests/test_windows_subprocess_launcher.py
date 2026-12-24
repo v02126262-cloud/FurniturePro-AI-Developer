@@ -620,3 +620,36 @@ class WindowsSubprocessLauncherPlatformGuardTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class WindowsReaderDrainTests(unittest.TestCase):
+    def test_partial_reads_preserve_each_stream_bytes_before_eof(self):
+        payloads = {11: [b"stdout-first", b"-second"], 12: [b"stderr-first", b"-second"]}
+        locks = {11: threading.Lock(), 12: threading.Lock()}
+
+        class FakeApi:
+            def read_pipe_available(self, handle, max_bytes):
+                with locks[handle]:
+                    if payloads[handle]:
+                        return payloads[handle].pop(0)
+                    return None
+
+            def close_handle(self, handle):
+                pass
+
+        api = FakeApi()
+        resources = WindowsProcessResources(api, 1, 2, 3)
+        handle = WindowsProcessHandle(api, resources, 10, 11, 12)
+        stdout_parts = []
+        stderr_parts = []
+        eof = False
+        deadline = time.monotonic() + 2
+        try:
+            while not eof and time.monotonic() < deadline:
+                out, err, eof = handle.read_available(0.05, 3)
+                stdout_parts.append(out)
+                stderr_parts.append(err)
+            self.assertTrue(eof, "both streams should report EOF after draining")
+            self.assertEqual(b"".join(stdout_parts), b"stdout-first-second")
+            self.assertEqual(b"".join(stderr_parts), b"stderr-first-second")
+        finally:
+            handle.close()
