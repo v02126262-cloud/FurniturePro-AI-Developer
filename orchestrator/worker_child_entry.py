@@ -1,4 +1,4 @@
-"""Fixed executable entry point for the supervised SQLite/OpenRouter child."""
+"""Fixed executable entry point for supervised SQLite/PostgreSQL OpenRouter workers."""
 from __future__ import annotations
 
 import os
