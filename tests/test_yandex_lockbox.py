@@ -3,6 +3,7 @@ import unittest
 
 from orchestrator.yandex_lockbox import (
     YandexLockboxError,
+    _RejectRedirectHandler,
     load_yandex_lockbox_secrets,
 )
 
@@ -32,6 +33,22 @@ class FakeResponse:
 
 
 class YandexLockboxTests(unittest.TestCase):
+    def test_redirect_handler_refuses_to_follow_metadata_or_lockbox_redirects(self):
+        handler = _RejectRedirectHandler()
+        request = __import__("urllib.request").request.Request(
+            "https://payload.lockbox.api.cloud.yandex.net/lockbox/v1/secrets/secret/payload"
+        )
+        self.assertIsNone(
+            handler.redirect_request(
+                request,
+                None,
+                302,
+                "Found",
+                {"Location": "https://attacker.example/steal"},
+                "https://attacker.example/steal",
+            )
+        )
+
     def _valid_payload(self):
         return json.dumps({
             "versionId": "version-1",
