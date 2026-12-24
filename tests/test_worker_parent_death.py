@@ -322,32 +322,32 @@ class LinuxParentDeathProtectionTests(unittest.TestCase):
                         pass
 
 
-    def test_worker_parent_death_signal_does_not_kill_grandchild(self):
+    def test_worker_parent_death_signal_kills_worker_and_grandchild(self):
         project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with tempfile.TemporaryDirectory() as directory:
             marker_path = os.path.join(directory, "worker-and-grandchild.pid")
             worker_code = (
-                "import os, subprocess, sys, time\n"
-                "from orchestrator.worker_parent_death import install_linux_parent_death_signal\n"
-                "install_linux_parent_death_signal(sys.argv[1], sys.argv[2], sys.argv[3])\n"
-                "grandchild = subprocess.Popen((sys.executable, '-c', 'import time; time.sleep(60)'))\n"
-                "with open(sys.argv[4], 'w', encoding='ascii') as marker:\n"
-                "    marker.write(f'{os.getpid()} {grandchild.pid}')\n"
-                "    marker.flush()\n"
-                "    os.fsync(marker.fileno())\n"
-                "time.sleep(60)\n"
+                "import os, subprocess, sys, time\\n"
+                "from orchestrator.worker_parent_death import install_linux_parent_death_signal\\n"
+                "install_linux_parent_death_signal(sys.argv[1], sys.argv[2], sys.argv[3])\\n"
+                "grandchild = subprocess.Popen((sys.executable, '-c', 'import time; time.sleep(60)'))\\n"
+                "with open(sys.argv[4], 'w', encoding='ascii') as marker:\\n"
+                "    marker.write(f'{os.getpid()} {grandchild.pid}')\\n"
+                "    marker.flush()\\n"
+                "    os.fsync(marker.fileno())\\n"
+                "time.sleep(60)\\n"
             )
             helper_code = (
-                "import os, subprocess, sys, time\n"
-                "from orchestrator.worker_parent_death import current_linux_parent_thread_identity\n"
-                "root, marker_path, worker_code = sys.argv[1:]\n"
-                "tid, start = current_linux_parent_thread_identity()\n"
-                "env = dict(os.environ); env['PYTHONPATH'] = root\n"
-                "worker = subprocess.Popen((sys.executable, '-c', worker_code, str(os.getpid()), str(tid), str(start), marker_path), cwd=root, env=env, close_fds=True, start_new_session=True)\n"
-                "deadline = time.monotonic() + 8.0\n"
-                "while time.monotonic() < deadline and not os.path.exists(marker_path): time.sleep(0.01)\n"
-                "if not os.path.exists(marker_path): os._exit(92)\n"
-                "os._exit(0)\n"
+                "import os, subprocess, sys, time\\n"
+                "from orchestrator.worker_parent_death import current_linux_parent_thread_identity\\n"
+                "root, marker_path, worker_code = sys.argv[1:]\\n"
+                "tid, start = current_linux_parent_thread_identity()\\n"
+                "env = dict(os.environ); env['PYTHONPATH'] = root\\n"
+                "worker = subprocess.Popen((sys.executable, '-c', worker_code, str(os.getpid()), str(tid), str(start), marker_path), cwd=root, env=env, close_fds=True, start_new_session=True)\\n"
+                "deadline = time.monotonic() + 8.0\\n"
+                "while time.monotonic() < deadline and not os.path.exists(marker_path): time.sleep(0.01)\\n"
+                "if not os.path.exists(marker_path): os._exit(92)\\n"
+                "os._exit(0)\\n"
             )
             helper_env = dict(os.environ)
             helper_env["PYTHONPATH"] = project_root
@@ -363,19 +363,15 @@ class LinuxParentDeathProtectionTests(unittest.TestCase):
                 self.assertEqual(helper.wait(timeout=10.0), 0)
                 with open(marker_path, encoding="ascii") as marker:
                     worker_pid, grandchild_pid = map(int, marker.read().split())
-                deadline = time.monotonic() + 3.0
-                while time.monotonic() < deadline:
-                    worker_state = self._process_state(worker_pid)
-                    if worker_state is None or worker_state in {"Z", "X"}:
-                        break
-                    time.sleep(0.02)
-                else:
-                    self.fail("Direct Worker survived parent death.")
-                grandchild_state = self._process_state(grandchild_pid)
-                self.assertNotIn(
-                    grandchild_state, (None, "Z", "X"),
-                    "Grandchild unexpectedly died; verify the test's containment assumptions.",
-                )
+                for pid, label in ((worker_pid, "Worker"), (grandchild_pid, "Worker grandchild")):
+                    deadline = time.monotonic() + 3.0
+                    while time.monotonic() < deadline:
+                        state = self._process_state(pid)
+                        if state is None or state in {"Z", "X"}:
+                            break
+                        time.sleep(0.02)
+                    else:
+                        self.fail(f"{label} survived parent death.")
             finally:
                 if helper.poll() is None:
                     helper.kill()
