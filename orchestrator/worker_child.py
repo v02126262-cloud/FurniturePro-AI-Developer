@@ -176,6 +176,61 @@ def _resolve_child_secrets(
     return api_key, database_url
 
 
+class _PostgreSQLConnectionFactory:
+    """Child-private connection factory; the DSN never crosses the runtime API."""
+
+    __slots__ = ("__connect", "__closed")
+
+    def __init__(self, connector: Callable[[str], object], database_url: str):
+        self.__closed = False
+
+        def connect():
+            if self.__closed:
+                raise WorkerChildError("PostgreSQL connection factory is closed.")
+            return connector(database_url)
+
+        self.__connect = connect
+        # Fail before runtime construction if the configured database is not
+        # reachable or the trusted connector does not return a DB-API connection.
+        probe = connect()
+        try:
+            if not callable(getattr(probe, "cursor", None)):
+                raise WorkerChildError("PostgreSQL connector must return a DB-API connection.")
+            if getattr(probe, "autocommit", False):
+                raise WorkerChildError("PostgreSQL connections must have autocommit disabled.")
+        except BaseException:
+            try:
+                probe.close()
+            except BaseException:
+                pass
+            self.__closed = True
+            raise
+        try:
+            probe.close()
+        except BaseException:
+            self.__closed = True
+            raise WorkerChildError("PostgreSQL connection probe cleanup failed.") from None
+
+    def __call__(self):
+        connection = self.__connect()
+        if not callable(getattr(connection, "cursor", None)):
+            try:
+                connection.close()
+            except BaseException:
+                pass
+            raise WorkerChildError("PostgreSQL connector must return a DB-API connection.")
+        if getattr(connection, "autocommit", False):
+            try:
+                connection.close()
+            except BaseException:
+                pass
+            raise WorkerChildError("PostgreSQL connections must have autocommit disabled.")
+        return connection
+
+    def close(self) -> None:
+        self.__closed = True
+
+
 def _open_child_database(
     spec: WorkerProcessSpec,
     database_url: str | None,
@@ -203,7 +258,7 @@ def _open_child_database(
         raise WorkerChildError("PostgreSQL child connection support is not configured.")
     if database_url is None:
         raise WorkerChildError("PostgreSQL database reference is unavailable.")
-    return postgresql_connect(database_url)
+    return _PostgreSQLConnectionFactory(postgresql_connect, database_url)
 
 
 def _secret_fragments(api_key: str, database_url: str | None) -> tuple[str, ...]:
