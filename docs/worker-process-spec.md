@@ -10,8 +10,9 @@ bounded serialized spec. The child receives a deliberately minimal environment
 mapping, an immutable allowlist of secret variable names, and a trusted runtime
 factory supplied by the child process code. It rejects truncated, oversized,
 or multi-message request frames, validates the spec, resolves only the named
-secrets, opens a fresh SQLite or injected PostgreSQL connection, creates a
-deadline context, invokes the runtime once, closes the connection, and returns
+secrets, opens a child-owned SQLite connection or constructs a private
+PostgreSQL connection factory, creates a deadline context, invokes the runtime
+once, closes the database resource, and returns
 one bounded JSON result envelope. `serve_worker_child` is the one-request
 stream adapter around this operation; it does not select or import a runtime
 factory from untrusted spec data.
@@ -71,10 +72,12 @@ The decoder checks framing, UTF-8 JSON, duplicate keys, protocol version,
 worker identity, exact status fields, and bounded error codes.
 
 `orchestrator.worker_child_entry` is the fixed one-request executable
-entry point. It passes only `OPENROUTER_API_KEY` from its environment
-to the child bootstrap and binds the code-defined
-`run_trusted_sqlite_worker_runtime` factory; neither provider URLs
-nor adapter import paths are accepted from the process spec.
+entry point. It passes only `OPENROUTER_API_KEY` and
+`WORKER_DATABASE_URL` from its environment to the child bootstrap and binds
+the code-defined `run_trusted_worker_runtime` dispatcher. The dispatcher
+selects only the fixed SQLite or PostgreSQL runtime; neither provider URLs
+nor adapter import paths are accepted from the process spec. The PostgreSQL
+driver is imported lazily only when a PostgreSQL connection is requested.
 
 
 `orchestrator.worker_process_client.run_supervised_worker_child` now composes
@@ -101,9 +104,12 @@ termination and cleanup.
 - SQLite requires an absolute host database path; SQLite URI strings are
   rejected. The child opens its own connection and enables foreign keys and a
   bounded busy timeout.
-- PostgreSQL requires a validated PostgreSQL URL supplied through an explicitly
-  named environment variable and an injected connector. The URL is never
-  serialized into the spec or returned in the result.
+- PostgreSQL requires the fixed `WORKER_DATABASE_URL` environment reference,
+a validated PostgreSQL URL, and the trusted child connector. The bootstrap
+probes one connection, then supplies a private callable that opens independent
+DB-API connections; the raw DSN is not passed to the runtime, serialized into
+the spec, placed in argv, or returned in the result. Connections must have
+autocommit disabled.
 - Provider credentials are resolved only when their variable names appear in
   the immutable operator allowlist. The runtime factory receives the key
   directly; it never receives the ambient environment mapping.
@@ -135,15 +141,19 @@ lease raises a typed `LeaseLostError` that unwinds the worker invocation rather
 than allowing it to continue polling; the child then exits for parent-side
 supervisor cleanup.
 
-The runtime is deliberately SQLite-only. PostgreSQL child connection support
-exists at the bootstrap boundary, but there is no trusted PostgreSQL runtime
-factory yet. The PostgreSQL connection factory is injected; this module does
-not choose or install a driver.
+The trusted runtime now supports both existing SQLite and PostgreSQL
+worker loops. The PostgreSQL runtime wires the existing queue, fenced run
+store, approval ledger, request-quota ledger, provider journal, and verified
+free-tier registry to one child-private connection factory. It uses the
+existing `run_postgresql_worker_loop`; it does not recreate PostgreSQL
+persistence or run schema migrations. The fixed entry point imports
+`psycopg` lazily, so the ordinary unit-test and SQLite paths do not require
+the optional PostgreSQL driver.
 
 The Windows Job Object process backend is implemented and CI-tested, but
-remains opt-in pending final lifecycle/security review. The current trusted
-SQLite/OpenRouter child convenience path is POSIX-only; a Windows-specific
-trusted child launcher/entry-point integration is not yet implemented. The new
+remains opt-in pending final lifecycle/security review. The trusted SQLite and PostgreSQL/OpenRouter child convenience paths are
+POSIX-only; a Windows-specific trusted child launcher/entry-point integration
+is not yet implemented. The new
 child entry point and runtime are opt-in components and are not enabled in the
 default dispatcher.
 A real provider-call end-to-end test and operational deployment controls remain
@@ -153,9 +163,10 @@ request remains unresolved, and recovery requires manual reconciliation without
 reissuing the provider call. A `not_sent` terminal event is treated as evidence
 that the request did not reach the provider and therefore does not require
 manual reconciliation. Lease-loss propagation is covered at the controller,
-worker-loop, and parent-child response boundaries. The fixed parent launcher constructs a minimal environment containing
-`OPENROUTER_API_KEY` and, on Linux, the non-secret parent PID/TID/starttime
-bootstrap values; the credential remains the only value forwarded to the worker runtime. This
+worker-loop, and parent-child response boundaries. The fixed parent launchers construct minimal environments containing
+`OPENROUTER_API_KEY` and, for PostgreSQL, `WORKER_DATABASE_URL`, plus on
+Linux the non-secret parent PID/TID/starttime bootstrap values. The worker
+runtime receives the API key and a private connection factory, never the DSN. This
 path is implemented but remains opt-in. Until
 those checks are complete, the existing thread dispatcher remains the
 supported default. No autonomous worker service or deployment is enabled.
