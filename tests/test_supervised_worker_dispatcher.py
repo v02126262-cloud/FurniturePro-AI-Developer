@@ -77,7 +77,7 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
             )
         launch.assert_not_called()
         self.assertTrue(report.cancelled)
-        self.assertEqual(report.workers_started, 0)
+        self.assertEqual(report.workers_attempted, 0)
         self.assertEqual(report.results[0].error_code, "ProcessCancelled")
 
     def test_credential_errors_are_redacted_to_exception_type(self):
