@@ -345,6 +345,49 @@ class WindowsReaderStartupFailureTests(unittest.TestCase):
         self.assertIsNone(handle._threads[1].ident)
 
 
+class WindowsConcurrentCloseTests(unittest.TestCase):
+    def test_concurrent_close_claims_resource_cleanup_once(self):
+        close_entered = threading.Event()
+        release_close = threading.Event()
+        calls = []
+        calls_lock = threading.Lock()
+
+        class FakeApi:
+            def close_handle(self, handle):
+                with calls_lock:
+                    calls.append(handle)
+                if handle == 11:
+                    close_entered.set()
+                    if not release_close.wait(2):
+                        raise TimeoutError("test close release timed out")
+
+        api = FakeApi()
+        resources = WindowsProcessResources(api, 1, 2, 3)
+        handle = WindowsProcessHandle(api, resources, 10, 11, 12)
+        failures = []
+
+        def close_handle():
+            try:
+                handle.close()
+            except BaseException as exc:
+                failures.append(exc)
+
+        first = threading.Thread(target=close_handle)
+        second = threading.Thread(target=close_handle)
+        first.start()
+        self.assertTrue(close_entered.wait(1))
+        second.start()
+        second.join(1)
+        self.assertFalse(second.is_alive())
+        release_close.set()
+        first.join(1)
+
+        self.assertFalse(first.is_alive())
+        self.assertEqual(failures, [])
+        self.assertCountEqual(calls, [10, 11, 12, 2, 1, 3])
+        self.assertEqual(len(calls), len(set(calls)))
+
+
 class WindowsParentPipeOwnershipTests(unittest.TestCase):
     def test_failed_close_is_not_retried_during_rollback(self):
         class CloseApi:
