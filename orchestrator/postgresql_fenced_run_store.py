@@ -9,7 +9,7 @@ from .agents import Phase, ROLE_CATALOG, Role, WorkflowState
 from .dispatcher import Artifact, Assignment, TaskRun, validate_run_snapshot
 from .storage import (
     RunStoreError, _artifact_data, _assignments_data, _json,
-    _spec_data, _workflow_data,
+    _spec_data, _stored_spec_matches, _workflow_data,
 )
 from .task_contract import TaskSpec
 from .storage_interfaces import FencedRunStore
@@ -246,7 +246,7 @@ class PostgreSQLFencedRunStore:
                     (task_id, spec_json, workflow_json, assignments_json),
                 )
             else:
-                if existing[0] != spec_json or existing[1] != assignments_json:
+                if not _stored_spec_matches(existing[0], run.spec) or existing[1] != assignments_json:
                     raise RunStoreError(
                         "A saved task's specification and assignments are immutable."
                     )
