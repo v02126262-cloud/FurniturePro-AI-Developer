@@ -78,16 +78,46 @@ class PosixSubprocessAdapterTests(unittest.TestCase):
             launched.append(process)
             return process
 
+        selector_closed = []
+
         class FailingSelector:
             def register(self, *args, **kwargs):
                 raise OSError("selector registration failed")
 
             def close(self):
-                pass
+                selector_closed.append(True)
 
         with patch("orchestrator.subprocess_adapter.subprocess.Popen", side_effect=recording_popen), \
                 patch("orchestrator.subprocess_adapter.selectors.DefaultSelector", FailingSelector):
             with self.assertRaises(SubprocessAdapterError):
+                self.launcher((self.executable, "-c", "import time; time.sleep(30)"))
+
+        self.assertEqual(len(launched), 1)
+        process = launched[0]
+        self.assertIsNotNone(process.poll())
+        self.assertTrue(process.stdout.closed)
+        self.assertTrue(process.stderr.closed)
+        self.assertEqual(selector_closed, [True])
+
+    def test_unexpected_handle_initialization_error_still_kills_launched_process(self):
+        launched = []
+        real_popen = __import__("subprocess").Popen
+
+        def recording_popen(*args, **kwargs):
+            process = real_popen(*args, **kwargs)
+            launched.append(process)
+            return process
+
+        class FailingSelector:
+            def register(self, *args, **kwargs):
+                raise RuntimeError("unexpected selector failure")
+
+            def close(self):
+                pass
+
+        with patch("orchestrator.subprocess_adapter.subprocess.Popen", side_effect=recording_popen), \\
+                patch("orchestrator.subprocess_adapter.selectors.DefaultSelector", FailingSelector):
+            with self.assertRaisesRegex(RuntimeError, "unexpected selector failure"):
                 self.launcher((self.executable, "-c", "import time; time.sleep(30)"))
 
         self.assertEqual(len(launched), 1)
