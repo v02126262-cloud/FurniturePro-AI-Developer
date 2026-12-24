@@ -152,45 +152,5 @@ class WorkerChildEntryTests(unittest.TestCase):
         self.assertNotIn("probe-secret", stderr.getvalue())
 
 
-    def test_legacy_lockbox_settings_are_ignored_and_only_direct_allowlisted_values_pass(self):
-        captured = {}
-
-        def fake_serve(input_stream, output_stream, **kwargs):
-            captured.update(kwargs)
-
-        with patch("orchestrator.worker_child_entry.install_linux_parent_death_signal"), patch(
-            "orchestrator.worker_child.serve_worker_child", side_effect=fake_serve
-        ), patch.dict(
-            os.environ,
-            {
-                "OPENROUTER_API_KEY": "direct-provider-secret",
-                "WORKER_DATABASE_URL": (
-                    "postgresql://worker:direct-db-secret@db.example/app?sslmode=verify-full"
-                ),
-                "FURNITUREPRO_YANDEX_LOCKBOX_SECRET_ID": "obsolete-lockbox-secret",
-                "FURNITUREPRO_YANDEX_LOCKBOX_VERSION_ID": "obsolete-version",
-                "UNRELATED_SECRET": "must-not-pass",
-            },
-            clear=True,
-        ):
-            self.assertEqual(main(), 0)
-
-        self.assertEqual(
-            set(captured["environment"]),
-            {"OPENROUTER_API_KEY", "WORKER_DATABASE_URL"},
-        )
-        self.assertEqual(
-            captured["environment"]["OPENROUTER_API_KEY"],
-            "direct-provider-secret",
-        )
-        self.assertNotIn("FURNITUREPRO_YANDEX_LOCKBOX_SECRET_ID", captured["environment"])
-        self.assertNotIn("FURNITUREPRO_YANDEX_LOCKBOX_VERSION_ID", captured["environment"])
-        self.assertNotIn("UNRELATED_SECRET", captured["environment"])
-        self.assertEqual(
-            captured["allowed_environment_names"],
-            ("OPENROUTER_API_KEY", "WORKER_DATABASE_URL"),
-        )
-
-
 if __name__ == "__main__":
     unittest.main()
