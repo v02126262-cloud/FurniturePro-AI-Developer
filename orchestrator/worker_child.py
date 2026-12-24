@@ -417,8 +417,9 @@ def run_worker_child(
 ) -> WorkerChildOutcome:
     """Validate IPC, resolve only allowlisted secrets, run once, and bound output.
 
-    runtime_factory receives a fresh child-owned database connection and the
-    provider key directly. It never receives the ambient environment mapping.
+    runtime_factory receives a child-owned SQLite connection or a private
+    PostgreSQL connection factory, plus the provider key. It never receives
+    the ambient environment mapping or raw PostgreSQL DSN.
     The caller must pass a minimal child environment, not os.environ wholesale.
     """
     if not callable(runtime_factory):
