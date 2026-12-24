@@ -170,8 +170,8 @@ class PosixSubprocessAdapterTests(unittest.TestCase):
             def close(self):
                 pass
 
-        with patch("orchestrator.subprocess_adapter.subprocess.Popen", side_effect=recording_popen), \\
-                patch("orchestrator.subprocess_adapter.selectors.DefaultSelector", FailingSelector), \\
+        with patch("orchestrator.subprocess_adapter.subprocess.Popen", side_effect=recording_popen), \
+                patch("orchestrator.subprocess_adapter.selectors.DefaultSelector", FailingSelector), \
                 patch("orchestrator.subprocess_adapter.os.killpg", side_effect=PermissionError("kill denied")):
             with self.assertRaisesRegex(RuntimeError, "original selector failure") as raised:
                 self.launcher((self.executable, "-c", "import time; time.sleep(30)"))
