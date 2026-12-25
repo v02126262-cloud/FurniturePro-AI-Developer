@@ -9,7 +9,7 @@ import sqlite3
 import tempfile
 import unittest
 
-from orchestrator.anchor_service import AnchorServiceApp, AnchorServiceConfig
+from orchestrator.anchor_service import AnchorServiceApp, AnchorServiceConfig, AnchorServiceError
 
 
 
