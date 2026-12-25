@@ -48,7 +48,7 @@ class DockerInventoryReconciliationTests(unittest.TestCase):
             journal = SQLiteDockerRecoveryJournal(Path(directory) / "recovery.sqlite")
             try:
                 result = build_inventory_plan_and_journal(
-                    probe, journal, worker_id="planner-1",
+                    probe, journal, worker_id="planner-1", expected_daemon_id="daemon-A",
                     now_epoch=1_798_200_000, stale_after_seconds=3600,
                 )
                 self.assertEqual(len(result.inventory), 1)
@@ -67,7 +67,7 @@ class DockerInventoryReconciliationTests(unittest.TestCase):
             try:
                 with self.assertRaises(DockerEngineProbeError):
                     build_inventory_plan_and_journal(
-                        probe, journal, worker_id="planner-1",
+                        probe, journal, worker_id="planner-1", expected_daemon_id="daemon-A",
                         now_epoch=1_798_200_000,
                     )
             finally:
@@ -81,7 +81,7 @@ class DockerInventoryReconciliationTests(unittest.TestCase):
             try:
                 with self.assertRaises(DockerEngineProbeError):
                     build_inventory_plan_and_journal(
-                        probe, journal, worker_id="planner-1",
+                        probe, journal, worker_id="planner-1", expected_daemon_id="daemon-A",
                         now_epoch=1_798_200_000,
                     )
             finally:
