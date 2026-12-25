@@ -333,5 +333,40 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
         launch.assert_not_called()
 
 
+    def test_blocking_stop_callback_cannot_block_process_cancellation(self):
+        callback_started = Event()
+        release_callback = Event()
+
+        def blocking_stop_callback():
+            callback_started.set()
+            release_callback.wait(timeout=5)
+            return False
+
+        def launch(*args, **kwargs):
+            cancel_check = kwargs["cancel_check"]
+            self.assertTrue(callback_started.wait(timeout=2))
+            deadline = monotonic() + 3
+            while monotonic() < deadline:
+                if cancel_check():
+                    raise ProcessCancelled("stop callback exceeded its deadline")
+                sleep(0.01)
+            self.fail("A blocked stop callback prevented fail-closed cancellation.")
+
+        try:
+            with patch_sqlite_launcher(side_effect=launch):
+                report = run_supervised_worker_fleet(
+                    ["worker-blocked-stop-callback"],
+                    lambda worker_id: self.spec(worker_id),
+                    lambda worker_id: ("test-api-key", None),
+                    max_parallel_workers=1,
+                    should_stop=blocking_stop_callback,
+                )
+        finally:
+            release_callback.set()
+
+        self.assertTrue(report.cancelled)
+        self.assertEqual(report.workers_failed, 0)
+        self.assertEqual(report.results[0].error_code, "ProcessCancelled")
+
 if __name__ == "__main__":
     unittest.main()
