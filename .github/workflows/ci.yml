@@ -16,6 +16,7 @@ on:
       - feature/sqlite-read-snapshot
       - feature/queue-journal-integrity
       - feature/fenced-heartbeat-identity
+      - feature/utc-lease-expiry-comparison
   # Do not maintain a fragile allowlist of base branches: every PR in the
   # dependency chain must receive the same required checks.
   pull_request:

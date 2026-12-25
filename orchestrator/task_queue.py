@@ -91,6 +91,20 @@ def _utc(value: datetime | None = None) -> datetime:
     return moment.astimezone(timezone.utc)
 
 
+def _lease_is_expired(lease_until: str | None, now: datetime | str) -> bool:
+    """Compare lease instants, not ISO-8601 strings; malformed values fail closed."""
+    if not isinstance(lease_until, str) or not lease_until.strip():
+        return True
+    try:
+        expiry = datetime.fromisoformat(lease_until)
+        moment = datetime.fromisoformat(now) if isinstance(now, str) else now
+    except (TypeError, ValueError):
+        return True
+    if expiry.tzinfo is None or moment.tzinfo is None:
+        return True
+    return expiry.astimezone(timezone.utc) <= moment.astimezone(timezone.utc)
+
+
 def _encode_spec(spec: TaskSpec) -> str:
     return json.dumps(
         {"task": spec.task, "project": spec.project, "allowed_paths": list(spec.allowed_paths), "required_capabilities": list(spec.required_capabilities), "required_roles": list(spec.required_roles), "priority": spec.priority},
@@ -411,7 +425,7 @@ class SQLiteTaskQueue:
                 """SELECT * FROM queued_tasks
                    WHERE (status='pending' AND (next_attempt_at IS NULL OR
                           (julianday(next_attempt_at) IS NOT NULL AND julianday(next_attempt_at) <= julianday(?))))
-                      OR (status='claimed' AND (lease_until IS NULL OR julianday(lease_until) IS NULL OR lease_until <= ?))
+                      OR (status='claimed' AND (lease_until IS NULL OR julianday(lease_until) IS NULL OR julianday(lease_until) <= julianday(?)))
                    ORDER BY created_at, task_id""", (stamp, stamp),
             ).fetchall()
             # Higher-priority work is claimed first; FIFO and task ID make ties
@@ -474,7 +488,7 @@ class SQLiteTaskQueue:
                 or row["worker_id"] != claim.worker_id
                 or row["lease_generation"] != claim.lease_generation):
             raise QueueError("The lease claim was superseded; this worker must stop.")
-        if row["lease_until"] is None or row["lease_until"] <= stamp:
+        if _lease_is_expired(row["lease_until"], stamp):
             raise QueueError("The task lease expired; this worker must stop.")
         return row
 
@@ -639,7 +653,7 @@ class SQLiteTaskQueue:
                 raise QueueError("Unknown task ID.")
             if row["status"] != QueueStatus.CLAIMED.value or row["worker_id"] != worker_id:
                 raise QueueError("The worker no longer owns this task claim.")
-            if row["lease_until"] is None or row["lease_until"] <= stamp:
+            if _lease_is_expired(row["lease_until"], stamp):
                 raise QueueError("The task lease expired; the worker may not persist results.")
             return _decode(row)
         except QueueError:
@@ -669,7 +683,7 @@ class SQLiteTaskQueue:
                 raise QueueError("Unknown task ID.")
             if row["status"] != QueueStatus.CLAIMED.value or row["worker_id"] != worker_id:
                 raise QueueError("Only the current lease owner may renew a claim.")
-            if row["lease_until"] is None or row["lease_until"] <= stamp:
+            if _lease_is_expired(row["lease_until"], stamp):
                 raise QueueError("The task lease expired; reclaim it before renewing.")
             self._connection.execute(
                 "UPDATE queued_tasks SET lease_until=?,updated_at=? WHERE task_id=?",
@@ -705,7 +719,7 @@ class SQLiteTaskQueue:
                 raise QueueError("Unknown task ID.")
             if row["status"] != QueueStatus.CLAIMED.value or row["worker_id"] != worker_id:
                 raise QueueError("Only the current lease owner may finish a claimed task.")
-            if row["lease_until"] is None or row["lease_until"] <= stamp:
+            if _lease_is_expired(row["lease_until"], stamp):
                 raise QueueError("The task lease expired; reclaim it before finishing.")
             self._connection.execute(
                 "UPDATE queued_tasks SET status=?,updated_at=?,worker_id=NULL,lease_until=NULL WHERE task_id=?",

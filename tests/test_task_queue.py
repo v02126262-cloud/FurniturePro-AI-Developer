@@ -224,6 +224,32 @@ class SQLiteTaskQueueTests(unittest.TestCase):
                 ["enqueued", "claimed", "reclaimed"],
             )
 
+
+    def test_offset_lease_expiry_is_compared_as_an_instant_when_claiming(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("offset-lease", TASK, now=self.now - timedelta(seconds=30))
+            queue.claim_next("worker-a", lease_seconds=60, now=self.now - timedelta(seconds=30))
+            queue._connection.execute(
+                "UPDATE queued_tasks SET lease_until=? WHERE task_id=?",
+                ("2026-12-18T07:01:00-05:00", "offset-lease"),
+            )
+            queue._connection.commit()
+            self.assertIsNone(queue.claim_next("worker-b", now=self.now))
+
+    def test_fenced_claim_accepts_offset_timestamp_that_is_still_in_the_future(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("offset-fenced", TASK, now=self.now - timedelta(seconds=30))
+            claim = queue.claim_next_fenced(
+                "worker-a", lease_seconds=60, now=self.now - timedelta(seconds=30),
+            )
+            self.assertIsNotNone(claim)
+            queue._connection.execute(
+                "UPDATE queued_tasks SET lease_until=? WHERE task_id=?",
+                ("2026-12-18T07:01:00-05:00", claim.task_id),
+            )
+            queue._connection.commit()
+            self.assertEqual(queue.assert_claim(claim, now=self.now).worker_id, "worker-a")
+
     def test_expired_worker_cannot_finish_without_reclaim(self):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("task-004", TASK, now=self.now)
