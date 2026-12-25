@@ -92,6 +92,7 @@ def execute_approved_sandbox_session(
         authorized = require_docker_execution_approval(
             approval_ledger, spec, plan, workspace_root, image_digest,
             cpu_count=cpu_count, pids_limit=pids_limit,
+            execution_id=session.manifest.execution_id,
         )
         if (
             authorized.invocation != session.manifest.invocation
@@ -134,6 +135,7 @@ def execute_approved_sandbox_session(
             current_authorization = require_docker_execution_approval(
                 approval_ledger, spec, plan, workspace_root, image_digest,
                 cpu_count=cpu_count, pids_limit=pids_limit,
+                execution_id=session.manifest.execution_id,
             )
             if (
                 current_readiness.invocation != authorized.invocation
