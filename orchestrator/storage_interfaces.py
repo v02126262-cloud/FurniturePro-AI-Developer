@@ -33,16 +33,58 @@ class TaskQueueStore(Protocol):
     def heartbeat(self, task_id: str, worker_id: str, *, lease_seconds: int = 900) -> Any: ...
 
 
+class ClaimIdentity(Protocol):
+    """Portable fencing identity; generation must increase on every new claim."""
+
+    task_id: str
+    worker_id: str
+    lease_generation: int
+    lease_until: str
+
+
+class QueuedTaskRecord(Protocol):
+    """Minimum queue record exposed to workers without backend-specific rows."""
+
+    task_id: str
+    status: Any
+    worker_id: str | None
+    lease_until: str | None
+    attempts: int
+    lease_generation: int
+
+
 @runtime_checkable
 class FencedTaskQueueStore(Protocol):
-    """Queue operations that require an immutable generation-bearing claim."""
+    """Portable queue contract for distributed workers.
 
-    def claim_next_fenced(self, worker_id: str, **kwargs: Any) -> Any | None: ...
-    def renew_claim(self, claim: Any, **kwargs: Any) -> Any: ...
-    def assert_claim(self, claim: Any, **kwargs: Any) -> Any: ...
-    def finish_claim(self, claim: Any, **kwargs: Any) -> Any: ...
-    def complete_claim(self, claim: Any, **kwargs: Any) -> Any: ...
-    def block_claim(self, claim: Any, **kwargs: Any) -> Any: ...
+    A new claim must receive a strictly increasing generation. Renewal preserves
+    that generation; reclaiming after expiry must issue a greater generation.
+    Every mutating operation must reject stale generations atomically.
+    """
+
+    def claim_next_fenced(
+        self, worker_id: str, *, lease_seconds: int = 900,
+        now: datetime | None = None, capabilities: Any = (),
+        roles: Any = (),
+    ) -> ClaimIdentity | None: ...
+    def renew_claim(
+        self, claim: ClaimIdentity, *, lease_seconds: int = 900,
+        now: datetime | None = None,
+    ) -> ClaimIdentity: ...
+    def assert_claim(
+        self, claim: ClaimIdentity, *, now: datetime | None = None,
+    ) -> QueuedTaskRecord: ...
+    def finish_claim(
+        self, claim: ClaimIdentity, *, blocked: bool = False,
+        reason: str | None = None, now: datetime | None = None,
+    ) -> QueuedTaskRecord: ...
+    def complete_claim(
+        self, claim: ClaimIdentity, *, now: datetime | None = None,
+    ) -> QueuedTaskRecord: ...
+    def block_claim(
+        self, claim: ClaimIdentity, *, reason: str | None = None,
+        now: datetime | None = None,
+    ) -> QueuedTaskRecord: ...
 
 
 @runtime_checkable
@@ -103,6 +145,20 @@ class ProviderUsageStore(Protocol):
     def record_attempt(self, **kwargs: Any) -> int: ...
     def begin_request(self, **kwargs: Any) -> str: ...
     def finish_request(self, attempt_id: str, event_type: str, **kwargs: Any) -> Any: ...
+
+
+@runtime_checkable
+class FencedRunStore(Protocol):
+    """Portable atomic run persistence bound to an exact queue claim.
+
+    Implementations must verify the claim generation and persist workflow plus
+    artifacts in the same transaction. A stale claim must write nothing.
+    """
+
+    def save_if_claim_owned(
+        self, run: TaskRun, claim: ClaimIdentity,
+        *, now: datetime | None = None,
+    ) -> None: ...
 
 
 @runtime_checkable

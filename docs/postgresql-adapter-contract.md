@@ -42,13 +42,13 @@ The PostgreSQL implementation must preserve these units of work:
 - Make append-only guarantees enforceable by database permissions and/or triggers for queue events, approvals, token evidence, request journal/reconciliation, provider telemetry, and free-tier evidence. The run/artifact invariants must also be protected at the persistence boundary, not only in application code.
 - Add a schema-version/migration ledger and make each migration transactional where PostgreSQL permits it. Migration application must be serialized to prevent concurrent workers from applying the same version.
 
-## 4. Fencing gap to resolve before remote workers
+## 4. Fencing contract and remaining distributed-write gap
 
-The current portable `TaskQueueStore` contract does not expose a monotonically increasing lease generation/fencing token. The current SQLite-specific `save_if_lease_owned` checks worker ID and lease timestamp while queue and run rows share one SQLite file.
+The repository now defines typed portable `FencedTaskQueueStore` and `FencedRunStore` contracts in `orchestrator/storage_interfaces.py`. The immutable claim identity carries task ID, worker ID, monotonically increasing lease generation, and lease expiry. Queue operations have explicit signatures. The SQLite queue satisfies the structural contract; tests verify that renewal preserves a generation, reclaim advances it, and stale completion is rejected.
 
-A remote adapter must not treat a worker ID or timestamp alone as a robust fencing token. Before enabling distributed workers, introduce a portable claim identity containing a monotonically increasing generation (or an equivalent unforgeable claim token), return it from claim/renew operations, and require it when persisting run state. The queue row lock and run/artifact writes must participate in one PostgreSQL transaction. A stale generation must be rejected even if a worker ID is reused.
+`SQLiteFencedRunStoreAdapter` now binds the SQLite-specific same-file database argument behind the portable run-store protocol. It rejects split database paths at construction and delegates the actual claim check plus run/artifact writes to `SQLiteRunStore.save_if_claim_owned`, which performs them in one SQLite transaction. Contract tests verify protocol conformance and rejection of split databases.
 
-This requires a deliberate protocol/controller migration and compatibility tests; it is not implemented by this draft.
+This is still not a PostgreSQL implementation. A PostgreSQL adapter must lock the queue row and persist run/artifact state in one PostgreSQL transaction, checking the exact generation before writing outputs. A worker ID or timestamp alone is not a robust fencing token. Controller/worker migration to the portable boundary and stale-generation integration tests remain required before distributed workers are enabled.
 
 ## 5. Implementation and verification gates
 

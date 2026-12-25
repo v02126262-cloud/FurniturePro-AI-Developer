@@ -2,10 +2,7 @@
 
 ## Status
 
-The repository includes a client adapter, not a hosted service. No endpoint, account,
-credential, or remote database is provisioned by this change. Production use remains
-disabled until an operator deploys and independently secures a service implementing
-this contract.
+The repository includes a bounded HTTPS client adapter and a testable reference WSGI service in `orchestrator/anchor_service.py`. The reference service uses runtime bearer-token journal allowlists, per-journal HMAC verification keys, SQLite WAL with FULL synchronous mode, transactional conditional writes, and append-only revision history. It is not deployed or internet-exposed by this repository. No endpoint, account, credential, secret manager, backup system, or production database is provisioned. Production use remains disabled until an operator deploys and independently secures the service and completes the activation tests below.
 
 ## Resource model
 
@@ -73,8 +70,10 @@ integration; operators must supply key bytes at runtime.
 
 ## Activation gate
 
+Local tests now exercise competing OS processes against SQLite conditional writes and restore a SQLite online backup into a fresh service instance. These tests validate the reference implementation on one host; they do not prove behavior across hosts, network partitions, filesystem failure, or a production storage stack.
+
 Before production activation, deploy a service and run integration tests against it:
-concurrent conditional writes, unauthorized access, lost response after commit, service
-restart, backup/restore, staged key rotation, and rollback/fork rejection. The in-memory
-test double is not evidence of remote durability. The adapter alone does not make the journal
-externally anchored or tamper-proof.
+concurrent conditional writes from separate hosts, unauthorized access, lost response after commit,
+service restart, backup/restore from the actual backup system, staged key rotation, and rollback/fork
+rejection. The local process tests are not evidence of remote durability. The adapter alone does not
+make the journal externally anchored or tamper-proof.

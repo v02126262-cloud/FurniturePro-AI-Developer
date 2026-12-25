@@ -27,6 +27,7 @@
 - [x] Add SQLite run-store schema compatibility tests (fresh, legacy-unversioned, and future-version rejection).
 - [x] Add an atomic SQLite daily quota ledger and gateway enforcement for deployments with durable shared storage.
 - [x] Add a lease-based SQLite task queue with atomic claims, lease expiry/reclaim, worker ownership checks, and independent heartbeat renewal during long provider calls.
+- [x] Define typed portable fenced-queue and fenced-run-store protocols with generation-bearing claim identity; add a SQLite adapter for the portable run-store contract and verify generation-preserving renewal, generation-advancing reclaim, stale-claim rejection, and same-file enforcement. PostgreSQL implementation and controller/worker migration remain open.
 - [x] Add a bounded polling worker loop with stop checks, capped idle backoff, per-iteration reporting, and offline tests; persistent service supervision and cross-host shared storage remain separate deployment work.
 - [x] Add an append-only SQLite lifecycle journal committed atomically with queue state transitions, including bounded stop/requeue reasons.
 - [x] Add explicit audited requeue of blocked tasks with backward-compatible event-journal migration.
@@ -45,7 +46,8 @@
 - [x] Add an optional HTTPS handoff-anchor client with verified TLS, bounded payloads/timeouts, strong ETags, conditional compare-and-swap, and fail-closed error handling; no endpoint is configured.
 - [x] Wire optional signed external-anchor verification into controller resume and reconcile the anchor after each durable role handoff; bootstrap is an explicit operator action and missing anchors fail closed.
 - [x] Add versioned signing-key IDs, bounded verification keyrings, backward verification for legacy envelopes, and a documented staged rotation procedure; secret-manager provisioning remains deployment work.
-- [ ] Deploy and independently secure the remote anchor service; verify atomic server-side CAS, authorization, durability, backup/restore, key rotation, and rollback/fork rejection before production activation.
+- [x] Add a reference WSGI anchor service with runtime bearer-token journal allowlists, server-side HMAC verification, SQLite WAL/FULL durability settings, atomic conditional writes, monotonic sequence/fork rejection, and append-only revision history; add offline service tests, including competing OS processes and SQLite online-backup restoration. Additional local tests cover service reinitialization after a committed write with a discarded response, and staged verification-key rotation. These are local integration tests, not evidence of a deployed remote service.
+- [ ] Deploy and independently secure the remote anchor service; verify atomic server-side CAS under real concurrent clients, authorization, durability, backup/restore, key rotation, and rollback/fork rejection before production activation.
 
 ## Stage 4 — isolated execution sandbox
 
