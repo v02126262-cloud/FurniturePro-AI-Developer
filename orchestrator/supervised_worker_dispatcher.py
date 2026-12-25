@@ -171,7 +171,7 @@ def run_supervised_worker_fleet(
         heartbeat_thread: Thread | None = None
         launcher_invoked = False
         safe_to_release = False
-        outcome: WorkerProcessResult | None = None
+        outcome: WorkerProcessRun | None = None
         error_code: str | None = None
 
         def worker_cancelled() -> bool:
