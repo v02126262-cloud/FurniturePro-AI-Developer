@@ -29,6 +29,7 @@ class ContainerInventoryItem:
     state: str
     created_at: int
     daemon_id: str
+    finished_at: int | None = None
 
 
 @dataclass(frozen=True)
@@ -115,11 +116,14 @@ def plan_orphan_reconciliation(
         if not isinstance(item.state, str) or item.state not in _ALLOWED_STATES:
             rejected.append(ReconciliationRejection(cid, "unknown_container_state"))
             continue
-        if (isinstance(item.created_at, bool) or not isinstance(item.created_at, int)
-                or item.created_at < 0 or item.created_at > now_epoch):
-            rejected.append(ReconciliationRejection(cid, "invalid_creation_time"))
+        # Staleness is measured from termination, not container creation.
+        # Missing or invalid FinishedAt must never make a container eligible.
+        finished_at = item.finished_at
+        if (isinstance(finished_at, bool) or not isinstance(finished_at, int)
+                or finished_at < 0 or finished_at > now_epoch):
+            rejected.append(ReconciliationRejection(cid, "invalid_finish_time"))
             continue
-        age = now_epoch - item.created_at
+        age = now_epoch - finished_at
         if item.state != "exited" and item.state != "dead":
             rejected.append(ReconciliationRejection(cid, "container_not_stopped"))
             continue
