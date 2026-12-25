@@ -388,6 +388,20 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             winners[0].reservation_id, winners[0].generation,
         ))
 
+    def test_process_slot_scope_rejects_capacity_changes(self):
+        registry = PostgreSQLWorkerProcessSlotRegistry(self.connect)
+        first = registry.reserve(
+            "integration-fixed-capacity", "worker-fixed-capacity",
+            capacity=2, lease_seconds=30,
+        )
+        self.assertIsNotNone(first)
+        with self.assertRaisesRegex(RuntimeError, "cannot change its configured global capacity"):
+            registry.reserve(
+                "integration-fixed-capacity", "worker-other-capacity",
+                capacity=3, lease_seconds=30,
+            )
+        self.assertTrue(registry.release(first.reservation_id, first.generation))
+
     def test_process_slot_generation_fences_stale_renewal_and_release(self):
         registry = PostgreSQLWorkerProcessSlotRegistry(self.connect)
         first = registry.reserve(
