@@ -424,6 +424,8 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
 
         def launch(*args, **kwargs):
             self.assertTrue(callback_finished.wait(timeout=3))
+            if kwargs["cancel_check"]():
+                raise ProcessCancelled("slow stop callback exceeded its deadline")
             return object()
 
         with patch_sqlite_launcher(side_effect=launch):
@@ -436,7 +438,8 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
             )
 
         self.assertTrue(report.cancelled)
-        self.assertEqual(report.workers_succeeded, 1)
+        self.assertEqual(report.workers_succeeded, 0)
+        self.assertEqual(report.results[0].error_code, "ProcessCancelled")
 
 if __name__ == "__main__":
     unittest.main()
