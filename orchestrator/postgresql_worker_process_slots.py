@@ -82,6 +82,17 @@ class PostgreSQLWorkerProcessSlotRegistry:
             # is intentionally global: collisions only reduce concurrency.
             cursor.execute("SELECT pg_advisory_xact_lock(%s,%s)", (731904221, 1))
             cursor.execute(
+                """SELECT DISTINCT capacity
+                   FROM worker_process_slot_reservations
+                   WHERE scope_id=%s""",
+                (scope_id,),
+            )
+            scope_capacities = {int(row[0]) for row in cursor.fetchall()}
+            if scope_capacities and scope_capacities != {capacity}:
+                raise PostgreSQLWorkerSlotError(
+                    "A process-slot scope cannot change its configured global capacity."
+                )
+            cursor.execute(
                 """SELECT status, expires_at > clock_timestamp()
                    FROM worker_process_slot_reservations
                    WHERE scope_id=%s AND worker_id=%s FOR UPDATE""",
@@ -106,10 +117,10 @@ class PostgreSQLWorkerProcessSlotRegistry:
 
             cursor.execute(
                 """INSERT INTO worker_process_slot_reservations(
-                       scope_id,worker_id,reservation_id,generation,status,
+                       scope_id,worker_id,reservation_id,capacity,generation,status,
                        reserved_at,expires_at,updated_at
                    ) VALUES (
-                       %s,%s,%s,1,'active',clock_timestamp(),
+                       %s,%s,%s,%s,1,'active',clock_timestamp(),
                        clock_timestamp() + make_interval(secs => %s),
                        clock_timestamp()
                    )
@@ -123,7 +134,7 @@ class PostgreSQLWorkerProcessSlotRegistry:
                    WHERE worker_process_slot_reservations.status <> 'active'
                       OR worker_process_slot_reservations.expires_at <= clock_timestamp()
                    RETURNING reservation_id,generation,expires_at""",
-                (scope_id, worker_id, reservation_id, lease_seconds, lease_seconds),
+                (scope_id, worker_id, reservation_id, capacity, lease_seconds, lease_seconds),
             )
             row = cursor.fetchone()
             if row is None:
