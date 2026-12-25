@@ -356,7 +356,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             cls.connect, cls.migration_dir,
         )
         applied = self.migration_runner.apply_all()
-        if tuple(item.version for item in applied) != (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14):
+        if tuple(item.version for item in applied) != tuple(range(1, 16)):
             raise AssertionError("Fresh PostgreSQL schema did not apply all migrations.")
         self.now = datetime.now(timezone.utc)
 
