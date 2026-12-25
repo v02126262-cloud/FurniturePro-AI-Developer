@@ -122,5 +122,11 @@ class PersistenceConfigurationTests(unittest.TestCase):
                 self.assertEqual(config.database_host, "db.example.test")
 
 
+    def test_sqlite_readiness_cli_returns_zero(self):
+        output = io.StringIO()
+        with patch.dict(os.environ, {}, clear=True), redirect_stdout(output):
+            self.assertEqual(main(), 0)
+        self.assertTrue(json.loads(output.getvalue())["ready"])
+
 if __name__ == "__main__":
     unittest.main()
