@@ -85,6 +85,10 @@ BEGIN
        OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
         RAISE EXCEPTION 'sandbox request revision content is immutable';
     END IF;
+    IF OLD.approval_event_id IS NOT NULL
+       AND NEW.approval_event_id IS DISTINCT FROM OLD.approval_event_id THEN
+        RAISE EXCEPTION 'sandbox request approval binding is immutable';
+    END IF;
     IF NEW.state IS DISTINCT FROM OLD.state THEN
         IF NOT (
             (OLD.state = 'proposed' AND NEW.state IN ('awaiting_human_approval','blocked'))
