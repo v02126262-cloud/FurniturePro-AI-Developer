@@ -132,6 +132,7 @@ class ApprovedSandboxExecutionTests(unittest.TestCase):
         with SQLiteApprovalLedger(self.db) as ledger:
             session = prepare_sandbox_session(
                 self.spec, self.plan, str(self.source), self.image,
+                execution_id=build_worker_execution_id(self.plan.task_id, 5),
             )
             staged = Path(session.workspace_root)
             backend = FakeBackend()
