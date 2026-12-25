@@ -538,6 +538,57 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         self.assertFalse(registry.release(first.reservation_id, first.generation))
         self.assertTrue(registry.release(second.reservation_id, second.generation))
 
+    def test_process_slot_stale_release_racing_reclaim_cannot_release_new_generation(self):
+        registry = PostgreSQLWorkerProcessSlotRegistry(self.connect)
+        first = registry.reserve(
+            "integration-reclaim-race-fleet", "worker-reclaim-race",
+            capacity=1, lease_seconds=30,
+        )
+        self.assertIsNotNone(first)
+        with self.connect() as connection:
+            connection.execute(
+                """UPDATE worker_process_slot_reservations
+                   SET expires_at=clock_timestamp() - interval '1 second'
+                   WHERE reservation_id=%s""",
+                (first.reservation_id,),
+            )
+
+        barrier = Barrier(2)
+
+        def reclaim():
+            barrier.wait(timeout=10)
+            return registry.reserve(
+                "integration-reclaim-race-fleet", "worker-reclaim-race",
+                capacity=1, lease_seconds=30,
+            )
+
+        def stale_release():
+            barrier.wait(timeout=10)
+            return registry.release(first.reservation_id, first.generation)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            reclaim_future = pool.submit(reclaim)
+            release_future = pool.submit(stale_release)
+            second = reclaim_future.result(timeout=15)
+            stale_release_result = release_future.result(timeout=15)
+
+        self.assertIsNotNone(second)
+        self.assertEqual(second.generation, first.generation + 1)
+        self.assertNotEqual(second.reservation_id, first.reservation_id)
+        # The stale release may win before reclaim, but it must never release
+        # the newly issued generation. The reclaimed reservation stays active.
+        self.assertIn(stale_release_result, (True, False))
+        with self.connect() as connection:
+            row = connection.execute(
+                """SELECT reservation_id,generation,status,
+                          expires_at > clock_timestamp()
+                   FROM worker_process_slot_reservations
+                   WHERE scope_id=%s AND worker_id=%s""",
+                ("integration-reclaim-race-fleet", "worker-reclaim-race"),
+            ).fetchone()
+        self.assertEqual(row, (second.reservation_id, second.generation, "active", True))
+        self.assertTrue(registry.release(second.reservation_id, second.generation))
+
     def test_process_slot_active_worker_cannot_reserve_twice(self):
         registry = PostgreSQLWorkerProcessSlotRegistry(self.connect)
         first = registry.reserve(
