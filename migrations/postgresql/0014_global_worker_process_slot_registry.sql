@@ -24,6 +24,7 @@ CREATE TABLE worker_process_slot_reservations (
     worker_id varchar(100) NOT NULL
         CHECK (worker_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$'),
     reservation_id uuid NOT NULL UNIQUE,
+    capacity integer NOT NULL CHECK (capacity BETWEEN 1 AND 256),
     generation bigint NOT NULL CHECK (generation > 0),
     status varchar(16) NOT NULL CHECK (status IN ('active', 'released')),
     reserved_at timestamptz NOT NULL DEFAULT clock_timestamp(),
