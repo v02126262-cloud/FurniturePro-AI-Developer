@@ -199,3 +199,104 @@ revocation or scope change immediately before create, daemon/endpoint mismatch,
 intent persistence failure, create-response loss, exact-ID binding failure,
 and restart recovery. Fake backends can prove orchestration behavior; they do
 not replace controlled real-host rootless-Docker validation.
+
+## Parent-owned worker-to-sandbox dispatch: required architecture
+
+The current supervised worker fleet is **not** a safe host for Docker execution.
+Its trusted child runtime claims queue work and calls `resume_claimed_task`
+inside the child process. The generation-bearing claim and its heartbeat remain
+inside that call; `FencedLeaseHeartbeat` exits when the provider phase returns.
+The parent dispatcher currently sees only a process result and process-slot
+reservation. It does not receive the original `LeaseClaim`, current renewed
+claim, task specification, or a durable sandbox request. A process-slot lease
+is not a task-queue lease and cannot fence task writes.
+
+Consequently, do not add a Docker callback to `run_trusted_worker_runtime`,
+do not pass a Docker socket or endpoint into the child, and do not start a
+sandbox after the child returns while assuming the task lease is still live.
+That would cross the trust boundary and leave a lease-expiry/reclaim race.
+
+### Missing durable input
+
+There is currently no durable, versioned task-scoped sandbox execution request
+store. `TaskSpec` validates task metadata and allowed paths, and
+`SandboxPlan` validates a proposed bounded command, but neither is a
+durable, independently reviewed execution request linked to a queue generation.
+Provider output or an artifact must never be deserialized directly into an
+approved `SandboxPlan`.
+
+Before implementation, add a durable request contract that records at least:
+- task ID and immutable request revision;
+- validated `TaskSpec` identity and allowed-path scope digest;
+- proposed `SandboxPlan` fields and canonical plan digest;
+- source workspace identity/revision and staged-content digest;
+- immutable image digest, command, resource limits, and writable paths;
+- request creator/source and creation timestamp;
+- explicit lifecycle state (proposed, awaiting-human-approval, approved,
+  rejected, executing, completed, blocked) with append-only transition evidence.
+
+The request store must support both SQLite single-host and PostgreSQL shared
+coordination semantics, or explicitly declare itself single-host only. It must
+not infer approval from a state field written by an agent. The existing
+`SANDBOX_EXECUTION` approval remains a separate human decision over the exact
+manifest fingerprint.
+
+### Required parent-side sequence
+
+A future parent-owned dispatcher must own the complete task lease lifecycle.
+The safe sequence is:
+
+1. Parent claims the task using `claim_next_fenced` and retains the original
+   generation-bearing `LeaseClaim`; never reconstruct it from a queue row.
+2. Parent starts a fenced heartbeat and verifies the claim is live. The
+   heartbeat must cover provider work, approval/request loading, staging,
+   sandbox execution, output audit, and durable result recording.
+3. Parent starts a restricted provider child for one bounded phase. The child
+   receives only the phase input and bounded output channel; it receives no
+   queue-claim authority, approval-ledger write authority, Docker endpoint,
+   Docker socket, or database credentials beyond the minimum needed for its
+   assigned operation.
+4. Parent validates and durably records the child's result. It does not treat
+   arbitrary provider output as an execution request or approval.
+5. If a separate human-approved sandbox request exists, parent reloads the
+   latest request revision, exact `TaskSpec`, source revision, and current
+   approval. It prepares the session from trusted inputs and derives the
+   execution ID from the retained original claim generation.
+6. Immediately before Docker create, parent verifies the same live claim,
+   exact current approval, staged-content digest, pinned endpoint and daemon,
+   immutable image, and durable create-intent journal. Lease loss at any point
+   before create prevents mutation. Lease loss after create does not authorize
+   blind retry or cleanup; the intent/container binding must be reconciled.
+7. Parent audits output and durably records the result against the same task,
+   request revision, claim generation, execution ID, and container ID.
+8. Parent stops and confirms heartbeat shutdown, then performs an explicit
+   fenced queue transition. It must not auto-complete a task merely because a
+   sandbox command exited successfully.
+
+A provider child may be restarted only under the existing provider-request
+reconciliation rules. A sandbox create with an uncertain outcome is never
+retried automatically. If heartbeat shutdown, claim ownership, request state,
+approval, intent journal, or result persistence cannot be confirmed, fail
+closed and preserve recovery evidence.
+
+### Integration prerequisites and tests
+
+The current child-owned queue loop cannot provide this parent-owned sequence
+without a protocol change. Choose and implement one explicit design before
+wiring Docker: either move claim/heartbeat/queue transitions into the parent
+and make child execution a bounded phase RPC, or introduce a narrowly scoped,
+authenticated parent-child protocol that transfers phase results while the
+parent retains lease ownership. Do not send a live claim object or Docker
+authority to an untrusted/model-facing child.
+
+Required tests include parent heartbeat continuity across a slow child phase
+and sandbox execution; expiry before dispatch; generation superseded during
+provider work; lease loss during staging and immediately before create;
+approval revocation and request revision change; child timeout/crash with
+ambiguous provider outcome; create response loss and exact-ID reconciliation;
+result persistence failure; heartbeat shutdown failure; and proof that no
+Docker mutation occurs when any pre-create gate fails.
+
+Until the durable request contract and parent-owned lease protocol exist,
+Worker Fleet and Sandbox Executor remain separate opt-in capabilities. Fake
+backend tests do not establish production readiness.
