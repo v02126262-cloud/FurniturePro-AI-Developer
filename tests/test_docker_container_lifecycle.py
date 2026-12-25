@@ -1,3 +1,4 @@
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -10,6 +11,7 @@ from orchestrator.docker_container_lifecycle import (
 )
 from orchestrator.docker_sandbox import DockerSandboxInvocation
 from orchestrator.process_supervisor import ProcessResult
+from orchestrator.subprocess_adapter import PosixSubprocessLauncher
 
 
 class FakeBackend:
@@ -79,6 +81,53 @@ class DockerCliBackendTests(unittest.TestCase):
             supervise.call_args.args[0],
             ("docker", "create", "--pull=never", image, "python", "--rm", "script.py"),
         )
+
+    @patch("orchestrator.docker_container_lifecycle.supervise_process")
+    def test_explicit_executable_and_unix_socket_are_pinned_on_every_cli_call(self, supervise):
+        supervise.return_value = ProcessResult(0, b"", b"", 0, False, False, False)
+        backend = DockerCliBackend(
+            lambda argv: None,
+            docker_executable="/usr/bin/docker",
+            docker_host="unix:///run/user/1000/docker.sock",
+        )
+        backend.start("a" * 64, 5)
+        self.assertEqual(
+            supervise.call_args.args[0],
+            ("/usr/bin/docker", "--host", "unix:///run/user/1000/docker.sock",
+             "start", "a" * 64),
+        )
+
+    def test_posix_launcher_requires_explicit_pinned_local_socket(self):
+        with tempfile.TemporaryDirectory() as directory:
+            launcher = PosixSubprocessLauncher(
+                allowed_executables=("/usr/bin/docker",), cwd=directory,
+            )
+            with self.assertRaisesRegex(ValueError, "pinned local Docker Unix socket"):
+                DockerCliBackend(launcher)
+
+            pinned = PosixSubprocessLauncher(
+                allowed_executables=("/usr/bin/docker",), cwd=directory,
+                environment={"DOCKER_HOST": "unix:///run/user/1000/docker.sock"},
+            )
+            backend = DockerCliBackend(pinned)
+            self.assertEqual(backend.docker_executable, "/usr/bin/docker")
+            self.assertEqual(backend.docker_host, "unix:///run/user/1000/docker.sock")
+
+    def test_posix_launcher_rejects_remote_or_ambiguous_docker_socket(self):
+        with tempfile.TemporaryDirectory() as directory:
+            launcher = PosixSubprocessLauncher(
+                allowed_executables=("/usr/bin/docker",), cwd=directory,
+            )
+            for endpoint in (
+                "tcp://127.0.0.1:2375",
+                "unix:///tmp/../docker.sock",
+                "unix:///tmp/docker.sock,other",
+            ):
+                with self.subTest(endpoint=endpoint):
+                    with self.assertRaises(ValueError):
+                        DockerCliBackend(
+                            launcher, docker_host=endpoint,
+                        )
 
     @patch("orchestrator.docker_container_lifecycle.supervise_process")
     def test_logs_preserves_bounded_partial_output_after_output_limit(self, supervise):

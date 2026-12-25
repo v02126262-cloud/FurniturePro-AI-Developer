@@ -36,12 +36,14 @@ def prepare_docker_sandbox(
     image_digest: str,
     cpu_count: int = 1,
     pids_limit: int = 64,
+    expected_docker_host: str | None = None,
 ) -> DockerSandboxReadiness:
     """Verify trust anchors first, then build (but never execute) Docker argv."""
     report = verify_docker_host(
         probe,
         expected_daemon_id=expected_daemon_id,
         image_digest=image_digest,
+        expected_docker_host=expected_docker_host,
     )
     invocation = build_docker_invocation(
         spec,
