@@ -73,7 +73,7 @@ CREATE INDEX sandbox_execution_request_events_idx
     ON sandbox_execution_request_events(request_id, revision, event_id);
 
 CREATE FUNCTION protect_sandbox_request_revision() RETURNS trigger
-LANGUAGE plpgsql AS $
+LANGUAGE plpgsql AS $$
 BEGIN
     PERFORM pg_advisory_xact_lock(731904221, hashtext(NEW.task_id));
     IF NEW.request_id IS DISTINCT FROM OLD.request_id
