@@ -1,8 +1,14 @@
+import io
+import json
+import os
 import unittest
+from contextlib import redirect_stdout
+from unittest.mock import patch
 
 from orchestrator.persistence_config import (
     PersistenceConfigurationError,
     load_persistence_configuration,
+    main,
 )
 
 
@@ -82,6 +88,29 @@ class PersistenceConfigurationTests(unittest.TestCase):
         rendered = repr(config) + str(config.public_summary())
         self.assertNotIn("do-not-print", rendered)
         self.assertNotIn(secret_uri, rendered)
+
+    def test_postgres_readiness_cli_returns_blocked_exit_code_three_without_secrets(self):
+        secret_uri = "postgresql://operator:do-not-print@db.example.test/app?sslmode=verify-full"
+        output = io.StringIO()
+        with patch.dict(os.environ, {
+            "AI_DEV_PERSISTENCE_BACKEND": "postgresql",
+            "AI_DEV_WORKER_TOPOLOGY": "multi_host",
+            "AI_DEV_WORKER_ENABLED": "true",
+            "DATABASE_URL": secret_uri,
+        }, clear=True), redirect_stdout(output):
+            self.assertEqual(main(), 3)
+        rendered = output.getvalue()
+        report = json.loads(rendered)
+        self.assertFalse(report["ready"])
+        self.assertIn("PostgreSQL adapters and integration tests exist", report["blocker"])
+        self.assertNotIn("do-not-print", rendered)
+        self.assertNotIn(secret_uri, rendered)
+
+    def test_sqlite_readiness_cli_returns_zero(self):
+        output = io.StringIO()
+        with patch.dict(os.environ, {}, clear=True), redirect_stdout(output):
+            self.assertEqual(main(), 0)
+        self.assertTrue(json.loads(output.getvalue())["ready"])
 
     def test_postgres_accepts_required_tls_modes(self):
         for mode in ("require", "verify-ca", "verify-full"):
