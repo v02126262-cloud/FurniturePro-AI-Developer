@@ -114,7 +114,7 @@ class DockerCliBackendTests(unittest.TestCase):
     def test_create_rejects_hand_constructed_invocation_before_subprocess(self, supervise):
         forged = DockerSandboxInvocation(
             argv=("docker", "run", "--privileged", "image", "sh"),
-            image="image", workspace_mount="rw", writable_mounts=(),
+            image="image", execution_id="forged-test", workspace_mount="rw", writable_mounts=(),
             workspace_root="/srv/work", cpu_count=1, pids_limit=64,
         )
         with self.assertRaises(ValueError):
@@ -177,7 +177,7 @@ class DockerContainerLifecycleTests(unittest.TestCase):
     def test_lifecycle_rejects_hand_constructed_invocation_before_backend(self):
         forged = DockerSandboxInvocation(
             argv=("docker", "run", "--privileged", "image", "sh"),
-            image="image", workspace_mount="rw", writable_mounts=(),
+            image="image", execution_id="forged-test", workspace_mount="rw", writable_mounts=(),
             workspace_root="/srv/work", cpu_count=1, pids_limit=64,
         )
         with self.assertRaises(ValueError):
