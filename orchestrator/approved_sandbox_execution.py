@@ -24,6 +24,7 @@ from .storage_interfaces import ApprovalStore
 
 @dataclass(frozen=True)
 class ApprovedSandboxExecution:
+    execution_id: str
     approval: ApprovalRecord
     daemon_id: str
     container: DockerContainerReport
@@ -154,6 +155,7 @@ def execute_approved_sandbox_session(
         )
         audit = audit_sandbox_outputs(spec, plan, workspace_root, before)
         return ApprovedSandboxExecution(
+            execution_id=session.manifest.execution_id,
             approval=authorized.approval,
             daemon_id=readiness.preflight.daemon_id,
             container=container,
