@@ -89,23 +89,28 @@ class PersistenceConfigurationTests(unittest.TestCase):
         self.assertNotIn("do-not-print", rendered)
         self.assertNotIn(secret_uri, rendered)
 
-    def test_postgres_readiness_cli_returns_blocked_exit_code_three_without_secrets(self):
+    def test_postgres_cli_reports_specific_fail_closed_blocker_without_secrets(self):
         secret_uri = "postgresql://operator:do-not-print@db.example.test/app?sslmode=verify-full"
         output = io.StringIO()
-        with patch.dict(os.environ, {
+        environment = {
             "AI_DEV_PERSISTENCE_BACKEND": "postgresql",
             "AI_DEV_WORKER_TOPOLOGY": "multi_host",
             "AI_DEV_WORKER_ENABLED": "true",
+            "GITHUB_ACTIONS": "true",
             "DATABASE_URL": secret_uri,
-        }, clear=True), redirect_stdout(output):
-            self.assertEqual(main(), 3)
-        rendered = output.getvalue()
-        report = json.loads(rendered)
-        self.assertFalse(report["ready"])
-        self.assertIn("PostgreSQL adapters and integration tests exist", report["blocker"])
-        self.assertNotIn("do-not-print", rendered)
-        self.assertNotIn(secret_uri, rendered)
+        }
+        with patch.dict(os.environ, environment, clear=True):
+            with redirect_stdout(output):
+                exit_code = main()
 
+        self.assertEqual(exit_code, 3)
+        report = json.loads(output.getvalue())
+        self.assertFalse(report["ready"])
+        self.assertIn("PostgreSQL", report["blocker"])
+        self.assertIn("Keep worker startup disabled", report["blocker"])
+        self.assertNotIn("selected SQLite", report["blocker"])
+        self.assertNotIn("do-not-print", output.getvalue())
+        self.assertNotIn(secret_uri, output.getvalue())
     def test_sqlite_readiness_cli_returns_zero(self):
         output = io.StringIO()
         with patch.dict(os.environ, {}, clear=True), redirect_stdout(output):
