@@ -1,4 +1,6 @@
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from orchestrator.docker_container_lifecycle import (
@@ -9,6 +11,7 @@ from orchestrator.docker_container_lifecycle import (
     execute_docker_container,
 )
 from orchestrator.docker_sandbox import DockerSandboxInvocation, build_docker_invocation
+from orchestrator.docker_create_intent_journal import SQLiteDockerCreateIntentJournal
 from orchestrator.sandbox import build_sandbox_plan
 from orchestrator.task_contract import TaskSpec
 from orchestrator.process_supervisor import ProcessCancelled, ProcessResult
@@ -206,6 +209,83 @@ class DockerContainerLifecycleTests(unittest.TestCase):
         self.backend.cancel_requested = True
         with self.assertRaises(ProcessCancelled):
             self.run_lifecycle()
+        self.assertEqual(self.backend.calls, [])
+
+
+    def test_create_callbacks_bind_container_before_start(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with SQLiteDockerCreateIntentJournal(Path(directory) / "intent.sqlite") as journal:
+                callbacks = {
+                    "before": lambda: journal.begin_create(
+                        self.invocation.execution_id, "daemon-A", 1, now_epoch=100,
+                    ),
+                    "after": lambda container_id: journal.bind_container(
+                        self.invocation.execution_id, "daemon-A", 1, container_id,
+                        now_epoch=101, evidence="create_response",
+                    ),
+                }
+                report = execute_docker_container(
+                    self.invocation, self.backend, timeout_seconds=30,
+                    output_limit_bytes=1_000_000,
+                    before_create=callbacks["before"], after_create=callbacks["after"],
+                )
+                self.assertEqual(report.container_id, "a" * 64)
+                self.assertEqual(journal.get(self.invocation.execution_id).state, "bound")
+                self.assertEqual(
+                    [event.event_type for event in journal.events(self.invocation.execution_id)],
+                    ["create_intent", "container_bound"],
+                )
+                self.assertEqual(
+                    [call[0] for call in self.backend.calls],
+                    ["create", "start", "wait", "logs", "remove"],
+                )
+
+    def test_create_response_lost_marks_intent_ambiguous_and_does_not_retry_or_cleanup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with SQLiteDockerCreateIntentJournal(Path(directory) / "intent.sqlite") as journal:
+                journal.begin_create(self.invocation.execution_id, "daemon-A", 1, now_epoch=100)
+
+                def create_then_lose_response(invocation, timeout):
+                    self.backend.calls.append(("create", timeout))
+                    raise TimeoutError("response lost after daemon mutation")
+
+                self.backend.create = create_then_lose_response
+                with self.assertRaises(DockerLifecycleError):
+                    execute_docker_container(
+                        self.invocation, self.backend, timeout_seconds=30,
+                        output_limit_bytes=1_000_000,
+                        on_create_uncertain=lambda reason: journal.mark_ambiguous(
+                            self.invocation.execution_id, "daemon-A", 1,
+                            now_epoch=101, reason=reason,
+                        ),
+                    )
+                self.assertEqual(journal.get(self.invocation.execution_id).state, "ambiguous")
+                self.assertEqual(
+                    [event.event_type for event in journal.events(self.invocation.execution_id)],
+                    ["create_intent", "create_ambiguous"],
+                )
+                self.assertEqual([call[0] for call in self.backend.calls], ["create"])
+
+    def test_failed_durable_binding_leaves_created_container_untouched(self):
+        def fail_binding(container_id):
+            raise RuntimeError("journal unavailable")
+
+        with self.assertRaises(DockerLifecycleError):
+            execute_docker_container(
+                self.invocation, self.backend, timeout_seconds=30,
+                output_limit_bytes=1_000_000, after_create=fail_binding,
+            )
+        self.assertEqual([call[0] for call in self.backend.calls], ["create"])
+
+    def test_intent_callback_failure_prevents_docker_mutation(self):
+        def fail_intent():
+            raise RuntimeError("journal unavailable")
+
+        with self.assertRaises(DockerLifecycleError):
+            execute_docker_container(
+                self.invocation, self.backend, timeout_seconds=30,
+                output_limit_bytes=1_000_000, before_create=fail_intent,
+            )
         self.assertEqual(self.backend.calls, [])
 
     def test_successful_lifecycle_removes_container(self):
