@@ -42,6 +42,27 @@ class DockerSandboxBuilderTests(unittest.TestCase):
         self.assertEqual(len(result.writable_mounts), 1)
         self.assertIn("dst=/workspace/src/feature.py,rw", result.writable_mounts[0])
 
+    def test_execution_id_is_per_attempt_and_bound_to_label_and_fingerprint(self):
+        first = build_docker_invocation(
+            self.spec, self.plan, "/srv/work", self.image, execution_id="docker-task-1-g4",
+        )
+        second = build_docker_invocation(
+            self.spec, self.plan, "/srv/work", self.image, execution_id="docker-task-1-g5",
+        )
+        label = "com.furniturepro.ai-developer.execution-id="
+        self.assertIn(label + "docker-task-1-g4", first.argv)
+        self.assertIn(label + "docker-task-1-g5", second.argv)
+        first_digest = docker_sandbox_fingerprint(self.spec, self.plan, first, "c" * 64)
+        second_digest = docker_sandbox_fingerprint(self.spec, self.plan, second, "c" * 64)
+        self.assertNotEqual(first_digest, second_digest)
+
+    def test_execution_id_rejects_unsafe_values(self):
+        for value in ("", "../escape", "task id", "x" * 129):
+            with self.subTest(value=value), self.assertRaises(DockerSandboxError):
+                build_docker_invocation(
+                    self.spec, self.plan, "/srv/work", self.image, execution_id=value,
+                )
+
     def test_execution_boundary_rejects_hand_built_or_replaced_invocations(self):
         invocation = build_docker_invocation(
             self.spec, self.plan, "/srv/work", self.image,
