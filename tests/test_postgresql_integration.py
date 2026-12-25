@@ -50,6 +50,8 @@ from orchestrator.postgresql_task_queue import PostgreSQLTaskQueue
 from orchestrator.postgresql_token_quota import PostgreSQLDailyTokenUsageLedger
 from orchestrator.postgresql_worker import run_one_postgresql_iteration
 from orchestrator.postgresql_remediation_cycle_store import PostgreSQLRemediationCycleStore
+from orchestrator.postgresql_docker_recovery_journal import PostgreSQLDockerRecoveryJournal
+from orchestrator.execution_recovery_journal import RecoveryJournalError
 from orchestrator.audit_handoff import coordinate_independent_audit
 from orchestrator.remediation_cycle import create_remediation_cycle, record_remediation_result
 from orchestrator.remediation_cycle_store import RemediationStoreError, remediation_task_spec
@@ -337,7 +339,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             cls.connect, cls.migration_dir,
         )
         applied = self.migration_runner.apply_all()
-        if tuple(item.version for item in applied) != (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12):
+        if tuple(item.version for item in applied) != (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13):
             raise AssertionError("Fresh PostgreSQL schema did not apply all migrations.")
         self.now = datetime.now(timezone.utc)
 
@@ -945,6 +947,169 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 connection.execute("TRUNCATE remediation_dispatch_events")
             connection.rollback()
 
+    def test_postgresql_recovery_journal_lease_and_event_times_use_database_clock(self):
+        journal = PostgreSQLDockerRecoveryJournal(self.connect)
+        with self.connect() as connection:
+            before = int(connection.execute(
+                "SELECT floor(extract(epoch from clock_timestamp()))::bigint"
+            ).fetchone()[0])
+        claim = journal.claim(
+            "pg-recovery-db-clock", "9" * 64, "worker-clock",
+            lease_seconds=60,
+        )
+        events = journal.events("pg-recovery-db-clock")
+        with self.connect() as connection:
+            after = int(connection.execute(
+                "SELECT floor(extract(epoch from clock_timestamp()))::bigint"
+            ).fetchone()[0])
+        self.assertGreaterEqual(claim.lease_until, before + 60)
+        self.assertLessEqual(claim.lease_until, after + 60)
+        self.assertEqual(len(events), 1)
+        self.assertGreaterEqual(events[0].occurred_at, before)
+        self.assertLessEqual(events[0].occurred_at, after)
+
+    def test_postgresql_recovery_journal_claim_is_exclusive_and_terminal(self):
+        journal = PostgreSQLDockerRecoveryJournal(self.connect)
+        first = journal.claim("pg-recovery-exclusive", "a" * 64, "worker-a")
+        self.assertIsNotNone(first)
+        self.assertIsNone(
+            journal.claim("pg-recovery-exclusive", "a" * 64, "worker-b")
+        )
+        self.assertTrue(journal.finish(first, outcome="completed"))
+        self.assertIsNone(
+            journal.claim("pg-recovery-exclusive", "a" * 64, "worker-b")
+        )
+        self.assertEqual(
+            [event.event_type for event in journal.events("pg-recovery-exclusive")],
+            ["reserved", "completed"],
+        )
+
+    def test_postgresql_recovery_journal_reclaims_expired_lease_with_new_generation(self):
+        journal = PostgreSQLDockerRecoveryJournal(self.connect)
+        first = journal.claim(
+            "pg-recovery-reclaim", "b" * 64, "worker-a",
+            lease_seconds=30,
+        )
+        # Simulate lease expiry at the database, without sleeping for 30 seconds.
+        with self.connect() as connection:
+            connection.execute(
+                "ALTER TABLE docker_recovery_executions "
+                "DISABLE TRIGGER docker_recovery_executions_transition_guard"
+            )
+            connection.execute(
+                """UPDATE docker_recovery_executions
+                   SET lease_until=floor(extract(epoch from clock_timestamp()))::bigint - 1
+                   WHERE execution_id=%s""",
+                ("pg-recovery-reclaim",),
+            )
+            connection.execute(
+                "ALTER TABLE docker_recovery_executions "
+                "ENABLE TRIGGER docker_recovery_executions_transition_guard"
+            )
+        second = journal.claim(
+            "pg-recovery-reclaim", "b" * 64, "worker-b",
+            lease_seconds=30,
+        )
+        self.assertEqual(second.generation, first.generation + 1)
+        with self.assertRaises(RecoveryJournalError):
+            journal.finish(first, outcome="completed")
+        journal.finish(second, outcome="blocked", reason="review required")
+        self.assertEqual(
+            [event.event_type for event in journal.events("pg-recovery-reclaim")],
+            ["reserved", "lease_expired", "reserved", "blocked"],
+        )
+
+    def test_postgresql_recovery_journal_concurrent_first_claim_is_exclusive(self):
+        barrier = Barrier(2)
+
+        def attempt(worker):
+            journal = PostgreSQLDockerRecoveryJournal(self.connect)
+            barrier.wait(timeout=5)
+            return journal.claim(
+                "pg-recovery-concurrent", "c" * 64, worker,
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            claims = tuple(pool.map(attempt, ("worker-a", "worker-b")))
+        self.assertEqual(sum(claim is not None for claim in claims), 1)
+        self.assertEqual(sum(claim is None for claim in claims), 1)
+        events = PostgreSQLDockerRecoveryJournal(self.connect).events("pg-recovery-concurrent")
+        self.assertEqual([event.event_type for event in events], ["reserved"])
+
+    def test_postgresql_recovery_database_guard_rejects_early_reclaim_and_rebinding(self):
+        journal = PostgreSQLDockerRecoveryJournal(self.connect)
+        journal.claim(
+            "pg-recovery-db-guard", "e" * 64, "worker-a",
+            lease_seconds=60,
+        )
+        with self.connect() as connection:
+            with self.assertRaises(psycopg.Error):
+                connection.execute(
+                    """UPDATE docker_recovery_executions
+                       SET worker_id=%s,
+                           lease_until=floor(extract(epoch from clock_timestamp()))::bigint + 700,
+                           generation=generation+1,
+                           updated_at=floor(extract(epoch from clock_timestamp()))::bigint
+                       WHERE execution_id=%s""",
+                    ("worker-b", "pg-recovery-db-guard"),
+                )
+            connection.rollback()
+            with self.assertRaises(psycopg.Error):
+                connection.execute(
+                    "UPDATE docker_recovery_executions SET container_id=%s WHERE execution_id=%s",
+                    ("f" * 64, "pg-recovery-db-guard"),
+                )
+            connection.rollback()
+            with self.assertRaises(psycopg.Error):
+                connection.execute(
+                    """INSERT INTO docker_recovery_executions(
+                           execution_id,container_id,status,worker_id,lease_until,
+                           generation,updated_at
+                       ) VALUES (
+                           %s,%s,'reserved',%s,
+                           floor(extract(epoch from clock_timestamp()))::bigint + 900,
+                           2,
+                           floor(extract(epoch from clock_timestamp()))::bigint
+                       )""",
+                    ("pg-recovery-invalid-generation", "f" * 64, "worker-x"),
+                )
+            connection.rollback()
+
+    def test_postgresql_recovery_journal_replay_and_append_only_guards(self):
+        journal = PostgreSQLDockerRecoveryJournal(self.connect)
+        claim = journal.claim("pg-recovery-events", "d" * 64, "worker-a")
+        payload = {"reason": "stale stopped container"}
+        self.assertTrue(journal.record(
+            claim, "candidate_recorded", payload=payload,
+        ))
+        self.assertFalse(journal.record(
+            claim, "candidate_recorded", payload=payload,
+        ))
+        with self.assertRaises(RecoveryJournalError):
+            journal.record(
+                claim, "candidate_recorded", payload={"reason": "different"},
+            )
+        with self.connect() as connection:
+            with self.assertRaises(psycopg.Error):
+                connection.execute(
+                    "UPDATE docker_recovery_events SET payload_json=%s WHERE execution_id=%s",
+                    ("{}", "pg-recovery-events"),
+                )
+            connection.rollback()
+            with self.assertRaises(psycopg.Error):
+                connection.execute(
+                    "DELETE FROM docker_recovery_events WHERE execution_id=%s",
+                    ("pg-recovery-events",),
+                )
+            connection.rollback()
+            with self.assertRaises(psycopg.Error):
+                connection.execute("TRUNCATE docker_recovery_events")
+            connection.rollback()
+        self.assertEqual(
+            [event.event_type for event in journal.events("pg-recovery-events")],
+            ["reserved", "candidate_recorded"],
+        )
+
     def test_postgresql_issue_intake_is_atomic_idempotent_and_conflict_safe(self):
         intake = PostgreSQLIssueIntake(self.connect)
         spec = TaskSpec(
@@ -1450,7 +1615,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 "SELECT version,migration_name,checksum_sha256 FROM schema_migrations ORDER BY version"
             ).fetchall()
         tables = {row[0] for row in rows}
-        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
         self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
         self.assertTrue({
             "schema_migrations", "queued_tasks", "queue_events",
@@ -1461,12 +1626,13 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             "provider_usage_events", "free_tier_verifications", "github_issue_intake", "agent_handoff_events",
             "remediation_cycles", "remediation_cycle_events", "remediation_attempt_index",
             "remediation_dispatches", "remediation_dispatch_events",
+            "docker_recovery_executions", "docker_recovery_events",
         }.issubset(tables))
 
     def test_migration_runner_upgrades_every_valid_applied_prefix(self):
         migration_files = sorted(self.migration_dir.glob("*.sql"))
         expected_names = [path.stem for path in migration_files]
-        self.assertEqual(len(migration_files), 12)
+        self.assertEqual(len(migration_files), 13)
 
         for prefix_length in range(1, len(migration_files)):
             with self.subTest(applied_prefix=prefix_length):
@@ -1803,12 +1969,12 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             applied_versions = sorted(
                 record.version for batch in results for record in batch
             )
-            self.assertEqual(applied_versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+            self.assertEqual(applied_versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
             with connect_isolated() as connection:
                 rows = connection.execute(
                     "SELECT version FROM schema_migrations ORDER BY version"
                 ).fetchall()
-            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
         finally:
             with psycopg.connect(DSN) as admin:
                 admin.execute(
@@ -1855,7 +2021,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect_source, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13))
 
             with connect_source() as connection:
                 connection.execute(
@@ -1979,7 +2145,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ("backup-restore-task",),
                 ).fetchone()[0]
                 expected_table_rows = {
-                    "schema_migrations": 12,
+                    "schema_migrations": 13,
                     "agent_handoff_events": 0,
                     "queued_tasks": 1,
                     "queue_events": 1,
@@ -2007,7 +2173,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ).fetchone()[0]
                     restored_table_rows[table_name] = count
             self.assertEqual(restored_table_rows, expected_table_rows)
-            self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+            self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
             self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
             self.assertEqual(run, ('{"task":"backup probe"}', '{"phase":"complete"}', '{"lead":"test"}'))
             self.assertEqual(artifact, ("durable evidence",))
@@ -3448,7 +3614,7 @@ COMMIT;
         try:
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13))
 
             task_id = "postgres-process-race-" + uuid.uuid4().hex[:12]
             run = make_run(task_id)
