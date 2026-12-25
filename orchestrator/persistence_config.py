@@ -85,10 +85,10 @@ def _postgres_target(database_url: str | None) -> str:
         )
     ssl_modes = query.get("sslmode", [])
     if len(ssl_modes) != 1 or ssl_modes[0] not in {
-        "require", "verify-ca", "verify-full"
+        "verify-ca", "verify-full"
     }:
         raise PersistenceConfigurationError(
-            "PostgreSQL DATABASE_URL must set sslmode=require, verify-ca, or verify-full."
+            "PostgreSQL DATABASE_URL must set sslmode=verify-ca or verify-full to authenticate the server certificate."
         )
     return parsed.hostname
 
@@ -169,22 +169,25 @@ def main() -> int:
         return 2
 
     summary = config.public_summary()
-    if config.backend == "postgresql":
+    if not config.adapter_implemented:
         summary["ready"] = False
         summary["blocker"] = (
-            "PostgreSQL persistence adapters and integration tests exist, but "
-            "queued-worker orchestration, shared quota/approval enforcement, "
-            "and production operations are not enabled. Keep worker startup disabled."
+            "The selected persistence adapter is not implemented. Keep worker startup disabled."
         )
         print(json.dumps(summary, sort_keys=True))
         return 3
-
+    if config.backend == "postgresql":
+        summary["ready"] = False
+        summary["blocker"] = (
+            "PostgreSQL adapters and integration tests exist, but queued-worker "
+            "orchestration, shared quota/approval enforcement, and production "
+            "operations are not enabled. Keep worker startup disabled."
+        )
+        print(json.dumps(summary, sort_keys=True))
+        return 3
     summary["ready"] = config.runtime_ready
     if not config.runtime_ready:
-        summary["blocker"] = (
-            "The selected SQLite deployment is not durable across "
-            "GitHub-hosted Actions runs."
-        )
+        summary["blocker"] = "The selected SQLite deployment is not durable across GitHub-hosted Actions runs."
     print(json.dumps(summary, sort_keys=True))
     return 0 if config.runtime_ready else 2
 
