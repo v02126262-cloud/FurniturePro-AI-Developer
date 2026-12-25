@@ -298,8 +298,18 @@ class SQLiteSandboxExecutionRequestStore:
             request = self._request(self._get_row(request_id, revision))
             if request.state != expected_state:
                 raise SandboxRequestError("Sandbox request state changed; refresh before retrying.")
-            if new_state in {"executing", "completed"} and request.approval_event_id is None:
-                raise SandboxRequestError("A linked human approval event is required.")
+            if new_state in {"executing", "completed"}:
+                latest = self._db.execute(
+                    """SELECT approval_id,scope_digest,approved FROM approval_events
+                       WHERE task_id=? AND stage='sandbox_execution'
+                       ORDER BY approval_id DESC LIMIT 1""",
+                    (request.task_id,),
+                ).fetchone()
+                if (request.approval_event_id is None or latest is None
+                        or latest["approval_id"] != request.approval_event_id
+                        or latest["scope_digest"] != request.scope_digest
+                        or latest["approved"] != 1):
+                    raise SandboxRequestError("The linked approval is no longer the latest approved decision for this exact scope.")
             self._db.execute(
                 """UPDATE sandbox_execution_requests SET state=?,updated_at=?
                    WHERE request_id=? AND revision=? AND state=?""",
