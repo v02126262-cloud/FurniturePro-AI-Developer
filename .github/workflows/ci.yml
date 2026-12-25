@@ -13,6 +13,7 @@ on:
       - feature/remote-anchor-reference-service
       - feature/postgres-persistence-contract
       - feature/postgres-readiness-diagnostic
+      - feature/postgresql-remediation-cycles
   # Do not maintain a fragile allowlist of base branches: every PR in the
   # dependency chain must receive the same required checks.
   pull_request:

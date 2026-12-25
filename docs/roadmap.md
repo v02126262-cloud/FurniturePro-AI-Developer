@@ -35,7 +35,7 @@
 - [x] Add a read-only GitHub Issues adapter with strict issue-body validation and bounded responses.
 - [x] Add idempotent issue-to-SQLite-queue ingestion; changed task bodies are reported as conflicts, never silently overwritten.
 - [x] Add an explicit manual CLI for issue ingestion with a required database path and no task execution.
-- [x] Add PostgreSQL migration 0001 for run snapshots, immutable artifacts, fenced queue rows, and append-only queue events. It is the first entry in the eleven-migration checksum-verified chain and is applied against real PostgreSQL 15–18 in CI.
+- [x] Add PostgreSQL migration 0001 for run snapshots, immutable artifacts, fenced queue rows, and append-only queue events. It is the first entry in the twelve-migration checksum-verified chain and is applied against real PostgreSQL 15–18 in CI.
 - [x] Add PostgreSQL migration 0002 for approvals, request quotas, exact-token reservations, provider request/usage journals, and free-tier evidence, including the token-budget serialization guard and per-attempt terminal-event uniqueness. The complete migration chain is server-validated on PostgreSQL 15–18.
 - [x] Implement PostgreSQL DB-API adapters for queue, fenced run/artifact, approvals, request quota, token budget, provider journal/telemetry, and free-tier evidence. Real PostgreSQL 15–18 integration CI covers the adapters, migration and backup/restore behavior, multi-process races, and controller recovery. Keep the same-file SQLite fence explicitly SQLite-only.
 - [x] Implement PostgreSQL issue-source identity and normalized task digest with atomic queue/event insertion; duplicate submissions are no-ops and changed task bodies conflict. Add concurrent-ingestion integration coverage on PostgreSQL 15–18.
@@ -154,6 +154,7 @@ Private repository credentials, automatic source inspection, application code ch
 - [x] Add migration 0009 to distinguish conclusive preflight `not_sent` outcomes from ambiguous provider transport outcomes.
 - [x] Add migration 0010 to bind token reservations to provider attempts, persist `dispatch_intent` before adapter invocation, and release only reservations proven not dispatched; legacy/unlinked reservations remain fail-closed.
 - [x] Add migration 0011 for the PostgreSQL append-only, globally hash-chained agent handoff journal, including database-level UPDATE/DELETE/TRUNCATE protection.
+- [ ] Add migration 0012 and PostgreSQL storage for revisioned remediation cycles, immutable attempts, and atomic exact-scope-approved queue dispatch; validate on PostgreSQL 15–18.
 - [x] Add a PostgreSQL handoff-journal adapter with idempotent writes, concurrent-writer serialization, and read-only full-chain verification.
 - [x] Add a bounded PostgreSQL worker iteration and loop API that requires shared request quota, provider journal, durable approvals, read-only replay-safety inspection, and the PostgreSQL handoff journal before provider work; production service deployment remains blocked.
 

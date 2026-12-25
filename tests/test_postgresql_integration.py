@@ -50,6 +50,10 @@ from orchestrator.postgresql_task_queue import PostgreSQLTaskQueue
 from orchestrator.postgresql_token_quota import PostgreSQLDailyTokenUsageLedger
 from orchestrator.postgresql_worker import run_one_postgresql_iteration
 from orchestrator.postgresql_task_resume import inspect_postgresql_task_resume_state
+from orchestrator.postgresql_remediation_cycle_store import PostgreSQLRemediationCycleStore
+from orchestrator.audit_handoff import coordinate_independent_audit
+from orchestrator.remediation_cycle import create_remediation_cycle, record_remediation_result
+from orchestrator.remediation_cycle_store import RemediationStoreError, remediation_task_spec
 from orchestrator.providers import ProviderConfig, ProviderGateway
 from orchestrator.quota_ledger import DailyQuotaExceeded
 from orchestrator.storage import RunStoreError, SQLiteRunStore
@@ -334,7 +338,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             cls.connect, cls.migration_dir,
         )
         applied = self.migration_runner.apply_all()
-        if tuple(item.version for item in applied) != (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
+        if tuple(item.version for item in applied) != (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12):
             raise AssertionError("Fresh PostgreSQL schema did not apply all migrations.")
         self.now = datetime.now(timezone.utc)
 
@@ -764,6 +768,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 idempotency_key=f"role:{run.task_id}:{phase.value}:{role.value}",
                 occurred_at=int(self.now.timestamp()),
             )
+        journal.close()
         coverage = verify_task_handoff_coverage(run, journal)
         self.assertTrue(coverage.get("ok"), coverage.get("issues"))
         journal.close()
@@ -839,6 +844,166 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 (attempt_id,),
             ).fetchall()
         self.assertEqual([row[0] for row in rows], ["started", "provider_rejected"])
+
+    def _new_postgresql_remediation_fixture(self, task_id="pg-remediation-parent"):
+        run = make_run(task_id)
+        handoff = coordinate_independent_audit(
+            run, observed_changed_paths=(), qa_passed=False,
+            workspace_audit_passed=True,
+        )
+        cycle = create_remediation_cycle(spec=run.spec, handoff=handoff)
+        store = PostgreSQLRemediationCycleStore(self.connect)
+        queue = PostgreSQLTaskQueue(self.connect)
+        approvals = PostgreSQLApprovalLedger(self.connect)
+        return run, cycle, store, queue, approvals
+
+    def test_postgresql_remediation_cycle_persists_and_dispatches_atomically(self):
+        run, cycle, store, queue, approvals = self._new_postgresql_remediation_fixture()
+        created = store.create_cycle(cycle, actor_id="pg-reviewer", now=self.now)
+        self.assertEqual(created, cycle)
+        loaded, revision = store.load_cycle(run.task_id)
+        self.assertEqual(loaded, cycle)
+        self.assertEqual(revision, 1)
+        request = cycle.attempts[0]
+        spec = remediation_task_spec(request)
+        approvals.record_decision(
+            request.remediation_id, ApprovalStage.INTAKE, "pg-human",
+            scope_fingerprint(spec), True, now=self.now,
+        )
+        queued = store.dispatch_attempt(
+            request.remediation_id, queue=queue, approval_ledger=approvals,
+            actor_id="pg-dispatcher", now=self.now,
+        )
+        self.assertEqual(queued.task_id, request.remediation_id)
+        self.assertEqual(queued.status.value, "pending")
+        self.assertEqual(queued.spec.task, request.prompt)
+        self.assertEqual(queued.spec.allowed_paths, request.allowed_paths)
+        self.assertEqual(len(store.dispatch_events(request.remediation_id)), 1)
+        self.assertEqual(
+            [event.event_type for event in queue.events_for(request.remediation_id)],
+            ["enqueued"],
+        )
+        replay = store.dispatch_attempt(
+            request.remediation_id, queue=queue, approval_ledger=approvals,
+            actor_id="pg-retry-dispatcher", now=self.now,
+        )
+        self.assertEqual(replay, queued)
+        self.assertEqual(len(store.dispatch_events(request.remediation_id)), 1)
+        self.assertEqual(len(queue.events_for(request.remediation_id)), 1)
+
+    def test_postgresql_remediation_cycle_uses_revisioned_idempotent_append_only_events(self):
+        run, cycle, store, queue, approvals = self._new_postgresql_remediation_fixture(
+            "pg-remediation-revisioned"
+        )
+        store.create_cycle(cycle, actor_id="pg-reviewer", now=self.now)
+        fresh_handoff = coordinate_independent_audit(
+            run, observed_changed_paths=(), qa_passed=False,
+            workspace_audit_passed=True,
+        )
+        updated_cycle = record_remediation_result(
+            cycle, spec=run.spec, handoff=fresh_handoff,
+        )
+        saved, revision = store.save_cycle(
+            updated_cycle, expected_revision=1, event_type="audit_recorded",
+            actor_id="pg-auditor", idempotency_key="audit:pg-remediation-revisioned:1",
+            now=self.now,
+        )
+        self.assertEqual(revision, 2)
+        self.assertEqual(len(saved.attempts), 2)
+        replay, replay_revision = store.save_cycle(
+            updated_cycle, expected_revision=1, event_type="audit_recorded",
+            actor_id="pg-auditor", idempotency_key="audit:pg-remediation-revisioned:1",
+            now=self.now,
+        )
+        self.assertEqual(replay, saved)
+        self.assertEqual(replay_revision, 2)
+        self.assertEqual(
+            [event["event_type"] for event in store.events(run.task_id)],
+            ["created", "audit_recorded"],
+        )
+        with self.assertRaises(RemediationStoreError):
+            store.save_cycle(
+                updated_cycle, expected_revision=1, event_type="audit_recorded",
+                actor_id="pg-auditor", idempotency_key="audit:stale-revision",
+                now=self.now,
+            )
+        with self.connect() as connection:
+            with self.assertRaises(psycopg.Error):
+                connection.execute(
+                    "UPDATE remediation_cycle_events SET actor_id=%s WHERE parent_task_id=%s",
+                    ("tampered", run.task_id),
+                )
+            connection.rollback()
+
+    def test_postgresql_remediation_dispatch_requires_latest_exact_scope_approval(self):
+        run, cycle, store, queue, approvals = self._new_postgresql_remediation_fixture(
+            "pg-remediation-no-approval"
+        )
+        store.create_cycle(cycle, actor_id="pg-reviewer", now=self.now)
+        request = cycle.attempts[0]
+        with self.assertRaises(RemediationStoreError):
+            store.dispatch_attempt(
+                request.remediation_id, queue=queue, approval_ledger=approvals,
+                actor_id="pg-dispatcher", now=self.now,
+            )
+        spec = remediation_task_spec(request)
+        approvals.record_decision(
+            request.remediation_id, ApprovalStage.INTAKE, "pg-human",
+            scope_fingerprint(spec), True, now=self.now,
+        )
+        approvals.record_decision(
+            request.remediation_id, ApprovalStage.INTAKE, "pg-human",
+            scope_fingerprint(spec), False, now=self.now + timedelta(seconds=1),
+        )
+        with self.assertRaises(RemediationStoreError):
+            store.dispatch_attempt(
+                request.remediation_id, queue=queue, approval_ledger=approvals,
+                actor_id="pg-dispatcher", now=self.now + timedelta(seconds=2),
+            )
+        self.assertIsNone(queue.get(request.remediation_id))
+
+    def test_postgresql_remediation_concurrent_dispatch_is_idempotent_and_append_only(self):
+        run, cycle, store, queue, approvals = self._new_postgresql_remediation_fixture(
+            "pg-remediation-concurrent"
+        )
+        store.create_cycle(cycle, actor_id="pg-reviewer", now=self.now)
+        request = cycle.attempts[0]
+        spec = remediation_task_spec(request)
+        approvals.record_decision(
+            request.remediation_id, ApprovalStage.INTAKE, "pg-human",
+            scope_fingerprint(spec), True, now=self.now,
+        )
+
+        def dispatch_once(actor):
+            local_store = PostgreSQLRemediationCycleStore(self.connect)
+            local_queue = PostgreSQLTaskQueue(self.connect)
+            local_approvals = PostgreSQLApprovalLedger(self.connect)
+            return local_store.dispatch_attempt(
+                request.remediation_id, queue=local_queue,
+                approval_ledger=local_approvals, actor_id=actor, now=self.now,
+            ).task_id
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = tuple(pool.map(dispatch_once, ("pg-dispatch-a", "pg-dispatch-b")))
+        self.assertEqual(results, (request.remediation_id, request.remediation_id))
+        self.assertEqual(len(store.dispatch_events(request.remediation_id)), 1)
+        self.assertEqual(len(queue.events_for(request.remediation_id)), 1)
+        with self.connect() as connection:
+            with self.assertRaises(psycopg.Error):
+                connection.execute(
+                    "UPDATE remediation_attempt_index SET request_digest=%s WHERE remediation_id=%s",
+                    ("0" * 64, request.remediation_id),
+                )
+            connection.rollback()
+            with self.assertRaises(psycopg.Error):
+                connection.execute(
+                    "UPDATE remediation_dispatches SET task_digest=%s WHERE remediation_id=%s",
+                    ("0" * 64, request.remediation_id),
+                )
+            connection.rollback()
+            with self.assertRaises(psycopg.Error):
+                connection.execute("TRUNCATE remediation_dispatch_events")
+            connection.rollback()
 
     def test_postgresql_issue_intake_is_atomic_idempotent_and_conflict_safe(self):
         intake = PostgreSQLIssueIntake(self.connect)
@@ -1345,7 +1510,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 "SELECT version,migration_name,checksum_sha256 FROM schema_migrations ORDER BY version"
             ).fetchall()
         tables = {row[0] for row in rows}
-        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
         self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
         self.assertTrue({
             "schema_migrations", "queued_tasks", "queue_events",
@@ -1354,12 +1519,14 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             "provider_daily_token_events", "provider_token_reservations",
             "provider_request_events", "provider_request_reconciliations",
             "provider_usage_events", "free_tier_verifications", "github_issue_intake", "agent_handoff_events",
+            "remediation_cycles", "remediation_cycle_events", "remediation_attempt_index",
+            "remediation_dispatches", "remediation_dispatch_events",
         }.issubset(tables))
 
     def test_migration_runner_upgrades_every_valid_applied_prefix(self):
         migration_files = sorted(self.migration_dir.glob("*.sql"))
         expected_names = [path.stem for path in migration_files]
-        self.assertEqual(len(migration_files), 11)
+        self.assertEqual(len(migration_files), 12)
 
         for prefix_length in range(1, len(migration_files)):
             with self.subTest(applied_prefix=prefix_length):
@@ -1696,12 +1863,12 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             applied_versions = sorted(
                 record.version for batch in results for record in batch
             )
-            self.assertEqual(applied_versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+            self.assertEqual(applied_versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
             with connect_isolated() as connection:
                 rows = connection.execute(
                     "SELECT version FROM schema_migrations ORDER BY version"
                 ).fetchall()
-            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
         finally:
             with psycopg.connect(DSN) as admin:
                 admin.execute(
@@ -1748,7 +1915,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect_source, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
 
             with connect_source() as connection:
                 connection.execute(
@@ -1872,7 +2039,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ("backup-restore-task",),
                 ).fetchone()[0]
                 expected_table_rows = {
-                    "schema_migrations": 11,
+                    "schema_migrations": 12,
                     "agent_handoff_events": 0,
                     "queued_tasks": 1,
                     "queue_events": 1,
@@ -1900,7 +2067,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ).fetchone()[0]
                     restored_table_rows[table_name] = count
             self.assertEqual(restored_table_rows, expected_table_rows)
-            self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+            self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
             self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
             self.assertEqual(run, ('{"task":"backup probe"}', '{"phase":"complete"}', '{"lead":"test"}'))
             self.assertEqual(artifact, ("durable evidence",))
@@ -3341,7 +3508,7 @@ COMMIT;
         try:
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
 
             task_id = "postgres-process-race-" + uuid.uuid4().hex[:12]
             run = make_run(task_id)
