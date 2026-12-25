@@ -46,9 +46,9 @@ class PostgreSQLSandboxExecutionRequestStore:
 
     @classmethod
     def _request(cls, row) -> SandboxExecutionRequest:
-        if row is None or len(row) != 12:
+        if row is None or len(row) != 11:
             raise SandboxRequestError("PostgreSQL returned a malformed sandbox request.")
-        payload = row[6] if isinstance(row[6], dict) else json.loads(row[6])
+        payload = row[5] if isinstance(row[5], dict) else json.loads(row[5])
         return SandboxExecutionRequest(
             request_id=row[0], revision=row[1], task_id=row[2],
             scope_digest=str(row[3]).strip(), request_digest=str(row[4]).strip(),
