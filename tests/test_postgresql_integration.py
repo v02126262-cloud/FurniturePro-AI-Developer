@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 import uuid
 import unittest
+from unittest.mock import patch
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 try:
@@ -387,6 +388,66 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         self.assertFalse(registries[0].release(
             winners[0].reservation_id, winners[0].generation,
         ))
+
+    def test_supervised_dispatcher_holds_real_postgresql_slot_until_child_exit(self):
+        import orchestrator.supervised_worker_dispatcher as supervised_dispatcher
+
+        worker_id = "integration-dispatcher-" + uuid.uuid4().hex[:8]
+        registry = PostgreSQLWorkerProcessSlotRegistry(self.connect)
+        spec = WorkerProcessSpec(
+            worker_id=worker_id,
+            backend="sqlite",
+            provider_id="openrouter",
+            model_id="openai/gpt-oss-120b:free",
+            api_key_env="OPENROUTER_API_KEY",
+            sqlite_database_path=str(Path(tempfile.gettempdir()) / (worker_id + ".sqlite")),
+            max_iterations=1,
+            execution_timeout_seconds=10,
+            output_limit_bytes=4096,
+        )
+        observed = []
+
+        def fake_child(*args, **kwargs):
+            with self.connect() as connection:
+                row = connection.execute(
+                    """SELECT status,expires_at > clock_timestamp()
+                       FROM worker_process_slot_reservations
+                       WHERE scope_id=%s AND worker_id=%s""",
+                    ("integration-dispatcher-fleet", worker_id),
+                ).fetchone()
+            observed.append(row)
+            self.assertEqual(row, ("active", True))
+            return object()
+
+        launcher_name = (
+            "run_trusted_sqlite_openrouter_windows_child"
+            if os.name == "nt" else "run_trusted_sqlite_openrouter_child"
+        )
+        with patch.object(
+            supervised_dispatcher, launcher_name, side_effect=fake_child,
+        ) as launcher:
+            report = supervised_dispatcher.run_supervised_worker_fleet(
+                [worker_id],
+                lambda _worker_id: spec,
+                lambda _worker_id: ("test-api-key", None),
+                max_parallel_workers=1,
+                slot_registry=registry,
+                slot_scope_id="integration-dispatcher-fleet",
+                global_capacity=1,
+                slot_lease_seconds=30,
+            )
+
+        self.assertEqual(report.workers_succeeded, 1)
+        self.assertEqual(launcher.call_count, 1)
+        self.assertEqual(observed, [("active", True)])
+        with self.connect() as connection:
+            row = connection.execute(
+                """SELECT status,expires_at <= clock_timestamp()
+                   FROM worker_process_slot_reservations
+                   WHERE scope_id=%s AND worker_id=%s""",
+                ("integration-dispatcher-fleet", worker_id),
+            ).fetchone()
+        self.assertEqual(row, ("released", True))
 
     def test_process_slot_scope_rejects_capacity_changes(self):
         registry = PostgreSQLWorkerProcessSlotRegistry(self.connect)
