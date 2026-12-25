@@ -150,3 +150,45 @@ class PostgreSQLHandoffJournalMigrationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+GLOBAL_PROCESS_SLOT_MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "postgresql"
+    / "0014_global_worker_process_slot_registry.sql"
+)
+
+
+class PostgreSQLGlobalProcessSlotMigrationContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sql = GLOBAL_PROCESS_SLOT_MIGRATION.read_text(encoding="utf-8")
+        cls.normalized = " ".join(cls.sql.lower().split())
+
+    def test_migration_is_ordered_transactional_and_serialized(self):
+        self.assertTrue(self.sql.lstrip().startswith("-- PostgreSQL migration 0014"))
+        self.assertIn("\\nbegin;", self.sql.lower())
+        self.assertTrue(self.sql.rstrip().endswith("COMMIT;"))
+        self.assertIn("pg_advisory_xact_lock(731904221, 0)", self.normalized)
+        self.assertIn(
+            "version = 13 and migration_name = '0013_release_dispatch_reservation_on_confirmed_not_sent'",
+            self.normalized,
+        )
+
+    def test_process_slot_schema_has_scope_identity_generation_and_expiry(self):
+        self.assertIn("create table worker_process_slot_reservations", self.normalized)
+        self.assertIn("primary key (scope_id, worker_id)", self.normalized)
+        self.assertIn("reservation_id uuid not null unique", self.normalized)
+        self.assertIn("generation bigint not null check (generation > 0)", self.normalized)
+        self.assertIn("status in ('active', 'released')", self.normalized)
+        self.assertIn("expires_at timestamptz not null", self.normalized)
+        self.assertIn("where status = 'active'", self.normalized)
+
+    def test_migration_does_not_change_task_leases_or_store_credentials(self):
+        self.assertNotIn("alter table queued_tasks", self.normalized)
+        self.assertNotIn("create extension", self.normalized)
+        self.assertNotIn("password", self.normalized)
+        self.assertNotIn("api_key", self.normalized)
+        self.assertNotIn("drop table", self.normalized)
+        self.assertNotIn("insert into schema_migrations", self.normalized)
