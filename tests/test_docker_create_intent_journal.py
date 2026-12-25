@@ -23,15 +23,16 @@ class SQLiteDockerCreateIntentJournalTests(unittest.TestCase):
             self.assertIsNone(intent.container_id)
             self.assertEqual([e.event_type for e in journal.events("exec-001")], ["create_intent"])
 
-    def test_identical_begin_is_idempotent_and_identity_conflict_fails(self):
+    def test_existing_intent_blocks_every_new_create_attempt(self):
         with SQLiteDockerCreateIntentJournal(self.path) as journal:
             first = journal.begin_create("exec-001", "daemon-A", 1, now_epoch=100)
-            again = journal.begin_create("exec-001", "daemon-A", 1, now_epoch=101)
-            self.assertEqual(first, again)
-            with self.assertRaises(DockerCreateIntentError):
-                journal.begin_create("exec-001", "daemon-B", 1, now_epoch=102)
-            with self.assertRaises(DockerCreateIntentError):
-                journal.begin_create("exec-001", "daemon-A", 2, now_epoch=102)
+            self.assertEqual(first.state, "pending")
+            for daemon_id, generation in (("daemon-A", 1), ("daemon-B", 1), ("daemon-A", 2)):
+                with self.subTest(daemon_id=daemon_id, generation=generation):
+                    with self.assertRaises(DockerCreateIntentError):
+                        journal.begin_create(
+                            "exec-001", daemon_id, generation, now_epoch=101,
+                        )
             self.assertEqual(len(journal.events("exec-001")), 1)
 
     def test_ambiguous_create_survives_reopen_and_can_be_reconciled(self):
