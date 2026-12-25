@@ -85,10 +85,10 @@ def _postgres_target(database_url: str | None) -> str:
         )
     ssl_modes = query.get("sslmode", [])
     if len(ssl_modes) != 1 or ssl_modes[0] not in {
-        "require", "verify-ca", "verify-full"
+        "verify-ca", "verify-full"
     }:
         raise PersistenceConfigurationError(
-            "PostgreSQL DATABASE_URL must set sslmode=require, verify-ca, or verify-full."
+            "PostgreSQL DATABASE_URL must set sslmode=verify-ca or verify-full to authenticate the server certificate."
         )
     return parsed.hostname
 
@@ -170,6 +170,13 @@ def main() -> int:
 
     summary = config.public_summary()
     if not config.adapter_implemented:
+        summary["ready"] = False
+        summary["blocker"] = (
+            "The selected persistence adapter is not implemented. Keep worker startup disabled."
+        )
+        print(json.dumps(summary, sort_keys=True))
+        return 3
+    if config.backend == "postgresql":
         summary["ready"] = False
         summary["blocker"] = (
             "PostgreSQL adapters and integration tests exist, but queued-worker "

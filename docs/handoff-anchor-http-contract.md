@@ -37,7 +37,7 @@ HTTP conditional request rules in [RFC 9110, section 13](https://www.rfc-editor.
 
 ## Service-side requirements
 
-- Enforce authentication and per-journal authorization independently of client claims.
+- Enforce authentication and per-journal authorization independently of client claims. Runtime bearer tokens must contain at least 32 random UTF-8 bytes; short or control-character-bearing tokens are rejected at service construction.
 - Store each journal resource durably with a unique journal ID and monotonic revision.
 - Implement conditional PUT atomically; concurrent writers must not both win for one revision.
 - Never accept a lower sequence or same-sequence/different-hash payload. The client-side

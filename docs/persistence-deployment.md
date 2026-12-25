@@ -21,7 +21,7 @@ Exit codes:
 | `AI_DEV_WORKER_TOPOLOGY` | `single_host` (default), `multi_host` | Where workers may run. |
 | `AI_DEV_WORKER_ENABLED` | `true` / `false` (default false) | Declares whether a worker process will be started. |
 | `AI_DEV_SQLITE_PATH` | filesystem path | Durable local SQLite file; defaults to `./data/ai_developer.sqlite`. |
-| `DATABASE_URL` | PostgreSQL URI | Required for PostgreSQL; TLS via `sslmode=require`, `verify-ca`, or `verify-full` is mandatory. |
+| `DATABASE_URL` | PostgreSQL URI | Required for PostgreSQL; TLS with server-certificate verification via `sslmode=verify-ca` or `verify-full` is mandatory; `require` alone is rejected because it does not authenticate the server. |
 
 ## Fail-closed rules
 
