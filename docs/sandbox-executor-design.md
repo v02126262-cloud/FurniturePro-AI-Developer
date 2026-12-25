@@ -58,3 +58,21 @@ remain required before production use.
 The high-level approval/session/audit orchestration and immediate pre-create daemon/approval rechecks are implemented and covered by fake-backend tests; cooperative supervisor cancellation now terminates the complete host process group, escalates to kill when needed, and causes the Docker lifecycle to stop and remove the exact container. The create command is deliberately not interrupted after daemon mutation may have begun: it completes to capture the container ID, after which cancellation is honored before start or during wait/log collection. Cleanup stop/remove commands are cancellation-exempt so a cancellation request cannot disable cleanup. These paths are not yet production-validated. Remaining gates are integration testing against a real, operator-controlled rootless Docker daemon, a trusted Engine API probe bound to the pinned socket path, host-level protection against socket-path replacement, real-host validation of the separately approved cleanup executor built on the dry-run reconciliation plan, worker-supervisor cancellation handling, and cleanup confirmation under host failure. Recovery journal data must be included in the future shared transactional persistence boundary before multi-runner deployment. CI does not launch Docker or execute model-generated code.
 
 No automatic Git commit, push, pull request, merge, or deployment is permitted. Real Docker execution remains disabled by default until the operator explicitly enables it on a trusted host.
+
+
+### Durable Docker create intent journal
+
+`SQLiteDockerCreateIntentJournal` records a daemon-pinned create intent before a
+Docker mutation, without requiring a container ID to exist yet. It uses SQLite
+WAL with FULL synchronous durability, an append-only event table, unique
+idempotency keys, and an atomically updated projection. A later exact full
+container ID can be bound once, with evidence classified as either the direct
+Docker create response or a daemon-pinned label reconciliation result.
+
+If the create response is lost, the intent can be marked `ambiguous` and
+survives process restart. Binding after reconciliation is only safe when the
+caller has independently verified the same daemon ID, exactly one full-ID
+container match, and the expected execution label. A label by itself is not
+authorization to stop or remove anything. This journal is currently a
+standalone persistence primitive; wiring it into the Docker lifecycle and
+worker lease path remains a separate integration task.
