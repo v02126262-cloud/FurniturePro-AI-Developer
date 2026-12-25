@@ -6,6 +6,14 @@ on:
   push:
     branches:
       - main
+      - feature/ai-developer-3-foundation
+      - feature/ai-developer-autonomous-core
+      - feature/docker-daemon-preflight
+      - feature/remediation-scope-invariant
+      - feature/remote-anchor-reference-service
+      - feature/postgres-persistence-contract
+      - feature/sqlite-migration-atomicity
+      - feature/sqlite-read-snapshot
   # Do not maintain a fragile allowlist of base branches: every PR in the
   # dependency chain must receive the same required checks.
   pull_request:
