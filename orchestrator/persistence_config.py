@@ -85,10 +85,10 @@ def _postgres_target(database_url: str | None) -> str:
         )
     ssl_modes = query.get("sslmode", [])
     if len(ssl_modes) != 1 or ssl_modes[0] not in {
-        "require", "verify-ca", "verify-full"
+        "verify-ca", "verify-full"
     }:
         raise PersistenceConfigurationError(
-            "PostgreSQL DATABASE_URL must set sslmode=require, verify-ca, or verify-full."
+            "PostgreSQL DATABASE_URL must set sslmode=verify-ca or verify-full to authenticate the server certificate."
         )
     return parsed.hostname
 
