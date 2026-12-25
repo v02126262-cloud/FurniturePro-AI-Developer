@@ -148,6 +148,56 @@ class PostgreSQLHandoffJournalMigrationTests(unittest.TestCase):
         self.assertIn("execute function reject_append_only_mutation()", self.normalized)
 
 
+
+SANDBOX_REQUEST_MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "postgresql"
+    / "0015_durable_sandbox_execution_requests.sql"
+)
+
+
+class PostgreSQLSandboxExecutionRequestMigrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sql = SANDBOX_REQUEST_MIGRATION.read_text(encoding="utf-8")
+        cls.normalized = " ".join(cls.sql.lower().split())
+
+    def test_migration_is_ordered_transactional_and_serialized(self):
+        self.assertTrue(self.sql.lstrip().startswith("-- PostgreSQL migration 0015"))
+        self.assertIn("\\nbegin;", self.sql.lower())
+        self.assertTrue(self.sql.rstrip().endswith("COMMIT;"))
+        self.assertIn("pg_advisory_xact_lock(731904221, 0)", self.normalized)
+        self.assertIn(
+            "version = 14 and migration_name = '0014_global_worker_process_slot_registry'",
+            self.normalized,
+        )
+
+    def test_request_revisions_and_events_are_durable_and_immutable(self):
+        self.assertIn("create table sandbox_execution_requests", self.normalized)
+        self.assertIn("primary key (request_id, revision)", self.normalized)
+        self.assertIn("request_digest char(64)", self.normalized)
+        self.assertIn("create table sandbox_execution_request_events", self.normalized)
+        self.assertIn("before update or delete on sandbox_execution_request_events", self.normalized)
+        self.assertIn("before truncate on sandbox_execution_request_events", self.normalized)
+        self.assertIn("before delete on sandbox_execution_requests", self.normalized)
+        self.assertIn("before truncate on sandbox_execution_requests", self.normalized)
+
+    def test_execution_requires_latest_exact_human_approval(self):
+        self.assertIn("protect_sandbox_request_revision", self.normalized)
+        self.assertIn("a.stage = 'sandbox_execution'", self.normalized)
+        self.assertIn("a.approved = true", self.normalized)
+        self.assertIn("a.scope_digest = new.scope_digest::text", self.normalized)
+        self.assertIn("select max(latest.approval_id)", self.normalized)
+        self.assertIn("illegal sandbox request state transition", self.normalized)
+
+    def test_migration_does_not_change_queue_or_create_docker_authority(self):
+        self.assertNotIn("alter table queued_tasks", self.normalized)
+        self.assertNotIn("docker.sock", self.normalized)
+        self.assertNotIn("create extension", self.normalized)
+        self.assertNotIn("drop table", self.normalized)
+
+
 if __name__ == "__main__":
     unittest.main()
 
