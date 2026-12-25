@@ -34,6 +34,23 @@ class ReconciliationJournalSyncTests(unittest.TestCase):
             now_epoch=self.now,
         )
 
+    def test_empty_plan_still_validates_worker_time_and_lease_metadata(self):
+        empty = plan_orphan_reconciliation(
+            [], expected_daemon_id="daemon-test", now_epoch=self.now,
+        )
+        invalid_calls = (
+            {"worker_id": "bad worker", "now_epoch": self.now, "lease_seconds": 300},
+            {"worker_id": "planner-1", "now_epoch": -1, "lease_seconds": 300},
+            {"worker_id": "planner-1", "now_epoch": self.now, "lease_seconds": 5},
+            {"worker_id": "planner-1", "now_epoch": True, "lease_seconds": 300},
+        )
+        for kwargs in invalid_calls:
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(Exception):
+                    journal_reconciliation_plan(
+                        self.journal, empty, **kwargs,
+                    )
+
     def test_candidate_and_rejection_are_recorded_in_one_audit_pass(self):
         result = journal_reconciliation_plan(
             self.journal, self.make_plan(), worker_id="planner-1", now_epoch=self.now,
