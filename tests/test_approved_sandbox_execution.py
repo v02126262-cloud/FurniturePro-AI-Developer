@@ -6,6 +6,7 @@ from orchestrator.approvals import ApprovalError, ApprovalStage, SQLiteApprovalL
 from orchestrator.docker_container_lifecycle import DockerLifecycleError
 from orchestrator.process_supervisor import ProcessResult
 from orchestrator.sandbox import build_sandbox_plan
+from orchestrator.docker_sandbox import build_worker_execution_id
 from orchestrator.sandbox_session import prepare_sandbox_session
 from orchestrator.approved_sandbox_execution import execute_approved_sandbox_session
 from orchestrator.task_contract import TaskSpec
@@ -85,6 +86,7 @@ class ApprovedSandboxExecutionTests(unittest.TestCase):
     def prepare_approved(self, ledger):
         session = prepare_sandbox_session(
             self.spec, self.plan, str(self.source), self.image,
+            execution_id=build_worker_execution_id(self.plan.task_id, 4),
         )
         ledger.record_decision(
             self.plan.task_id, ApprovalStage.SANDBOX_EXECUTION,
@@ -104,6 +106,7 @@ class ApprovedSandboxExecutionTests(unittest.TestCase):
                 expected_docker_endpoint="unix:///run/user/1000/docker.sock",
             )
             self.assertTrue(result.accepted)
+            self.assertEqual(result.execution_id, build_worker_execution_id(self.plan.task_id, 4))
             self.assertEqual(result.audit.changed_files, ())
             self.assertTrue(result.container.removed)
             self.assertEqual(backend.calls, ["create", "start", "wait", "logs", "remove"])
