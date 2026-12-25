@@ -87,7 +87,7 @@ class PostgreSQLSandboxExecutionRequestStore:
         cursor = None
         try:
             cursor = connection.cursor()
-            cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (request_id,))
+            cursor.execute("SELECT pg_advisory_xact_lock(731904221, hashtext(%s))", (request_id,))
             cursor.execute(
                 "SELECT COALESCE(MAX(revision),0) FROM sandbox_execution_requests WHERE request_id=%s",
                 (request_id,),
@@ -143,6 +143,10 @@ class PostgreSQLSandboxExecutionRequestStore:
                 (request_id,revision),
             )
             request = self._request(cursor.fetchone())
+            cursor.execute(
+                "SELECT pg_advisory_xact_lock(731904221, hashtext(%s))",
+                (request.task_id,),
+            )
             if request.state != "awaiting_human_approval" or request.scope_digest != scope_digest:
                 raise SandboxRequestError("Request is not awaiting approval for this exact scope.")
             cursor.execute(
@@ -216,6 +220,10 @@ class PostgreSQLSandboxExecutionRequestStore:
                 (request_id,revision),
             )
             request = self._request(cursor.fetchone())
+            cursor.execute(
+                "SELECT pg_advisory_xact_lock(731904221, hashtext(%s))",
+                (request.task_id,),
+            )
             if request.state != expected_state:
                 raise SandboxRequestError("Sandbox request state changed; refresh before retrying.")
             if new_state in {"executing","completed"}:
