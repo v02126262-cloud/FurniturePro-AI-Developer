@@ -76,3 +76,21 @@ container match, and the expected execution label. A label by itself is not
 authorization to stop or remove anything. This journal is currently a
 standalone persistence primitive; wiring it into the Docker lifecycle and
 worker lease path remains a separate integration task.
+
+
+#### Lifecycle callback protocol
+
+`execute_docker_container` now accepts three optional callbacks:
+`before_create`, `after_create(container_id)`, and
+`on_create_uncertain(reason)`. A journal-backed caller must persist the
+intent in `before_create`, bind the exact full ID in `after_create`, and mark
+the intent ambiguous in `on_create_uncertain` when the Docker create request
+fails after dispatch. The callback set should be composed with the existing
+authorization/preflight gate by the trusted caller.
+
+If the create response is lost, the lifecycle does not retry the create. If
+binding the returned full ID fails, the container is not started, stopped, or
+removed; it is left untouched for explicit reconciliation. Existing create
+intents reject every subsequent create attempt until reconciled. This closes
+the blind-retry path, but it does not itself implement daemon inventory
+reconciliation or Worker Fleet lease orchestration.
