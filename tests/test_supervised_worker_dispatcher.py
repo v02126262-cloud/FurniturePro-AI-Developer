@@ -368,5 +368,51 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
         self.assertEqual(report.workers_failed, 0)
         self.assertEqual(report.results[0].error_code, "ProcessCancelled")
 
+    def test_permanently_blocked_stop_callback_cannot_leak_watcher_threads(self):
+        callback_started = Event()
+        release_callback = Event()
+        second_callback_called = Event()
+
+        def blocking_stop_callback():
+            callback_started.set()
+            release_callback.wait(timeout=5)
+            return False
+
+        def launch(*args, **kwargs):
+            cancel_check = kwargs["cancel_check"]
+            self.assertTrue(callback_started.wait(timeout=2))
+            deadline = monotonic() + 3
+            while monotonic() < deadline:
+                if cancel_check():
+                    raise ProcessCancelled("stop callback exceeded its deadline")
+                sleep(0.01)
+            self.fail("A blocked stop callback prevented fail-closed cancellation.")
+
+        try:
+            with patch_sqlite_launcher(side_effect=launch) as launcher:
+                first = run_supervised_worker_fleet(
+                    ["worker-first-blocked-callback"],
+                    lambda worker_id: self.spec(worker_id),
+                    lambda worker_id: ("test-api-key", None),
+                    max_parallel_workers=1,
+                    should_stop=blocking_stop_callback,
+                )
+                second = run_supervised_worker_fleet(
+                    ["worker-second-blocked-callback"],
+                    lambda worker_id: self.spec(worker_id),
+                    lambda worker_id: ("test-api-key", None),
+                    max_parallel_workers=1,
+                    should_stop=lambda: second_callback_called.set() or False,
+                )
+                launcher.assert_called_once()
+        finally:
+            release_callback.set()
+
+        self.assertTrue(first.cancelled)
+        self.assertTrue(second.cancelled)
+        self.assertFalse(second_callback_called.is_set())
+        self.assertEqual(second.workers_failed, 0)
+        self.assertEqual(second.results[0].error_code, "ProcessCancelled")
+
 if __name__ == "__main__":
     unittest.main()
