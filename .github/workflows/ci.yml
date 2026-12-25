@@ -19,6 +19,7 @@ on:
       - feature/utc-lease-expiry-comparison
       - feature/sqlite-terminal-readback-atomicity
       - feature/sqlite-claim-acquisition-readback
+      - feature/sqlite-mutation-readback-atomicity
   # Do not maintain a fragile allowlist of base branches: every PR in the
   # dependency chain must receive the same required checks.
   pull_request:

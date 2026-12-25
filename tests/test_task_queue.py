@@ -550,6 +550,53 @@ class SQLiteTaskQueueTests(unittest.TestCase):
                 ["enqueued", "claimed", "completed"],
             )
 
+    def test_enqueue_returns_transaction_snapshot_without_post_commit_read(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            def fail(_task_id): raise sqlite3.OperationalError("simulated post-commit read failure")
+            queue.get = fail
+            result = queue.enqueue("enqueue-readback", TASK, now=self.now)
+            self.assertEqual(result.status, QueueStatus.PENDING)
+            queue.get = SQLiteTaskQueue.get.__get__(queue, SQLiteTaskQueue)
+            self.assertEqual(queue.get("enqueue-readback").status, QueueStatus.PENDING)
+            self.assertEqual([e.event_type for e in queue.events_for("enqueue-readback")], ["enqueued"])
+
+    def test_legacy_renew_lease_returns_transaction_snapshot_without_post_commit_read(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("renew-readback", TASK, now=self.now)
+            queue.claim_next("worker-a", now=self.now)
+            def fail(_task_id): raise sqlite3.OperationalError("simulated post-commit read failure")
+            queue.get = fail
+            result = queue.renew_lease("renew-readback", "worker-a", now=self.now + timedelta(seconds=1))
+            self.assertEqual(result.status, QueueStatus.CLAIMED)
+            queue.get = SQLiteTaskQueue.get.__get__(queue, SQLiteTaskQueue)
+            self.assertEqual(queue.get("renew-readback").status, QueueStatus.CLAIMED)
+            self.assertEqual(queue.events_for("renew-readback")[-1].event_type, "lease_renewed")
+
+    def test_legacy_finish_returns_transaction_snapshot_without_post_commit_read(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("finish-readback", TASK, now=self.now)
+            queue.claim_next("worker-a", now=self.now)
+            def fail(_task_id): raise sqlite3.OperationalError("simulated post-commit read failure")
+            queue.get = fail
+            result = queue.complete("finish-readback", "worker-a", now=self.now + timedelta(seconds=1))
+            self.assertEqual(result.status, QueueStatus.COMPLETED)
+            queue.get = SQLiteTaskQueue.get.__get__(queue, SQLiteTaskQueue)
+            self.assertEqual(queue.get("finish-readback").status, QueueStatus.COMPLETED)
+            self.assertEqual(queue.events_for("finish-readback")[-1].event_type, "completed")
+
+    def test_requeue_returns_transaction_snapshot_without_post_commit_read(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("requeue-readback", TASK, now=self.now)
+            queue.claim_next("worker-a", now=self.now)
+            queue.block("requeue-readback", "worker-a", now=self.now + timedelta(seconds=1))
+            def fail(_task_id): raise sqlite3.OperationalError("simulated post-commit read failure")
+            queue.get = fail
+            result = queue.requeue("requeue-readback", "operator", now=self.now + timedelta(seconds=2))
+            self.assertEqual(result.status, QueueStatus.PENDING)
+            self.assertIsNone(result.worker_id)
+            queue.get = SQLiteTaskQueue.get.__get__(queue, SQLiteTaskQueue)
+            self.assertEqual(queue.get("requeue-readback").status, QueueStatus.PENDING)
+            self.assertEqual(queue.events_for("requeue-readback")[-1].event_type, "requeued")
     def test_shared_fenced_queue_behavior_contract(self):
         from storage_contracts import assert_fenced_queue_contract
         with SQLiteTaskQueue(self.path) as queue:
