@@ -60,15 +60,10 @@ class PostgreSQLDockerRecoveryJournal:
         return hashlib.sha256(raw).hexdigest()
 
     @staticmethod
-    def _validate_now(now_epoch: int) -> None:
-        if isinstance(now_epoch, bool) or not isinstance(now_epoch, int) or now_epoch < 0:
-            raise RecoveryJournalError("now_epoch must be a non-negative integer.")
-
-    @staticmethod
     def _append_event(
         cursor, *, key: str, execution_id: str, container_id: str,
         worker_id: str, generation: int, event_type: str,
-        payload: Mapping[str, object], now_epoch: int,
+        payload: Mapping[str, object],
     ) -> bool:
         try:
             encoded = json.dumps(
@@ -97,18 +92,18 @@ class PostgreSQLDockerRecoveryJournal:
             """INSERT INTO docker_recovery_events(
                    idempotency_key,execution_id,container_id,worker_id,generation,
                    event_type,payload_json,occurred_at
-               ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+               ) VALUES (%s,%s,%s,%s,%s,%s,%s,
+                         floor(extract(epoch from clock_timestamp()))::bigint)""",
             (key, execution_id, container_id, worker_id, generation,
-             event_type, encoded, now_epoch),
+             event_type, encoded),
         )
         return True
 
     def claim(
         self, execution_id: str, container_id: str, worker_id: str, *,
-        now_epoch: int, lease_seconds: int = 300,
+        lease_seconds: int = 300,
     ) -> RecoveryClaim | None:
         self._validate(execution_id, container_id, worker_id)
-        self._validate_now(now_epoch)
         if (isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int)
                 or not 30 <= lease_seconds <= 3600):
             raise RecoveryJournalError("lease_seconds must be between 30 and 3600.")
@@ -125,6 +120,8 @@ class PostgreSQLDockerRecoveryJournal:
                 (execution_id,),
             )
             row = cursor.fetchone()
+            cursor.execute("SELECT floor(extract(epoch from clock_timestamp()))::bigint")
+            now_epoch = int(cursor.fetchone()[0])
             if row is not None:
                 if row[0] != container_id:
                     raise RecoveryJournalError(
@@ -145,15 +142,18 @@ class PostgreSQLDockerRecoveryJournal:
                         worker_id=row[2], generation=int(row[4]),
                         event_type="lease_expired",
                         payload={"previous_worker": row[2], "generation": int(row[4])},
-                        now_epoch=now_epoch,
                     )
                 cursor.execute(
                     """UPDATE docker_recovery_executions
-                       SET worker_id=%s,lease_until=%s,generation=%s,updated_at=%s
-                       WHERE execution_id=%s""",
-                    (worker_id, now_epoch + lease_seconds, generation,
-                     now_epoch, execution_id),
+                       SET worker_id=%s,
+                           lease_until=floor(extract(epoch from clock_timestamp()))::bigint + %s,
+                           generation=%s,
+                           updated_at=floor(extract(epoch from clock_timestamp()))::bigint
+                       WHERE execution_id=%s
+                       RETURNING lease_until""",
+                    (worker_id, lease_seconds, generation, execution_id),
                 )
+                lease_until = int(cursor.fetchone()[0])
                 if cursor.rowcount != 1:
                     raise RecoveryJournalError("Recovery reclaim compare-and-set failed.")
             else:
@@ -162,10 +162,16 @@ class PostgreSQLDockerRecoveryJournal:
                     """INSERT INTO docker_recovery_executions(
                            execution_id,container_id,status,worker_id,lease_until,
                            generation,updated_at
-                       ) VALUES (%s,%s,'reserved',%s,%s,1,%s)""",
-                    (execution_id, container_id, worker_id,
-                     now_epoch + lease_seconds, now_epoch),
+                       ) VALUES (
+                           %s,%s,'reserved',%s,
+                           floor(extract(epoch from clock_timestamp()))::bigint + %s,
+                           1,
+                           floor(extract(epoch from clock_timestamp()))::bigint
+                       )
+                       RETURNING lease_until""",
+                    (execution_id, container_id, worker_id, lease_seconds),
                 )
+                lease_until = int(cursor.fetchone()[0])
             self._append_event(
                 cursor,
                 key=self._event_key(execution_id, generation, "reserved"),
@@ -173,13 +179,12 @@ class PostgreSQLDockerRecoveryJournal:
                 worker_id=worker_id, generation=generation,
                 event_type="reserved",
                 payload={"worker_id": worker_id, "generation": generation,
-                         "lease_until": now_epoch + lease_seconds},
-                now_epoch=now_epoch,
+                         "lease_until": lease_until},
             )
             connection.commit()
             return RecoveryClaim(
                 execution_id, container_id, worker_id, generation,
-                now_epoch + lease_seconds,
+                lease_until,
             )
         except RecoveryJournalError:
             connection.rollback()
@@ -192,18 +197,19 @@ class PostgreSQLDockerRecoveryJournal:
         finally:
             connection.close()
 
-    def _assert_live_claim(self, cursor, claim: RecoveryClaim, now_epoch: int) -> None:
-        self._validate_now(now_epoch)
+    def _assert_live_claim(self, cursor, claim: RecoveryClaim) -> None:
         cursor.execute(
             """SELECT container_id,worker_id,lease_until,generation,status
                FROM docker_recovery_executions WHERE execution_id=%s FOR UPDATE""",
             (claim.execution_id,),
         )
         row = cursor.fetchone()
+        cursor.execute("SELECT floor(extract(epoch from clock_timestamp()))::bigint")
+        database_now = int(cursor.fetchone()[0])
         if row is None or (
             row[0] != claim.container_id or row[1] != claim.worker_id
             or int(row[3]) != claim.generation or row[4] != "reserved"
-            or int(row[2]) <= now_epoch
+            or int(row[2]) <= database_now
         ):
             raise RecoveryJournalError(
                 "Recovery claim is stale, expired, or no longer owned."
@@ -211,12 +217,11 @@ class PostgreSQLDockerRecoveryJournal:
 
     def record(
         self, claim: RecoveryClaim, event_type: str, *,
-        payload: Mapping[str, object], now_epoch: int,
+        payload: Mapping[str, object],
     ) -> bool:
         if not isinstance(claim, RecoveryClaim):
             raise RecoveryJournalError("A valid recovery claim is required.")
         self._validate(claim.execution_id, claim.container_id, claim.worker_id)
-        self._validate_now(now_epoch)
         if event_type not in ("candidate_recorded", "rejected_recorded"):
             raise RecoveryJournalError(
                 "Only candidate/rejection evidence can be recorded through this method."
@@ -226,13 +231,13 @@ class PostgreSQLDockerRecoveryJournal:
         connection = self._connect()
         try:
             cursor = connection.cursor()
-            self._assert_live_claim(cursor, claim, now_epoch)
+            self._assert_live_claim(cursor, claim)
             inserted = self._append_event(
                 cursor,
                 key=self._event_key(claim.execution_id, claim.generation, event_type),
                 execution_id=claim.execution_id, container_id=claim.container_id,
                 worker_id=claim.worker_id, generation=claim.generation,
-                event_type=event_type, payload=payload, now_epoch=now_epoch,
+                event_type=event_type, payload=payload,
             )
             connection.commit()
             return inserted
@@ -248,7 +253,7 @@ class PostgreSQLDockerRecoveryJournal:
             connection.close()
 
     def finish(
-        self, claim: RecoveryClaim, *, outcome: str, now_epoch: int,
+        self, claim: RecoveryClaim, *, outcome: str,
         reason: str = "",
     ) -> bool:
         if not isinstance(claim, RecoveryClaim):
@@ -256,13 +261,12 @@ class PostgreSQLDockerRecoveryJournal:
         if outcome not in ("completed", "blocked"):
             raise RecoveryJournalError("Outcome must be completed or blocked.")
         self._validate(claim.execution_id, claim.container_id, claim.worker_id)
-        self._validate_now(now_epoch)
         if not isinstance(reason, str) or len(reason) > 500:
             raise RecoveryJournalError("Reason must be a string of at most 500 characters.")
         connection = self._connect()
         try:
             cursor = connection.cursor()
-            self._assert_live_claim(cursor, claim, now_epoch)
+            self._assert_live_claim(cursor, claim)
             self._append_event(
                 cursor,
                 key=self._event_key(claim.execution_id, claim.generation, outcome),
@@ -271,15 +275,14 @@ class PostgreSQLDockerRecoveryJournal:
                 event_type=outcome,
                 payload={"worker_id": claim.worker_id,
                          "generation": claim.generation, "reason": reason},
-                now_epoch=now_epoch,
             )
             cursor.execute(
                 """UPDATE docker_recovery_executions
-                   SET status=%s,worker_id=NULL,lease_until=NULL,updated_at=%s
+                   SET status=%s,worker_id=NULL,lease_until=NULL,
+                       updated_at=floor(extract(epoch from clock_timestamp()))::bigint
                    WHERE execution_id=%s AND generation=%s AND worker_id=%s
                      AND status='reserved'""",
-                (outcome, now_epoch, claim.execution_id,
-                 claim.generation, claim.worker_id),
+                (outcome, claim.execution_id, claim.generation, claim.worker_id),
             )
             if cursor.rowcount != 1:
                 raise RecoveryJournalError("Recovery terminal transition compare-and-set failed.")
