@@ -414,5 +414,29 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
         self.assertEqual(second.workers_failed, 0)
         self.assertEqual(second.results[0].error_code, "ProcessCancelled")
 
+    def test_slow_stop_callback_return_still_sets_fail_closed_cancellation(self):
+        callback_finished = Event()
+
+        def slow_stop_callback():
+            sleep(1.1)
+            callback_finished.set()
+            return False
+
+        def launch(*args, **kwargs):
+            self.assertTrue(callback_finished.wait(timeout=3))
+            return object()
+
+        with patch_sqlite_launcher(side_effect=launch):
+            report = run_supervised_worker_fleet(
+                ["worker-slow-stop-callback"],
+                lambda worker_id: self.spec(worker_id),
+                lambda worker_id: ("test-api-key", None),
+                max_parallel_workers=1,
+                should_stop=slow_stop_callback,
+            )
+
+        self.assertTrue(report.cancelled)
+        self.assertEqual(report.workers_succeeded, 1)
+
 if __name__ == "__main__":
     unittest.main()
