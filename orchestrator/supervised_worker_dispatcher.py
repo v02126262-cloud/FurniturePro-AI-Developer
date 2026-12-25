@@ -169,6 +169,7 @@ def run_supervised_worker_fleet(
         heartbeat_stop = Event()
         lease_lost = Event()
         heartbeat_thread: Thread | None = None
+        heartbeat_started = False
         launcher_invoked = False
         safe_to_release = False
         outcome: WorkerProcessRun | None = None
@@ -182,21 +183,15 @@ def run_supervised_worker_fleet(
 
         try:
             if slot_registry is not None:
-                try:
-                    reservation = slot_registry.reserve(
-                        slot_scope_id, worker_id,
-                        capacity=global_capacity,
-                        lease_seconds=slot_lease_seconds,
-                    )
-                except Exception as exc:
-                    error_code = type(exc).__name__
-                    safe_to_release = False
-                    return SupervisedWorkerResult(worker_id, None, error_code)
+                reservation = slot_registry.reserve(
+                    slot_scope_id, worker_id,
+                    capacity=global_capacity,
+                    lease_seconds=slot_lease_seconds,
+                )
                 if reservation is None:
-                    return SupervisedWorkerResult(
-                        worker_id, None, "GlobalProcessCapacityReached",
-                    )
+                    error_code = "GlobalProcessCapacityReached"
 
+            if error_code is None and reservation is not None:
                 def renew_while_running() -> None:
                     interval = max(1.0, slot_lease_seconds / 3.0)
                     while not heartbeat_stop.wait(interval):
@@ -219,83 +214,76 @@ def run_supervised_worker_fleet(
                     daemon=True,
                 )
                 heartbeat_thread.start()
+                heartbeat_started = True
 
-            if worker_cancelled():
-                safe_to_release = True
+            if error_code is None and worker_cancelled():
+                safe_to_release = reservation is not None
                 error_code = "ProcessCancelled"
-                return SupervisedWorkerResult(worker_id, None, error_code)
 
-            try:
-                credentials = credential_resolver(worker_id)
-            except Exception as exc:
-                safe_to_release = True
-                error_code = type(exc).__name__
-                return SupervisedWorkerResult(worker_id, None, error_code)
-            if (
+            credentials = None
+            if error_code is None:
+                try:
+                    credentials = credential_resolver(worker_id)
+                except Exception as exc:
+                    safe_to_release = reservation is not None
+                    error_code = type(exc).__name__
+
+            if error_code is None and (
                 not isinstance(credentials, tuple) or len(credentials) != 2
                 or not isinstance(credentials[0], str)
             ):
-                safe_to_release = True
-                return SupervisedWorkerResult(
-                    worker_id, None, "SupervisedFleetDispatchError",
-                )
-            api_key, database_url = credentials
-            if worker_cancelled():
-                safe_to_release = True
-                return SupervisedWorkerResult(worker_id, None, "ProcessCancelled")
+                safe_to_release = reservation is not None
+                error_code = "SupervisedFleetDispatchError"
 
-            if spec.backend == "sqlite":
-                if database_url is not None:
-                    safe_to_release = True
-                    return SupervisedWorkerResult(
-                        worker_id, None, "SupervisedFleetDispatchError",
+            if error_code is None:
+                api_key, database_url = credentials
+                if worker_cancelled():
+                    safe_to_release = reservation is not None
+                    error_code = "ProcessCancelled"
+                elif spec.backend == "sqlite" and database_url is not None:
+                    safe_to_release = reservation is not None
+                    error_code = "SupervisedFleetDispatchError"
+                elif spec.backend == "postgresql" and not isinstance(database_url, str):
+                    safe_to_release = reservation is not None
+                    error_code = "SupervisedFleetDispatchError"
+                elif spec.backend not in {"sqlite", "postgresql"}:
+                    safe_to_release = reservation is not None
+                    error_code = "SupervisedFleetDispatchError"
+                else:
+                    if spec.backend == "sqlite":
+                        launcher = (
+                            run_trusted_sqlite_openrouter_windows_child
+                            if os.name == "nt" else run_trusted_sqlite_openrouter_child
+                        )
+                        launcher_args = (spec, api_key)
+                    else:
+                        launcher = (
+                            run_trusted_postgresql_openrouter_windows_child
+                            if os.name == "nt" else run_trusted_postgresql_openrouter_child
+                        )
+                        launcher_args = (spec, api_key, database_url)
+                    launcher_invoked = True
+                    outcome = launcher(
+                        *launcher_args, cwd=code_root,
+                        cancel_check=worker_cancelled,
                     )
-                launcher = (
-                    run_trusted_sqlite_openrouter_windows_child
-                    if os.name == "nt" else run_trusted_sqlite_openrouter_child
-                )
-                launcher_invoked = True
-                run = launcher(
-                    spec, api_key, cwd=code_root,
-                    cancel_check=worker_cancelled,
-                )
-            elif spec.backend == "postgresql":
-                if not isinstance(database_url, str):
-                    safe_to_release = True
-                    return SupervisedWorkerResult(
-                        worker_id, None, "SupervisedFleetDispatchError",
-                    )
-                launcher = (
-                    run_trusted_postgresql_openrouter_windows_child
-                    if os.name == "nt" else run_trusted_postgresql_openrouter_child
-                )
-                launcher_invoked = True
-                run = launcher(
-                    spec, api_key, database_url, cwd=code_root,
-                    cancel_check=worker_cancelled,
-                )
-            else:
-                safe_to_release = True
-                return SupervisedWorkerResult(
-                    worker_id, None, "SupervisedFleetDispatchError",
-                )
-            # A normal launcher return proves the complete process group/job stopped.
-            safe_to_release = True
-            outcome = run
+                    # A normal launcher return proves the complete process group/job stopped.
+                    safe_to_release = reservation is not None
         except ProcessCancelled:
             # The trusted supervisor raises this only after cancellation cleanup
             # confirms that the complete process group/job has stopped.
-            safe_to_release = True
+            safe_to_release = reservation is not None
             stop_event.set()
             error_code = "ProcessCancelled"
         except Exception as exc:
-            # If the launcher was invoked, an arbitrary error is not proof that
-            # the process group was cleaned up. Keep the lease until TTL expiry.
-            safe_to_release = not launcher_invoked
+            # Before launch, no OS child exists and a reservation can be released.
+            # After launch, an arbitrary error is not proof of process cleanup.
+            safe_to_release = reservation is not None and not launcher_invoked
+            outcome = None
             error_code = type(exc).__name__
         finally:
             heartbeat_stop.set()
-            if heartbeat_thread is not None:
+            if heartbeat_started and heartbeat_thread is not None:
                 heartbeat_thread.join()
             if reservation is not None and safe_to_release:
                 try:
