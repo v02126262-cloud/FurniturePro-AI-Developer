@@ -42,13 +42,14 @@ def prepare_sandbox_session(
     *,
     cpu_count: int = 1,
     pids_limit: int = 64,
+    execution_id: str | None = None,
 ) -> PreparedSandboxSession:
     """Stage only scoped files, then create the exact content-bound approval manifest."""
     staged = stage_allowed_files(spec, plan, source_root)
     try:
         manifest = build_sandbox_manifest(
             spec, plan, staged.root, image_digest,
-            cpu_count=cpu_count, pids_limit=pids_limit,
+            cpu_count=cpu_count, pids_limit=pids_limit, execution_id=execution_id,
         )
         return PreparedSandboxSession(staged_workspace=staged, manifest=manifest, spec=spec)
     except Exception:
