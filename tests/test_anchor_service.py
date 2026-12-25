@@ -41,7 +41,7 @@ class AnchorServiceTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.db_path = os.path.join(self.temp.name, "anchor.sqlite3")
-        self.token = "runtime-service-token"
+        self.token = "runtime-service-token-0123456789"
         self.key = b"k" * 32
         self.app = AnchorServiceApp(AnchorServiceConfig(
             database_path=self.db_path,
@@ -51,6 +51,14 @@ class AnchorServiceTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_rejects_short_bearer_tokens(self):
+        with self.assertRaisesRegex(AnchorServiceError, "32..4096"):
+            AnchorServiceApp(AnchorServiceConfig(
+                database_path=self.db_path,
+                bearer_tokens={"short-token": frozenset({"journal-1"})},
+                verification_keys={"journal-1": {"key-1": self.key}},
+            ))
 
     def checkpoint(self, sequence, last_hash):
         body = {
