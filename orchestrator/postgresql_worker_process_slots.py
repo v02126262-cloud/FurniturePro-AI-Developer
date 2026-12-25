@@ -16,6 +16,9 @@ _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _WORKER_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$")
 _MIN_LEASE_SECONDS = 5
 _MAX_LEASE_SECONDS = 900
+_DEFAULT_LOCK_TIMEOUT_MS = 5_000
+_DEFAULT_STATEMENT_TIMEOUT_MS = 10_000
+_MAX_OPERATION_TIMEOUT_MS = 120_000
 
 
 class PostgreSQLWorkerSlotError(RuntimeError):
@@ -59,10 +62,38 @@ class PostgreSQLWorkerProcessSlotRegistry:
     coordination database. It is never inferred from a worker task DSN.
     """
 
-    def __init__(self, connection_factory: Callable[[], Any]):
+    def __init__(
+        self,
+        connection_factory: Callable[[], Any],
+        *,
+        lock_timeout_ms: int = _DEFAULT_LOCK_TIMEOUT_MS,
+        statement_timeout_ms: int = _DEFAULT_STATEMENT_TIMEOUT_MS,
+    ):
         if not callable(connection_factory):
             raise ValueError("An explicit PostgreSQL connection factory is required.")
+        for name, value in (
+            ("lock_timeout_ms", lock_timeout_ms),
+            ("statement_timeout_ms", statement_timeout_ms),
+        ):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or not 1 <= value <= _MAX_OPERATION_TIMEOUT_MS
+            ):
+                raise ValueError(f"{name} must be an integer from 1 to 120000.")
+        if lock_timeout_ms > statement_timeout_ms:
+            raise ValueError("lock_timeout_ms must not exceed statement_timeout_ms.")
         self._connection_factory = connection_factory
+        self._lock_timeout_ms = lock_timeout_ms
+        self._statement_timeout_ms = statement_timeout_ms
+
+    def _configure_operation_timeouts(self, cursor: Any) -> None:
+        """Bound database lock waits and individual statements in this transaction."""
+        cursor.execute(
+            "SELECT set_config('lock_timeout', %s, true), "
+            "set_config('statement_timeout', %s, true)",
+            (f"{self._lock_timeout_ms}ms", f"{self._statement_timeout_ms}ms"),
+        )
 
     def reserve(
         self, scope_id: str, worker_id: str, *, capacity: int, lease_seconds: int,
@@ -78,6 +109,7 @@ class PostgreSQLWorkerProcessSlotRegistry:
             if getattr(connection, "autocommit", False):
                 raise PostgreSQLWorkerSlotError("Coordinator connections must have autocommit disabled.")
             cursor = connection.cursor()
+            self._configure_operation_timeouts(cursor)
             # One transaction-scoped lock serializes all capacity decisions. It
             # is intentionally global: collisions only reduce concurrency.
             cursor.execute("SELECT pg_advisory_xact_lock(%s,%s)", (731904221, 1))
@@ -210,6 +242,7 @@ class PostgreSQLWorkerProcessSlotRegistry:
             if getattr(connection, "autocommit", False):
                 raise PostgreSQLWorkerSlotError("Coordinator connections must have autocommit disabled.")
             cursor = connection.cursor()
+            self._configure_operation_timeouts(cursor)
             cursor.execute(statement, parameters)
             updated = cursor.rowcount == 1
             connection.commit()
