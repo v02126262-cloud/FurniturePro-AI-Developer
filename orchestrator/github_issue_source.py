@@ -1,6 +1,6 @@
 """Read-only GitHub Issues intake for the standalone AI Developer.
 
-This adapter reads task issues from this repository only. It never claims, edits,
+This adapter reads task issues from the configured repository only. It never claims, edits,
 closes, assigns, comments on, or executes an issue.
 """
 from __future__ import annotations

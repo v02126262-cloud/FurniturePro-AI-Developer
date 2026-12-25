@@ -487,5 +487,14 @@ class ProviderUsageLedgerTests(unittest.TestCase):
                 )
 
 
+    def test_shared_provider_request_journal_behavior_contract(self):
+        from datetime import datetime, timezone
+        from storage_contracts import assert_provider_request_journal_contract
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            assert_provider_request_journal_contract(
+                self, ledger, now=datetime(2026, 12, 20, tzinfo=timezone.utc),
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

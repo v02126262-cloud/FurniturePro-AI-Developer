@@ -374,6 +374,64 @@ class ResumableControllerTests(unittest.TestCase):
         finally:
             queue.close()
 
+    def test_heartbeat_loss_during_provider_call_blocks_output_persistence(self):
+        from unittest.mock import patch
+        from orchestrator.task_queue import QueueError
+
+        queue = SQLiteTaskQueue(Path(self.store.db_path))
+        try:
+            self.store.save(self.run)
+            queue.enqueue(self.run.task_id, {
+                "task": self.run.spec.task,
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            claim = queue.claim_next_fenced("worker-heartbeat")
+            gateway, adapter = make_gateway([coordinator_output()])
+
+            class LostAfterProviderHeartbeat:
+                def __init__(inner_self, *_args, **_kwargs):
+                    inner_self.checks = 0
+                    inner_self.current_claim = claim
+
+                def __enter__(inner_self):
+                    return inner_self
+
+                def __exit__(inner_self, exc_type, exc, traceback):
+                    return None
+
+                def require_live(inner_self):
+                    inner_self.checks += 1
+                    if inner_self.checks == 3:
+                        raise QueueError("simulated heartbeat renewal failure")
+
+            with SQLiteApprovalLedger(
+                Path(self.temp.name) / "heartbeat-loss-approval.sqlite"
+            ) as approvals:
+                approvals.record_decision(
+                    self.run.task_id, ApprovalStage.INTAKE, "human-reviewer",
+                    scope_fingerprint(self.run.spec), True,
+                )
+                with patch(
+                    "orchestrator.controller.FencedLeaseHeartbeat",
+                    LostAfterProviderHeartbeat,
+                ):
+                    with self.assertRaisesRegex(
+                        ControllerError, "refusing to persist provider output"
+                    ):
+                        resume_claimed_task(
+                            self.run.task_id, "worker-heartbeat", gateway,
+                            queue, self.store, approval_ledger=approvals,
+                            lease_claim=claim,
+                        )
+
+            self.assertEqual(adapter.calls, 1)
+            self.assertEqual(
+                self.store.load(self.run.task_id).artifacts, ()
+            )
+        finally:
+            queue.close()
+
     def test_expired_claim_prevents_provider_output_from_being_persisted(self):
         gateway, adapter = make_gateway([coordinator_output()])
         guard_calls = 0

@@ -1,0 +1,117 @@
+from pathlib import Path
+import tempfile
+import unittest
+
+from orchestrator.postgresql_migrations import MigrationError, PostgreSQLMigrationRunner
+
+
+MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "postgresql"
+    / "0001_core_persistence.sql"
+)
+
+
+class PostgreSQLMigrationRunnerConnectionTests(unittest.TestCase):
+    def test_runner_rejects_autocommit_connections_before_executing_sql(self):
+        class AutocommitConnection:
+            autocommit = True
+
+            def __init__(self):
+                self.closed = False
+                self.cursor_requested = False
+
+            def cursor(self):
+                self.cursor_requested = True
+                raise AssertionError("SQL must not run on an autocommit connection.")
+
+            def rollback(self):
+                pass
+
+            def close(self):
+                self.closed = True
+
+        connection = AutocommitConnection()
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "0001_probe.sql").write_text(
+                "BEGIN;\\nSELECT 1;\\nCOMMIT;\\n", encoding="utf-8",
+            )
+            runner = PostgreSQLMigrationRunner(lambda: connection, directory)
+            with self.assertRaisesRegex(MigrationError, "autocommit disabled"):
+                runner.apply_all()
+
+        self.assertFalse(connection.cursor_requested)
+        self.assertTrue(connection.closed)
+
+
+class PostgreSQLCoreMigrationContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sql = MIGRATION.read_text(encoding="utf-8")
+        cls.normalized = " ".join(cls.sql.lower().split())
+
+    def test_migration_is_one_explicit_transaction(self):
+        self.assertTrue(self.sql.lstrip().startswith("-- PostgreSQL migration"))
+        self.assertIn("\nBEGIN;", self.sql)
+        self.assertTrue(self.sql.rstrip().endswith("COMMIT;"))
+        self.assertIn("pg_advisory_xact_lock(731904221, 0)", self.normalized)
+
+    def test_migration_ledger_rejects_version_identity_conflict(self):
+        self.assertIn("create table if not exists schema_migrations", self.normalized)
+        self.assertIn("migration_name <> '0001_core_persistence'", self.normalized)
+        self.assertIn("checksum_sha256 char(64) not null", self.normalized)
+        self.assertIn("checksum_sha256 ~", self.normalized)
+        self.assertNotIn("insert into schema_migrations", self.normalized)
+
+    def test_queue_schema_has_generation_and_lease_invariants(self):
+        self.assertIn("lease_generation bigint not null default 0 check (lease_generation >= 0)", self.normalized)
+        self.assertIn("attempts integer not null default 0 check (attempts >= 0)", self.normalized)
+        self.assertIn("status in ('pending', 'claimed', 'completed', 'blocked')", self.normalized)
+        self.assertIn("status = 'claimed' and worker_id is not null and lease_until is not null", self.normalized)
+        self.assertIn("where status = 'pending'", self.normalized)
+        self.assertIn("where status = 'claimed'", self.normalized)
+
+    def test_event_and_artifact_ledgers_are_database_append_only(self):
+        self.assertIn("create trigger queue_events_no_update_or_delete", self.normalized)
+        self.assertIn("before update or delete on queue_events", self.normalized)
+        self.assertIn("create trigger artifacts_no_update_or_delete", self.normalized)
+        self.assertIn("before update or delete on artifacts", self.normalized)
+        self.assertIn("task_runs_identity_immutable", self.normalized)
+        self.assertIn("before update of spec_json, assignments_json on task_runs", self.normalized)
+        self.assertIn("new.spec_json is distinct from old.spec_json", self.normalized)
+        self.assertIn("references task_runs(task_id) on delete restrict", self.normalized)
+        self.assertIn("unique (task_id, role, kind)", self.normalized)
+
+    def test_migration_does_not_destroy_existing_objects_or_claim_full_conversion(self):
+        self.assertNotIn("drop table", self.normalized)
+        self.assertNotIn("pending_checksum", self.normalized)
+        self.assertIn("spec_json text not null", self.normalized)
+        self.assertIn("workflow_json text not null", self.normalized)
+
+
+
+
+LEDGER_MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "postgresql"
+    / "0004_immutable_schema_migration_ledger.sql"
+)
+
+
+class PostgreSQLMigrationLedgerProtectionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sql = LEDGER_MIGRATION.read_text(encoding="utf-8")
+        cls.normalized = " ".join(cls.sql.lower().split())
+
+    def test_schema_migration_ledger_rejects_update_delete_and_truncate(self):
+        self.assertIn("before update or delete on schema_migrations", self.normalized)
+        self.assertIn("before truncate on schema_migrations", self.normalized)
+        self.assertIn("execute function reject_append_only_mutation()", self.normalized)
+        self.assertIn("version = 3 and migration_name = '0003_github_issue_intake'", self.normalized)
+
+
+if __name__ == "__main__":
+    unittest.main()

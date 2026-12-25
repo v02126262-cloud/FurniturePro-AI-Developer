@@ -232,8 +232,14 @@ class SQLiteProviderUsageLedger:
                 "SELECT 1 FROM provider_request_events WHERE attempt_id=? AND event_type!='started' LIMIT 1",
                 (attempt_id,),
             ).fetchone()
-            if started is None or terminal is not None:
-                raise ValueError("Unknown or already finalized provider request attempt.")
+            reconciled = self._connection.execute(
+                "SELECT 1 FROM provider_request_reconciliations WHERE attempt_id=?",
+                (attempt_id,),
+            ).fetchone()
+            if started is None or terminal is not None or reconciled is not None:
+                raise ValueError(
+                    "Unknown, finalized, or reconciled provider request attempt."
+                )
             cursor = self._connection.execute(
                 """INSERT INTO provider_request_events
                 (attempt_id, occurred_at, provider_id, model_id, role,

@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from orchestrator.quota_ledger import DailyQuotaExceeded, DailyUsageLedger
+from storage_contracts import assert_request_quota_contract
 
 
 class DailyUsageLedgerTests(unittest.TestCase):
@@ -51,6 +52,11 @@ class DailyUsageLedgerTests(unittest.TestCase):
                 ledger.reserve("openrouter", 0, self.now)
             with self.assertRaises(ValueError):
                 ledger.reserve("openrouter", 2, datetime(2026, 12, 18))
+
+
+    def test_shared_request_quota_behavior_contract(self):
+        with DailyUsageLedger(self.path) as ledger:
+            assert_request_quota_contract(self, ledger, now=self.now)
 
 
 if __name__ == "__main__":
