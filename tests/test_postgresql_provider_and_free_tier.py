@@ -202,6 +202,19 @@ class PostgreSQLProviderUsageTests(unittest.TestCase):
         self.assertEqual(connection.commits, 2)
         self.assertTrue(connection.closed)
 
+    def test_not_sent_terminal_is_supported_by_postgresql_journal(self):
+        connection = UsageConnection()
+        ledger = PostgreSQLProviderUsageLedger(lambda: connection)
+        event_id = ledger.finish_request("attempt-1", "not_sent", now=STAMP)
+        self.assertEqual(event_id, 42)
+        insertions = [
+            (sql, params) for sql, params in connection.statements
+            if sql.startswith("insert into provider_request_events")
+        ]
+        self.assertEqual(len(insertions), 1)
+        self.assertEqual(insertions[0][1][-1], "not_sent")
+        self.assertEqual(connection.commits, 1)
+
     def test_provider_telemetry_stores_only_bounded_metadata(self):
         connection = UsageConnection()
         ledger = PostgreSQLProviderUsageLedger(lambda: connection)

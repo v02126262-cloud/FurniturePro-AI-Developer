@@ -273,5 +273,75 @@ class PostgreSQLReservationUsageMigrationTests(unittest.TestCase):
 
 
 
+
+NOT_SENT_MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "postgresql"
+    / "0009_provider_request_not_sent.sql"
+)
+
+
+class PostgreSQLNotSentMigrationContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sql = NOT_SENT_MIGRATION.read_text(encoding="utf-8")
+        cls.normalized = " ".join(cls.sql.lower().split())
+
+    def test_migration_is_ordered_transactional_and_preserves_append_only_history(self):
+        self.assertTrue(self.sql.lstrip().startswith("-- PostgreSQL migration 0009"))
+        self.assertIn("begin;", self.normalized)
+        self.assertTrue(self.normalized.endswith("commit;"))
+        self.assertIn("pg_advisory_xact_lock(731904221, 0)", self.normalized)
+        self.assertIn(
+            "version = 8 and migration_name = '0008_link_reservation_terminals_to_usage'",
+            self.normalized,
+        )
+        self.assertIn("drop constraint if exists provider_request_events_event_type_check", self.normalized)
+        self.assertIn("'provider_rejected', 'not_sent'", self.normalized)
+        self.assertNotIn("update provider_request_events", self.normalized)
+        self.assertNotIn("delete from provider_request_events", self.normalized)
+
+
+
+TOKEN_DISPATCH_RECOVERY_MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "postgresql"
+    / "0010_token_reservation_dispatch_recovery.sql"
+)
+
+
+class PostgreSQLTokenDispatchRecoveryMigrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sql = TOKEN_DISPATCH_RECOVERY_MIGRATION.read_text(encoding="utf-8")
+        cls.normalized = " ".join(cls.sql.lower().split())
+
+    def test_migration_is_ordered_transactional_and_preserves_immutable_history(self):
+        self.assertTrue(self.sql.lstrip().startswith("-- PostgreSQL migration 0010"))
+        self.assertIn("begin;", self.normalized)
+        self.assertTrue(self.normalized.endswith("commit;"))
+        self.assertIn("pg_advisory_xact_lock(731904221, 0)", self.normalized)
+        self.assertIn(
+            "version = 9 and migration_name = '0009_provider_request_not_sent'",
+            self.normalized,
+        )
+        self.assertIn("add column attempt_id varchar(64)", self.normalized)
+        self.assertIn("'dispatch_intent'", self.normalized)
+        self.assertIn("'not_sent'", self.normalized)
+        self.assertNotIn("update provider_token_reservation_events", self.normalized)
+        self.assertNotIn("delete from provider_token_reservation_events", self.normalized)
+
+    def test_release_requires_absent_dispatch_marker_and_terminal_evidence(self):
+        self.assertIn("provider_token_reservation_dispatch_once_idx", self.normalized)
+        self.assertIn("provider_token_reservation_terminal_once_idx", self.normalized)
+        self.assertIn("new.event_type = 'dispatch_intent'", self.normalized)
+        self.assertIn("new.event_type = 'not_sent'", self.normalized)
+        self.assertIn("event_type = 'dispatch_intent'", self.normalized)
+        self.assertIn("event_type in ('settled', 'unknown', 'not_sent')", self.normalized)
+        self.assertIn("for update", self.normalized)
+        self.assertIn("attempt_id is distinct from active_reservation.attempt_id", self.normalized)
+
 if __name__ == "__main__":
     unittest.main()

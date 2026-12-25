@@ -137,6 +137,179 @@ class DailyTokenUsageLedgerTests(unittest.TestCase):
         self.assertEqual(count, 1)
 
 
+    def test_reservation_lifecycle_rejects_duplicate_start_and_terminal_events(self):
+        import sqlite3
+        with DailyTokenUsageLedger(self.path) as ledger:
+            reservation = ledger.reserve("p-life", "m", 100, 40, self.now)
+            db = ledger._connection
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute(
+                    """INSERT INTO provider_token_reservation_events
+                       (reservation_id,provider_id,model_id,utc_date,event_type,token_count,recorded_at)
+                       VALUES (?,?,?,?,?,?,?)""",
+                    (reservation, "p-life", "m", self.now.date().isoformat(),
+                     "reserved", 40, self.now.isoformat()),
+                )
+            # Clear SQLite's implicit transaction after the expected constraint failure.
+            db.rollback()
+            ledger.settle(reservation, 5, 7, self.now)
+            terminal = db.execute(
+                """SELECT provider_id,model_id,utc_date,event_type,token_count,recorded_at,usage_event_id
+                   FROM provider_token_reservation_events
+                   WHERE reservation_id=? AND event_type='settled'""",
+                (reservation,),
+            ).fetchone()
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute(
+                    """INSERT INTO provider_token_reservation_events
+                       (reservation_id,provider_id,model_id,utc_date,event_type,token_count,recorded_at,usage_event_id)
+                       VALUES (?,?,?,?,?,?,?,?)""",
+                    (reservation, *tuple(terminal)),
+                )
+
+    def test_active_reservation_cannot_be_deleted_without_terminal_event(self):
+        import sqlite3
+        with DailyTokenUsageLedger(self.path) as ledger:
+            reservation = ledger.reserve("p-delete", "m", 100, 40, self.now)
+            with self.assertRaises(sqlite3.IntegrityError):
+                ledger._connection.execute(
+                    "DELETE FROM provider_token_reservations WHERE reservation_id=?",
+                    (reservation,),
+                )
+            self.assertEqual(
+                ledger._connection.execute(
+                    "SELECT COUNT(*) FROM provider_token_reservations WHERE reservation_id=?",
+                    (reservation,),
+                ).fetchone()[0],
+                1,
+            )
+
+    def test_terminal_event_requires_matching_exact_usage_evidence(self):
+        import sqlite3
+        with DailyTokenUsageLedger(self.path) as ledger:
+            reservation = ledger.reserve("p-evidence", "m", 100, 40, self.now)
+            usage = ledger._connection.execute(
+                """INSERT INTO provider_daily_token_events
+                   (provider_id,model_id,utc_date,input_tokens,output_tokens,metered,recorded_at)
+                   VALUES (?,?,?,?,?,?,?)""",
+                ("p-evidence", "m", self.now.date().isoformat(), 3, 4, 1, self.now.isoformat()),
+            )
+            usage_id = usage.lastrowid
+            with self.assertRaises(sqlite3.IntegrityError):
+                ledger._connection.execute(
+                    """INSERT INTO provider_token_reservation_events
+                       (reservation_id,provider_id,model_id,utc_date,event_type,token_count,recorded_at,usage_event_id)
+                       VALUES (?,?,?,?,?,?,?,?)""",
+                    (reservation, "p-evidence", "m", self.now.date().isoformat(),
+                     "settled", 99, self.now.isoformat(), usage_id),
+                )
+            ledger._connection.rollback()
+            # The failed statement does not consume the reservation or charge usage.
+            self.assertEqual(
+                ledger._connection.execute(
+                    "SELECT COUNT(*) FROM provider_token_reservations WHERE reservation_id=?",
+                    (reservation,),
+                ).fetchone()[0],
+                1,
+            )
+
+    def test_legacy_reservation_event_table_is_upgraded_on_reopen(self):
+        import sqlite3
+        with DailyTokenUsageLedger(self.path):
+            pass
+        db = sqlite3.connect(self.path)
+        try:
+            db.execute("DROP TRIGGER provider_token_reservation_event_validate_insert")
+            db.execute("DROP TRIGGER provider_token_reservation_delete_requires_terminal")
+            db.execute("DROP INDEX provider_token_reservation_usage_once")
+            db.execute("ALTER TABLE provider_token_reservation_events DROP COLUMN usage_event_id")
+            db.commit()
+        finally:
+            db.close()
+        with DailyTokenUsageLedger(self.path) as ledger:
+            columns = {
+                row["name"] for row in ledger._connection.execute(
+                    "PRAGMA table_info(provider_token_reservation_events)"
+                ).fetchall()
+            }
+            self.assertIn("usage_event_id", columns)
+
+
+    def test_dispatch_marker_prevents_automatic_reservation_release(self):
+        import sqlite3
+        with DailyTokenUsageLedger(self.path) as ledger:
+            reservation = ledger.reserve(
+                "p-dispatch", "m", 100, 40, self.now, attempt_id="attempt-1",
+            )
+            ledger.mark_dispatch_intent(reservation, self.now)
+            self.assertFalse(ledger.release_not_dispatched(reservation, self.now))
+            self.assertEqual(
+                ledger._connection.execute(
+                    "SELECT attempt_id FROM provider_token_reservations WHERE reservation_id=?",
+                    (reservation,),
+                ).fetchone()["attempt_id"],
+                "attempt-1",
+            )
+            with self.assertRaises(sqlite3.IntegrityError):
+                ledger._connection.execute(
+                    """INSERT INTO provider_token_reservation_events
+                       (reservation_id,provider_id,model_id,utc_date,event_type,token_count,recorded_at,attempt_id)
+                       VALUES (?,?,?,?, 'not_sent',0,?,?)""",
+                    (reservation,"p-dispatch","m",self.now.date().isoformat(),
+                     self.now.isoformat(),"attempt-1"),
+                )
+            ledger._connection.rollback()
+            self.assertEqual(
+                ledger._connection.execute(
+                    "SELECT COUNT(*) FROM provider_token_reservations WHERE reservation_id=?",
+                    (reservation,),
+                ).fetchone()[0],
+                1,
+            )
+
+    def test_recovery_releases_only_stale_reservations_without_dispatch_intent(self):
+        cutoff = self.now + timedelta(minutes=5)
+        with DailyTokenUsageLedger(self.path) as ledger:
+            safe = ledger.reserve("p-recovery", "m", 200, 30, self.now, attempt_id="attempt-safe")
+            sent = ledger.reserve("p-recovery", "m", 200, 30, self.now, attempt_id="attempt-sent")
+            fresh = ledger.reserve("p-recovery", "m", 200, 30, cutoff + timedelta(seconds=1), attempt_id="attempt-fresh")
+            ledger.mark_dispatch_intent(sent, self.now)
+
+            released = ledger.recover_not_dispatched(cutoff)
+
+            self.assertEqual(released, (safe,))
+            self.assertEqual(ledger.recover_not_dispatched(cutoff), ())
+            active = {
+                row["reservation_id"] for row in ledger._connection.execute(
+                    "SELECT reservation_id FROM provider_token_reservations"
+                ).fetchall()
+            }
+            self.assertEqual(active, {sent, fresh})
+            terminal = ledger._connection.execute(
+                "SELECT event_type,attempt_id FROM provider_token_reservation_events WHERE reservation_id=? AND event_type='not_sent'",
+                (safe,),
+            ).fetchone()
+            self.assertEqual((terminal["event_type"],terminal["attempt_id"]),("not_sent","attempt-safe"))
+
+    def test_recovery_keeps_legacy_or_unlinked_reservations_fail_closed(self):
+        cutoff = self.now + timedelta(minutes=5)
+        with DailyTokenUsageLedger(self.path) as ledger:
+            reservation = ledger.reserve("p-legacy", "m", 100, 30, self.now)
+            self.assertEqual(ledger.recover_not_dispatched(cutoff), ())
+            self.assertFalse(ledger.release_not_dispatched(reservation, cutoff))
+            self.assertEqual(
+                ledger._connection.execute(
+                    "SELECT COUNT(*) FROM provider_token_reservations WHERE reservation_id=?",
+                    (reservation,),
+                ).fetchone()[0],
+                1,
+            )
+
+    def test_dispatch_recovery_rejects_naive_cutoff(self):
+        with DailyTokenUsageLedger(self.path) as ledger:
+            with self.assertRaises(ValueError):
+                ledger.recover_not_dispatched(datetime(2026, 12, 19))
+
     def test_shared_token_budget_behavior_contract(self):
         from storage_contracts import assert_token_budget_contract
         with DailyTokenUsageLedger(self.path) as ledger:

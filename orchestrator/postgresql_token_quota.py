@@ -127,8 +127,10 @@ class PostgreSQLDailyTokenUsageLedger:
             connection.close()
 
     def reserve(self, provider_id: str, model_id: str, daily_limit: int,
-                max_tokens_per_request: int, now: datetime | None = None) -> str:
+                max_tokens_per_request: int, now: datetime | None = None, *, attempt_id: str | None = None) -> str:
         _identity(provider_id, model_id, now)
+        if attempt_id is not None and (not isinstance(attempt_id, str) or not attempt_id.strip() or len(attempt_id) > 64):
+            raise ValueError("attempt_id must be short non-empty text when supplied.")
         _positive_int("daily_limit", daily_limit)
         _positive_int("max_tokens_per_request", max_tokens_per_request)
         if max_tokens_per_request > daily_limit:
@@ -182,18 +184,18 @@ class PostgreSQLDailyTokenUsageLedger:
                 )
             cursor.execute(
                 """INSERT INTO provider_token_reservations(
-                       reservation_id,provider_id,model_id,utc_date,reserved_tokens,created_at
-                   ) VALUES (%s,%s,%s,%s,%s,%s)""",
+                       reservation_id,provider_id,model_id,utc_date,reserved_tokens,created_at,attempt_id
+                   ) VALUES (%s,%s,%s,%s,%s,%s,%s)""",
                 (reservation_id, provider_id, model_id, utc_day,
-                 max_tokens_per_request, moment),
+                 max_tokens_per_request, moment, attempt_id),
             )
             cursor.execute(
                 """INSERT INTO provider_token_reservation_events(
                        reservation_id,provider_id,model_id,utc_date,event_type,
-                       token_count,recorded_at
-                   ) VALUES (%s,%s,%s,%s,'reserved',%s,%s)""",
+                       token_count,recorded_at,attempt_id
+                   ) VALUES (%s,%s,%s,%s,'reserved',%s,%s,%s)""",
                 (reservation_id, provider_id, model_id, utc_day,
-                 max_tokens_per_request, moment),
+                 max_tokens_per_request, moment, attempt_id),
             )
             connection.commit()
             return reservation_id
@@ -207,6 +209,133 @@ class PostgreSQLDailyTokenUsageLedger:
             if cursor is not None:
                 cursor.close()
             connection.close()
+
+    def mark_dispatch_intent(self, reservation_id: str, now: datetime | None = None) -> None:
+        """Lock and append the durable marker immediately before provider dispatch."""
+        if not isinstance(reservation_id, str) or not reservation_id:
+            raise ValueError("reservation_id must be non-empty text.")
+        connection = self._connect()
+        cursor = None
+        try:
+            cursor = connection.cursor()
+            cursor.execute(
+                """SELECT provider_id,model_id,utc_date,attempt_id
+                   FROM provider_token_reservations WHERE reservation_id=%s FOR UPDATE""",
+                (reservation_id,),
+            )
+            reservation = cursor.fetchone()
+            if reservation is None:
+                raise ValueError("Unknown or already finalized token reservation.")
+            provider_id, model_id, utc_day, attempt_id = reservation
+            self._lock_budget(cursor, provider_id, model_id)
+            _, moment = _database_identity(cursor, provider_id, model_id, now)
+            cursor.execute(
+                """INSERT INTO provider_token_reservation_events(
+                       reservation_id,provider_id,model_id,utc_date,event_type,
+                       token_count,recorded_at,attempt_id
+                   ) VALUES (%s,%s,%s,%s,'dispatch_intent',0,%s,%s)""",
+                (reservation_id,provider_id,model_id,utc_day,moment,attempt_id),
+            )
+            connection.commit()
+        except Exception as exc:
+            connection.rollback()
+            if isinstance(exc, ValueError):
+                raise
+            raise RuntimeError(f"Could not persist token dispatch intent: {type(exc).__name__}") from exc
+        finally:
+            if cursor is not None:
+                cursor.close()
+            connection.close()
+
+    def release_not_dispatched(self, reservation_id: str, now: datetime | None = None) -> bool:
+        """Release under row lock only if no dispatch-intent event exists."""
+        if not isinstance(reservation_id, str) or not reservation_id:
+            raise ValueError("reservation_id must be non-empty text.")
+        connection = self._connect()
+        cursor = None
+        try:
+            cursor = connection.cursor()
+            cursor.execute(
+                """SELECT provider_id,model_id,utc_date,attempt_id
+                   FROM provider_token_reservations WHERE reservation_id=%s FOR UPDATE""",
+                (reservation_id,),
+            )
+            reservation = cursor.fetchone()
+            if reservation is None:
+                connection.commit()
+                return False
+            provider_id, model_id, utc_day, attempt_id = reservation
+            if attempt_id is None:
+                connection.rollback()
+                return False
+            self._lock_budget(cursor, provider_id, model_id)
+            cursor.execute(
+                """SELECT 1 FROM provider_token_reservation_events
+                   WHERE reservation_id=%s AND event_type='dispatch_intent'""",
+                (reservation_id,),
+            )
+            if cursor.fetchone() is not None:
+                connection.rollback()
+                return False
+            _, moment = _database_identity(cursor, provider_id, model_id, now)
+            cursor.execute(
+                """INSERT INTO provider_token_reservation_events(
+                       reservation_id,provider_id,model_id,utc_date,event_type,
+                       token_count,recorded_at,attempt_id
+                   ) VALUES (%s,%s,%s,%s,'not_sent',0,%s,%s)""",
+                (reservation_id,provider_id,model_id,utc_day,moment,attempt_id),
+            )
+            cursor.execute(
+                "DELETE FROM provider_token_reservations WHERE reservation_id=%s",
+                (reservation_id,),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("Token reservation changed during safe release.")
+            connection.commit()
+            return True
+        except Exception as exc:
+            connection.rollback()
+            if isinstance(exc, ValueError):
+                raise
+            raise RuntimeError(f"Could not safely release token reservation: {type(exc).__name__}") from exc
+        finally:
+            if cursor is not None:
+                cursor.close()
+            connection.close()
+
+    def recover_not_dispatched(self, older_than: datetime) -> tuple[str, ...]:
+        """Idempotently release stale active reservations with no dispatch marker."""
+        if not isinstance(older_than, datetime) or older_than.tzinfo is None:
+            raise ValueError("older_than must be a timezone-aware datetime.")
+        connection = self._connect()
+        cursor = None
+        try:
+            cursor = connection.cursor()
+            cursor.execute(
+                """SELECT reservation_id FROM provider_token_reservations active
+                   WHERE created_at <= %s
+                     AND active.attempt_id IS NOT NULL
+                     AND NOT EXISTS (
+                         SELECT 1 FROM provider_token_reservation_events e
+                         WHERE e.reservation_id=active.reservation_id
+                           AND e.event_type='dispatch_intent'
+                     )
+                   ORDER BY created_at,reservation_id""",
+                (older_than.astimezone(timezone.utc),),
+            )
+            candidates = tuple(row[0] for row in cursor.fetchall())
+        except Exception as exc:
+            connection.rollback()
+            raise RuntimeError(f"Could not inspect stale token reservations: {type(exc).__name__}") from exc
+        finally:
+            if cursor is not None:
+                cursor.close()
+            connection.close()
+        released = []
+        for reservation_id in candidates:
+            if self.release_not_dispatched(reservation_id):
+                released.append(reservation_id)
+        return tuple(released)
 
     def settle(self, reservation_id: str, input_tokens: int | None,
                output_tokens: int | None, now: datetime | None = None) -> dict:
@@ -222,14 +351,15 @@ class PostgreSQLDailyTokenUsageLedger:
         try:
             cursor = connection.cursor()
             cursor.execute(
-                """SELECT provider_id,model_id,utc_date,reserved_tokens
+                """SELECT provider_id,model_id,utc_date,reserved_tokens,attempt_id
                    FROM provider_token_reservations WHERE reservation_id=%s FOR UPDATE""",
                 (reservation_id,),
             )
             reservation = cursor.fetchone()
             if reservation is None:
                 raise ValueError("Unknown or already settled token reservation.")
-            provider_id, model_id, utc_day, reserved_tokens = reservation
+            provider_id, model_id, utc_day, reserved_tokens = reservation[:4]
+            attempt_id = reservation[4] if len(reservation) > 4 else None
             _identity(provider_id, model_id, now)
             self._lock_budget(cursor, provider_id, model_id)
             _, moment = _database_identity(cursor, provider_id, model_id, now)
@@ -249,12 +379,12 @@ class PostgreSQLDailyTokenUsageLedger:
             cursor.execute(
                 """INSERT INTO provider_token_reservation_events(
                        reservation_id,provider_id,model_id,utc_date,event_type,
-                       token_count,recorded_at,usage_event_id
-                   ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+                       token_count,recorded_at,usage_event_id,attempt_id
+                   ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                 (reservation_id, provider_id, model_id, utc_day,
                  "settled" if metered else "unknown",
                  input_tokens + output_tokens if metered else 0,
-                 moment, usage_event_id),
+                 moment, usage_event_id, attempt_id),
             )
             cursor.execute(
                 "DELETE FROM provider_token_reservations WHERE reservation_id=%s",

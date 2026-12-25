@@ -327,7 +327,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             cls.connect, cls.migration_dir,
         )
         applied = self.migration_runner.apply_all()
-        if tuple(item.version for item in applied) != (1, 2, 3, 4, 5, 6, 7, 8):
+        if tuple(item.version for item in applied) != (1, 2, 3, 4, 5, 6, 7, 8, 9, 10):
             raise AssertionError("Fresh PostgreSQL schema did not apply all migrations.")
         self.now = datetime.now(timezone.utc)
 
@@ -539,7 +539,8 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 max_requests_per_run=5, max_input_chars=20_000,
                 max_output_chars=8_000, max_total_chars_per_run=60_000,
             ),
-            adapter,
+            adapter, usage_ledger=PostgreSQLDailyUsageLedger(self.connect),
+            telemetry_ledger=PostgreSQLProviderUsageLedger(self.connect),
         )
 
         result = resume_claimed_task(
@@ -638,7 +639,8 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 max_requests_per_run=5, max_input_chars=20_000,
                 max_output_chars=8_000, max_total_chars_per_run=60_000,
             ),
-            adapter,
+            adapter, usage_ledger=PostgreSQLDailyUsageLedger(self.connect),
+            telemetry_ledger=PostgreSQLProviderUsageLedger(self.connect),
         )
         result = resume_claimed_task(
             task_id, "review-recovery-worker", gateway,
@@ -733,7 +735,8 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 max_requests_per_run=5, max_input_chars=20_000,
                 max_output_chars=8_000, max_total_chars_per_run=60_000,
             ),
-            adapter,
+            adapter, usage_ledger=PostgreSQLDailyUsageLedger(self.connect),
+            telemetry_ledger=PostgreSQLProviderUsageLedger(self.connect),
         )
 
         result = resume_claimed_task(
@@ -840,7 +843,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 "SELECT version,migration_name,checksum_sha256 FROM schema_migrations ORDER BY version"
             ).fetchall()
         tables = {row[0] for row in rows}
-        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8])
+        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
         self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
         self.assertTrue({
             "schema_migrations", "queued_tasks", "queue_events",
@@ -854,7 +857,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
     def test_migration_runner_upgrades_every_valid_applied_prefix(self):
         migration_files = sorted(self.migration_dir.glob("*.sql"))
         expected_names = [path.stem for path in migration_files]
-        self.assertEqual(len(migration_files), 8)
+        self.assertEqual(len(migration_files), 10)
 
         for prefix_length in range(1, len(migration_files)):
             with self.subTest(applied_prefix=prefix_length):
@@ -1191,12 +1194,12 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             applied_versions = sorted(
                 record.version for batch in results for record in batch
             )
-            self.assertEqual(applied_versions, [1, 2, 3, 4, 5, 6, 7, 8])
+            self.assertEqual(applied_versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
             with connect_isolated() as connection:
                 rows = connection.execute(
                     "SELECT version FROM schema_migrations ORDER BY version"
                 ).fetchall()
-            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4, 5, 6, 7, 8])
+            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
         finally:
             with psycopg.connect(DSN) as admin:
                 admin.execute(
@@ -1243,7 +1246,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect_source, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10))
 
             with connect_source() as connection:
                 connection.execute(
@@ -1367,7 +1370,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ("backup-restore-task",),
                 ).fetchone()[0]
                 expected_table_rows = {
-                    "schema_migrations": 8,
+                    "schema_migrations": 10,
                     "queued_tasks": 1,
                     "queue_events": 1,
                     "task_runs": 1,
@@ -1394,7 +1397,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ).fetchone()[0]
                     restored_table_rows[table_name] = count
             self.assertEqual(restored_table_rows, expected_table_rows)
-            self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8])
+            self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
             self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
             self.assertEqual(run, ('{"task":"backup probe"}', '{"phase":"complete"}', '{"lead":"test"}'))
             self.assertEqual(artifact, ("durable evidence",))
@@ -2835,7 +2838,7 @@ COMMIT;
         try:
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10))
 
             task_id = "postgres-process-race-" + uuid.uuid4().hex[:12]
             run = make_run(task_id)
@@ -3028,6 +3031,10 @@ COMMIT;
         )
         with self.assertRaises(ApprovalError):
             ledger.require_approved("approval-task", ApprovalStage.PLAN, digest)
+
+    def test_shared_fenced_queue_behavior_contract(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        assert_fenced_queue_contract(self, queue, now=self.now)
 
     def test_separate_processes_claim_distinct_tasks(self):
         queue = PostgreSQLTaskQueue(self.connect)
@@ -3409,6 +3416,108 @@ COMMIT;
         self.assertEqual(usage["unmetered_attempts"], 1)
         with self.assertRaises(TokenUsageUnavailable):
             ledger.reserve("token-provider", "token-model", 100, 10, now=self.now)
+
+    def test_token_dispatch_marker_blocks_recovery_and_pre_dispatch_reservation_is_released(self):
+        ledger = PostgreSQLDailyTokenUsageLedger(self.connect)
+        provider = "dispatch-recovery-" + uuid.uuid4().hex[:8]
+        model = "dispatch-recovery-model"
+        dispatched = ledger.reserve(
+            provider, model, 200, 30, now=self.now, attempt_id="attempt-dispatched",
+        )
+        safe = ledger.reserve(
+            provider, model, 200, 30, now=self.now, attempt_id="attempt-not-sent",
+        )
+        ledger.mark_dispatch_intent(dispatched, now=self.now)
+
+        self.assertFalse(ledger.release_not_dispatched(dispatched, now=self.now))
+        released = ledger.recover_not_dispatched(self.now + timedelta(minutes=1))
+        self.assertEqual(released, (safe,))
+        self.assertEqual(ledger.recover_not_dispatched(self.now + timedelta(minutes=1)), ())
+
+        with self.connect() as connection:
+            active = connection.execute(
+                """SELECT reservation_id FROM provider_token_reservations
+                   WHERE provider_id=%s ORDER BY reservation_id""",
+                (provider,),
+            ).fetchall()
+            history = connection.execute(
+                """SELECT reservation_id,event_type,attempt_id
+                   FROM provider_token_reservation_events
+                   WHERE reservation_id IN (%s,%s) ORDER BY event_id""",
+                (dispatched,safe),
+            ).fetchall()
+        self.assertEqual(active, [(dispatched,)])
+        self.assertEqual(
+            history,
+            [
+                (dispatched,"reserved","attempt-dispatched"),
+                (safe,"reserved","attempt-not-sent"),
+                (dispatched,"dispatch_intent","attempt-dispatched"),
+                (safe,"not_sent","attempt-not-sent"),
+            ],
+        )
+
+    def test_recovery_keeps_legacy_unlinked_postgresql_reservations_fail_closed(self):
+        ledger = PostgreSQLDailyTokenUsageLedger(self.connect)
+        provider = "legacy-dispatch-" + uuid.uuid4().hex[:8]
+        reservation = ledger.reserve(provider, "model-a", 100, 30, now=self.now)
+
+        self.assertEqual(ledger.recover_not_dispatched(self.now + timedelta(minutes=5)), ())
+        self.assertFalse(ledger.release_not_dispatched(reservation, now=self.now))
+        with self.connect() as connection:
+            active = connection.execute(
+                "SELECT COUNT(*) FROM provider_token_reservations WHERE reservation_id=%s",
+                (reservation,),
+            ).fetchone()[0]
+            terminal = connection.execute(
+                """SELECT COUNT(*) FROM provider_token_reservation_events
+                   WHERE reservation_id=%s AND event_type='not_sent'""",
+                (reservation,),
+            ).fetchone()[0]
+        self.assertEqual((active,terminal),(1,0))
+
+    def test_dispatch_marker_and_safe_release_serialize_on_reservation_row(self):
+        ledger = PostgreSQLDailyTokenUsageLedger(self.connect)
+        reservation = ledger.reserve(
+            "dispatch-race-" + uuid.uuid4().hex[:8], "model-a", 100, 40,
+            now=self.now, attempt_id="attempt-dispatch-race",
+        )
+        barrier = Barrier(2)
+
+        def mark(_):
+            barrier.wait(timeout=10)
+            try:
+                ledger.mark_dispatch_intent(reservation, now=self.now)
+                return "marked"
+            except ValueError:
+                return "reservation-finalized"
+
+        def release(_):
+            barrier.wait(timeout=10)
+            try:
+                return "released" if ledger.release_not_dispatched(reservation, now=self.now) else "retained"
+            except ValueError:
+                return "reservation-finalized"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(lambda fn: fn(0), (mark, release)))
+        self.assertIn(outcomes, (["marked","retained"], ["reservation-finalized","released"]))
+        with self.connect() as connection:
+            active = connection.execute(
+                "SELECT COUNT(*) FROM provider_token_reservations WHERE reservation_id=%s",
+                (reservation,),
+            ).fetchone()[0]
+            markers = connection.execute(
+                """SELECT COUNT(*) FROM provider_token_reservation_events
+                   WHERE reservation_id=%s AND event_type='dispatch_intent'""",
+                (reservation,),
+            ).fetchone()[0]
+            terminal = connection.execute(
+                """SELECT COUNT(*) FROM provider_token_reservation_events
+                   WHERE reservation_id=%s AND event_type='not_sent'""",
+                (reservation,),
+            ).fetchone()[0]
+        self.assertEqual((active,markers,terminal) in ((1,1,0),(0,0,1)), True)
 
     def test_shared_provider_request_journal_behavior_contract(self):
         ledger = PostgreSQLProviderUsageLedger(self.connect)

@@ -35,7 +35,7 @@
 - [x] Add a read-only GitHub Issues adapter with strict issue-body validation and bounded responses.
 - [x] Add idempotent issue-to-SQLite-queue ingestion; changed task bodies are reported as conflicts, never silently overwritten.
 - [x] Add an explicit manual CLI for issue ingestion with a required database path and no task execution.
-- [x] Add PostgreSQL migration 0001 for run snapshots, immutable artifacts, fenced queue rows, and append-only queue events. It is the first entry in the eight-migration checksum-verified chain and is applied against real PostgreSQL 15–18 in CI.
+- [x] Add PostgreSQL migration 0001 for run snapshots, immutable artifacts, fenced queue rows, and append-only queue events. It is the first entry in the ten-migration checksum-verified chain and is applied against real PostgreSQL 15–18 in CI.
 - [x] Add PostgreSQL migration 0002 for approvals, request quotas, exact-token reservations, provider request/usage journals, and free-tier evidence, including the token-budget serialization guard and per-attempt terminal-event uniqueness. The complete migration chain is server-validated on PostgreSQL 15–18.
 - [x] Implement PostgreSQL DB-API adapters for queue, fenced run/artifact, approvals, request quota, token budget, provider journal/telemetry, and free-tier evidence. Real PostgreSQL 15–18 integration CI covers the adapters, migration and backup/restore behavior, multi-process races, and controller recovery. Keep the same-file SQLite fence explicitly SQLite-only.
 - [x] Implement PostgreSQL issue-source identity and normalized task digest with atomic queue/event insertion; duplicate submissions are no-ops and changed task bodies conflict. Add concurrent-ingestion integration coverage on PostgreSQL 15–18.
@@ -150,6 +150,8 @@ Private repository credentials, automatic source inspection, application code ch
 - [x] Add migration 0006 to block TRUNCATE on every append-only evidence table; verify the full migration chain and real-server rejection on PostgreSQL 15–18.
 - [x] Add migration 0007 to protect monotonic request counters and permanent token-budget guard rows, and require a matching terminal event before releasing active token reservations.
 - [x] Add migration 0008 to require a matching reserved event at commit and link new terminal reservation events to exact immutable token-usage rows.
+- [x] Add migration 0009 to distinguish conclusive preflight `not_sent` outcomes from ambiguous provider transport outcomes.
+- [x] Add migration 0010 to bind token reservations to provider attempts, persist `dispatch_intent` before adapter invocation, and release only reservations proven not dispatched; legacy/unlinked reservations remain fail-closed.
 
 - [x] Add transactional PostgreSQL migration 0001 for queue, run snapshots, and immutable artifacts; apply the full migration chain on PostgreSQL 15–18 in CI.
 - [x] Add transactional PostgreSQL migration 0002 for approvals, request quotas, token reservations, provider request/usage journals, and free-tier evidence; apply the full migration chain on PostgreSQL 15–18 in CI.
@@ -161,9 +163,9 @@ Private repository credentials, automatic source inspection, application code ch
 - [x] Implement PostgreSQL exact-token budget policy, usage, active reservation, and settlement operations serialized by a provider/model guard row; fail closed on unknown token usage.
 - [x] Implement PostgreSQL provider request start/terminal journal, operator reconciliation, and content-free telemetry adapters.
 - [x] Implement PostgreSQL source-attributed free-tier verification registry with latest-evidence and expiry checks.
-- [x] Add disposable PostgreSQL services to CI; apply all eight migrations in isolated schemas and exercise current adapters on PostgreSQL 15–18, including SKIP LOCKED, stale-generation persistence, issue-intake concurrency, request-quota races, token-reservation races, and backup/restore.
+- [x] Add disposable PostgreSQL services to CI; apply all ten migrations in isolated schemas and exercise current adapters on PostgreSQL 15–18, including SKIP LOCKED, stale-generation persistence, issue-intake concurrency, request-quota races, token-reservation races, and backup/restore.
 - [x] Add real cross-process PostgreSQL tests proving independent workers claim distinct tasks and concurrent processes cannot oversubscribe a shared request quota.
-- [x] Expand validation across PostgreSQL 15–18, multi-process lease-reclaim/save races, stale-worker fencing, worker/process crash recovery, migration rollback, ordered-prefix upgrades from versions 1–7, and disposable backup/restore rehearsal. Production backup automation and a complete operator restore runbook remain open.
+- [x] Expand validation across PostgreSQL 15–18, multi-process lease-reclaim/save races, stale-worker fencing, worker/process crash recovery, migration rollback, ordered-prefix upgrades from every valid prefix (versions 1–9), and disposable backup/restore rehearsal. Production backup automation, deployment-specific retention/encryption configuration, and signed-off restore drills remain open; the operator procedure is in [PostgreSQL operations runbook](postgresql-operations-runbook.md).
 - [x] Extend PostgreSQL fenced run persistence with real-server tests for concurrent reclaim-versus-save races and SQLite/PostgreSQL artifact conformance.
 - [x] Implement PostgreSQL approval, request quota, token budget, provider journal/telemetry, and free-tier adapters.
 - [x] Add a PostgreSQL migration runner that hashes exact migration bytes, verifies the complete applied prefix, rejects gaps/unknown versions/checksum drift, serializes application, and commits each migration with its checksum-ledger row; real PostgreSQL tests cover idempotence, drift, gaps, and atomic rollback after failure.

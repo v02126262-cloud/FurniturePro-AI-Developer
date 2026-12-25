@@ -12,6 +12,7 @@ from orchestrator.task_contract import TaskSpec
 from orchestrator.storage import SQLiteRunStore
 from orchestrator.task_queue import QueueStatus, SQLiteTaskQueue
 from orchestrator.provider_usage import SQLiteProviderUsageLedger
+from orchestrator.quota_ledger import DailyUsageLedger
 from orchestrator.worker import run_one_iteration
 
 
@@ -41,9 +42,13 @@ class WorkerIterationTests(unittest.TestCase):
         self.queue = SQLiteTaskQueue(self.db)
         self.store = SQLiteRunStore(self.db)
         self.approvals = SQLiteApprovalLedger(self.db)
+        self.quota = DailyUsageLedger(self.db)
+        self.provider_usage = SQLiteProviderUsageLedger(self.db)
 
     def tearDown(self):
         self.approvals.close()
+        self.quota.close()
+        self.provider_usage.close()
         self.store.close()
         self.queue.close()
         self.temp.cleanup()
@@ -69,7 +74,8 @@ class WorkerIterationTests(unittest.TestCase):
         )
         gateway = ProviderGateway(
             ProviderConfig("offline", "fixture", free_tier_only=False),
-            RateLimitedAdapter(failure),
+            RateLimitedAdapter(failure), usage_ledger=self.quota,
+            telemetry_ledger=self.provider_usage,
         )
         now = datetime.now(timezone.utc)
         result = run_one_iteration(
@@ -107,7 +113,8 @@ class WorkerIterationTests(unittest.TestCase):
         ledger = SQLiteProviderUsageLedger(str(Path(self.temp.name) / "provider-rate-limit.sqlite"))
         gateway = ProviderGateway(
             ProviderConfig("offline", "fixture", free_tier_only=False),
-            RateLimitedAdapter(failure), telemetry_ledger=ledger,
+            RateLimitedAdapter(failure), usage_ledger=self.quota,
+            telemetry_ledger=ledger,
         )
         now = datetime.now(timezone.utc)
         try:
@@ -150,7 +157,8 @@ class WorkerIterationTests(unittest.TestCase):
         )
         gateway = ProviderGateway(
             ProviderConfig("offline", "fixture", free_tier_only=False),
-            RateLimitedAdapter(failure),
+            RateLimitedAdapter(failure), usage_ledger=self.quota,
+            telemetry_ledger=self.provider_usage,
         )
         result = run_one_iteration(
             "worker-ambiguous", gateway, self.queue, self.store, self.approvals,

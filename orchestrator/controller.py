@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Callable
 
 from .approvals import ApprovalError, ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
-from .storage_interfaces import ApprovalStore, FencedExecutionStore, FencedRunStore, FencedTaskQueueStore, RunStore, TaskQueueStore
+from .storage_interfaces import ApprovalStore, FencedExecutionStore, FencedRunStore, FencedTaskQueueStore, ProviderUsageStore, RequestQuotaStore, RunStore, TaskQueueStore
 from .agents import Phase
 from .dispatcher import TaskRun, current_assignments, artifacts_for_role
 from .engine import AgentExecution, execute_current_role
@@ -33,6 +33,21 @@ from .handoff_anchor_runtime import verify_and_advance_handoff_anchor
 
 class ControllerError(RuntimeError):
     """Raised when a persisted run cannot safely be resumed."""
+
+
+def _require_queued_gateway_controls(gateway: ProviderGateway, run: TaskRun) -> None:
+    """Require durable shared controls only when the resumed phase will call a provider."""
+    pending_roles = [role for role in current_assignments(run) if not artifacts_for_role(run, role)]
+    if not pending_roles:
+        return
+    if not isinstance(getattr(gateway, "usage_ledger", None), RequestQuotaStore):
+        raise ControllerError(
+            "A shared daily request-quota store is required before queued provider work."
+        )
+    if not isinstance(getattr(gateway, "telemetry_ledger", None), ProviderUsageStore):
+        raise ControllerError(
+            "A durable provider request journal is required before queued provider work."
+        )
 
 
 def _ensure_role_handoff(journal: SQLiteHandoffJournal, run: TaskRun, role) -> None:
@@ -444,6 +459,8 @@ def resume_claimed_task(
         )
     except (QueueError, ValueError) as exc:
         raise ControllerError("The exact queue claim could not be renewed; provider work was not started.") from exc
+
+    _require_queued_gateway_controls(gateway, saved)
 
     if isinstance(queue, SQLiteTaskQueue) and isinstance(store, SQLiteRunStore):
         if Path(queue.db_path).expanduser().resolve() != Path(store.db_path).expanduser().resolve():

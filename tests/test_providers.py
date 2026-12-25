@@ -6,6 +6,8 @@ from orchestrator.quota_ledger import DailyUsageLedger
 from orchestrator.token_quota import DailyTokenUsageLedger
 from orchestrator.free_tier_registry import SQLiteFreeTierRegistry
 
+from orchestrator.provider_usage import ProviderUsageLedgerError
+
 from orchestrator.providers import (
     AdapterResponse, GenerationRequest, ProviderConfig, ProviderError, ProviderGateway,
 )
@@ -40,17 +42,33 @@ class FakeRequestQuotaStore:
 
 
 class FakeTokenBudgetStore:
-    def __init__(self):
+    def __init__(self, error=None):
+        self.error = error
         self.configured = []
         self.reservations = 0
         self.settlements = []
+        self.dispatches = []
+        self.releases = []
 
     def configure_limit(self, provider_id, model_id, daily_limit, now=None):
         self.configured.append((provider_id, model_id, daily_limit))
 
-    def reserve(self, provider_id, model_id, daily_limit, max_tokens_per_request, now=None):
+    def reserve(self, provider_id, model_id, daily_limit, max_tokens_per_request, now=None, *, attempt_id=None):
+        if self.error:
+            raise self.error
         self.reservations += 1
+        self.last_attempt_id = attempt_id
         return f"reservation-{self.reservations}"
+
+    def mark_dispatch_intent(self, reservation_id, now=None):
+        self.dispatches.append(reservation_id)
+
+    def release_not_dispatched(self, reservation_id, now=None):
+        self.releases.append(reservation_id)
+        return True
+
+    def recover_not_dispatched(self, older_than):
+        return ()
 
     def settle(self, reservation_id, input_tokens, output_tokens, now=None):
         self.settlements.append((reservation_id, input_tokens, output_tokens))
@@ -75,7 +93,8 @@ class FakeFreeTierRegistry:
 
 
 class FakeProviderUsageStore:
-    def __init__(self):
+    def __init__(self, begin_error=None):
+        self.begin_error = begin_error
         self.attempts = []
         self.requests = []
 
@@ -84,6 +103,8 @@ class FakeProviderUsageStore:
         return len(self.attempts)
 
     def begin_request(self, **kwargs):
+        if self.begin_error:
+            raise self.begin_error
         self.requests.append(("started", kwargs))
         return f"attempt-{len(self.requests)}"
 
@@ -120,6 +141,8 @@ class ProviderGatewayTests(unittest.TestCase):
         self.assertEqual(free.checks, 1)
         self.assertEqual(tokens.configured, [("offline-test", "deterministic-v1", 100)])
         self.assertEqual(tokens.settlements, [("reservation-1", 12, 7)])
+        self.assertEqual(tokens.last_attempt_id, "attempt-1")
+        self.assertEqual(tokens.dispatches, ["reservation-1"])
         self.assertEqual([event[0] for event in telemetry.requests],
                          ["started", "response_received"])
         self.assertEqual(len(telemetry.attempts), 1)
@@ -143,6 +166,63 @@ class ProviderGatewayTests(unittest.TestCase):
         with self.assertRaises(ProviderError):
             gateway.generate(GenerationRequest("qa", "task"))
         self.assertEqual(adapter.calls, 0)
+
+    def test_journal_start_failure_consumes_no_durable_quotas(self):
+        adapter = FakeAdapter()
+        quota = FakeRequestQuotaStore()
+        telemetry = FakeProviderUsageStore(ProviderUsageLedgerError("journal unavailable"))
+        tokens = FakeTokenBudgetStore()
+        gateway = ProviderGateway(
+            self.config(max_tokens_per_day=100, max_tokens_per_request=50),
+            adapter, usage_ledger=quota, telemetry_ledger=telemetry,
+            token_usage_ledger=tokens,
+        )
+
+        with self.assertRaises(ProviderError):
+            gateway.generate(GenerationRequest("qa", "task"))
+
+        self.assertEqual(adapter.calls, 0)
+        self.assertEqual(quota.reservations, 0)
+        self.assertEqual(tokens.reservations, 0)
+        self.assertEqual(tokens.settlements, [])
+
+    def test_token_reservation_failure_is_journaled_as_not_sent(self):
+        adapter = FakeAdapter()
+        quota = FakeRequestQuotaStore()
+        telemetry = FakeProviderUsageStore()
+        tokens = FakeTokenBudgetStore(RuntimeError("token ledger unavailable"))
+        gateway = ProviderGateway(
+            self.config(max_tokens_per_day=100, max_tokens_per_request=50),
+            adapter, usage_ledger=quota, telemetry_ledger=telemetry,
+            token_usage_ledger=tokens,
+        )
+
+        with self.assertRaises(ProviderError):
+            gateway.generate(GenerationRequest("qa", "task"))
+
+        self.assertEqual(adapter.calls, 0)
+        self.assertEqual(quota.reservations, 1)
+        self.assertEqual(tokens.settlements, [])
+        self.assertEqual([event[0] for event in telemetry.requests],
+                         ["started", "not_sent"])
+
+    def test_request_quota_failure_is_journaled_as_not_sent_before_token_reservation(self):
+        adapter = FakeAdapter()
+        telemetry = FakeProviderUsageStore()
+        tokens = FakeTokenBudgetStore()
+        gateway = ProviderGateway(
+            self.config(max_tokens_per_day=100, max_tokens_per_request=50),
+            adapter, usage_ledger=FakeRequestQuotaStore(RuntimeError("quota unavailable")),
+            telemetry_ledger=telemetry, token_usage_ledger=tokens,
+        )
+
+        with self.assertRaises(ProviderError):
+            gateway.generate(GenerationRequest("qa", "task"))
+
+        self.assertEqual(adapter.calls, 0)
+        self.assertEqual(tokens.reservations, 0)
+        self.assertEqual([event[0] for event in telemetry.requests],
+                         ["started", "not_sent"])
 
     def test_explicit_adapter_identity_and_result_metadata(self):
         adapter = FakeAdapter()

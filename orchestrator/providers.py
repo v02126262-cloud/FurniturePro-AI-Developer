@@ -11,6 +11,7 @@ from typing import Protocol
 from .storage_interfaces import (
     FreeTierRegistry, ProviderUsageStore, RequestQuotaStore, TokenBudgetStore,
 )
+from .provider_usage import ProviderUsageLedgerError
 
 
 class ProviderError(RuntimeError):
@@ -228,20 +229,6 @@ class ProviderGateway:
                 self.free_tier_registry.require_current_free(self.config.provider_id, self.config.model_id)
             except (RuntimeError, ValueError) as exc:
                 raise ProviderError(str(exc)) from exc
-        if self.usage_ledger is not None:
-            try:
-                self.usage_ledger.reserve(self.config.provider_id, self.config.max_requests_per_day)
-            except (RuntimeError, ValueError) as exc:
-                raise ProviderError("Persistent daily provider quota could not be reserved.") from exc
-        token_reservation = None
-        if self.token_usage_ledger is not None and self.config.max_tokens_per_day is not None:
-            try:
-                token_reservation = self.token_usage_ledger.reserve(
-                    self.config.provider_id, self.config.model_id,
-                    self.config.max_tokens_per_day, self.config.max_tokens_per_request,
-                )
-            except (RuntimeError, ValueError) as exc:
-                raise ProviderError("Persistent daily token budget could not be reserved.") from exc
         request_attempt_id = None
         if self.telemetry_ledger is not None:
             try:
@@ -253,7 +240,54 @@ class ProviderGateway:
                     phase=request.phase,
                 )
             except (ProviderUsageLedgerError, ValueError) as exc:
+                # No quota has been consumed yet and the network call has not started.
                 raise ProviderError("Provider request start could not be durably recorded; network call was not started.") from exc
+
+        # Journal the attempt before consuming either durable quota. If a later
+        # preflight reservation fails, append not_sent so the journal is conclusive.
+        if self.usage_ledger is not None:
+            try:
+                self.usage_ledger.reserve(self.config.provider_id, self.config.max_requests_per_day)
+            except (RuntimeError, ValueError) as exc:
+                if request_attempt_id is not None:
+                    try:
+                        self.telemetry_ledger.finish_request(request_attempt_id, "not_sent")
+                    except (ProviderUsageLedgerError, ValueError) as journal_exc:
+                        raise ProviderError("Daily request quota failed and its not-sent outcome could not be journaled; reconcile manually.") from journal_exc
+                raise ProviderError("Persistent daily provider quota could not be reserved.") from exc
+
+        token_reservation = None
+        if self.token_usage_ledger is not None and self.config.max_tokens_per_day is not None:
+            try:
+                token_reservation = self.token_usage_ledger.reserve(
+                    self.config.provider_id, self.config.model_id,
+                    self.config.max_tokens_per_day, self.config.max_tokens_per_request,
+                    attempt_id=request_attempt_id,
+                )
+            except (RuntimeError, ValueError) as exc:
+                if request_attempt_id is not None:
+                    try:
+                        self.telemetry_ledger.finish_request(request_attempt_id, "not_sent")
+                    except (ProviderUsageLedgerError, ValueError) as journal_exc:
+                        raise ProviderError("Token budget reservation failed and its not-sent outcome could not be journaled; reconcile manually.") from journal_exc
+                raise ProviderError("Persistent daily token budget could not be reserved.") from exc
+        if token_reservation is not None:
+            try:
+                # The marker is committed before adapter invocation. Recovery may
+                # release only reservations that never acquired this marker.
+                self.token_usage_ledger.mark_dispatch_intent(token_reservation)
+            except (RuntimeError, ValueError) as exc:
+                try:
+                    self.token_usage_ledger.release_not_dispatched(token_reservation)
+                except (RuntimeError, ValueError):
+                    # An uncertain marker commit must retain capacity.
+                    pass
+                if request_attempt_id is not None:
+                    try:
+                        self.telemetry_ledger.finish_request(request_attempt_id, "not_sent")
+                    except (ProviderUsageLedgerError, ValueError):
+                        pass
+                raise ProviderError("Token dispatch intent could not be durably recorded; provider adapter was not invoked.") from exc
         try:
             raw_output = self.adapter.generate(request)
         except Exception as exc:

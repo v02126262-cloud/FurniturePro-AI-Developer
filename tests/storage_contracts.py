@@ -167,6 +167,53 @@ def assert_fenced_queue_contract(testcase, queue, *, now):
         [0, 1, 1, 2, 2],
     )
 
+    # Blocking and audited requeue are part of the portable queue contract.
+    blocked_id = "contract-block-" + uuid.uuid4().hex[:20]
+    queue.enqueue(blocked_id, TASK, now=now + timedelta(seconds=100))
+    blocked_claim = queue.claim_next_fenced(
+        "contract-worker-block", lease_seconds=30,
+        now=now + timedelta(seconds=101),
+    )
+    testcase.assertIsNotNone(blocked_claim)
+    blocked = queue.block_claim(
+        blocked_claim, reason="operator review required",
+        now=now + timedelta(seconds=102),
+    )
+    testcase.assertEqual(blocked.status.value, "blocked")
+    testcase.assertIsNone(blocked.worker_id)
+    testcase.assertIsNone(blocked.lease_until)
+
+    requeued = queue.requeue(
+        blocked_id, "contract-operator",
+        reason="review completed", now=now + timedelta(seconds=103),
+    )
+    testcase.assertEqual(requeued.status.value, "pending")
+    testcase.assertEqual(requeued.lease_generation, blocked_claim.lease_generation)
+
+    final_claim = queue.claim_next_fenced(
+        "contract-worker-final", lease_seconds=30,
+        now=now + timedelta(seconds=104),
+    )
+    testcase.assertIsNotNone(final_claim)
+    testcase.assertEqual(final_claim.task_id, blocked_id)
+    testcase.assertEqual(
+        final_claim.lease_generation, blocked_claim.lease_generation + 1,
+    )
+    queue.complete_claim(final_claim, now=now + timedelta(seconds=105))
+
+    lifecycle = queue.events_for(blocked_id)
+    testcase.assertEqual(
+        [event.event_type for event in lifecycle],
+        ["enqueued", "claimed", "blocked", "requeued", "claimed", "completed"],
+    )
+    testcase.assertEqual(
+        [event.lease_generation for event in lifecycle],
+        [0, 1, 1, 1, 2, 2],
+    )
+    testcase.assertEqual(lifecycle[2].reason, "operator review required")
+    testcase.assertEqual(lifecycle[3].actor_id, "contract-operator")
+    testcase.assertEqual(lifecycle[3].reason, "review completed")
+
 
 def assert_request_quota_contract(testcase, ledger, *, now):
     """Exercise daily request quota semantics against any RequestQuotaStore."""
@@ -452,12 +499,37 @@ def assert_provider_request_journal_contract(testcase, ledger, *, now):
         ledger.request_attempt(reconciled_only_id), reconciled_history,
     )
 
+    # A failed preflight is conclusive evidence that no provider network call began.
+    not_sent_id = ledger.begin_request(
+        provider_id="contract-provider",
+        model_id="contract-model",
+        role="SPECIALIST_ENGINEER",
+        now=now + timedelta(seconds=8),
+    )
+    ledger.finish_request(
+        not_sent_id, "not_sent", now=now + timedelta(seconds=9),
+    )
+    testcase.assertEqual(
+        [event["event_type"] for event in ledger.request_attempt(not_sent_id)],
+        ["started", "not_sent"],
+    )
+    testcase.assertFalse(any(
+        row["attempt_id"] == not_sent_id for row in ledger.unresolved_requests()
+    ))
+    with testcase.assertRaises(ValueError):
+        ledger.reconcile_request(
+            not_sent_id, actor_id="contract-operator",
+            resolution="confirmed_not_received",
+            evidence_ref="preflight-not-sent",
+            now=now + timedelta(seconds=10),
+        )
+
     # A process crash after durable begin remains discoverable after reopening.
     crashed_id = ledger.begin_request(
         provider_id="contract-provider",
         model_id="contract-model",
         role="TECHNICAL_LEAD",
-        now=now + timedelta(seconds=5),
+        now=now + timedelta(seconds=11),
     )
     crashed = [row for row in ledger.unresolved_requests()
                if row["attempt_id"] == crashed_id]

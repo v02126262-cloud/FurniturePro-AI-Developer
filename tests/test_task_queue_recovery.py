@@ -81,6 +81,142 @@ class TaskQueueRecoveryTests(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertIn("orphan_queue_event", {item["code"] for item in report["issues"]})
 
+    def test_broken_event_transition_fails_closed(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("broken-chain", TASK, now=self.now)
+            queue.claim_next("worker-a", now=self.now, lease_seconds=300)
+        with sqlite3.connect(self.path) as connection:
+            # Deliberately disable the append-only guard only in this corruption fixture.
+            connection.execute("DROP TRIGGER queue_events_no_update")
+            connection.execute(
+                "UPDATE queue_events SET previous_status='blocked' "
+                "WHERE task_id='broken-chain' AND event_type='claimed'"
+            )
+        report = inspect_task_queue_recovery(self.path, now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "event_chain_status",
+            {item["code"] for item in report["issues"]},
+        )
+
+    def test_corrupt_attempt_counter_in_journal_fails_closed(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("counter-chain", TASK, now=self.now)
+            queue.claim_next("worker-a", now=self.now, lease_seconds=300)
+        with sqlite3.connect(self.path) as connection:
+            # Deliberately disable the append-only guard only in this corruption fixture.
+            connection.execute("DROP TRIGGER queue_events_no_update")
+            connection.execute(
+                "UPDATE queue_events SET attempt=99 "
+                "WHERE task_id='counter-chain' AND event_type='claimed'"
+            )
+        report = inspect_task_queue_recovery(self.path, now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "event_chain_attempt",
+            {item["code"] for item in report["issues"]},
+        )
+
+    def test_malformed_journal_counter_fails_closed_without_crashing(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("malformed-counter", TASK, now=self.now)
+        with sqlite3.connect(self.path) as connection:
+            # Deliberately disable the append-only guard only in this corruption fixture.
+            connection.execute("DROP TRIGGER queue_events_no_update")
+            connection.execute(
+                "UPDATE queue_events SET attempt='not-an-integer' "
+                "WHERE task_id='malformed-counter'"
+            )
+        report = inspect_task_queue_recovery(self.path, now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "invalid_event_counters",
+            {item["code"] for item in report["issues"]},
+        )
+
+    def test_task_state_without_matching_journal_fails_closed(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("state-mismatch", TASK, now=self.now)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                "UPDATE queued_tasks SET status='completed' WHERE task_id='state-mismatch'"
+            )
+        report = inspect_task_queue_recovery(self.path, now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "event_chain_state_mismatch",
+            {item["code"] for item in report["issues"]},
+        )
+
+    def test_task_created_at_must_match_first_journal_event(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("created-time-mismatch", TASK, now=self.now)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                "UPDATE queued_tasks SET created_at=? WHERE task_id=?",
+                ((self.now + timedelta(seconds=1)).isoformat(), "created-time-mismatch"),
+            )
+        report = inspect_task_queue_recovery(self.path, now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "event_chain_created_at_mismatch",
+            {item["code"] for item in report["issues"]},
+        )
+
+    def test_task_updated_at_must_match_latest_journal_event(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("updated-time-mismatch", TASK, now=self.now)
+            claim = queue.claim_next_fenced("worker-a", now=self.now)
+            queue.complete_claim(claim, now=self.now + timedelta(seconds=2))
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                "UPDATE queued_tasks SET updated_at=? WHERE task_id=?",
+                ((self.now + timedelta(seconds=3)).isoformat(), "updated-time-mismatch"),
+            )
+        report = inspect_task_queue_recovery(self.path, now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "event_chain_updated_at_mismatch",
+            {item["code"] for item in report["issues"]},
+        )
+
+    def test_counts_cover_full_queue_when_items_are_truncated(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            for index in range(3):
+                queue.enqueue(f"count-task-{index}", TASK, now=self.now)
+        report = inspect_task_queue_recovery(self.path, now=self.now, max_items=1)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["returned_count"], 1)
+        self.assertTrue(report["truncated"])
+        self.assertEqual(report["counts"]["pending"], 3)
+        self.assertEqual(sum(report["counts"].values()), 3)
+
+    def test_event_timestamps_must_be_monotonic(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("time-order", TASK, now=self.now)
+            queue.claim_next("worker-a", now=self.now - timedelta(seconds=1))
+        report = inspect_task_queue_recovery(self.path, now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "event_chain_timestamp_order",
+            {item["code"] for item in report["issues"]},
+        )
+
+    def test_invalid_event_actor_fails_closed(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("bad-actor", TASK, now=self.now)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER queue_events_no_update")
+            connection.execute(
+                "UPDATE queue_events SET actor_id='' WHERE task_id='bad-actor'"
+            )
+        report = inspect_task_queue_recovery(self.path, now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "invalid_event_actor",
+            {item["code"] for item in report["issues"]},
+        )
+
     def test_invalid_time_and_limits_are_rejected(self):
         with SQLiteTaskQueue(self.path):
             pass
