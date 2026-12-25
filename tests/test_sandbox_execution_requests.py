@@ -149,6 +149,17 @@ class SQLiteSandboxExecutionRequestStoreTests(unittest.TestCase):
                 store.transition("req-001", 1, "awaiting_human_approval", "executing",
                                  "agent", now_epoch=102)
 
+    def test_database_rejects_direct_approval_state_without_latest_event(self):
+        with SQLiteSandboxExecutionRequestStore(self.path) as store:
+            self.create(store)
+            store.transition("req-001", 1, "proposed", "awaiting_human_approval",
+                             "operator", now_epoch=101)
+        with sqlite3.connect(self.path) as db:
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute(
+                    "UPDATE sandbox_execution_requests SET state='approved' WHERE request_id='req-001' AND revision=1"
+                )
+
     def test_event_history_is_append_only_and_survives_reopen(self):
         with SQLiteApprovalLedger(self.path) as approvals, SQLiteSandboxExecutionRequestStore(self.path) as store:
             self.create(store)
