@@ -175,14 +175,12 @@ def run_supervised_worker_fleet(
             stop_watcher_stop.wait(0.05)
 
     stop_watcher: Thread | None = None
-    stop_watcher_slot_acquired = False
     if should_stop is not None:
         # A caller callback can block forever and Python cannot safely kill a
         # thread. Permit only one such watcher per parent process. If it is
         # already occupied, fail this dispatch closed rather than leaking an
         # unbounded number of daemon threads under repeated stuck callbacks.
-        stop_watcher_slot_acquired = _STOP_CALLBACK_WATCHER_SLOT.acquire(blocking=False)
-        if not stop_watcher_slot_acquired:
+        if not _STOP_CALLBACK_WATCHER_SLOT.acquire(blocking=False):
             stop_event.set()
         else:
             def watch_stop_callback_with_slot() -> None:
@@ -200,7 +198,6 @@ def run_supervised_worker_fleet(
                 stop_watcher.start()
             except BaseException:
                 _STOP_CALLBACK_WATCHER_SLOT.release()
-                stop_watcher_slot_acquired = False
                 stop_event.set()
 
     def cancellation_requested() -> bool:
