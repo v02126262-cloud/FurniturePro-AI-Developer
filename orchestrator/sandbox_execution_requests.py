@@ -240,6 +240,26 @@ class SQLiteSandboxExecutionRequestStore:
             request = self._request(row)
             if request.state != "awaiting_human_approval" or request.scope_digest != scope_digest:
                 raise SandboxRequestError("Only a pending request with the exact approval scope can link an approval.")
+            approval = self._db.execute(
+                """SELECT approval_id,task_id,stage,actor_id,scope_digest,approved
+                   FROM approval_events WHERE approval_id=?""",
+                (approval_event_id,),
+            ).fetchone()
+            if approval is None:
+                raise SandboxRequestError("Referenced human approval event does not exist in this database.")
+            latest = self._db.execute(
+                """SELECT approval_id FROM approval_events
+                   WHERE task_id=? AND stage='sandbox_execution'
+                   ORDER BY approval_id DESC LIMIT 1""",
+                (request.task_id,),
+            ).fetchone()
+            if (approval["task_id"] != request.task_id
+                    or approval["stage"] != "sandbox_execution"
+                    or approval["scope_digest"] != request.scope_digest
+                    or approval["approved"] != 1
+                    or approval["actor_id"] != actor_id
+                    or latest is None or latest["approval_id"] != approval_event_id):
+                raise SandboxRequestError("Approval must be the latest approved human decision for this task and exact scope.")
             if request.approval_event_id is not None:
                 if request.approval_event_id != approval_event_id:
                     raise SandboxRequestError("A different approval event is already linked.")
