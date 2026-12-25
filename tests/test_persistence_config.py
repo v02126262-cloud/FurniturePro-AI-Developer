@@ -111,9 +111,14 @@ class PersistenceConfigurationTests(unittest.TestCase):
         self.assertNotIn("selected SQLite", report["blocker"])
         self.assertNotIn("do-not-print", output.getvalue())
         self.assertNotIn(secret_uri, output.getvalue())
+    def test_sqlite_readiness_cli_returns_zero(self):
+        output = io.StringIO()
+        with patch.dict(os.environ, {}, clear=True), redirect_stdout(output):
+            self.assertEqual(main(), 0)
+        self.assertTrue(json.loads(output.getvalue())["ready"])
 
-    def test_postgres_accepts_required_tls_modes(self):
-        for mode in ("require", "verify-ca", "verify-full"):
+    def test_postgres_accepts_certificate_verifying_tls_modes(self):
+        for mode in ("verify-ca", "verify-full"):
             with self.subTest(mode=mode):
                 config = load_persistence_configuration({
                     "AI_DEV_PERSISTENCE_BACKEND": "postgresql",
@@ -121,12 +126,13 @@ class PersistenceConfigurationTests(unittest.TestCase):
                 })
                 self.assertEqual(config.database_host, "db.example.test")
 
+    def test_postgres_rejects_tls_without_certificate_verification(self):
+        with self.assertRaisesRegex(PersistenceConfigurationError, "authenticate the server certificate"):
+            load_persistence_configuration({
+                "AI_DEV_PERSISTENCE_BACKEND": "postgresql",
+                "DATABASE_URL": "postgres://db.example.test/app?sslmode=require",
+            })
 
-    def test_sqlite_readiness_cli_returns_zero(self):
-        output = io.StringIO()
-        with patch.dict(os.environ, {}, clear=True), redirect_stdout(output):
-            self.assertEqual(main(), 0)
-        self.assertTrue(json.loads(output.getvalue())["ready"])
 
 if __name__ == "__main__":
     unittest.main()
