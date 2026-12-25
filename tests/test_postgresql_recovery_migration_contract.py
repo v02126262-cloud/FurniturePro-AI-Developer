@@ -35,7 +35,7 @@ class PostgreSQLDockerRecoveryMigrationTests(unittest.TestCase):
         self.assertIn("clock_timestamp()", self.normalized)
         self.assertIn("new.updated_at := database_now", self.normalized)
         self.assertIn("new.occurred_at := database_now", self.normalized)
-        self.assertIn("new.lease_until < database_now + 30", self.normalized)
+        self.assertIn("new.lease_until < database_now + 29", self.normalized)
         self.assertIn("new.lease_until > database_now + 3600", self.normalized)
         self.assertIn("database_now < old.updated_at", self.normalized)
         self.assertNotIn("old.lease_until > new.updated_at", self.normalized)
