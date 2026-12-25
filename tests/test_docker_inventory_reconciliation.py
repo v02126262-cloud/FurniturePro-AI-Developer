@@ -28,15 +28,19 @@ class FakeProbe(DockerEngineAPIProbe):
             },
         }
         self.change_daemon = False
+        self.requested_limit = None
+        self.inspect_calls = 0
 
     def daemon_info(self):
         self.daemon_reads += 1
         return {"ID": "daemon-A" if not (self.change_daemon and self.daemon_reads > 1) else "daemon-B"}
 
     def list_containers(self, *, all_containers=True, limit=100):
-        return self.summaries
+        self.requested_limit = limit
+        return self.summaries[:limit]
 
     def inspect_container(self, container_id):
+        self.inspect_calls += 1
         if container_id != self.container_id:
             raise DockerEngineProbeError("unexpected ID")
         return self.payload
@@ -59,16 +63,39 @@ class DockerInventoryReconciliationTests(unittest.TestCase):
             finally:
                 journal.close()
 
-    def test_inventory_at_limit_aborts_before_inspection_or_journaling(self):
+    def test_inventory_exactly_at_limit_is_complete_and_can_be_reconciled(self):
         probe = FakeProbe()
         with tempfile.TemporaryDirectory() as directory:
             journal = SQLiteDockerRecoveryJournal(Path(directory) / "recovery.sqlite")
             try:
-                with self.assertRaisesRegex(DockerEngineProbeError, "completeness cannot be established"):
+                result = build_inventory_plan_and_journal(
+                    probe, journal, worker_id="planner-1", expected_daemon_id="daemon-A",
+                    now_epoch=1_798_200_000, max_inventory=1,
+                )
+                self.assertEqual(len(result.inventory), 1)
+                self.assertEqual(result.journal.recorded_candidates, ("task-1-attempt-4",))
+                self.assertEqual(probe.requested_limit, 2)
+                self.assertEqual(probe.inspect_calls, 1)
+                self.assertEqual(probe.daemon_reads, 2)
+            finally:
+                journal.close()
+
+    def test_inventory_over_limit_aborts_before_inspection_or_journaling(self):
+        probe = FakeProbe()
+        probe.summaries = (
+            {"Id": probe.container_id},
+            {"Id": "b" * 64},
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            journal = SQLiteDockerRecoveryJournal(Path(directory) / "recovery.sqlite")
+            try:
+                with self.assertRaisesRegex(DockerEngineProbeError, "exceeds its configured limit"):
                     build_inventory_plan_and_journal(
                         probe, journal, worker_id="planner-1", expected_daemon_id="daemon-A",
                         now_epoch=1_798_200_000, max_inventory=1,
                     )
+                self.assertEqual(probe.requested_limit, 2)
+                self.assertEqual(probe.inspect_calls, 0)
                 self.assertEqual(probe.daemon_reads, 1)
             finally:
                 journal.close()
