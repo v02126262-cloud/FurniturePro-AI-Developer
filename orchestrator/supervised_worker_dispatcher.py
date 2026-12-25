@@ -9,9 +9,13 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from threading import Event, Lock
+from threading import Event, Lock, Thread
 from typing import Callable
 
+from .postgresql_worker_process_slots import (
+    PostgreSQLWorkerProcessSlotRegistry,
+    WorkerProcessSlotReservation,
+)
 from .process_supervisor import ProcessCancelled
 from .worker_process_client import (
     WorkerProcessRun,
@@ -25,7 +29,7 @@ from .windows_worker_process_client import (
 )
 
 
-# Per-dispatch safety ceiling; this is not a cross-process/global fleet quota.
+# Per-dispatch safety ceiling; the optional coordinator adds a shared fleet cap.
 MAX_SUPERVISED_FLEET_PARALLEL_WORKERS = 4
 
 
@@ -57,8 +61,18 @@ def run_supervised_worker_fleet(
     *,
     max_parallel_workers: int,
     should_stop: Callable[[], bool] | None = None,
+    slot_registry: PostgreSQLWorkerProcessSlotRegistry | None = None,
+    slot_scope_id: str | None = None,
+    global_capacity: int | None = None,
+    slot_lease_seconds: int = 30,
 ) -> SupervisedFleetReport:
     """Run a bounded fleet using fixed, trusted child launchers.
+
+    The optional process-slot coordinator is explicit and opt-in. The parent
+    reserves a slot before resolving provider credentials or starting an OS
+    child, renews while that child runs, and releases only after the trusted
+    launcher confirms complete process-group/Job Object cleanup. If cleanup
+    cannot be confirmed, the lease is deliberately left to expire.
 
     credential_resolver returns (OpenRouter API key, PostgreSQL DSN or None).
     Secrets are resolved in the parent and passed only through the launcher's
@@ -85,6 +99,30 @@ def run_supervised_worker_fleet(
     ):
         raise SupervisedFleetDispatchError(
             "max_parallel_workers must be between 1 and the per-dispatch safety ceiling."
+        )
+    slot_requested = any(value is not None for value in (
+        slot_registry, slot_scope_id, global_capacity,
+    ))
+    if slot_requested:
+        if not isinstance(slot_registry, PostgreSQLWorkerProcessSlotRegistry):
+            raise SupervisedFleetDispatchError("A trusted PostgreSQL process-slot registry is required.")
+        if not isinstance(slot_scope_id, str) or not slot_scope_id:
+            raise SupervisedFleetDispatchError("A shared process-slot scope ID is required.")
+        if (
+            isinstance(global_capacity, bool)
+            or not isinstance(global_capacity, int)
+            or not 1 <= global_capacity <= 256
+        ):
+            raise SupervisedFleetDispatchError("global_capacity must be between 1 and 256.")
+        if (
+            isinstance(slot_lease_seconds, bool)
+            or not isinstance(slot_lease_seconds, int)
+            or not 5 <= slot_lease_seconds <= 900
+        ):
+            raise SupervisedFleetDispatchError("slot_lease_seconds must be between 5 and 900.")
+    elif slot_lease_seconds != 30:
+        raise SupervisedFleetDispatchError(
+            "slot_lease_seconds requires an explicitly configured process-slot registry."
         )
     if should_stop is not None and not callable(should_stop):
         raise SupervisedFleetDispatchError("should_stop must be callable when supplied.")
@@ -127,45 +165,150 @@ def run_supervised_worker_fleet(
         if cancellation_requested():
             return SupervisedWorkerResult(worker_id, None, "ProcessCancelled")
         spec = specs[worker_id]
+        reservation: WorkerProcessSlotReservation | None = None
+        heartbeat_stop = Event()
+        lease_lost = Event()
+        heartbeat_thread: Thread | None = None
+        launcher_invoked = False
+        safe_to_release = False
+        outcome: WorkerProcessResult | None = None
+        error_code: str | None = None
+
+        def worker_cancelled() -> bool:
+            if lease_lost.is_set():
+                stop_event.set()
+                return True
+            return cancellation_requested()
+
         try:
-            credentials = credential_resolver(worker_id)
+            if slot_registry is not None:
+                try:
+                    reservation = slot_registry.reserve(
+                        slot_scope_id, worker_id,
+                        capacity=global_capacity,
+                        lease_seconds=slot_lease_seconds,
+                    )
+                except Exception as exc:
+                    error_code = type(exc).__name__
+                    safe_to_release = False
+                    return SupervisedWorkerResult(worker_id, None, error_code)
+                if reservation is None:
+                    return SupervisedWorkerResult(
+                        worker_id, None, "GlobalProcessCapacityReached",
+                    )
+
+                def renew_while_running() -> None:
+                    interval = max(1.0, slot_lease_seconds / 3.0)
+                    while not heartbeat_stop.wait(interval):
+                        try:
+                            renewed = slot_registry.renew(
+                                reservation.reservation_id,
+                                reservation.generation,
+                                lease_seconds=slot_lease_seconds,
+                            )
+                        except Exception:
+                            lease_lost.set()
+                            return
+                        if not renewed:
+                            lease_lost.set()
+                            return
+
+                heartbeat_thread = Thread(
+                    target=renew_while_running,
+                    name=f"worker-slot-heartbeat-{worker_id}",
+                    daemon=True,
+                )
+                heartbeat_thread.start()
+
+            if worker_cancelled():
+                safe_to_release = True
+                error_code = "ProcessCancelled"
+                return SupervisedWorkerResult(worker_id, None, error_code)
+
+            try:
+                credentials = credential_resolver(worker_id)
+            except Exception as exc:
+                safe_to_release = True
+                error_code = type(exc).__name__
+                return SupervisedWorkerResult(worker_id, None, error_code)
             if (
                 not isinstance(credentials, tuple) or len(credentials) != 2
                 or not isinstance(credentials[0], str)
             ):
-                raise SupervisedFleetDispatchError("Credential resolver returned an invalid result.")
+                safe_to_release = True
+                return SupervisedWorkerResult(
+                    worker_id, None, "SupervisedFleetDispatchError",
+                )
             api_key, database_url = credentials
+            if worker_cancelled():
+                safe_to_release = True
+                return SupervisedWorkerResult(worker_id, None, "ProcessCancelled")
+
             if spec.backend == "sqlite":
                 if database_url is not None:
-                    raise SupervisedFleetDispatchError("SQLite workers must not receive a database URL.")
+                    safe_to_release = True
+                    return SupervisedWorkerResult(
+                        worker_id, None, "SupervisedFleetDispatchError",
+                    )
                 launcher = (
                     run_trusted_sqlite_openrouter_windows_child
                     if os.name == "nt" else run_trusted_sqlite_openrouter_child
                 )
+                launcher_invoked = True
                 run = launcher(
                     spec, api_key, cwd=code_root,
-                    cancel_check=cancellation_requested,
+                    cancel_check=worker_cancelled,
                 )
             elif spec.backend == "postgresql":
                 if not isinstance(database_url, str):
-                    raise SupervisedFleetDispatchError("PostgreSQL workers require a database URL.")
+                    safe_to_release = True
+                    return SupervisedWorkerResult(
+                        worker_id, None, "SupervisedFleetDispatchError",
+                    )
                 launcher = (
                     run_trusted_postgresql_openrouter_windows_child
                     if os.name == "nt" else run_trusted_postgresql_openrouter_child
                 )
+                launcher_invoked = True
                 run = launcher(
                     spec, api_key, database_url, cwd=code_root,
-                    cancel_check=cancellation_requested,
+                    cancel_check=worker_cancelled,
                 )
             else:
-                raise SupervisedFleetDispatchError("Worker database backend is not supported.")
-            return SupervisedWorkerResult(worker_id, run)
+                safe_to_release = True
+                return SupervisedWorkerResult(
+                    worker_id, None, "SupervisedFleetDispatchError",
+                )
+            # A normal launcher return proves the complete process group/job stopped.
+            safe_to_release = True
+            outcome = run
         except ProcessCancelled:
+            # The trusted supervisor raises this only after cancellation cleanup
+            # confirms that the complete process group/job has stopped.
+            safe_to_release = True
             stop_event.set()
-            return SupervisedWorkerResult(worker_id, None, "ProcessCancelled")
+            error_code = "ProcessCancelled"
         except Exception as exc:
-            # Never include exception text: launcher/provider errors may contain secrets.
-            return SupervisedWorkerResult(worker_id, None, type(exc).__name__)
+            # If the launcher was invoked, an arbitrary error is not proof that
+            # the process group was cleaned up. Keep the lease until TTL expiry.
+            safe_to_release = not launcher_invoked
+            error_code = type(exc).__name__
+        finally:
+            heartbeat_stop.set()
+            if heartbeat_thread is not None:
+                heartbeat_thread.join()
+            if reservation is not None and safe_to_release:
+                try:
+                    if not slot_registry.release(
+                        reservation.reservation_id, reservation.generation,
+                    ):
+                        outcome = None
+                        error_code = "ProcessSlotReleaseNotConfirmed"
+                except Exception as exc:
+                    outcome = None
+                    error_code = type(exc).__name__
+
+        return SupervisedWorkerResult(worker_id, outcome, error_code)
 
     results: dict[str, SupervisedWorkerResult] = {}
     with ThreadPoolExecutor(
@@ -183,7 +326,8 @@ def run_supervised_worker_fleet(
                 )
 
     ordered = tuple(results[worker_id] for worker_id in ids)
-    # Counts non-cancelled dispatch attempts; a launch failure may occur before OS process creation.
+    # Counts non-cancelled dispatch attempts; capacity rejections are attempts
+    # to reserve but do not imply that an OS child was launched.
     attempted = sum(item.error_code != "ProcessCancelled" for item in ordered)
     succeeded = sum(item.run is not None and item.error_code is None for item in ordered)
     failed = sum(item.error_code not in {None, "ProcessCancelled"} for item in ordered)
