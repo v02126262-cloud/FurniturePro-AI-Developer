@@ -7,6 +7,7 @@ post-run file auditing. It never grants approval or enables Docker itself.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import time
 from urllib.parse import urlsplit
 
 from .approvals import ApprovalRecord
@@ -16,6 +17,9 @@ from .docker_container_lifecycle import (
     execute_docker_container,
 )
 from .docker_sandbox_readiness import prepare_docker_sandbox
+from .docker_sandbox import build_worker_execution_id_from_claim
+from .docker_create_intent_journal import SQLiteDockerCreateIntentJournal
+from .task_queue import LeaseClaim
 from .sandbox_audit import SandboxAudit, audit_sandbox_outputs, snapshot_workspace
 from .sandbox_authorization import require_docker_execution_approval
 from .sandbox_session import PreparedSandboxSession
@@ -65,6 +69,8 @@ def execute_approved_sandbox_session(
     *,
     expected_daemon_id: str,
     expected_docker_endpoint: str,
+    lease_claim: LeaseClaim | None = None,
+    create_intent_journal: SQLiteDockerCreateIntentJournal | None = None,
 ) -> ApprovedSandboxExecution:
     """Consume a prepared session and run it only after repeated exact-scope gates.
 
@@ -79,6 +85,16 @@ def execute_approved_sandbox_session(
         raise TypeError("An ApprovalStore implementation is required.")
     if not isinstance(expected_daemon_id, str) or not expected_daemon_id.strip():
         raise ValueError("An operator-pinned Docker daemon ID is required.")
+
+    if (lease_claim is None) != (create_intent_journal is None):
+        raise ValueError("A generation-bearing lease claim and durable create-intent journal must be supplied together.")
+    if lease_claim is not None:
+        if not isinstance(lease_claim, LeaseClaim):
+            raise TypeError("The original generation-bearing LeaseClaim is required.")
+        if lease_claim.task_id != session.manifest.plan.task_id:
+            raise ValueError("The lease claim task does not match the prepared sandbox task.")
+        if session.manifest.execution_id != build_worker_execution_id_from_claim(lease_claim):
+            raise ValueError("The prepared sandbox execution identity does not match the original lease claim.")
 
     spec = session.spec
     plan = session.manifest.plan
@@ -150,12 +166,47 @@ def execute_approved_sandbox_session(
             ):
                 raise RuntimeError("Final sandbox authorization no longer matches the reviewed manifest.")
 
+        before_create = final_gate
+        after_create = None
+        on_create_uncertain = None
+        if lease_claim is not None and create_intent_journal is not None:
+            generation = lease_claim.lease_generation
+            execution_id = session.manifest.execution_id
+
+            def before_create_with_intent() -> None:
+                # Authorization/preflight runs first; durable intent is the final
+                # operation before Docker create can mutate the daemon.
+                final_gate()
+                create_intent_journal.begin_create(
+                    execution_id, expected_daemon_id, generation,
+                    now_epoch=int(time.time()),
+                )
+
+            def bind_create_response(container_id: str) -> None:
+                create_intent_journal.bind_container(
+                    execution_id, expected_daemon_id, generation, container_id,
+                    now_epoch=int(time.time()), evidence="create_response",
+                )
+
+            def mark_create_uncertain(reason: str) -> None:
+                create_intent_journal.mark_ambiguous(
+                    execution_id, expected_daemon_id, generation,
+                    now_epoch=int(time.time()),
+                    reason=(reason[:500] or "unknown_create_outcome"),
+                )
+
+            before_create = before_create_with_intent
+            after_create = bind_create_response
+            on_create_uncertain = mark_create_uncertain
+
         container = execute_docker_container(
             authorized.invocation,
             backend,
             timeout_seconds=plan.timeout_seconds,
             output_limit_bytes=plan.output_limit_bytes,
-            before_create=final_gate,
+            before_create=before_create,
+            after_create=after_create,
+            on_create_uncertain=on_create_uncertain,
         )
         audit = audit_sandbox_outputs(spec, plan, workspace_root, before)
         return ApprovedSandboxExecution(
