@@ -29,8 +29,7 @@ CREATE TABLE worker_process_slot_reservations (
     reserved_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     expires_at timestamptz NOT NULL,
     updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    PRIMARY KEY (scope_id, worker_id),
-    CHECK (expires_at > reserved_at)
+    PRIMARY KEY (scope_id, worker_id)
 );
 
 CREATE INDEX worker_process_slot_active_scope_expiry_idx
