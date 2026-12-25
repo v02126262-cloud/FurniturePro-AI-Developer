@@ -62,13 +62,14 @@ def build_inventory_plan_and_journal(
         raise DockerEngineProbeError("Docker daemon identity differs from the operator-pinned identity.")
     if isinstance(max_inventory, bool) or not isinstance(max_inventory, int) or not 1 <= max_inventory <= 100:
         raise ValueError("max_inventory must be an integer from 1 to 100.")
-    summaries = probe.list_containers(all_containers=True, limit=max_inventory)
-    # Docker's bounded listing may be truncated when it reaches the requested
-    # limit. We cannot prove that the inventory is complete in that case, so
-    # abort before inspecting, planning, or writing any recovery journal rows.
-    if len(summaries) >= max_inventory:
+    summaries = probe.list_containers(all_containers=True, limit=max_inventory + 1)
+    # Docker returns the N most recently created containers for `limit=N`.
+    # Request one sentinel item beyond our accepted inventory so exactly N
+    # containers remain valid while N+1 proves the inventory is over capacity.
+    # Abort before inspect, planning, or journal writes when the sentinel exists.
+    if len(summaries) > max_inventory:
         raise DockerEngineProbeError(
-            "Docker inventory reached its bound; completeness cannot be established."
+            "Docker inventory exceeds its configured limit."
         )
     inventory = []
     for summary in summaries:
