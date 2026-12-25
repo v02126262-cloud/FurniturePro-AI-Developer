@@ -5,9 +5,10 @@
 Implemented as an **opt-in** PostgreSQL-backed coordination path on the
 `feature/supervised-worker-fleet-refresh-3` branch. The implementation is
 covered by unit, dispatcher, migration-contract, and real PostgreSQL integration
-tests. CI run 51725979603 passed all seven jobs on commit
-`9282928701ec991ee2a2d3602bf9e85af1782599`, including PostgreSQL 15, 16, 17,
-and 18 and the Windows platform baseline.
+tests. CI run 51729141760 passed all seven jobs on commit
+`a7dc64605ef6e842c9b337744efa8ec706a9e7e4`, including 1,273 unit tests,
+the Windows platform baseline, rootless Docker integration, and PostgreSQL
+integration on versions 15, 16, 17, and 18.
 
 This is not enabled by default, merged, or deployed. No production migration
 has been run. The existing per-dispatcher ceiling remains independently enforced.
@@ -44,6 +45,13 @@ dispatchers that do not opt in. It is not a multi-region consensus service.
   dispatcher fails closed rather than pretending a local counter is global.
 - If cleanup cannot be confirmed, the reservation is not reported as released;
   its lease expiry provides recovery after parent loss.
+- The registry accepts an explicit connection factory. That factory is also
+  responsible for bounding connection establishment (for example, with the
+  driver's finite connect timeout). The registry currently does not impose its
+  own timeout around the factory call. A stalled reserve/connect can therefore
+  occupy a dispatcher worker thread until the driver or caller-level timeout
+  ends it; this is a known integration requirement and review item, not a
+  property established by the passing CI suite.
 
 ## Process containment and recovery boundaries
 
@@ -80,10 +88,10 @@ launcher and containment assumptions.
 
 ## Validation
 
-The CI run on commit `9282928701ec991ee2a2d3602bf9e85af1782599` completed
-successfully with all seven jobs:
+CI run `51729141760` on commit `a7dc64605ef6e842c9b337744efa8ec706a9e7e4`
+completed successfully with all seven jobs:
 
-1. Unit tests (1,271 tests).
+1. Unit tests (1,273 tests).
 2. Windows platform baseline.
 3. Rootless Docker integration.
 4. Real PostgreSQL integration on version 15.
@@ -95,6 +103,6 @@ The PostgreSQL integration suite includes reservation concurrency, capacity
 enforcement, expiry reclamation, generation fencing, TLS `verify-full` child
 execution, and dispatcher-to-registry lifecycle coverage.
 
-The feature remains opt-in and the pull request remains a draft pending
-independent review. Passing CI does not establish live provider or production
-database operation, and does not authorize merge or deployment.
+The feature remains opt-in and PR #51 remains a draft pending independent
+review. Passing CI does not establish live provider or production database
+operation, and does not authorize merge or deployment.
