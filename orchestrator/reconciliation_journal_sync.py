@@ -10,12 +10,12 @@ import hashlib
 import json
 import re
 
-_WORKER_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
-
 from orchestrator.docker_orphan_reconciliation import DockerReconciliationPlan
 from orchestrator.execution_recovery_journal import (
     RecoveryJournalError, SQLiteDockerRecoveryJournal,
 )
+
+_WORKER_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
 
 @dataclass(frozen=True)
@@ -45,8 +45,9 @@ def journal_reconciliation_plan(
     # values would be silently accepted as a successful no-op.
     if not isinstance(worker_id, str) or not _WORKER_ID.fullmatch(worker_id):
         raise RecoveryJournalError("Invalid recovery worker ID.")
-    if isinstance(now_epoch, bool) or not isinstance(now_epoch, int) or now_epoch < 0:
-        raise RecoveryJournalError("now_epoch must be a non-negative integer.")
+    if (isinstance(now_epoch, bool) or not isinstance(now_epoch, int)
+            or not 0 <= now_epoch <= 2**63 - 1):
+        raise RecoveryJournalError("now_epoch must be a non-negative signed 64-bit integer.")
     if (isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int)
             or not 30 <= lease_seconds <= 3600):
         raise RecoveryJournalError("lease_seconds must be between 30 and 3600.")
