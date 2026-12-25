@@ -63,6 +63,13 @@ def build_inventory_plan_and_journal(
     if isinstance(max_inventory, bool) or not isinstance(max_inventory, int) or not 1 <= max_inventory <= 100:
         raise ValueError("max_inventory must be an integer from 1 to 100.")
     summaries = probe.list_containers(all_containers=True, limit=max_inventory)
+    # Docker's bounded listing may be truncated when it reaches the requested
+    # limit. We cannot prove that the inventory is complete in that case, so
+    # abort before inspecting, planning, or writing any recovery journal rows.
+    if len(summaries) >= max_inventory:
+        raise DockerEngineProbeError(
+            "Docker inventory reached its bound; completeness cannot be established."
+        )
     inventory = []
     for summary in summaries:
         container_id = summary.get("Id")
