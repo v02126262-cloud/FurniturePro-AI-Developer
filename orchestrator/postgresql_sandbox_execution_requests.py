@@ -52,9 +52,9 @@ class PostgreSQLSandboxExecutionRequestStore:
         return SandboxExecutionRequest(
             request_id=row[0], revision=row[1], task_id=row[2],
             scope_digest=str(row[3]).strip(), request_digest=str(row[4]).strip(),
-            request_json=payload, state=row[7], created_by=row[8],
-            created_at=cls._epoch(row[9]), updated_at=cls._epoch(row[10]),
-            approval_event_id=row[11],
+            request_json=payload, state=row[6], created_by=row[7],
+            created_at=cls._epoch(row[8]), updated_at=cls._epoch(row[9]),
+            approval_event_id=row[10],
         )
 
     @staticmethod
@@ -95,9 +95,6 @@ class PostgreSQLSandboxExecutionRequestStore:
             expected = int(cursor.fetchone()[0]) + 1
             if revision != expected:
                 raise SandboxRequestError("Request revisions must be created sequentially.")
-            cursor.execute(
-                self._select_sql() + """ WHERE false"""
-            )
             cursor.execute(
                 """INSERT INTO sandbox_execution_requests
                    (request_id,revision,task_id,scope_digest,request_digest,request_json,
