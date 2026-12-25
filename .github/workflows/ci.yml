@@ -1,6 +1,8 @@
 name: AI Developer Foundation CI
 
 on:
+  # Feature branches are validated by their pull-request runs. Keeping push
+  # validation on main avoids running the full PostgreSQL matrix twice.
   push:
     branches:
       - main
@@ -10,14 +12,10 @@ on:
       - feature/remediation-scope-invariant
       - feature/remote-anchor-reference-service
       - feature/postgres-persistence-contract
+      - feature/postgres-readiness-diagnostic
+  # Do not maintain a fragile allowlist of base branches: every PR in the
+  # dependency chain must receive the same required checks.
   pull_request:
-    branches:
-      - main
-      - feature/queue-event-chain-audit
-      - feature/docker-daemon-preflight
-      - feature/remediation-scope-invariant
-      - feature/remote-anchor-reference-service
-      - feature/durable-remediation-cycles
   workflow_dispatch:
 
 permissions:
