@@ -69,6 +69,17 @@ class AgentEngineTests(unittest.TestCase):
         self.assertIn('"allowed_paths": ["src/safe.py"]', prompt)
         self.assertEqual(run.spec.allowed_paths, ("src/safe.py",))
 
+    def test_provider_request_receives_persisted_task_and_phase_coordinates(self):
+        run = new_run()
+        output = json.dumps({
+            "task_record": "Scope recorded",
+            "status_report": "Ready for planning",
+        })
+        provider, adapter = gateway(output)
+        execute_current_role(run, run.assignments[0].role, provider)
+        self.assertEqual(adapter.last_request.task_id, run.task_id)
+        self.assertEqual(adapter.last_request.phase, run.workflow.phase.value)
+
     def test_executes_assigned_role_and_records_structured_outputs(self):
         run = new_run()
         output = json.dumps({

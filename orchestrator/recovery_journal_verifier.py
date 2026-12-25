@@ -1,0 +1,202 @@
+"""Read-only integrity verifier for the durable Docker recovery journal.
+
+Verification never repairs, truncates, or rewrites journal data.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+import re
+import sqlite3
+from urllib.parse import quote
+
+_EXECUTION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_CONTAINER_ID = re.compile(r"^[0-9a-f]{64}$")
+_EVENT_TYPES = {
+    "reserved", "candidate_recorded", "rejected_recorded",
+    "completed", "blocked", "lease_expired",
+}
+_REQUIRED_TABLES = {"docker_recovery_executions", "docker_recovery_events"}
+
+
+def _event_key(execution_id: str, generation: int, event_type: str) -> str:
+    raw = f"{execution_id}:{generation}:{event_type}".encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def verify_recovery_journal(
+    db_path: str | Path, *, max_rows: int = 10_000,
+) -> dict[str, object]:
+    """Check SQLite and journal invariants without opening a writable connection."""
+    if not isinstance(db_path, (str, Path)) or not str(db_path).strip():
+        raise ValueError("An explicit non-empty journal path is required.")
+    if isinstance(max_rows, bool) or not isinstance(max_rows, int) or not 1 <= max_rows <= 100_000:
+        raise ValueError("max_rows must be between 1 and 100000.")
+    path = Path(db_path).expanduser().resolve()
+    if not path.is_file():
+        raise FileNotFoundError("Recovery journal does not exist.")
+
+    uri = f"file:{quote(str(path), safe='/')}?mode=ro"
+    connection = sqlite3.connect(uri, uri=True, timeout=5)
+    connection.row_factory = sqlite3.Row
+    issues: list[dict[str, str]] = []
+    try:
+        connection.execute("PRAGMA query_only=ON")
+        integrity_rows = connection.execute("PRAGMA integrity_check").fetchall()
+        integrity = [str(row[0]) for row in integrity_rows]
+        if integrity != ["ok"]:
+            issues.append({"code": "sqlite_integrity", "detail": "; ".join(integrity)[:500]})
+
+        tables = {
+            row["name"] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+        missing = sorted(_REQUIRED_TABLES - tables)
+        if missing:
+            issues.append({"code": "missing_tables", "detail": ",".join(missing)})
+            return {
+                "ok": False, "read_only": True, "database": path.name,
+                "integrity_check": integrity, "execution_count": 0,
+                "event_count": 0, "issues": issues, "truncated": False,
+            }
+
+        execution_count = connection.execute(
+            "SELECT COUNT(*) FROM docker_recovery_executions"
+        ).fetchone()[0]
+        event_count = connection.execute(
+            "SELECT COUNT(*) FROM docker_recovery_events"
+        ).fetchone()[0]
+        truncated = execution_count + event_count > max_rows
+        if truncated:
+            issues.append({
+                "code": "row_limit_exceeded",
+                "detail": f"{execution_count} executions + {event_count} events exceeds {max_rows}",
+            })
+            return {
+                "ok": False, "read_only": True, "database": path.name,
+                "integrity_check": integrity, "execution_count": execution_count,
+                "event_count": event_count, "issues": issues, "truncated": True,
+            }
+
+        executions = connection.execute(
+            "SELECT * FROM docker_recovery_executions ORDER BY execution_id"
+        ).fetchall()
+        events = connection.execute(
+            "SELECT * FROM docker_recovery_events ORDER BY event_id"
+        ).fetchall()
+        grouped: dict[str, list[dict[str, object]]] = {}
+        last_event_id = 0
+
+        for row in events:
+            event_id = row["event_id"]
+            execution_id = row["execution_id"]
+            event_type = row["event_type"]
+            container_id = row["container_id"]
+            if not isinstance(event_id, int) or event_id <= last_event_id:
+                issues.append({"code": "event_order", "detail": f"event_id={event_id}"})
+            last_event_id = event_id if isinstance(event_id, int) else last_event_id
+            if event_type not in _EVENT_TYPES:
+                issues.append({"code": "unknown_event_type", "detail": f"event_id={event_id}"})
+            if not isinstance(execution_id, str) or not _EXECUTION_ID.fullmatch(execution_id):
+                issues.append({"code": "invalid_execution_id", "detail": f"event_id={event_id}"})
+            if not isinstance(container_id, str) or not _CONTAINER_ID.fullmatch(container_id):
+                issues.append({"code": "invalid_container_id", "detail": f"event_id={event_id}"})
+            try:
+                payload = json.loads(row["payload_json"])
+                if not isinstance(payload, dict):
+                    raise ValueError("payload is not an object")
+            except (TypeError, ValueError, json.JSONDecodeError):
+                payload = {}
+                issues.append({"code": "invalid_payload_json", "detail": f"event_id={event_id}"})
+            if isinstance(execution_id, str):
+                grouped.setdefault(execution_id, []).append({
+                    "event_id": event_id, "container_id": container_id,
+                    "event_type": event_type, "payload": payload,
+                    "idempotency_key": row["idempotency_key"],
+                    "occurred_at": row["occurred_at"],
+                })
+
+        execution_ids = set()
+        for execution in executions:
+            execution_id = execution["execution_id"]
+            container_id = execution["container_id"]
+            status = execution["status"]
+            generation = execution["generation"]
+            execution_ids.add(execution_id)
+            if not isinstance(execution_id, str) or not _EXECUTION_ID.fullmatch(execution_id):
+                issues.append({"code": "invalid_execution_id", "detail": "execution row"})
+                continue
+            if not isinstance(container_id, str) or not _CONTAINER_ID.fullmatch(container_id):
+                issues.append({"code": "invalid_container_id", "detail": execution_id})
+            if status not in ("reserved", "completed", "blocked"):
+                issues.append({"code": "invalid_execution_status", "detail": execution_id})
+            if isinstance(generation, bool) or not isinstance(generation, int) or generation < 1:
+                issues.append({"code": "invalid_generation", "detail": execution_id})
+                continue
+
+            history = grouped.get(execution_id, [])
+            if any(item["container_id"] != container_id for item in history):
+                issues.append({"code": "container_identity_mismatch", "detail": execution_id})
+            by_generation: dict[int, list[str]] = {}
+            for item in history:
+                event_type = item["event_type"]
+                payload = item["payload"]
+                if not isinstance(payload, dict):
+                    continue
+                event_generation = payload.get("generation")
+                if event_type in ("reserved", "lease_expired", "completed", "blocked"):
+                    if isinstance(event_generation, int) and not isinstance(event_generation, bool):
+                        by_generation.setdefault(event_generation, []).append(event_type)
+                    else:
+                        issues.append({"code": "missing_event_generation", "detail": f"{execution_id}:{item['event_id']}"})
+                if event_type in _EVENT_TYPES:
+                    expected_key = None
+                    if event_type in ("reserved", "lease_expired", "completed", "blocked"):
+                        if isinstance(event_generation, int) and not isinstance(event_generation, bool):
+                            expected_key = _event_key(execution_id, event_generation, event_type)
+                    elif isinstance(event_generation, int) and not isinstance(event_generation, bool):
+                        expected_key = _event_key(execution_id, event_generation, event_type)
+                    if expected_key is not None and item["idempotency_key"] != expected_key:
+                        issues.append({"code": "idempotency_key_mismatch", "detail": f"{execution_id}:{item['event_id']}"})
+
+            prior_generations = {
+                value for value in by_generation
+                if isinstance(value, int) and 1 <= value < generation
+            }
+            if len(prior_generations) != generation - 1:
+                issues.append({"code": "generation_gap", "detail": execution_id})
+            for prior_generation in prior_generations:
+                types = by_generation.get(prior_generation, [])
+                if types.count("reserved") != 1 or types.count("lease_expired") != 1:
+                    issues.append({"code": "invalid_prior_generation", "detail": f"{execution_id}:{prior_generation}"})
+            current = by_generation.get(generation, [])
+            if current.count("reserved") != 1:
+                issues.append({"code": "missing_or_duplicate_current_reservation", "detail": execution_id})
+            if status == "reserved":
+                if current.count("completed") or current.count("blocked"):
+                    issues.append({"code": "terminal_event_for_active_execution", "detail": execution_id})
+                if not execution["worker_id"] or not isinstance(execution["lease_until"], int):
+                    issues.append({"code": "invalid_active_lease", "detail": execution_id})
+            else:
+                if current.count(status) != 1:
+                    issues.append({"code": "missing_or_duplicate_terminal_event", "detail": execution_id})
+                if execution["worker_id"] is not None or execution["lease_until"] is not None:
+                    issues.append({"code": "terminal_execution_has_lease", "detail": execution_id})
+
+        for execution_id in grouped:
+            if execution_id not in execution_ids:
+                issues.append({"code": "orphan_event", "detail": execution_id})
+
+        return {
+            "ok": not issues, "read_only": True, "database": path.name,
+            "integrity_check": integrity, "execution_count": execution_count,
+            "event_count": event_count, "issues": issues, "truncated": False,
+        }
+    except sqlite3.Error as exc:
+        raise RuntimeError(
+            f"Could not verify recovery journal: {type(exc).__name__}"
+        ) from exc
+    finally:
+        connection.close()

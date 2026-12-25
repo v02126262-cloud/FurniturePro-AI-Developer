@@ -26,6 +26,23 @@ class SQLiteTaskQueueTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_claim_prefers_higher_priority_then_fifo_and_keeps_legacy_default(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("low-old", {**TASK, "priority": -5}, now=self.now)
+            queue.enqueue("normal-old", TASK, now=self.now + timedelta(seconds=1))
+            queue.enqueue("high-new", {**TASK, "priority": 50}, now=self.now + timedelta(seconds=2))
+            queue.enqueue("normal-new", TASK, now=self.now + timedelta(seconds=3))
+            first = queue.claim_next("worker-a", now=self.now + timedelta(seconds=4))
+            second = queue.claim_next("worker-b", now=self.now + timedelta(seconds=4))
+            third = queue.claim_next("worker-c", now=self.now + timedelta(seconds=4))
+            fourth = queue.claim_next("worker-d", now=self.now + timedelta(seconds=4))
+        self.assertEqual(
+            [first.task_id, second.task_id, third.task_id, fourth.task_id],
+            ["high-new", "normal-old", "normal-new", "low-old"],
+        )
+        self.assertEqual(first.spec.priority, 50)
+        self.assertEqual(second.spec.priority, 0)
+
     def test_enqueue_claim_complete_and_persist(self):
         with SQLiteTaskQueue(self.path) as queue:
             queued = queue.enqueue("task-001", TASK, now=self.now)

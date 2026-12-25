@@ -81,6 +81,7 @@ class QueuedTask:
     lease_until: str | None
     attempts: int
     lease_generation: int = 0
+    next_attempt_at: str | None = None
 
 
 def _utc(value: datetime | None = None) -> datetime:
@@ -92,7 +93,7 @@ def _utc(value: datetime | None = None) -> datetime:
 
 def _encode_spec(spec: TaskSpec) -> str:
     return json.dumps(
-        {"task": spec.task, "project": spec.project, "allowed_paths": list(spec.allowed_paths)},
+        {"task": spec.task, "project": spec.project, "allowed_paths": list(spec.allowed_paths), "required_capabilities": list(spec.required_capabilities), "required_roles": list(spec.required_roles), "priority": spec.priority},
         ensure_ascii=False, sort_keys=True, separators=(",", ":"),
     )
 
@@ -105,6 +106,7 @@ def _decode(row: sqlite3.Row) -> QueuedTask:
         created_at=row["created_at"], updated_at=row["updated_at"],
         worker_id=row["worker_id"], lease_until=row["lease_until"],
         attempts=row["attempts"], lease_generation=row["lease_generation"],
+        next_attempt_at=row["next_attempt_at"],
     )
 
 
@@ -229,6 +231,8 @@ class SQLiteTaskQueue:
             task_columns = {row["name"] for row in self._connection.execute("PRAGMA table_info(queued_tasks)")}
             if "lease_generation" not in task_columns:
                 self._connection.execute("ALTER TABLE queued_tasks ADD COLUMN lease_generation INTEGER NOT NULL DEFAULT 0 CHECK(lease_generation >= 0)")
+            if "next_attempt_at" not in task_columns:
+                self._connection.execute("ALTER TABLE queued_tasks ADD COLUMN next_attempt_at TEXT")
             self._connection.execute(
                 "CREATE INDEX IF NOT EXISTS queued_tasks_status_idx ON queued_tasks(status, created_at)"
             )
@@ -238,7 +242,7 @@ class SQLiteTaskQueue:
                     event_id INTEGER PRIMARY KEY AUTOINCREMENT,
                     task_id TEXT NOT NULL,
                     event_type TEXT NOT NULL CHECK(event_type IN
-                        ('enqueued','claimed','reclaimed','lease_renewed','completed','blocked','requeued')),
+                        ('enqueued','claimed','reclaimed','lease_renewed','completed','blocked','requeued','retry_scheduled')),
                     actor_id TEXT NOT NULL,
                     occurred_at TEXT NOT NULL,
                     previous_status TEXT,
@@ -251,7 +255,10 @@ class SQLiteTaskQueue:
             schema_row = self._connection.execute(
                 "SELECT sql FROM sqlite_master WHERE type='table' AND name='queue_events'"
             ).fetchone()
-            if schema_row and "'requeued'" not in schema_row["sql"]:
+            if schema_row and "'retry_scheduled'" not in schema_row["sql"]:
+                old_event_columns = {
+                    row["name"] for row in self._connection.execute("PRAGMA table_info(queue_events)")
+                }
                 self._connection.execute("BEGIN IMMEDIATE")
                 self._connection.execute("DROP TRIGGER IF EXISTS queue_events_no_update")
                 self._connection.execute("DROP TRIGGER IF EXISTS queue_events_no_delete")
@@ -263,19 +270,26 @@ class SQLiteTaskQueue:
                         event_id INTEGER PRIMARY KEY AUTOINCREMENT,
                         task_id TEXT NOT NULL,
                         event_type TEXT NOT NULL CHECK(event_type IN
-                            ('enqueued','claimed','reclaimed','lease_renewed','completed','blocked','requeued')),
+                            ('enqueued','claimed','reclaimed','lease_renewed','completed','blocked','requeued','retry_scheduled')),
                         actor_id TEXT NOT NULL,
                         occurred_at TEXT NOT NULL,
                         previous_status TEXT,
                         new_status TEXT NOT NULL,
-                        attempt INTEGER NOT NULL CHECK(attempt >= 0)
+                        attempt INTEGER NOT NULL CHECK(attempt >= 0),
+                        reason TEXT,
+                        lease_generation INTEGER NOT NULL DEFAULT 0 CHECK(lease_generation >= 0)
                     )
                     """
                 )
+                preserved = ("event_id", "task_id", "event_type", "actor_id", "occurred_at",
+                             "previous_status", "new_status", "attempt")
+                target_columns = list(preserved) + ["reason", "lease_generation"]
+                expressions = [name for name in preserved]
+                expressions += ["reason" if "reason" in old_event_columns else "NULL",
+                                "lease_generation" if "lease_generation" in old_event_columns else "0"]
                 self._connection.execute(
-                    "INSERT INTO queue_events(event_id,task_id,event_type,actor_id,occurred_at,previous_status,new_status,attempt) "
-                    "SELECT event_id,task_id,event_type,actor_id,occurred_at,previous_status,new_status,attempt "
-                    "FROM queue_events_legacy"
+                    "INSERT INTO queue_events(" + ",".join(target_columns) + ") SELECT "
+                    + ",".join(expressions) + " FROM queue_events_legacy"
                 )
                 self._connection.execute("DROP TABLE queue_events_legacy")
                 self._connection.commit()
@@ -373,8 +387,10 @@ class SQLiteTaskQueue:
     def claim_next(
         self, worker_id: str, *, lease_seconds: int = 900,
         now: datetime | None = None,
+        capabilities: tuple[str, ...] | frozenset[str] | list[str] | set[str] = (),
+        roles: tuple[str, ...] | frozenset[str] | list[str] | set[str] = (),
     ) -> QueuedTask | None:
-        """Atomically claim oldest pending or expired task for one worker."""
+        """Atomically claim oldest pending or expired task eligible for this worker."""
         if not isinstance(worker_id, str) or not worker_id.strip() or len(worker_id) > MAX_WORKER_ID_CHARS:
             raise QueueError("worker_id must be non-empty text within the length limit.")
         if not isinstance(lease_seconds, int) or isinstance(lease_seconds, bool) or not 30 <= lease_seconds <= 86_400:
@@ -384,14 +400,35 @@ class SQLiteTaskQueue:
         lease = (moment + timedelta(seconds=lease_seconds)).isoformat()
         try:
             self._connection.execute("BEGIN IMMEDIATE")
-            row = self._connection.execute(
-                """
-                SELECT * FROM queued_tasks
-                WHERE status='pending'
-                   OR (status='claimed' AND (lease_until IS NULL OR julianday(lease_until) IS NULL OR lease_until <= ?))
-                ORDER BY created_at, task_id LIMIT 1
-                """, (stamp,),
-            ).fetchone()
+            if (isinstance(capabilities, (str, bytes)) or isinstance(roles, (str, bytes))
+                    or not isinstance(capabilities, (tuple, list, set, frozenset))
+                    or not isinstance(roles, (tuple, list, set, frozenset))):
+                raise QueueError("Worker capabilities and roles must be label collections.")
+            worker_caps, worker_roles = set(capabilities), set(roles)
+            if any(not isinstance(x, str) for x in worker_caps | worker_roles):
+                raise QueueError("Worker capability labels must be text.")
+            candidates = self._connection.execute(
+                """SELECT * FROM queued_tasks
+                   WHERE (status='pending' AND (next_attempt_at IS NULL OR
+                          (julianday(next_attempt_at) IS NOT NULL AND julianday(next_attempt_at) <= julianday(?))))
+                      OR (status='claimed' AND (lease_until IS NULL OR julianday(lease_until) IS NULL OR lease_until <= ?))
+                   ORDER BY created_at, task_id""", (stamp, stamp),
+            ).fetchall()
+            # Higher-priority work is claimed first; FIFO and task ID make ties
+            # deterministic. Legacy rows without priority default to zero.
+            candidates.sort(
+                key=lambda candidate: (
+                    -_decode(candidate).spec.priority,
+                    candidate["created_at"],
+                    candidate["task_id"],
+                )
+            )
+            row = None
+            for candidate in candidates:
+                spec = _decode(candidate).spec
+                if set(spec.required_capabilities).issubset(worker_caps) and set(spec.required_roles).issubset(worker_roles):
+                    row = candidate
+                    break
             if row is None:
                 self._connection.commit()
                 return None
@@ -399,7 +436,7 @@ class SQLiteTaskQueue:
                 """
                 UPDATE queued_tasks
                 SET status='claimed', worker_id=?, lease_until=?, updated_at=?, attempts=attempts+1,
-                    lease_generation=lease_generation+1
+                    lease_generation=lease_generation+1, next_attempt_at=NULL
                 WHERE task_id=? AND lease_generation < 9223372036854775807
                 """, (worker_id, lease, stamp, row["task_id"]),
             )
@@ -419,8 +456,8 @@ class SQLiteTaskQueue:
             self._connection.rollback()
             raise QueueError(f"Could not claim queued task: {type(exc).__name__}") from exc
 
-    def claim_next_fenced(self, worker_id: str, *, lease_seconds: int = 900, now: datetime | None = None) -> LeaseClaim | None:
-        task = self.claim_next(worker_id, lease_seconds=lease_seconds, now=now)
+    def claim_next_fenced(self, worker_id: str, *, lease_seconds: int = 900, now: datetime | None = None, capabilities=(), roles=()) -> LeaseClaim | None:
+        task = self.claim_next(worker_id, lease_seconds=lease_seconds, now=now, capabilities=capabilities, roles=roles)
         if task is None:
             return None
         return LeaseClaim(task.task_id, worker_id, task.lease_generation, task.lease_until)
@@ -491,6 +528,94 @@ class SQLiteTaskQueue:
         except sqlite3.Error as exc:
             self._connection.rollback()
             raise QueueError(f"Could not finish fenced claim: {type(exc).__name__}") from exc
+
+    def schedule_retry(
+        self, claim: LeaseClaim, *, failure_class: str,
+        policy=None, now: datetime | None = None,
+        minimum_delay_seconds: int = 0,
+    ):
+        """Persist a fenced retry schedule or block a task requiring review."""
+        from .retry_policy import RetryPolicy, decide_retry
+
+        moment = _utc(now)
+        stamp = moment.isoformat()
+        if policy is not None and not isinstance(policy, RetryPolicy):
+            raise QueueError("policy must be a RetryPolicy.")
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            row = self._require_claim_row(claim, stamp)
+            try:
+                decision = decide_retry(
+                    claim.task_id, attempts=row["attempts"],
+                    failure_class=failure_class, now=moment, policy=policy,
+                    minimum_delay_seconds=minimum_delay_seconds,
+                )
+            except (TypeError, ValueError) as exc:
+                raise QueueError(f"Invalid retry decision input: {exc}") from exc
+
+            if decision.action == "retry_recommended":
+                self._connection.execute(
+                    """UPDATE queued_tasks
+                       SET status='pending', worker_id=NULL, lease_until=NULL,
+                           next_attempt_at=?, updated_at=?
+                       WHERE task_id=? AND status='claimed' AND worker_id=?
+                         AND lease_generation=?""",
+                    (decision.next_attempt_at, stamp, claim.task_id,
+                     claim.worker_id, claim.lease_generation),
+                )
+                if self._connection.execute("SELECT changes()").fetchone()[0] != 1:
+                    raise QueueError("The fenced claim changed before retry scheduling.")
+                event_reason = f"{failure_class}; retry_at={decision.next_attempt_at}"
+                self._append_event(
+                    claim.task_id, "retry_scheduled", claim.worker_id, stamp,
+                    "claimed", "pending", row["attempts"], event_reason,
+                )
+            else:
+                reason = f"retry_policy:{decision.reason}"
+                self._connection.execute(
+                    """UPDATE queued_tasks
+                       SET status='blocked', worker_id=NULL, lease_until=NULL,
+                           next_attempt_at=NULL, updated_at=?
+                       WHERE task_id=? AND status='claimed' AND worker_id=?
+                         AND lease_generation=?""",
+                    (stamp, claim.task_id, claim.worker_id, claim.lease_generation),
+                )
+                if self._connection.execute("SELECT changes()").fetchone()[0] != 1:
+                    raise QueueError("The fenced claim changed before blocking.")
+                self._append_event(
+                    claim.task_id, "blocked", claim.worker_id, stamp,
+                    "claimed", "blocked", row["attempts"], reason,
+                )
+            self._connection.commit()
+            return decision
+        except QueueError:
+            self._connection.rollback()
+            raise
+        except sqlite3.Error as exc:
+            self._connection.rollback()
+            raise QueueError(f"Could not persist retry decision: {type(exc).__name__}") from exc
+
+    def schedule_provider_failure(
+        self, claim: LeaseClaim, failure, *,
+        policy=None, now: datetime | None = None,
+    ):
+        """Apply a provider failure only when its typed metadata proves retry safety."""
+        from .providers import ProviderFailure
+
+        if not isinstance(failure, ProviderFailure):
+            raise QueueError("A typed ProviderFailure is required.")
+        if failure.safe_to_retry:
+            if failure.failure_class != "rate_limited" or failure.request_outcome != "rejected":
+                raise QueueError("Provider failure metadata does not prove a safe retry.")
+            return self.schedule_retry(
+                claim, failure_class="rate_limited", policy=policy, now=now,
+                minimum_delay_seconds=failure.retry_after_seconds or 0,
+            )
+        # A transport error can be labelled transient by a provider but still be
+        # ambiguous. Never pass such a label to the retry policy as retryable.
+        return self.schedule_retry(
+            claim, failure_class="unknown", policy=policy, now=now,
+        )
 
     def heartbeat(
         self, task_id: str, worker_id: str, *, lease_seconds: int = 900,

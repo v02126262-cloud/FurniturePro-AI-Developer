@@ -1,0 +1,224 @@
+import json
+import sqlite3
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+from orchestrator.task_resume_coordinator import inspect_task_resume_state
+
+
+class TaskResumeCoordinatorTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        root = Path(self.temp.name)
+        self.queue = root / "queue.sqlite"
+        self.runs = root / "runs.sqlite"
+        self.provider = root / "provider.sqlite"
+        self._create_stores()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _create_stores(self):
+        with sqlite3.connect(self.queue) as db:
+            db.executescript("""
+                CREATE TABLE queued_tasks(
+                    task_id TEXT PRIMARY KEY, status TEXT NOT NULL, worker_id TEXT,
+                    lease_until TEXT, attempts INTEGER NOT NULL,
+                    lease_generation INTEGER NOT NULL, next_attempt_at TEXT
+                );
+                CREATE TABLE queue_events(
+                    event_id INTEGER PRIMARY KEY, task_id TEXT NOT NULL, event_type TEXT NOT NULL
+                );
+            """)
+        with sqlite3.connect(self.runs) as db:
+            db.executescript("""
+                CREATE TABLE task_runs(
+                    task_id TEXT PRIMARY KEY, workflow_json TEXT NOT NULL,
+                    assignments_json TEXT NOT NULL
+                );
+                CREATE TABLE artifacts(
+                    artifact_id TEXT PRIMARY KEY, task_id TEXT NOT NULL,
+                    role TEXT NOT NULL, kind TEXT NOT NULL, phase TEXT NOT NULL
+                );
+            """)
+        with sqlite3.connect(self.provider) as db:
+            db.executescript("""
+                CREATE TABLE provider_request_events(
+                    event_id INTEGER PRIMARY KEY, attempt_id TEXT NOT NULL,
+                    task_id TEXT, phase TEXT, role TEXT NOT NULL, event_type TEXT NOT NULL
+                );
+                CREATE TABLE provider_request_reconciliations(
+                    attempt_id TEXT PRIMARY KEY, resolution TEXT NOT NULL
+                );
+            """)
+
+    def add_task(self, task_id="task-1", status="pending", *, worker=None, lease=None, retry=None):
+        with sqlite3.connect(self.queue) as db:
+            db.execute(
+                "INSERT INTO queued_tasks VALUES(?,?,?,?,?,?,?)",
+                (task_id, status, worker, lease, 0, 0, retry),
+            )
+            db.execute(
+                "INSERT INTO queue_events(task_id,event_type) VALUES(?, 'enqueued')",
+                (task_id,),
+            )
+
+    def add_run(self, task_id="task-1", phase="SPECIALIST_WORK"):
+        with sqlite3.connect(self.runs) as db:
+            db.execute(
+                "INSERT INTO task_runs VALUES(?,?,?)",
+                (task_id, json.dumps({"phase": phase}), "[]"),
+            )
+
+    def add_provider(self, attempt="attempt-1", task="task-1", phase="SPECIALIST_WORK",
+                     role="SPECIALIST_ENGINEER", events=("started",)):
+        with sqlite3.connect(self.provider) as db:
+            for event in events:
+                db.execute(
+                    "INSERT INTO provider_request_events(attempt_id,task_id,phase,role,event_type) "
+                    "VALUES(?,?,?,?,?)", (attempt, task, phase, role, event),
+                )
+
+    def add_reconciliation(self, attempt="attempt-1", resolution="confirmed_not_received"):
+        with sqlite3.connect(self.provider) as db:
+            db.execute(
+                "INSERT INTO provider_request_reconciliations VALUES(?,?)",
+                (attempt, resolution),
+            )
+
+    def report(self, **kwargs):
+        return inspect_task_resume_state(
+            self.queue, self.runs, self.provider,
+            now=datetime(2026, 12, 19, tzinfo=timezone.utc), **kwargs,
+        )
+
+    def test_pending_without_provider_attempt_is_dispatchable(self):
+        self.add_task()
+        self.add_run()
+        report = self.report()
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["items"][0]["classification"], "ready_for_normal_dispatch")
+        self.assertFalse(report["automatic_provider_retry"])
+
+    def test_crashed_started_provider_call_requires_manual_reconciliation(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider()
+        item = self.report()["items"][0]
+        self.assertEqual(item["classification"], "provider_outcome_unknown")
+        self.assertEqual(item["recommendation"], "manual_provider_reconciliation_no_reissue")
+
+    def test_response_without_saved_artifact_must_not_be_reissued(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider(events=("started", "response_received"))
+        item = self.report()["items"][0]
+        self.assertEqual(item["classification"], "provider_response_without_artifact")
+        self.assertEqual(item["recommendation"], "manual_reconcile_do_not_reissue")
+
+    def test_saved_artifact_is_reused_without_provider_attempt(self):
+        self.add_task()
+        self.add_run()
+        with sqlite3.connect(self.runs) as db:
+            db.execute(
+                "INSERT INTO artifacts VALUES('a1','task-1','SPECIALIST_ENGINEER','implementation','SPECIALIST_WORK')"
+            )
+        item = self.report()["items"][0]
+        self.assertEqual(item["classification"], "saved_artifacts_available")
+        self.assertEqual(item["artifact_count"], 1)
+
+    def test_terminal_task_is_never_resumed(self):
+        self.add_task(status="completed")
+        item = self.report()["items"][0]
+        self.assertEqual(item["classification"], "terminal")
+        self.assertEqual(item["recommendation"], "no_resume")
+
+    def test_live_and_expired_leases_are_distinguished(self):
+        self.add_task("live", "claimed", worker="w1", lease="2026-12-20T00:00:00+00:00")
+        self.add_task("expired", "claimed", worker="w2", lease="2026-12-18T00:00:00+00:00")
+        items = {x["task_id"]: x for x in self.report()["items"]}
+        self.assertEqual(items["live"]["classification"], "active_lease")
+        self.assertEqual(items["expired"]["classification"], "expired_lease")
+
+    def test_future_retry_is_waiting(self):
+        self.add_task(retry="2026-12-20T00:00:00+00:00")
+        item = self.report()["items"][0]
+        self.assertEqual(item["classification"], "scheduled_wait")
+
+    def test_operator_confirmed_not_received_clears_ambiguous_attempt(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider()
+        self.add_reconciliation(resolution="confirmed_not_received")
+        item = self.report()["items"][0]
+        self.assertEqual(item["classification"], "ready_for_normal_dispatch")
+
+    def test_operator_confirmed_received_does_not_authorize_reissue(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider()
+        self.add_reconciliation(resolution="confirmed_received")
+        item = self.report()["items"][0]
+        self.assertEqual(item["classification"], "provider_outcome_unknown")
+        self.assertEqual(item["recommendation"], "manual_provider_reconciliation_no_reissue")
+
+    def test_artifact_from_another_role_does_not_hide_missing_provider_output(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider(events=("started", "response_received"))
+        with sqlite3.connect(self.runs) as db:
+            db.execute(
+                "INSERT INTO artifacts VALUES('a1','task-1','QA_ENGINEER','qa_report','SPECIALIST_WORK')"
+            )
+        item = self.report()["items"][0]
+        self.assertEqual(item["classification"], "provider_response_without_artifact")
+
+    def test_corrupt_provider_history_fails_closed(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider(events=("response_received",))
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["reason"], "cross_store_validation_failed")
+        self.assertEqual(report["items"], [])
+
+    def test_missing_provider_context_fails_closed_for_partial_pair(self):
+        self.add_task()
+        with sqlite3.connect(self.provider) as db:
+            db.execute(
+                "INSERT INTO provider_request_events(attempt_id,task_id,phase,role,event_type) "
+                "VALUES('bad','task-1',NULL,'QA_ENGINEER','started')"
+            )
+        report = self.report()
+        self.assertFalse(report["ok"])
+
+    def test_output_is_bounded(self):
+        self.add_task("one")
+        self.add_task("two")
+        report = self.report(max_items=1)
+        self.assertEqual(report["returned_count"], 1)
+        self.assertTrue(report["truncated"])
+
+    def test_inspection_does_not_mutate_any_store(self):
+        self.add_task()
+        self.add_run()
+        before = []
+        for path in (self.queue, self.runs, self.provider):
+            with sqlite3.connect(path) as db:
+                before.append(tuple(db.execute(
+                    "SELECT name, sql FROM sqlite_master WHERE type IN ('table','index','trigger') ORDER BY name"
+                )))
+        self.report()
+        after = []
+        for path in (self.queue, self.runs, self.provider):
+            with sqlite3.connect(path) as db:
+                after.append(tuple(db.execute(
+                    "SELECT name, sql FROM sqlite_master WHERE type IN ('table','index','trigger') ORDER BY name"
+                )))
+        self.assertEqual(before, after)
+
+
+if __name__ == "__main__":
+    unittest.main()

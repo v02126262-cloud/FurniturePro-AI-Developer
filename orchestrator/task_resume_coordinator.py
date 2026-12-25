@@ -1,0 +1,373 @@
+"""Read-only cross-store task resume inspection.
+
+Combines queue state, immutable run artifacts, and content-free provider request
+events. It never claims work, calls a model, repairs a journal, or resumes tasks.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+import json
+import sqlite3
+from urllib.parse import quote
+
+_MAX_ROWS = 100_000
+_MAX_ITEMS = 1_000
+_QUEUE_TABLES = {"queued_tasks", "queue_events"}
+_RUN_TABLES = {"task_runs", "artifacts"}
+_PROVIDER_TABLES = {"provider_request_events", "provider_request_reconciliations"}
+
+
+def _open_readonly(path: str | Path) -> sqlite3.Connection:
+    resolved = Path(path).expanduser().resolve()
+    if not resolved.is_file():
+        raise FileNotFoundError(f"Required recovery database is missing: {resolved.name}")
+    uri = f"file:{quote(str(resolved), safe='/')}?mode=ro"
+    connection = sqlite3.connect(uri, uri=True, timeout=5)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA query_only=ON")
+    connection.execute("BEGIN")
+    return connection
+
+
+def _tables(connection: sqlite3.Connection) -> set[str]:
+    return {row["name"] for row in connection.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'"
+    )}
+
+
+def _columns(connection: sqlite3.Connection, table: str) -> set[str]:
+    return {row["name"] for row in connection.execute(f"PRAGMA table_info({table})")}
+
+
+def _fail(reason: str, issues: list[dict[str, str]]) -> dict[str, object]:
+    return {
+        "ok": False, "read_only": True, "automatic_resume": False,
+        "automatic_provider_retry": False, "reason": reason,
+        "issues": issues[:100], "items": [], "truncated": len(issues) > 100,
+    }
+
+
+def inspect_task_resume_state(
+    queue_db: str | Path, run_db: str | Path, provider_db: str | Path,
+    *, now: datetime | None = None, max_rows: int = 20_000,
+    max_items: int = 500,
+) -> dict[str, object]:
+    """Cross-check durable task, artifact, and provider histories without mutation."""
+    moment = now or datetime.now(timezone.utc)
+    if not isinstance(moment, datetime) or moment.tzinfo is None:
+        raise ValueError("now must be a timezone-aware datetime")
+    moment = moment.astimezone(timezone.utc)
+    if isinstance(max_rows, bool) or not isinstance(max_rows, int) or not 1 <= max_rows <= _MAX_ROWS:
+        raise ValueError("max_rows must be between 1 and 100000")
+    if isinstance(max_items, bool) or not isinstance(max_items, int) or not 1 <= max_items <= _MAX_ITEMS:
+        raise ValueError("max_items must be between 1 and 1000")
+
+    connections: list[sqlite3.Connection] = []
+    try:
+        queue = _open_readonly(queue_db)
+        connections.append(queue)
+        runs = _open_readonly(run_db)
+        connections.append(runs)
+        provider = _open_readonly(provider_db)
+        connections.append(provider)
+
+        for label, connection, required in (
+            ("queue", queue, _QUEUE_TABLES),
+            ("run_store", runs, _RUN_TABLES),
+            ("provider_ledger", provider, _PROVIDER_TABLES),
+        ):
+            if not required.issubset(_tables(connection)):
+                return _fail("missing_required_tables", [{
+                    "code": "missing_tables",
+                    "detail": f"{label}:{','.join(sorted(required - _tables(connection)))}",
+                }])
+
+        required_columns = {
+            "queue": {
+                "queued_tasks": {"task_id", "status", "worker_id", "lease_until", "attempts",
+                                 "lease_generation", "next_attempt_at"},
+                "queue_events": {"event_id", "task_id", "event_type"},
+            },
+            "run_store": {
+                "task_runs": {"task_id", "workflow_json", "assignments_json"},
+                "artifacts": {"artifact_id", "task_id", "role", "kind", "phase"},
+            },
+            "provider_ledger": {
+                "provider_request_events": {"event_id", "attempt_id", "task_id", "phase",
+                                            "role", "event_type"},
+                "provider_request_reconciliations": {"attempt_id", "resolution"},
+            },
+        }
+        for label, connection in (("queue", queue), ("run_store", runs), ("provider_ledger", provider)):
+            integrity = [str(row[0]) for row in connection.execute("PRAGMA integrity_check")]
+            if integrity != ["ok"]:
+                return _fail("sqlite_integrity_failed", [{
+                    "code": "integrity_check", "detail": label,
+                }])
+            for table, expected in required_columns[label].items():
+                missing = expected - _columns(connection, table)
+                if missing:
+                    return _fail("schema_validation_failed", [{
+                        "code": "missing_columns", "detail": f"{label}.{table}:{','.join(sorted(missing))}",
+                    }])
+
+        snapshots: dict[str, tuple[int, int, int]] = {}
+        datasets = {}
+        for label, connection, table_a, table_b in (
+            ("queue", queue, "queued_tasks", "queue_events"),
+            ("run_store", runs, "task_runs", "artifacts"),
+            ("provider_ledger", provider, "provider_request_events", "provider_request_reconciliations"),
+        ):
+            count_a = int(connection.execute(f"SELECT COUNT(*) FROM {table_a}").fetchone()[0])
+            count_b = int(connection.execute(f"SELECT COUNT(*) FROM {table_b}").fetchone()[0])
+            if count_a + count_b > max_rows:
+                return _fail("row_limit_exceeded", [{
+                    "code": "row_limit_exceeded", "detail": f"{label}:{count_a}+{count_b}>{max_rows}",
+                }])
+            rows_a = connection.execute(f"SELECT * FROM {table_a} ORDER BY rowid").fetchall()
+            rows_b = connection.execute(f"SELECT * FROM {table_b} ORDER BY rowid").fetchall()
+            max_a = max((int(row[0]) for row in rows_a), default=0) if table_a != "queued_tasks" and table_a != "task_runs" else 0
+            max_b = max((int(row[0]) for row in rows_b), default=0) if table_b not in ("artifacts", "provider_request_reconciliations") else 0
+            snapshots[label] = (count_a, count_b, max_a + max_b)
+            datasets[label] = (rows_a, rows_b)
+
+        task_rows, queue_events = datasets["queue"]
+        run_rows, artifact_rows = datasets["run_store"]
+        provider_events, reconciliations = datasets["provider_ledger"]
+
+        issues: list[dict[str, str]] = []
+        tasks: dict[str, sqlite3.Row] = {}
+        for row in task_rows:
+            task_id = row["task_id"]
+            if not isinstance(task_id, str) or not task_id or len(task_id) > 64 or task_id in tasks:
+                issues.append({"code": "invalid_or_duplicate_task", "detail": str(task_id)[:80]})
+                continue
+            if row["status"] not in ("pending", "claimed", "completed", "blocked"):
+                issues.append({"code": "invalid_queue_status", "detail": task_id})
+            if isinstance(row["attempts"], bool) or not isinstance(row["attempts"], int) or row["attempts"] < 0:
+                issues.append({"code": "invalid_attempt_count", "detail": task_id})
+            if isinstance(row["lease_generation"], bool) or not isinstance(row["lease_generation"], int) or row["lease_generation"] < 0:
+                issues.append({"code": "invalid_lease_generation", "detail": task_id})
+            try:
+                if row["status"] == "claimed":
+                    expiry = datetime.fromisoformat(row["lease_until"])
+                    if expiry.tzinfo is None or not isinstance(row["worker_id"], str) or not row["worker_id"]:
+                        raise ValueError
+                elif row["worker_id"] is not None or row["lease_until"] is not None:
+                    raise ValueError
+                if row["next_attempt_at"] is not None:
+                    due = datetime.fromisoformat(row["next_attempt_at"])
+                    if row["status"] != "pending" or due.tzinfo is None:
+                        raise ValueError
+            except (TypeError, ValueError):
+                issues.append({"code": "invalid_lease_or_retry_schedule", "detail": task_id})
+            tasks[task_id] = row
+
+        for event in queue_events:
+            if event["task_id"] not in tasks:
+                issues.append({"code": "orphan_queue_event", "detail": str(event["event_id"])})
+        runs_by_task = {}
+        for row in run_rows:
+            task_id = row["task_id"]
+            if task_id in runs_by_task or task_id not in tasks:
+                issues.append({"code": "orphan_or_duplicate_run", "detail": str(task_id)[:80]})
+            runs_by_task[task_id] = row
+
+        artifacts_by_task: dict[str, list[sqlite3.Row]] = {}
+        artifact_keys = set()
+        for row in artifact_rows:
+            key = (row["task_id"], row["role"], row["kind"])
+            if row["task_id"] not in tasks or key in artifact_keys:
+                issues.append({"code": "orphan_or_duplicate_artifact", "detail": str(row["artifact_id"])[:80]})
+            artifact_keys.add(key)
+            artifacts_by_task.setdefault(row["task_id"], []).append(row)
+
+        reconciliation_by_attempt = {}
+        for row in reconciliations:
+            if row["attempt_id"] in reconciliation_by_attempt or row["resolution"] not in (
+                "confirmed_received", "confirmed_not_received", "indeterminate"
+            ):
+                issues.append({"code": "invalid_provider_reconciliation", "detail": str(row["attempt_id"])[:80]})
+            reconciliation_by_attempt[row["attempt_id"]] = row
+
+        attempts: dict[str, dict[str, object]] = {}
+        for event in provider_events:
+            attempt_id = event["attempt_id"]
+            if not isinstance(attempt_id, str) or not attempt_id:
+                issues.append({"code": "invalid_provider_attempt_id", "detail": "empty"})
+                continue
+            item = attempts.setdefault(attempt_id, {
+                "task_id": event["task_id"], "phase": event["phase"], "role": event["role"],
+                "events": [], "event_types": [],
+            })
+            if (item["task_id"], item["phase"], item["role"]) != (
+                event["task_id"], event["phase"], event["role"]
+            ):
+                issues.append({"code": "provider_attempt_context_changed", "detail": attempt_id[:80]})
+            item["events"].append(event)
+            item["event_types"].append(event["event_type"])
+        attempts_by_task_phase: dict[tuple[str, str], list[dict[str, object]]] = {}
+        for attempt_id, item in attempts.items():
+            types = item["event_types"]
+            if not types or types[0] != "started" or len(types) > 2 or any(
+                value not in ("started", "response_received", "transport_error_unknown", "provider_rejected")
+                for value in types
+            ) or (len(types) == 2 and types[1] == "started"):
+                issues.append({"code": "invalid_provider_event_sequence", "detail": attempt_id[:80]})
+            if item["task_id"] is None and item["phase"] is None:
+                if not any(value in types for value in ("response_received", "provider_rejected")) and (
+                    "transport_error_unknown" in types
+                    or attempt_id not in reconciliation_by_attempt
+                    or reconciliation_by_attempt[attempt_id]["resolution"] != "confirmed_not_received"
+                ):
+                    issues.append({
+                        "code": "unscoped_unresolved_provider_attempt",
+                        "detail": attempt_id[:80],
+                    })
+                continue
+            if not isinstance(item["task_id"], str) or not isinstance(item["phase"], str):
+                issues.append({"code": "partial_provider_context", "detail": attempt_id[:80]})
+                continue
+            if item["task_id"] not in tasks:
+                issues.append({"code": "orphan_provider_attempt", "detail": attempt_id[:80]})
+            attempts_by_task_phase.setdefault((item["task_id"], item["phase"]), []).append({
+                "attempt_id": attempt_id, "event_types": types,
+                "role": item["role"], "phase": item["phase"],
+                "resolution": reconciliation_by_attempt.get(attempt_id)["resolution"]
+                    if attempt_id in reconciliation_by_attempt else None,
+            })
+
+        if issues:
+            return _fail("cross_store_validation_failed", issues)
+
+        items = []
+        for task_id in sorted(tasks)[:max_items]:
+            task = tasks[task_id]
+            status = task["status"]
+            stored_run = runs_by_task.get(task_id)
+            artifacts = artifacts_by_task.get(task_id, [])
+            artifact_roles = sorted({row["role"] for row in artifacts})
+            phase_attempts = []
+            if stored_run is not None:
+                try:
+                    assignments = json.loads(stored_run["assignments_json"])
+                    workflow = json.loads(stored_run["workflow_json"])
+                    current_phase = workflow["phase"]
+                    if not isinstance(assignments, list) or not isinstance(current_phase, str):
+                        raise ValueError
+                except (TypeError, ValueError, KeyError, json.JSONDecodeError):
+                    return _fail("run_state_invalid", [{"code": "invalid_run_json", "detail": task_id}])
+                phase_attempts = attempts_by_task_phase.get((task_id, current_phase), [])
+            else:
+                phase_attempts = [
+                    attempt for (candidate, _), values in attempts_by_task_phase.items()
+                    if candidate == task_id for attempt in values
+                ]
+
+            artifact_identities = {(row["role"], row["phase"]) for row in artifacts}
+            unresolved = [
+                attempt for attempt in phase_attempts
+                if attempt["resolution"] != "confirmed_not_received"
+                and not any(value in attempt["event_types"] for value in ("response_received", "provider_rejected"))
+            ]
+            response_without_artifact = [
+                attempt for attempt in phase_attempts
+                if "response_received" in attempt["event_types"]
+                and (attempt["role"], attempt["phase"]) not in artifact_identities
+            ]
+            unknown_transport = [
+                attempt for attempt in phase_attempts
+                if "transport_error_unknown" in attempt["event_types"]
+                and attempt["resolution"] != "confirmed_not_received"
+            ]
+            if unresolved or unknown_transport:
+                provider_safety, provider_reason = "manual_reconciliation_required", "provider_outcome_unknown"
+            elif response_without_artifact:
+                provider_safety, provider_reason = "manual_reconciliation_required", "provider_response_without_artifact"
+            elif artifacts:
+                provider_safety, provider_reason = "reuse_saved_artifacts", "saved_artifacts_available"
+            else:
+                provider_safety, provider_reason = "no_prior_provider_request", "no_unresolved_provider_attempt"
+
+            if status in ("completed", "blocked"):
+                classification, recommendation = "terminal", "no_resume"
+            elif status == "claimed":
+                expiry = datetime.fromisoformat(task["lease_until"]).astimezone(timezone.utc)
+                if expiry > moment:
+                    classification, recommendation = "active_lease", "wait_for_lease_or_operator_review"
+                else:
+                    classification, recommendation = "expired_lease", "operator_may_reclaim_with_fencing"
+            elif task["next_attempt_at"] is not None and datetime.fromisoformat(
+                task["next_attempt_at"]
+            ).astimezone(timezone.utc) > moment:
+                classification, recommendation = "scheduled_wait", "wait_until_retry_due"
+            elif provider_safety == "manual_reconciliation_required":
+                if provider_reason == "provider_response_without_artifact":
+                    classification, recommendation = "provider_response_without_artifact", "manual_reconcile_do_not_reissue"
+                else:
+                    classification, recommendation = "provider_outcome_unknown", "manual_provider_reconciliation_no_reissue"
+            elif artifacts:
+                classification, recommendation = "saved_artifacts_available", "reuse_immutable_artifacts_before_generation"
+            else:
+                classification, recommendation = "ready_for_normal_dispatch", "dispatch_through_existing_approval_and_budget_gates"
+
+            items.append({
+                "task_id": task_id, "queue_status": status,
+                "attempts": task["attempts"], "lease_generation": task["lease_generation"],
+                "current_phase": current_phase if stored_run is not None else None,
+                "artifact_count": len(artifacts), "artifact_roles": artifact_roles,
+                "provider_attempt_count": len(phase_attempts),
+                "provider_safety": provider_safety, "provider_reason": provider_reason,
+                "classification": classification, "recommendation": recommendation,
+            })
+
+        # Ensure none of the three stores changed while the independent snapshots were read.
+        for label, path in (("queue", queue_db), ("run_store", run_db), ("provider_ledger", provider_db)):
+            check = _open_readonly(path)
+            try:
+                table_a, table_b = {
+                    "queue": ("queued_tasks", "queue_events"),
+                    "run_store": ("task_runs", "artifacts"),
+                    "provider_ledger": ("provider_request_events", "provider_request_reconciliations"),
+                }[label]
+                current = (
+                    int(check.execute(f"SELECT COUNT(*) FROM {table_a}").fetchone()[0]),
+                    int(check.execute(f"SELECT COUNT(*) FROM {table_b}").fetchone()[0]),
+                )
+                if current != snapshots[label][:2]:
+                    return _fail("store_changed_during_inspection", [{
+                        "code": "concurrent_change", "detail": label,
+                    }])
+            finally:
+                check.close()
+
+        counts = {}
+        for item in items:
+            key = item["classification"]
+            counts[key] = counts.get(key, 0) + 1
+        return {
+            "ok": True, "read_only": True, "automatic_resume": False,
+            "automatic_provider_retry": False, "reason": "inspection_only",
+            "task_count": len(tasks), "returned_count": len(items),
+            "counts": counts, "items": items, "truncated": len(tasks) > max_items,
+            "safety": {
+                "provider_prompts_persisted": False,
+                "provider_responses_exposed": False,
+                "ambiguous_provider_calls_reissued": False,
+                "queue_leases_claimed": False,
+                "artifacts_modified": False,
+            },
+        }
+    except (sqlite3.Error, OSError) as exc:
+        return _fail("store_read_failed", [{
+            "code": "read_error", "detail": type(exc).__name__,
+        }])
+    finally:
+        for connection in reversed(connections):
+            try:
+                if connection.in_transaction:
+                    connection.rollback()
+                connection.close()
+            except sqlite3.Error:
+                pass

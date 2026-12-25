@@ -73,3 +73,10 @@ python -m orchestrator.dashboard --db ./recovered.sqlite
 The snapshot uses SQLite's online backup API, a SHA-256 digest, a schema catalog, and SQLite \`integrity_check\`. Creation verifies the completed archive before publishing it. The source database is opened read-only and is not modified. A snapshot contains task descriptions, workflow history, generated artifacts, approvals, and provider metadata present in that database. Treat it as sensitive source material: encrypt it before copying it to an untrusted destination, restrict filesystem access, and do not commit snapshots or upload them to this public repository.
 
 **Important:** snapshots are backup/restore only. They do not provide a shared live database, distributed locking, multi-runner coordination, automatic replication, or continuous execution. GitHub-hosted runner disks and Actions caches are not durable shared storage. Live autonomous workers still require a separately provisioned durable database service or a secured persistent host, with explicit backup, access-control, and recovery policies. The scheduled maintenance workflow remains offline and read-only.
+
+
+## Bounded local worker loop
+
+The core now exposes `python -m orchestrator.worker`-independent Python API `run_worker_loop(..., max_iterations=N)`: it polls the durable SQLite queue, runs at most one claimed workflow phase per iteration, and applies capped exponential backoff while idle. The loop checks a caller-supplied stop predicate between iterations and returns a deterministic count report. The caller must supply the gateway, queue, run store, and approval ledger explicitly.
+
+This is a bounded polling primitive, not a background service. It does not install a daemon, survive process termination by itself, create workflow runs, advance phases, approve work, complete tasks, or launch generated code. For a persistent deployment, run it under an independently configured process supervisor with a shared durable SQLite file on a supported single host, or wait for the planned transactional PostgreSQL backend before using multiple hosts. Do not put a live shared SQLite database on an arbitrary network filesystem.

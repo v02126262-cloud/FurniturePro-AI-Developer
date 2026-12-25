@@ -6,9 +6,12 @@ on:
       - main
       - feature/ai-developer-3-foundation
       - feature/ai-developer-autonomous-core
+      - feature/docker-daemon-preflight
+      - feature/remediation-scope-invariant
   pull_request:
     branches:
       - main
+      - feature/docker-daemon-preflight
   workflow_dispatch:
 
 permissions:

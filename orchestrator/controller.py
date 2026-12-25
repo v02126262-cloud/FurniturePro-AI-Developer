@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Callable
 
 from .approvals import ApprovalError, ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
-from .storage_interfaces import ApprovalStore, RunStore, TaskQueueStore
+from .storage_interfaces import ApprovalStore, FencedExecutionStore, RunStore, TaskQueueStore
 from .agents import Phase
 from .dispatcher import TaskRun, current_assignments, artifacts_for_role
 from .engine import AgentExecution, execute_current_role
@@ -45,6 +45,7 @@ def execute_current_phase(
     lease_guard: Callable[[], None] | None = None,
     lease_owner: tuple[str, str] | None = None,
     lease_claim=None,
+    fenced_persist: Callable[[TaskRun], None] | None = None,
 ) -> PhaseExecution:
     """Execute missing role outputs in this phase and persist after every role.
 
@@ -84,8 +85,13 @@ def execute_current_phase(
     completed: list[str] = []
     skipped: list[str] = []
 
+    if fenced_persist is not None and not callable(fenced_persist):
+        raise ControllerError("fenced_persist must be callable when supplied.")
+
     def persist_current() -> None:
-        if lease_owner is None:
+        if fenced_persist is not None:
+            fenced_persist(current)
+        elif lease_owner is None:
             store.save(current)
         elif lease_claim is not None:
             try:
@@ -142,6 +148,106 @@ def resume_task(
         run, gateway, store, approval_ledger, learning_ledger, learning_scope
     )
 
+
+
+
+class _FencedRunStoreView:
+    """Read-only run-store view; writes must use the exact execution claim."""
+
+    def __init__(self, execution_store: FencedExecutionStore):
+        self._execution_store = execution_store
+
+    def load(self, task_id: str):
+        return self._execution_store.load_run(task_id)
+
+    def save(self, run: TaskRun) -> None:
+        raise ControllerError("Fenced execution runs must be persisted with persist_run and the active claim.")
+
+
+def resume_claimed_execution(
+    task_id: str,
+    worker_id: str,
+    gateway: ProviderGateway,
+    execution_store: FencedExecutionStore,
+    approval_ledger: ApprovalStore,
+    learning_ledger: SQLiteLearningLedger | None = None,
+    learning_scope: str | None = None,
+    *,
+    lease_seconds: int = 900,
+    now: datetime | None = None,
+    lease_claim=None,
+) -> PhaseExecution:
+    """Resume through one transactional queue/run boundary, independent of SQLite.
+
+    The backend owns claim renewal, heartbeat, claim checks, and fenced run writes.
+    Provider recovery inspection remains a separate worker-level safety gate.
+    """
+    if not isinstance(execution_store, FencedExecutionStore):
+        raise ControllerError("A complete FencedExecutionStore implementation is required.")
+    if not isinstance(approval_ledger, ApprovalStore):
+        raise ControllerError("A durable approval store is required before queued provider work.")
+    if not isinstance(task_id, str) or not task_id.strip():
+        raise ControllerError("A non-empty task ID is required.")
+    if not isinstance(worker_id, str) or not worker_id.strip():
+        raise ControllerError("A non-empty worker ID is required.")
+    queued = execution_store.get(task_id)
+    if queued is None:
+        raise ControllerError("No queued task exists with this ID.")
+    status = getattr(getattr(queued, "status", None), "value", getattr(queued, "status", None))
+    if status != "claimed" or getattr(queued, "worker_id", None) != worker_id:
+        raise ControllerError("The task must be claimed by this worker before resuming.")
+    saved = execution_store.load_run(task_id)
+    if saved is None:
+        raise ControllerError("No saved workflow exists for this queued task; refusing to create or replay provider work.")
+    if saved.spec != queued.spec:
+        raise ControllerError("Queued task scope does not match the saved workflow specification.")
+    try:
+        approval_ledger.require_approved(
+            task_id, ApprovalStage.INTAKE, scope_fingerprint(saved.spec)
+        )
+    except ApprovalError as exc:
+        raise ControllerError(
+            "Current human intake approval for this exact task scope is required before provider work."
+        ) from exc
+    claim_task = getattr(lease_claim, "task_id", None)
+    claim_worker = getattr(lease_claim, "worker_id", None)
+    generation = getattr(lease_claim, "lease_generation", None)
+    if (claim_task != task_id or claim_worker != worker_id
+            or not isinstance(generation, int) or isinstance(generation, bool)
+            or generation < 1):
+        raise ControllerError("The original generation-bearing lease claim is required.")
+    try:
+        claim = execution_store.renew_claim(
+            lease_claim, lease_seconds=lease_seconds, now=now,
+        )
+        heartbeat_context = execution_store.heartbeat(
+            claim, lease_seconds=lease_seconds,
+        )
+    except Exception as exc:
+        raise ControllerError("The exact execution claim could not be renewed; provider work was not started.") from exc
+    if not callable(getattr(heartbeat_context, "__enter__", None)) or not callable(
+        getattr(heartbeat_context, "__exit__", None)
+    ):
+        raise ControllerError("Execution-store heartbeat must provide a context manager.")
+    with heartbeat_context as heartbeat:
+        if not callable(getattr(heartbeat, "require_live", None)):
+            raise ControllerError("Execution-store heartbeat must expose require_live().")
+
+        def require_live_claim() -> None:
+            try:
+                heartbeat.require_live()
+                execution_store.assert_claim(claim)
+            except Exception as exc:
+                raise ControllerError(
+                    "The execution claim was lost or expired; refusing to persist provider output."
+                ) from exc
+
+        return execute_current_phase(
+            saved, gateway, _FencedRunStoreView(execution_store),
+            approval_ledger, learning_ledger, learning_scope,
+            lease_guard=require_live_claim,
+            fenced_persist=lambda current: execution_store.persist_run(current, claim),
+        )
 
 
 def resume_claimed_task(

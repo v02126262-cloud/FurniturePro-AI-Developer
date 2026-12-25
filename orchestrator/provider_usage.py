@@ -36,8 +36,10 @@ class SQLiteProviderUsageLedger:
                     provider_id TEXT NOT NULL,
                     model_id TEXT NOT NULL,
                     role TEXT NOT NULL,
+                    task_id TEXT,
+                    phase TEXT,
                     event_type TEXT NOT NULL CHECK (event_type IN
-                        ('started', 'response_received', 'transport_error_unknown'))
+                        ('started', 'response_received', 'transport_error_unknown', 'provider_rejected'))
                 );
                 CREATE INDEX IF NOT EXISTS provider_request_attempt_idx
                     ON provider_request_events(attempt_id, event_id);
@@ -69,6 +71,73 @@ class SQLiteProviderUsageLedger:
                     output_tokens INTEGER CHECK (output_tokens IS NULL OR output_tokens >= 0)
                 );
                 """
+            )
+            request_columns = {row["name"] for row in self._connection.execute(
+                "PRAGMA table_info(provider_request_events)"
+            )}
+            if "task_id" not in request_columns:
+                self._connection.execute(
+                    "ALTER TABLE provider_request_events ADD COLUMN task_id TEXT"
+                )
+            if "phase" not in request_columns:
+                self._connection.execute(
+                    "ALTER TABLE provider_request_events ADD COLUMN phase TEXT"
+                )
+            request_schema = self._connection.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='provider_request_events'"
+            ).fetchone()
+            if request_schema is None:
+                raise ProviderUsageLedgerError("Provider request event table is missing after initialization.")
+            if "'provider_rejected'" not in request_schema["sql"]:
+                # SQLite cannot alter a CHECK constraint. Rebuild the append-only
+                # table transactionally, preserving event IDs and all legacy rows.
+                self._connection.execute("BEGIN IMMEDIATE")
+                try:
+                    self._connection.execute("DROP TRIGGER IF EXISTS provider_request_no_update")
+                    self._connection.execute("DROP TRIGGER IF EXISTS provider_request_no_delete")
+                    self._connection.execute("DROP INDEX IF EXISTS provider_request_attempt_idx")
+                    self._connection.execute("DROP INDEX IF EXISTS provider_request_task_idx")
+                    self._connection.execute(
+                        "ALTER TABLE provider_request_events RENAME TO provider_request_events_legacy"
+                    )
+                    self._connection.execute(
+                        """
+                        CREATE TABLE provider_request_events (
+                            event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            attempt_id TEXT NOT NULL,
+                            occurred_at TEXT NOT NULL,
+                            provider_id TEXT NOT NULL,
+                            model_id TEXT NOT NULL,
+                            role TEXT NOT NULL,
+                            task_id TEXT,
+                            phase TEXT,
+                            event_type TEXT NOT NULL CHECK (event_type IN
+                                ('started', 'response_received', 'transport_error_unknown', 'provider_rejected'))
+                        )
+                        """
+                    )
+                    self._connection.execute(
+                        """
+                        INSERT INTO provider_request_events
+                        (event_id, attempt_id, occurred_at, provider_id, model_id,
+                         role, task_id, phase, event_type)
+                        SELECT event_id, attempt_id, occurred_at, provider_id, model_id,
+                               role, task_id, phase, event_type
+                        FROM provider_request_events_legacy ORDER BY event_id
+                        """
+                    )
+                    self._connection.execute("DROP TABLE provider_request_events_legacy")
+                    self._connection.commit()
+                except Exception:
+                    self._connection.rollback()
+                    raise
+            self._connection.execute(
+                "CREATE INDEX IF NOT EXISTS provider_request_attempt_idx "
+                "ON provider_request_events(attempt_id, event_id)"
+            )
+            self._connection.execute(
+                "CREATE INDEX IF NOT EXISTS provider_request_task_idx "
+                "ON provider_request_events(task_id, phase, event_id)"
             )
             columns = {row["name"] for row in self._connection.execute(
                 "PRAGMA table_info(provider_usage_events)"
@@ -106,12 +175,21 @@ class SQLiteProviderUsageLedger:
 
     def begin_request(
         self, *, provider_id: str, model_id: str, role: str,
+        task_id: str | None = None, phase: str | None = None,
         now: datetime | None = None,
     ) -> str:
         """Durably mark an outbound request before network I/O; stores no prompt."""
         for name, value in (("provider_id", provider_id), ("model_id", model_id), ("role", role)):
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} must be non-empty text.")
+        for name, value in (("task_id", task_id), ("phase", phase)):
+            if value is not None and (
+                not isinstance(value, str) or not value.strip() or len(value) > 64
+                or not all(ch.isalnum() or ch in "._-" for ch in value)
+            ):
+                raise ValueError(f"{name} must be a short opaque identifier when supplied.")
+        if (task_id is None) != (phase is None):
+            raise ValueError("task_id and phase must be supplied together.")
         moment = now or datetime.now(timezone.utc)
         if not isinstance(moment, datetime) or moment.tzinfo is None:
             raise ValueError("now must be a timezone-aware datetime.")
@@ -120,10 +198,11 @@ class SQLiteProviderUsageLedger:
             with self._connection:
                 self._connection.execute(
                     """INSERT INTO provider_request_events
-                    (attempt_id, occurred_at, provider_id, model_id, role, event_type)
-                    VALUES (?, ?, ?, ?, ?, 'started')""",
+                    (attempt_id, occurred_at, provider_id, model_id, role,
+                     task_id, phase, event_type)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'started')""",
                     (attempt_id, moment.astimezone(timezone.utc).isoformat(),
-                     provider_id, model_id, role),
+                     provider_id, model_id, role, task_id, phase),
                 )
             return attempt_id
         except sqlite3.Error as exc:
@@ -134,10 +213,10 @@ class SQLiteProviderUsageLedger:
     def finish_request(
         self, attempt_id: str, event_type: str, *, now: datetime | None = None,
     ) -> int:
-        """Append response/ambiguous-failure evidence once; never retries a request."""
+        """Append provider response, confirmed rejection, or ambiguous-failure evidence once."""
         if not isinstance(attempt_id, str) or not attempt_id.strip():
             raise ValueError("attempt_id must be non-empty text.")
-        if event_type not in ("response_received", "transport_error_unknown"):
+        if event_type not in ("response_received", "transport_error_unknown", "provider_rejected"):
             raise ValueError("Unsupported provider request terminal event.")
         moment = now or datetime.now(timezone.utc)
         if not isinstance(moment, datetime) or moment.tzinfo is None:
@@ -157,10 +236,11 @@ class SQLiteProviderUsageLedger:
                 raise ValueError("Unknown or already finalized provider request attempt.")
             cursor = self._connection.execute(
                 """INSERT INTO provider_request_events
-                (attempt_id, occurred_at, provider_id, model_id, role, event_type)
-                VALUES (?, ?, ?, ?, ?, ?)""",
+                (attempt_id, occurred_at, provider_id, model_id, role,
+                 task_id, phase, event_type)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                 (attempt_id, stamp, started["provider_id"], started["model_id"],
-                 started["role"], event_type),
+                 started["role"], started["task_id"], started["phase"], event_type),
             )
             self._connection.commit()
             return int(cursor.lastrowid)
@@ -171,6 +251,44 @@ class SQLiteProviderUsageLedger:
             self._connection.rollback()
             raise ProviderUsageLedgerError(
                 f"Could not persist provider request result: {type(exc).__name__}"
+            ) from exc
+
+    def list_request_events(
+        self, *, task_id: str | None = None, phase: str | None = None,
+    ) -> tuple[dict, ...]:
+        """Return content-free request audit rows, optionally scoped to one task."""
+        if (task_id is None) != (phase is None):
+            raise ValueError("task_id and phase filters must be supplied together.")
+        try:
+            if task_id is None:
+                rows = self._connection.execute(
+                    "SELECT * FROM provider_request_events ORDER BY event_id"
+                ).fetchall()
+            else:
+                rows = self._connection.execute(
+                    "SELECT * FROM provider_request_events "
+                    "WHERE task_id=? AND phase=? ORDER BY event_id",
+                    (task_id, phase),
+                ).fetchall()
+            return tuple(dict(row) for row in rows)
+        except sqlite3.Error as exc:
+            raise ProviderUsageLedgerError(
+                f"Could not read provider request events: {type(exc).__name__}"
+            ) from exc
+
+    def request_attempt(self, attempt_id: str) -> tuple[dict, ...]:
+        """Return the content-free event history for one opaque provider attempt."""
+        if not isinstance(attempt_id, str) or not attempt_id.strip():
+            raise ValueError("attempt_id must be non-empty text.")
+        try:
+            rows = self._connection.execute(
+                "SELECT * FROM provider_request_events WHERE attempt_id=? ORDER BY event_id",
+                (attempt_id,),
+            ).fetchall()
+            return tuple(dict(row) for row in rows)
+        except sqlite3.Error as exc:
+            raise ProviderUsageLedgerError(
+                f"Could not read provider request attempt: {type(exc).__name__}"
             ) from exc
 
     def unresolved_requests(self) -> tuple[dict, ...]:
@@ -189,7 +307,7 @@ class SQLiteProviderUsageLedger:
                   AND (r.resolution IS NULL OR r.resolution='indeterminate')
                   AND NOT EXISTS (
                     SELECT 1 FROM provider_request_events t
-                    WHERE t.attempt_id=s.attempt_id AND t.event_type='response_received'
+                    WHERE t.attempt_id=s.attempt_id AND t.event_type IN ('response_received','provider_rejected')
                   )
                 ORDER BY s.event_id"""
             ).fetchall()
@@ -228,12 +346,13 @@ class SQLiteProviderUsageLedger:
             ).fetchone()
             if started is None:
                 raise ValueError("Unknown provider request attempt.")
-            response = self._connection.execute(
-                "SELECT 1 FROM provider_request_events WHERE attempt_id=? AND event_type='response_received'",
+            terminal = self._connection.execute(
+                "SELECT 1 FROM provider_request_events "
+                "WHERE attempt_id=? AND event_type IN ('response_received','provider_rejected')",
                 (attempt_id,),
             ).fetchone()
-            if response is not None:
-                raise ValueError("A request with a recorded response does not need reconciliation.")
+            if terminal is not None:
+                raise ValueError("A request with a recorded provider response or rejection does not need reconciliation.")
             self._connection.execute(
                 """INSERT INTO provider_request_reconciliations
                 (attempt_id,reconciled_at,actor_id,resolution,evidence_ref)

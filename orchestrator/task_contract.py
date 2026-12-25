@@ -23,6 +23,9 @@ class TaskSpec:
     task: str
     project: str
     allowed_paths: tuple[str, ...]
+    required_capabilities: tuple[str, ...] = ()
+    required_roles: tuple[str, ...] = ()
+    priority: int = 0
 
 
 def _validate_path(path: Any) -> str:
@@ -71,4 +74,22 @@ def parse_task(data: Any) -> TaskSpec:
         raise TaskContractError(f"No more than {MAX_PATHS} paths may be listed.")
 
     paths = tuple(dict.fromkeys(_validate_path(path) for path in raw_paths))
-    return TaskSpec(task=task.strip(), project=project.strip(), allowed_paths=paths)
+    def labels(field: str) -> tuple[str, ...]:
+        raw = data.get(field, [])
+        if not isinstance(raw, list) or len(raw) > 64:
+            raise TaskContractError(f"{field} must be a list of no more than 64 labels.")
+        result = []
+        for label in raw:
+            if (not isinstance(label, str) or not label or len(label) > 64 or label != label.strip()
+                    or any(not (ch.islower() or ch.isdigit() or ch in "-_.") for ch in label)):
+                raise TaskContractError(f"{field} must contain lowercase ASCII labels.")
+            if label not in result:
+                result.append(label)
+        return tuple(result)
+    priority = data.get("priority", 0)
+    if (not isinstance(priority, int) or isinstance(priority, bool)
+            or not -1000 <= priority <= 1000):
+        raise TaskContractError("priority must be an integer between -1000 and 1000.")
+    return TaskSpec(task=task.strip(), project=project.strip(), allowed_paths=paths,
+                    required_capabilities=labels("required_capabilities"),
+                    required_roles=labels("required_roles"), priority=priority)

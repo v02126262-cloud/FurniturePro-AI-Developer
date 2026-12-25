@@ -1,0 +1,66 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from orchestrator.approvals import SQLiteApprovalLedger
+from orchestrator.storage import SQLiteRunStore
+from orchestrator.task_queue import SQLiteTaskQueue
+from orchestrator.worker import WorkerError, WorkerIteration, run_registered_worker_loop
+from orchestrator.worker_fleet import SQLiteWorkerFleet
+
+
+class NeverCalledGateway:
+    def generate(self, request):
+        raise AssertionError("Provider must not be called in idle-loop tests.")
+
+
+class RegisteredWorkerLoopTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = str(Path(self.temp.name) / "registered-worker.sqlite3")
+        self.queue = SQLiteTaskQueue(self.db)
+        self.store = SQLiteRunStore(self.db)
+        self.approvals = SQLiteApprovalLedger(self.db)
+        self.fleet = SQLiteWorkerFleet(self.db, stale_after_seconds=30)
+
+    def tearDown(self):
+        self.fleet.close()
+        self.approvals.close()
+        self.store.close()
+        self.queue.close()
+        self.temp.cleanup()
+
+    @staticmethod
+    def idle_runner(worker_id, gateway, queue, store, approvals, **kwargs):
+        return WorkerIteration(None, worker_id, "IDLE")
+
+    def test_registered_worker_loop_records_stopped_presence(self):
+        report = run_registered_worker_loop(
+            "worker-loop", NeverCalledGateway(), self.queue, self.store,
+            self.approvals, self.fleet, max_iterations=1,
+            heartbeat_interval_seconds=1, sleeper=lambda _: None,
+            iteration_runner=self.idle_runner,
+        )
+        self.assertEqual(report.iterations, 1)
+        self.assertEqual(self.fleet.list_workers()[0].state, "stopped")
+
+    def test_registered_loop_respects_global_capacity(self):
+        self.fleet.register("other-worker")
+        with self.assertRaises(WorkerError):
+            run_registered_worker_loop(
+                "worker-limited", NeverCalledGateway(), self.queue,
+                self.store, self.approvals, self.fleet, max_iterations=1,
+                max_active_workers=1,
+            )
+
+    def test_registered_loop_rejects_duplicate_live_worker_id(self):
+        self.fleet.register("worker-duplicate")
+        with self.assertRaises(WorkerError):
+            run_registered_worker_loop(
+                "worker-duplicate", NeverCalledGateway(), self.queue,
+                self.store, self.approvals, self.fleet, max_iterations=1,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

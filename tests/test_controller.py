@@ -6,7 +6,7 @@ from pathlib import Path
 
 from orchestrator.agents import Role, WorkflowState
 from orchestrator.approvals import ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
-from orchestrator.controller import ControllerError, build_run_report, build_learning_report, execute_current_phase, resume_task, resume_claimed_task
+from orchestrator.controller import ControllerError, build_run_report, build_learning_report, execute_current_phase, resume_task, resume_claimed_task, resume_claimed_execution
 from orchestrator.dispatcher import advance_run, create_run
 from orchestrator.agents import Phase
 from orchestrator.providers import ProviderConfig, ProviderGateway
@@ -129,6 +129,71 @@ class ResumableControllerTests(unittest.TestCase):
             self.assertEqual(queue.events_for(self.run.task_id)[-1].event_type, "lease_renewed")
         finally:
             queue.close()
+
+
+    def test_resume_claimed_execution_uses_unified_fenced_store(self):
+        from orchestrator.sqlite_execution_store import SQLiteFencedExecutionStore
+
+        path = Path(self.temp.name) / "unified-execution.sqlite"
+        execution_store = SQLiteFencedExecutionStore(path)
+        try:
+            # Seed the durable run before enqueue/claim, as an intake workflow
+            # is created by the explicit task intake path.
+            execution_store.runs.save(self.run)
+            execution_store.enqueue(self.run.task_id, {
+                "task": self.run.spec.task,
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            claim = execution_store.claim_next_fenced("unified-worker")
+            gateway, adapter = make_gateway([coordinator_output()])
+            with SQLiteApprovalLedger(Path(self.temp.name) / "unified-approval.sqlite") as approvals:
+                approvals.record_decision(
+                    self.run.task_id, ApprovalStage.INTAKE, "human-reviewer",
+                    scope_fingerprint(self.run.spec), True,
+                )
+                result = resume_claimed_execution(
+                    self.run.task_id, "unified-worker", gateway,
+                    execution_store, approvals, lease_claim=claim,
+                )
+            self.assertEqual(result.completed_roles, (Role.COORDINATOR.value,))
+            self.assertEqual(adapter.calls, 1)
+            self.assertEqual(
+                len(execution_store.load_run(self.run.task_id).artifacts), 2
+            )
+            self.assertEqual(
+                execution_store.get(self.run.task_id).status, QueueStatus.CLAIMED
+            )
+        finally:
+            execution_store.close()
+
+    def test_unified_fenced_resume_rejects_missing_original_claim(self):
+        from orchestrator.sqlite_execution_store import SQLiteFencedExecutionStore
+
+        path = Path(self.temp.name) / "missing-claim.sqlite"
+        execution_store = SQLiteFencedExecutionStore(path)
+        try:
+            execution_store.runs.save(self.run)
+            execution_store.enqueue(self.run.task_id, {
+                "task": self.run.spec.task,
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            execution_store.claim_next_fenced("unified-worker")
+            gateway, adapter = make_gateway([coordinator_output()])
+            with SQLiteApprovalLedger(Path(self.temp.name) / "missing-claim-approval.sqlite") as approvals:
+                approvals.record_decision(
+                    self.run.task_id, ApprovalStage.INTAKE, "human-reviewer",
+                    scope_fingerprint(self.run.spec), True,
+                )
+                with self.assertRaises(ControllerError):
+                    resume_claimed_execution(
+                        self.run.task_id, "unified-worker", gateway,
+                        execution_store, approvals,
+                    )
+            self.assertEqual(adapter.calls, 0)
+        finally:
+            execution_store.close()
 
     def test_reclaimed_generation_with_same_worker_id_blocks_provider_output(self):
         queue = SQLiteTaskQueue(Path(self.store.db_path))

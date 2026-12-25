@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from orchestrator.openai_compatible import OpenAICompatibleAdapter
-from orchestrator.providers import AdapterResponse, GenerationRequest, ProviderError
+from orchestrator.providers import AdapterResponse, GenerationRequest, ProviderError, ProviderFailure
 
 
 class FakeResponse:
@@ -109,6 +109,52 @@ class OpenAICompatibleAdapterTests(unittest.TestCase):
         with patch.dict(os.environ, {"TEST_AI_PROVIDER_KEY":"secret-value"}):
             with self.assertRaises(ProviderError):
                 adapter.generate(GenerationRequest("qa", "test"))
+
+    def test_http_429_is_a_confirmed_safe_rate_limit_rejection(self):
+        import urllib.error
+        from email.message import Message
+        adapter = self.adapter()
+        headers = Message()
+        headers["Retry-After"] = "37"
+        adapter._opener = FakeOpener(error=urllib.error.HTTPError(
+            "https://api.example.test", 429, "rate limited", headers, None
+        ))
+        with patch.dict(os.environ, {"TEST_AI_PROVIDER_KEY": "secret-value"}):
+            with self.assertRaises(ProviderFailure) as caught:
+                adapter.generate(GenerationRequest("qa", "test"))
+        failure = caught.exception
+        self.assertEqual(failure.failure_class, "rate_limited")
+        self.assertEqual(failure.request_outcome, "rejected")
+        self.assertTrue(failure.safe_to_retry)
+        self.assertEqual(failure.retry_after_seconds, 37)
+
+    def test_http_500_and_timeout_remain_ambiguous_and_not_retry_safe(self):
+        import urllib.error
+        adapter = self.adapter()
+        for error in (
+            urllib.error.HTTPError("https://api.example.test", 500, "server error", {}, None),
+            TimeoutError("read timed out"),
+        ):
+            adapter._opener = FakeOpener(error=error)
+            with patch.dict(os.environ, {"TEST_AI_PROVIDER_KEY": "secret-value"}):
+                with self.assertRaises(ProviderFailure) as caught:
+                    adapter.generate(GenerationRequest("qa", "test"))
+            self.assertEqual(caught.exception.request_outcome, "ambiguous")
+            self.assertFalse(caught.exception.safe_to_retry)
+            self.assertEqual(caught.exception.failure_class, "unknown")
+
+    def test_authentication_failure_is_rejected_but_never_retry_safe(self):
+        import urllib.error
+        adapter = self.adapter()
+        adapter._opener = FakeOpener(error=urllib.error.HTTPError(
+            "https://api.example.test", 401, "unauthorized", {}, None
+        ))
+        with patch.dict(os.environ, {"TEST_AI_PROVIDER_KEY": "secret-value"}):
+            with self.assertRaises(ProviderFailure) as caught:
+                adapter.generate(GenerationRequest("qa", "test"))
+        self.assertEqual(caught.exception.failure_class, "security")
+        self.assertEqual(caught.exception.request_outcome, "rejected")
+        self.assertFalse(caught.exception.safe_to_retry)
 
     def test_provider_errors_do_not_leak_response_body(self):
         import urllib.error

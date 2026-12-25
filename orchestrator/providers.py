@@ -17,6 +17,37 @@ class ProviderError(RuntimeError):
     """Raised when an explicitly selected provider cannot serve a request."""
 
 
+class ProviderFailure(ProviderError):
+    """Provider error with conservative execution and retry-safety classification."""
+
+    def __init__(
+        self, message: str, *, failure_class: str = "unknown",
+        request_outcome: str = "ambiguous", safe_to_retry: bool = False,
+        retry_after_seconds: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        if failure_class not in {
+            "transient_provider", "rate_limited", "unknown",
+            "validation", "security", "approval_rejected", "budget_exhausted",
+        }:
+            raise ValueError("Unsupported provider failure class.")
+        if request_outcome not in {"not_sent", "rejected", "ambiguous"}:
+            raise ValueError("Unsupported provider request outcome.")
+        if not isinstance(safe_to_retry, bool):
+            raise ValueError("safe_to_retry must be a boolean.")
+        if retry_after_seconds is not None and (
+            not isinstance(retry_after_seconds, int) or isinstance(retry_after_seconds, bool)
+            or not 0 <= retry_after_seconds <= 86400
+        ):
+            raise ValueError("retry_after_seconds must be between 0 and 86400.")
+        if safe_to_retry and (failure_class != "rate_limited" or request_outcome != "rejected"):
+            raise ValueError("Only a confirmed rate-limit rejection can be marked safe to retry.")
+        self.failure_class = failure_class
+        self.request_outcome = request_outcome
+        self.safe_to_retry = safe_to_retry
+        self.retry_after_seconds = retry_after_seconds
+
+
 @dataclass(frozen=True)
 class AdapterResponse:
     """Completion plus optional token counts reported by the provider itself."""
@@ -74,6 +105,16 @@ class ProviderConfig:
 class GenerationRequest:
     role: str
     prompt: str
+    task_id: str | None = None
+    phase: str | None = None
+
+    def __post_init__(self) -> None:
+        for name, value in (("task_id", self.task_id), ("phase", self.phase)):
+            if value is not None and (
+                not isinstance(value, str) or not value.strip() or len(value) > 64
+                or not all(ch.isalnum() or ch in "._-" for ch in value)
+            ):
+                raise ValueError(f"{name} must be a short opaque identifier when supplied.")
 
 
 @dataclass(frozen=True)
@@ -208,26 +249,37 @@ class ProviderGateway:
                     provider_id=self.config.provider_id,
                     model_id=self.config.model_id,
                     role=request.role,
+                    task_id=request.task_id,
+                    phase=request.phase,
                 )
             except (ProviderUsageLedgerError, ValueError) as exc:
                 raise ProviderError("Provider request start could not be durably recorded; network call was not started.") from exc
         try:
             raw_output = self.adapter.generate(request)
         except Exception as exc:
+            failure = exc if isinstance(exc, ProviderFailure) else ProviderFailure(
+                f"Selected provider failed: {type(exc).__name__}",
+                failure_class="unknown", request_outcome="ambiguous",
+            )
             if request_attempt_id is not None:
                 try:
-                    self.telemetry_ledger.finish_request(
-                        request_attempt_id, "transport_error_unknown"
+                    terminal_event = (
+                        "provider_rejected"
+                        if failure.request_outcome == "rejected"
+                        else "transport_error_unknown"
                     )
+                    self.telemetry_ledger.finish_request(request_attempt_id, terminal_event)
                 except (ProviderUsageLedgerError, ValueError) as ledger_exc:
-                    raise ProviderError("Ambiguous provider failure could not be journaled; reconcile manually.") from ledger_exc
+                    raise ProviderError("Provider failure could not be journaled; reconcile manually.") from ledger_exc
             if token_reservation is not None:
                 try:
                     self.token_usage_ledger.settle(token_reservation, None, None)
                 except (RuntimeError, ValueError) as ledger_exc:
                     raise ProviderError("Token reservation could not be settled after provider failure.") from ledger_exc
             self._record_attempt(request, 0, "provider_error", type(exc).__name__)
-            raise ProviderError(f"Selected provider failed: {type(exc).__name__}") from exc
+            if isinstance(exc, ProviderFailure):
+                raise
+            raise failure from exc
 
         if request_attempt_id is not None:
             try:

@@ -88,7 +88,9 @@ def execute_current_role(
     except (EngineError, DispatchError) as exc:
         raise EngineError(str(exc)) from exc
 
-    result = gateway.generate(GenerationRequest(role.value, prompt))
+    result = gateway.generate(GenerationRequest(
+        role.value, prompt, task_id=run.task_id, phase=run.workflow.phase.value,
+    ))
     try:
         outputs = json.loads(result.text, object_pairs_hook=_unique_json_object)
     except (json.JSONDecodeError, TypeError, ValueError) as exc:

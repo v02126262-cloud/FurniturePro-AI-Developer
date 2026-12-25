@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from orchestrator.providers import (
-    AdapterResponse, GenerationRequest, ProviderConfig, ProviderError, ProviderGateway,
+    AdapterResponse, GenerationRequest, ProviderConfig, ProviderError, ProviderFailure, ProviderGateway,
 )
 from orchestrator.provider_usage import SQLiteProviderUsageLedger
 
@@ -55,6 +55,177 @@ class ProviderUsageLedgerTests(unittest.TestCase):
             self.assertNotIn(prompt, str(event))
             self.assertNotIn(completion, str(event))
 
+    def test_request_events_are_linked_to_task_role_and_phase(self):
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            gateway = ProviderGateway(
+                ProviderConfig("offline", "fixture", free_tier_only=False),
+                FixtureAdapter("answer"), telemetry_ledger=ledger,
+            )
+            gateway.generate(GenerationRequest(
+                "QA_ENGINEER", "do not persist this prompt",
+                task_id="task-42", phase="QA",
+            ))
+            events = ledger.list_request_events(task_id="task-42", phase="QA")
+            self.assertEqual([event["event_type"] for event in events],
+                             ["started", "response_received"])
+            self.assertTrue(all(event["role"] == "QA_ENGINEER" for event in events))
+            self.assertTrue(all(event["task_id"] == "task-42" for event in events))
+            self.assertTrue(all(event["phase"] == "QA" for event in events))
+            self.assertNotIn("do not persist", str(events))
+            self.assertEqual(ledger.list_request_events(task_id="other", phase="QA"), ())
+
+    def test_migrates_legacy_request_events_without_losing_existing_history(self):
+        import sqlite3
+        connection = sqlite3.connect(self.path)
+        connection.execute("""
+            CREATE TABLE provider_request_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                attempt_id TEXT NOT NULL,
+                occurred_at TEXT NOT NULL,
+                provider_id TEXT NOT NULL,
+                model_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                event_type TEXT NOT NULL CHECK (event_type IN
+                    ('started', 'response_received', 'transport_error_unknown'))
+            )
+        """)
+        connection.execute(
+            """INSERT INTO provider_request_events
+               (attempt_id, occurred_at, provider_id, model_id, role, event_type)
+               VALUES ('legacy-attempt', '2026-12-19T00:00:00+00:00',
+                       'offline', 'fixture', 'QA_ENGINEER', 'started')"""
+        )
+        connection.commit()
+        connection.close()
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            columns = {
+                row["name"] for row in ledger._connection.execute(
+                    "PRAGMA table_info(provider_request_events)"
+                )
+            }
+            self.assertIn("task_id", columns)
+            self.assertIn("phase", columns)
+            legacy = ledger.unresolved_requests()
+            self.assertEqual(len(legacy), 1)
+            self.assertEqual(legacy[0]["attempt_id"], "legacy-attempt")
+            self.assertIsNone(legacy[0]["task_id"])
+            self.assertIsNone(legacy[0]["phase"])
+            new_attempt = ledger.begin_request(
+                provider_id="offline", model_id="fixture", role="QA_ENGINEER",
+                task_id="task-after-migration", phase="QA",
+            )
+            ledger.finish_request(new_attempt, "response_received")
+            events = ledger.list_request_events(
+                task_id="task-after-migration", phase="QA"
+            )
+            self.assertEqual(len(events), 2)
+            self.assertEqual(events[0]["attempt_id"], new_attempt)
+
+    def test_migrates_request_event_check_to_support_confirmed_rejections(self):
+        connection = sqlite3.connect(self.path)
+        connection.execute("""
+            CREATE TABLE provider_request_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                attempt_id TEXT NOT NULL,
+                occurred_at TEXT NOT NULL,
+                provider_id TEXT NOT NULL,
+                model_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                event_type TEXT NOT NULL CHECK (event_type IN
+                    ('started', 'response_received', 'transport_error_unknown'))
+            )
+        """)
+        connection.execute(
+            "INSERT INTO provider_request_events "
+            "(attempt_id,occurred_at,provider_id,model_id,role,event_type) "
+            "VALUES('old-start','2026-12-19T00:00:00+00:00','offline','fixture','QA_ENGINEER','started')"
+        )
+        connection.commit()
+        connection.close()
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            schema = ledger._connection.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='provider_request_events'"
+            ).fetchone()["sql"]
+            self.assertIn("provider_rejected", schema)
+            rows = ledger._connection.execute(
+                "SELECT event_id,attempt_id,event_type FROM provider_request_events ORDER BY event_id"
+            ).fetchall()
+            self.assertEqual([(row["event_id"], row["attempt_id"], row["event_type"]) for row in rows],
+                             [(1, "old-start", "started")])
+            attempt = ledger.begin_request(
+                provider_id="offline", model_id="fixture", role="QA_ENGINEER",
+                task_id="rejected-task", phase="QA",
+            )
+            ledger.finish_request(attempt, "provider_rejected")
+            self.assertEqual(
+                ledger.list_request_events(task_id="rejected-task", phase="QA")[-1]["event_type"],
+                "provider_rejected",
+            )
+
+    def test_migrates_request_event_check_to_support_confirmed_rejections(self):
+        connection = sqlite3.connect(self.path)
+        connection.execute("""
+            CREATE TABLE provider_request_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                attempt_id TEXT NOT NULL,
+                occurred_at TEXT NOT NULL,
+                provider_id TEXT NOT NULL,
+                model_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                event_type TEXT NOT NULL CHECK (event_type IN
+                    ('started', 'response_received', 'transport_error_unknown'))
+            )
+        """)
+        connection.execute(
+            "INSERT INTO provider_request_events "
+            "(attempt_id,occurred_at,provider_id,model_id,role,event_type) "
+            "VALUES('old-start','2026-12-19T00:00:00+00:00','offline','fixture','QA_ENGINEER','started')"
+        )
+        connection.commit()
+        connection.close()
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            schema = ledger._connection.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='provider_request_events'"
+            ).fetchone()["sql"]
+            self.assertIn("provider_rejected", schema)
+            rows = ledger._connection.execute(
+                "SELECT event_id,attempt_id,event_type FROM provider_request_events ORDER BY event_id"
+            ).fetchall()
+            self.assertEqual(
+                [(row["event_id"], row["attempt_id"], row["event_type"]) for row in rows],
+                [(1, "old-start", "started")],
+            )
+            attempt = ledger.begin_request(
+                provider_id="offline", model_id="fixture", role="QA_ENGINEER",
+                task_id="rejected-task", phase="QA",
+            )
+            ledger.finish_request(attempt, "provider_rejected")
+            self.assertEqual(
+                ledger.list_request_events(task_id="rejected-task", phase="QA")[-1]["event_type"],
+                "provider_rejected",
+            )
+            self.assertEqual(
+                [row["attempt_id"] for row in ledger.unresolved_requests()],
+                ["old-start"],
+            )
+            with self.assertRaises(sqlite3.IntegrityError):
+                ledger._connection.execute(
+                    "UPDATE provider_request_events SET role='OTHER' WHERE attempt_id='old-start'"
+                )
+
+    def test_request_context_requires_task_and_phase_together(self):
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            with self.assertRaises(ValueError):
+                ledger.begin_request(
+                    provider_id="offline", model_id="fixture", role="QA",
+                    task_id="task-42",
+                )
+            with self.assertRaises(ValueError):
+                ledger.begin_request(
+                    provider_id="offline", model_id="fixture", role="QA",
+                    task_id="../unsafe", phase="QA",
+                )
+
     def test_successful_request_has_durable_start_and_response_events(self):
         with SQLiteProviderUsageLedger(self.path) as ledger:
             gateway = ProviderGateway(
@@ -68,6 +239,46 @@ class ProviderUsageLedgerTests(unittest.TestCase):
             self.assertEqual([row["event_type"] for row in rows], ["started", "response_received"])
             self.assertEqual(ledger.unresolved_requests(), ())
             self.assertNotIn("sensitive prompt", str(rows))
+
+    def test_confirmed_rate_limit_is_journaled_as_rejected_and_remains_typed(self):
+        failure = ProviderFailure(
+            "rate limited", failure_class="rate_limited",
+            request_outcome="rejected", safe_to_retry=True,
+            retry_after_seconds=25,
+        )
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            gateway = ProviderGateway(
+                ProviderConfig("offline", "fixture", free_tier_only=False),
+                FixtureAdapter(error=failure), telemetry_ledger=ledger,
+            )
+            with self.assertRaises(ProviderFailure) as caught:
+                gateway.generate(GenerationRequest("QA_ENGINEER", "bounded prompt"))
+            self.assertTrue(caught.exception.safe_to_retry)
+            self.assertEqual(caught.exception.retry_after_seconds, 25)
+            rows = ledger._connection.execute(
+                "SELECT event_type FROM provider_request_events ORDER BY event_id"
+            ).fetchall()
+            self.assertEqual([row["event_type"] for row in rows], ["started", "provider_rejected"])
+            self.assertEqual(ledger.unresolved_requests(), ())
+            event = ledger.list_events()[0]
+            self.assertEqual(event["outcome"], "provider_error")
+            self.assertEqual(event["error_type"], "ProviderFailure")
+
+    def test_ambiguous_provider_failure_stays_unresolved_in_gateway_journal(self):
+        failure = ProviderFailure(
+            "provider outcome unknown", failure_class="unknown",
+            request_outcome="ambiguous", safe_to_retry=False,
+        )
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            gateway = ProviderGateway(
+                ProviderConfig("offline", "fixture", free_tier_only=False),
+                FixtureAdapter(error=failure), telemetry_ledger=ledger,
+            )
+            with self.assertRaises(ProviderFailure):
+                gateway.generate(GenerationRequest("QA_ENGINEER", "bounded prompt"))
+            unresolved = ledger.unresolved_requests()
+            self.assertEqual(len(unresolved), 1)
+            self.assertEqual(unresolved[0]["terminal_event_type"], "transport_error_unknown")
 
     def test_transport_failure_is_marked_ambiguous_without_retry(self):
         with SQLiteProviderUsageLedger(self.path) as ledger:
