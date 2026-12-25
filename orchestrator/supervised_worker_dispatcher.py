@@ -156,16 +156,23 @@ def run_supervised_worker_fleet(
         # callback must not prevent the supervisor from observing lease loss,
         # deadlines, or cancellation. A callback that takes too long fails closed.
         while not stop_watcher_stop.is_set() and not stop_event.is_set():
+            callback_started_at = monotonic()
             with stop_callback_lock:
-                stop_callback_running_since[0] = monotonic()
+                stop_callback_running_since[0] = callback_started_at
             try:
                 requested = should_stop()
             except BaseException:
                 stop_event.set()
                 return
             finally:
+                callback_elapsed = monotonic() - callback_started_at
                 with stop_callback_lock:
                     stop_callback_running_since[0] = None
+                # Also enforce the deadline when the callback returns between
+                # supervisor polls; otherwise a slow callback could evade the
+                # timeout simply by finishing before the next cancellation check.
+                if callback_elapsed >= stop_callback_timeout_seconds:
+                    stop_event.set()
             if not isinstance(requested, bool):
                 stop_event.set()
                 return
