@@ -4,10 +4,11 @@ from uuid import uuid4
 import unittest
 from contextlib import contextmanager
 from threading import Event, Lock
-from time import sleep
+from time import monotonic, sleep
 from unittest.mock import patch
 
 from orchestrator.worker_process_spec import WorkerProcessSpec
+from orchestrator.process_supervisor import ProcessCancelled
 from orchestrator.postgresql_worker_process_slots import (
     PostgreSQLWorkerProcessSlotRegistry,
     WorkerProcessSlotReservation,
@@ -254,8 +255,8 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
         def launch(*args, **kwargs):
             cancel_check = kwargs["cancel_check"]
             self.assertTrue(renew_started.wait(timeout=4))
-            deadline = __import__("time").monotonic() + 8
-            while __import__("time").monotonic() < deadline:
+            deadline = monotonic() + 8
+            while monotonic() < deadline:
                 if cancel_check():
                     cancellation_observed.set()
                     allow_renew_to_finish.set()
