@@ -6,7 +6,7 @@ from orchestrator.docker_orphan_reconciliation import (
     APP_LABEL, APP_NAMESPACE, EXECUTION_LABEL, NAMESPACE_LABEL,
     ContainerInventoryItem, plan_orphan_reconciliation,
 )
-from orchestrator.execution_recovery_journal import SQLiteDockerRecoveryJournal
+from orchestrator.execution_recovery_journal import RecoveryJournalError, SQLiteDockerRecoveryJournal
 from orchestrator.reconciliation_journal_sync import journal_reconciliation_plan
 
 
@@ -46,7 +46,7 @@ class ReconciliationJournalSyncTests(unittest.TestCase):
         )
         for kwargs in invalid_calls:
             with self.subTest(kwargs=kwargs):
-                with self.assertRaises(Exception):
+                with self.assertRaises(RecoveryJournalError):
                     journal_reconciliation_plan(
                         self.journal, empty, **kwargs,
                     )
