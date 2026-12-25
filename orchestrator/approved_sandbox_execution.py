@@ -86,16 +86,6 @@ def execute_approved_sandbox_session(
     if not isinstance(expected_daemon_id, str) or not expected_daemon_id.strip():
         raise ValueError("An operator-pinned Docker daemon ID is required.")
 
-    if (lease_claim is None) != (create_intent_journal is None):
-        raise ValueError("A generation-bearing lease claim and durable create-intent journal must be supplied together.")
-    if lease_claim is not None:
-        if not isinstance(lease_claim, LeaseClaim):
-            raise TypeError("The original generation-bearing LeaseClaim is required.")
-        if lease_claim.task_id != session.manifest.plan.task_id:
-            raise ValueError("The lease claim task does not match the prepared sandbox task.")
-        if session.manifest.execution_id != build_worker_execution_id_from_claim(lease_claim):
-            raise ValueError("The prepared sandbox execution identity does not match the original lease claim.")
-
     spec = session.spec
     plan = session.manifest.plan
     workspace_root = session.workspace_root
@@ -104,6 +94,15 @@ def execute_approved_sandbox_session(
     pids_limit = session.manifest.invocation.pids_limit
 
     try:
+        if (lease_claim is None) != (create_intent_journal is None):
+            raise ValueError("A generation-bearing lease claim and durable create-intent journal must be supplied together.")
+        if lease_claim is not None:
+            if not isinstance(lease_claim, LeaseClaim):
+                raise TypeError("The original generation-bearing LeaseClaim is required.")
+            if lease_claim.task_id != plan.task_id:
+                raise ValueError("The lease claim task does not match the prepared sandbox task.")
+            if session.manifest.execution_id != build_worker_execution_id_from_claim(lease_claim):
+                raise ValueError("The prepared sandbox execution identity does not match the original lease claim.")
         if session.manifest.execution_id == plan.task_id:
             raise RuntimeError("A per-attempt execution ID derived from the worker lease generation is required.")
         _require_same_docker_endpoint(probe, backend, expected_docker_endpoint)
