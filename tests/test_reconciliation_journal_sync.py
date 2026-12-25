@@ -24,7 +24,7 @@ class ReconciliationJournalSyncTests(unittest.TestCase):
         candidate = ContainerInventoryItem(
             "a" * 64,
             {APP_LABEL: "true", NAMESPACE_LABEL: APP_NAMESPACE, EXECUTION_LABEL: "exec-candidate"},
-            "exited", self.now - 7200, "daemon-test",
+            "exited", self.now - 7200, "daemon-test", self.now - 7200,
         )
         rejected = ContainerInventoryItem(
             "b" * 64, {}, "exited", self.now - 7200, "daemon-test",
