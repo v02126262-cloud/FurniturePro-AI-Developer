@@ -8,7 +8,9 @@ from orchestrator.docker_orphan_reconciliation import (
 
 class DockerOrphanReconciliationTests(unittest.TestCase):
     def item(self, cid, execution="task-1", *, state="exited", age=7200,
-             daemon="daemon-A", managed="true", namespace=APP_NAMESPACE):
+             finish_age=None, daemon="daemon-A", managed="true", namespace=APP_NAMESPACE):
+        if finish_age is None:
+            finish_age = age
         return ContainerInventoryItem(
             cid * 64,
             {
@@ -16,7 +18,7 @@ class DockerOrphanReconciliationTests(unittest.TestCase):
                 NAMESPACE_LABEL: namespace,
                 EXECUTION_LABEL: execution,
             },
-            state, 1_000_000 - age, daemon, 1_000_000 - age,
+            state, 1_000_000 - age, daemon, 1_000_000 - finish_age,
         )
 
     def plan(self, items, **kwargs):
@@ -54,6 +56,21 @@ class DockerOrphanReconciliationTests(unittest.TestCase):
         self.assertEqual(plan.candidates, ())
         self.assertEqual({x.reason for x in plan.rejected},
                          {"container_not_stopped", "container_not_stale"})
+
+    def test_long_lived_container_stopped_recently_is_not_stale(self):
+        plan = self.plan([self.item("a", age=7 * 24 * 3600, finish_age=30)])
+        self.assertEqual(plan.candidates, ())
+        self.assertEqual(plan.rejected[0].reason, "container_not_stale")
+
+    def test_missing_finish_time_is_rejected(self):
+        item = ContainerInventoryItem(
+            "a" * 64,
+            {APP_LABEL: "true", NAMESPACE_LABEL: APP_NAMESPACE, EXECUTION_LABEL: "task-1"},
+            "exited", 900_000, "daemon-A",
+        )
+        plan = self.plan([item])
+        self.assertEqual(plan.candidates, ())
+        self.assertEqual(plan.rejected[0].reason, "invalid_finish_time")
 
     def test_duplicate_execution_ids_reject_all_duplicates(self):
         plan = self.plan([self.item("a"), self.item("b")])
