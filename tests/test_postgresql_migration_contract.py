@@ -180,6 +180,7 @@ class PostgreSQLGlobalProcessSlotMigrationContractTests(unittest.TestCase):
         self.assertIn("create table worker_process_slot_reservations", self.normalized)
         self.assertIn("primary key (scope_id, worker_id)", self.normalized)
         self.assertIn("reservation_id uuid not null unique", self.normalized)
+        self.assertIn("capacity integer not null check (capacity between 1 and 256)", self.normalized)
         self.assertIn("generation bigint not null check (generation > 0)", self.normalized)
         self.assertIn("status in ('active', 'released')", self.normalized)
         self.assertIn("expires_at timestamptz not null", self.normalized)
