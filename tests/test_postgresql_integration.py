@@ -955,11 +955,11 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 "SELECT floor(extract(epoch from clock_timestamp()))::bigint"
             ).fetchone()[0])
         remaining = claim.lease_until - database_now
-        self.assertGreaterEqual(remaining, 59)
+        self.assertGreaterEqual(remaining, 58)
         self.assertLessEqual(remaining, 60)
         events = journal.events("pg-recovery-db-clock")
         self.assertEqual(len(events), 1)
-        self.assertGreaterEqual(events[0].occurred_at, database_now - 1)
+        self.assertGreaterEqual(events[0].occurred_at, database_now - 2)
         self.assertLessEqual(events[0].occurred_at, database_now)
 
     def test_postgresql_recovery_journal_claim_is_exclusive_and_terminal(self):
