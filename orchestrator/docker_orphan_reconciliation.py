@@ -127,6 +127,9 @@ def plan_orphan_reconciliation(
                 or finished_at < 0 or finished_at > now_epoch):
             rejected.append(ReconciliationRejection(cid, "invalid_finish_time"))
             continue
+        if finished_at < item.created_at:
+            rejected.append(ReconciliationRejection(cid, "invalid_finish_time"))
+            continue
         age = now_epoch - finished_at
         if item.state != "exited" and item.state != "dead":
             rejected.append(ReconciliationRejection(cid, "container_not_stopped"))
