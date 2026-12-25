@@ -60,7 +60,7 @@ Implement a narrow coordinator interface first, then a PostgreSQL-backed impleme
 The PostgreSQL implementation must:
 
 - use a dedicated migration after 0013; migrations 0001-0013 are immutable;
-- serialize capacity decisions for one scope using a transaction-scoped advisory lock;
+- serialize capacity decisions for one scope using a transaction-scoped advisory lock;\n- persist one immutable capacity value per scope and reject dispatchers that supply a different value;
 - count only unexpired active reservations in that scope;
 - reclaim expired rows in the same transaction that checks and reserves capacity;
 - reject invalid capacity/lease values and duplicate active worker identities;
