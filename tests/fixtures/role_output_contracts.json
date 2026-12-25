@@ -1,0 +1,25 @@
+{
+  "coordinator": {
+    "task_record": "The task scope is captured without expanding permissions.",
+    "status_report": "Ready for technical planning."
+  },
+  "technical_lead": {
+    "technical_plan": "A bounded implementation approach is documented.",
+    "acceptance_criteria": "The expected behavior and verification criteria are explicit."
+  },
+  "specialist_engineer": {
+    "implementation_proposal": "A scoped implementation proposal is provided as text only.",
+    "changed_file_list": "src/feature.py"
+  },
+  "qa_engineer": {
+    "test_plan": "Run the approved offline unit-test suite.",
+    "test_evidence": "NOT RUN: this fixture is not execution evidence."
+  },
+  "security_reviewer": {
+    "security_findings": "No secrets or permission expansion are requested in this fixture."
+  },
+  "independent_reviewer": {
+    "review_report": "The proposed result is reviewed against the approved scope.",
+    "blockers": "No blocker identified in this fixture."
+  }
+}

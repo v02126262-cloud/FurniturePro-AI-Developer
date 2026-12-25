@@ -1,0 +1,152 @@
+from dataclasses import replace
+import sqlite3
+import tempfile
+from datetime import datetime, timedelta, timezone
+import unittest
+from pathlib import Path
+
+from orchestrator.agents import Phase, Role
+from orchestrator.dispatcher import advance_run, create_run, record_role_outputs
+from orchestrator.storage import RunStoreError, SQLiteRunStore
+from orchestrator.task_contract import TaskSpec
+from orchestrator.task_queue import SQLiteTaskQueue
+
+
+def make_run():
+    spec = TaskSpec("Build safe storage", "Demo", ("src/storage.py",))
+    run = create_run(spec, "persist-001")
+    run = record_role_outputs(run, Role.COORDINATOR, {
+        "task_record": "Task accepted", "status_report": "Ready for planning",
+    })
+    run = advance_run(run, Phase.PLANNING)
+    run = record_role_outputs(run, Role.TECHNICAL_LEAD, {
+        "technical_plan": "Use transactional storage",
+        "acceptance_criteria": "Round-trip and immutability tests pass",
+    })
+    return run
+
+
+class SQLiteRunStoreTests(unittest.TestCase):
+    def test_round_trip_persists_run_and_artifacts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "runs.sqlite3"
+            run = make_run()
+            with SQLiteRunStore(path) as store:
+                store.save(run)
+            with SQLiteRunStore(path) as store:
+                restored = store.load("persist-001")
+            self.assertEqual(restored, run)
+
+    def test_fenced_save_is_atomic_and_rejects_reclaimed_worker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "shared.sqlite3"
+            run = make_run()
+            now = datetime.now(timezone.utc)
+            with SQLiteTaskQueue(path) as queue, SQLiteRunStore(path) as store:
+                queue.enqueue(run.task_id, {
+                    "task": run.spec.task,
+                    "project": run.spec.project,
+                    "allowed_paths": list(run.spec.allowed_paths),
+                }, now=now)
+                queue.claim_next("worker-a", lease_seconds=30, now=now)
+                store.save_if_lease_owned(run, path, "worker-a", now=now)
+                self.assertEqual(store.load(run.task_id), run)
+                queue.claim_next("worker-b", now=now + timedelta(seconds=31))
+                with self.assertRaises(RunStoreError):
+                    store.save_if_lease_owned(
+                        run, path, "worker-a", now=now + timedelta(seconds=32)
+                    )
+                self.assertEqual(store.load(run.task_id), run)
+
+    def test_fenced_save_rejects_stale_generation_with_reused_worker_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "shared.sqlite3"
+            run = make_run(); now = datetime.now(timezone.utc)
+            with SQLiteTaskQueue(path) as queue, SQLiteRunStore(path) as store:
+                queue.enqueue(run.task_id, {"task":run.spec.task,"project":run.spec.project,"allowed_paths":list(run.spec.allowed_paths)}, now=now)
+                stale = queue.claim_next_fenced("same-worker", lease_seconds=30, now=now)
+                queue.claim_next("other-worker", lease_seconds=30, now=now + timedelta(seconds=31))
+                current = queue.claim_next_fenced("same-worker", now=now + timedelta(seconds=62))
+                store.save_if_claim_owned(run, path, current, now=now + timedelta(seconds=63))
+                with self.assertRaises(RunStoreError):
+                    store.save_if_claim_owned(run, path, stale, now=now + timedelta(seconds=63))
+
+    def test_fenced_save_requires_same_database_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = make_run()
+            with SQLiteRunStore(Path(directory) / "runs.sqlite3") as store:
+                with self.assertRaises(RunStoreError):
+                    store.save_if_lease_owned(
+                        run, Path(directory) / "queue.sqlite3", "worker-a"
+                    )
+
+    def test_unknown_run_returns_none(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with SQLiteRunStore(Path(directory) / "runs.sqlite3") as store:
+                self.assertIsNone(store.load("missing"))
+
+    def test_existing_artifacts_cannot_be_changed_or_removed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with SQLiteRunStore(Path(directory) / "runs.sqlite3") as store:
+                run = make_run()
+                store.save(run)
+                changed = run.artifacts[0]
+                altered = replace(run, artifacts=(replace(changed, content="tampered"), run.artifacts[1]))
+                with self.assertRaises(RunStoreError):
+                    store.save(altered)
+                with self.assertRaises(RunStoreError):
+                    store.save(replace(run, artifacts=run.artifacts[:1]))
+
+    def test_specification_is_immutable_after_first_save(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with SQLiteRunStore(Path(directory) / "runs.sqlite3") as store:
+                run = make_run()
+                store.save(run)
+                altered = replace(run, spec=TaskSpec("Different task", "Demo", ("src/storage.py",)))
+                with self.assertRaises(RunStoreError):
+                    store.save(altered)
+
+    def test_invalid_run_type_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with SQLiteRunStore(Path(directory) / "runs.sqlite3") as store:
+                with self.assertRaises(RunStoreError):
+                    store.save("not a run")
+
+    def test_fresh_database_installs_expected_schema_version_and_tables(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fresh.sqlite3"
+            with SQLiteRunStore(path):
+                pass
+            with sqlite3.connect(path) as connection:
+                version = connection.execute("PRAGMA user_version").fetchone()[0]
+                tables = {
+                    row[0] for row in connection.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    )
+                }
+            self.assertEqual(version, 1)
+            self.assertTrue({"task_runs", "artifacts"}.issubset(tables))
+
+    def test_database_from_newer_schema_is_rejected_without_downgrade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "future.sqlite3"
+            with sqlite3.connect(path) as connection:
+                connection.execute("PRAGMA user_version = 99")
+            with self.assertRaises(RunStoreError):
+                SQLiteRunStore(path)
+            with sqlite3.connect(path) as connection:
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 99)
+
+    def test_legacy_unversioned_database_is_initialized(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "legacy.sqlite3"
+            with sqlite3.connect(path):
+                pass
+            with SQLiteRunStore(path):
+                pass
+            with sqlite3.connect(path) as connection:
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
