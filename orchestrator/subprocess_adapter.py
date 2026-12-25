@@ -107,17 +107,21 @@ class PosixSubprocessHandle(ProcessHandle):
             time.sleep(min(0.01, max(0.0, deadline - time.monotonic())))
 
     def close(self) -> None:
-        # Defensive cleanup if the supervisor exits through an adapter error.
-        if self._process.poll() is None:
+        # The launcher may exit while a descendant has closed both inherited
+        # output pipes. In that case the supervisor can observe EOF and a
+        # completed leader without entering its timeout path. Always verify
+        # and terminate any process still in the isolated process group.
+        try:
             self.kill_group()
-            try:
-                self._process.wait(timeout=1.0)
-            except subprocess.TimeoutExpired as exc:
-                raise SubprocessAdapterError("Subprocess did not exit during adapter cleanup.") from exc
-        self._selector.close()
-        for stream in self._streams.values():
-            if stream is not None and not stream.closed:
-                stream.close()
+            if not self.wait_group(1.0):
+                raise SubprocessAdapterError(
+                    "A descendant process remained after adapter cleanup."
+                )
+        finally:
+            self._selector.close()
+            for stream in self._streams.values():
+                if stream is not None and not stream.closed:
+                    stream.close()
 
 
 class PosixSubprocessLauncher:

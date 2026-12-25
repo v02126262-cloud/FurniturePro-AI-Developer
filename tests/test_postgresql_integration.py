@@ -30,7 +30,7 @@ except ImportError:  # pragma: no cover - optional outside the PostgreSQL CI job
 from orchestrator.agents import Phase, Role
 from orchestrator.approvals import ApprovalError, ApprovalStage
 from orchestrator.dispatcher import advance_run, create_run, record_role_outputs
-from orchestrator.controller import ControllerError, resume_claimed_task, role_artifact_digests
+from orchestrator.controller import ControllerError, resume_claimed_task, role_artifact_digests, verify_task_handoff_coverage
 from orchestrator.approvals import scope_fingerprint
 from orchestrator.free_tier_registry import FreeTierVerificationError
 from orchestrator.github_issue_source import IssueBatch, IssueTask
@@ -710,6 +710,9 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 idempotency_key=f"role:{run.task_id}:{phase.value}:{role.value}",
                 occurred_at=int(self.now.timestamp()),
             )
+        journal.close()
+        coverage = verify_task_handoff_coverage(run, journal)
+        self.assertTrue(coverage.get("ok"), coverage.get("issues"))
         journal.close()
         attempt_id = telemetry.begin_request(
             provider_id="offline-recovery", model_id="deterministic-v1",

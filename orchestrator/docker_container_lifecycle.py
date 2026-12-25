@@ -252,7 +252,9 @@ class DockerCliBackend:
     def create(self, invocation: DockerSandboxInvocation, timeout_seconds: float) -> str:
         if not invocation.argv or invocation.argv[:2] != ("docker", "run"):
             raise DockerLifecycleError("Only a canonical docker run invocation can be converted to create.")
-        args = tuple(item for item in invocation.argv[2:] if item != "--rm")
+        args = invocation.argv[2:]
+        if args and args[0] == "--rm":
+            args = args[1:]
         result = self._run(("docker", "create", *args), timeout_seconds, 256)
         container_id = result.stdout.decode("ascii", errors="strict").strip()
         if not _CONTAINER_ID.fullmatch(container_id):
