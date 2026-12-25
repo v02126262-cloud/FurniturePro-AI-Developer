@@ -226,9 +226,10 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
         self.assertEqual(report.workers_failed, 1)
         self.assertEqual(report.results[0].error_code, "GlobalProcessCapacityReached")
 
-    def test_stalled_heartbeat_does_not_block_dispatcher_or_release_slot(self):
+    def test_stalled_heartbeat_cancels_child_at_last_confirmed_lease_deadline(self):
         renew_started = Event()
         allow_renew_to_finish = Event()
+        cancellation_observed = Event()
 
         class StalledRegistry(PostgreSQLWorkerProcessSlotRegistry):
             def __init__(self):
@@ -241,7 +242,7 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
 
             def renew(self, reservation_id, generation, *, lease_seconds):
                 renew_started.set()
-                allow_renew_to_finish.wait(timeout=10)
+                allow_renew_to_finish.wait(timeout=12)
                 return True
 
             def release(self, reservation_id, generation):
@@ -251,8 +252,16 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
         registry = StalledRegistry()
 
         def launch(*args, **kwargs):
+            cancel_check = kwargs["cancel_check"]
             self.assertTrue(renew_started.wait(timeout=4))
-            return object()
+            deadline = __import__("time").monotonic() + 8
+            while __import__("time").monotonic() < deadline:
+                if cancel_check():
+                    cancellation_observed.set()
+                    allow_renew_to_finish.set()
+                    raise ProcessCancelled("cancelled after slot lease deadline")
+                sleep(0.05)
+            self.fail("child supervisor was not cancelled when the confirmed lease expired")
 
         try:
             with patch_sqlite_launcher(side_effect=launch):
@@ -263,12 +272,10 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
                     slot_scope_id="shared-fleet", global_capacity=1,
                     slot_lease_seconds=5,
                 )
+            self.assertTrue(cancellation_observed.is_set())
             self.assertEqual(report.workers_failed, 1)
-            self.assertEqual(
-                report.results[0].error_code,
-                "ProcessSlotHeartbeatShutdownUnconfirmed",
-            )
-            self.assertEqual(registry.released, 0)
+            self.assertEqual(report.results[0].error_code, "ProcessCancelled")
+            self.assertEqual(registry.released, 1)
         finally:
             allow_renew_to_finish.set()
 
