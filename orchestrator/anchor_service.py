@@ -104,8 +104,10 @@ class AnchorServiceApp:
     def __init__(self, config: AnchorServiceConfig):
         if not isinstance(config, AnchorServiceConfig):
             raise AnchorServiceError("explicit AnchorServiceConfig is required")
-        if not isinstance(config.database_path, str) or not config.database_path:
+        if not isinstance(config.database_path, str) or not config.database_path.strip():
             raise AnchorServiceError("database_path must be non-empty")
+        if config.database_path.strip() == ":memory:":
+            raise AnchorServiceError("database_path must name a durable file; :memory: is not supported")
         if not isinstance(config.bearer_tokens, Mapping) or not config.bearer_tokens:
             raise AnchorServiceError("at least one runtime bearer token is required")
         if not isinstance(config.verification_keys, Mapping):
