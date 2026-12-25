@@ -142,23 +142,54 @@ def run_supervised_worker_fleet(
 
     code_root = str(Path(__file__).resolve().parents[1])
     stop_event = Event()
+    stop_watcher_stop = Event()
     stop_callback_lock = Lock()
+    stop_callback_running_since: list[float | None] = [None]
+    stop_callback_timeout_seconds = 1.0
+
+    def watch_stop_callback() -> None:
+        # Never execute caller code on a process-supervision thread. A blocked
+        # callback must not prevent the supervisor from observing lease loss,
+        # deadlines, or cancellation. A callback that takes too long fails closed.
+        while not stop_watcher_stop.is_set() and not stop_event.is_set():
+            with stop_callback_lock:
+                stop_callback_running_since[0] = monotonic()
+            try:
+                requested = should_stop()
+            except BaseException:
+                stop_event.set()
+                return
+            finally:
+                with stop_callback_lock:
+                    stop_callback_running_since[0] = None
+            if not isinstance(requested, bool):
+                stop_event.set()
+                return
+            if requested:
+                stop_event.set()
+                return
+            stop_watcher_stop.wait(0.05)
+
+    stop_watcher: Thread | None = None
+    if should_stop is not None:
+        stop_watcher = Thread(
+            target=watch_stop_callback,
+            name="supervised-worker-stop-watcher",
+            daemon=True,
+        )
+        stop_watcher.start()
 
     def cancellation_requested() -> bool:
         if stop_event.is_set():
             return True
         if should_stop is None:
             return False
-        try:
-            with stop_callback_lock:
-                requested = should_stop()
-        except Exception:
-            stop_event.set()
-            return True
-        if not isinstance(requested, bool):
-            stop_event.set()
-            return True
-        if requested:
+        with stop_callback_lock:
+            callback_started = stop_callback_running_since[0]
+        if (
+            callback_started is not None
+            and monotonic() - callback_started >= stop_callback_timeout_seconds
+        ):
             stop_event.set()
         return stop_event.is_set()
 
@@ -337,6 +368,12 @@ def run_supervised_worker_fleet(
                 results[worker_id] = SupervisedWorkerResult(
                     worker_id, None, type(exc).__name__
                 )
+
+    stop_watcher_stop.set()
+    if stop_watcher is not None:
+        # A caller callback may be permanently blocked. It runs on a daemon
+        # watcher, so it cannot hold the dispatcher or process cleanup open.
+        stop_watcher.join(timeout=0.1)
 
     ordered = tuple(results[worker_id] for worker_id in ids)
     # Counts non-cancelled dispatch attempts; capacity rejections are attempts
