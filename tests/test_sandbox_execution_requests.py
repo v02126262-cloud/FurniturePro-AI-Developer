@@ -1,9 +1,11 @@
 import sqlite3
+from datetime import datetime, timezone
 import tempfile
 import unittest
 from pathlib import Path
 
 from orchestrator.approvals import ApprovalStage, SQLiteApprovalLedger
+from orchestrator.postgresql_sandbox_execution_requests import PostgreSQLSandboxExecutionRequestStore
 from orchestrator.sandbox_execution_requests import (
     SandboxRequestError, SQLiteSandboxExecutionRequestStore,
 )
@@ -172,6 +174,19 @@ class SQLiteSandboxExecutionRequestStoreTests(unittest.TestCase):
         with SQLiteSandboxExecutionRequestStore(self.path) as store:
             self.assertEqual(store.get("req-001", 1).state, "approved")
             self.assertEqual(len(store.events("req-001", 1)), 3)
+
+    def test_postgresql_projection_maps_all_persisted_columns(self):
+        stamp = datetime.fromtimestamp(100, timezone.utc)
+        row = (
+            "req-001", 1, "task-001", self.scope, "d" * 64,
+            self.payload, "proposed", "operator", stamp, stamp, None,
+        )
+        request = PostgreSQLSandboxExecutionRequestStore._request(row)
+        self.assertEqual(request.request_id, "req-001")
+        self.assertEqual(request.state, "proposed")
+        self.assertEqual(request.created_by, "operator")
+        self.assertEqual(request.created_at, 100)
+        self.assertIsNone(request.approval_event_id)
 
     def test_invalid_identity_and_non_json_payloads_are_rejected(self):
         with SQLiteSandboxExecutionRequestStore(self.path) as store:
