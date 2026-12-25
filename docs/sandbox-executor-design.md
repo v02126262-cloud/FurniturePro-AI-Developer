@@ -148,3 +148,54 @@ This is now a connected, tested approved-sandbox lifecycle path when explicitly
 invoked with the journal and original claim. The Worker Fleet provider runtime
 still does not call this approved sandbox executor, so the end-to-end worker
 dispatch integration remains open.
+
+
+
+#### Worker Fleet integration boundary
+
+The trusted Docker executor must remain a parent-orchestrator capability. The
+supervised child process receives only the validated provider/database
+resources described by `WorkerProcessSpec`; it must not receive a Docker
+socket, Docker endpoint, daemon identity, Engine API credentials, or a
+container backend. A worker child must never gain container lifecycle
+authority merely because it processes a queued task.
+
+A future integration must therefore be an explicit parent-side dispatch stage,
+not an implicit Docker call inside `run_trusted_sqlite_worker_runtime` or
+`run_trusted_postgresql_worker_runtime`. The stage must receive the original
+generation-bearing `LeaseClaim` from the trusted queue operation; it must
+never reconstruct a claim from a queue row. It must keep that exact claim
+renewed and fenced for the complete sandbox lifecycle, and stop before any
+Docker mutation if renewal or claim validation fails.
+
+Before preparing or executing a session, the parent-side stage must load a
+durable, task-scoped execution request and independently verify:
+- the queued task and saved workflow still have the same validated
+  `TaskSpec` and allowed-path scope;
+- a current human `SANDBOX_EXECUTION` approval exists for the exact
+  manifest fingerprint, command, image digest, resource limits, and staged
+  content;
+- the operator-pinned Docker endpoint and daemon identity are available only
+  from trusted host configuration and match the probe and backend;
+- the per-attempt execution ID is derived from the original claim generation;
+- the create-intent journal and recovery path are available before create.
+
+The execution request, review manifest, approval decision, lease generation,
+create-intent events, and final execution/audit result need a durable linkage.
+A local SQLite create-intent journal alone is not a shared transactional
+boundary for multiple parent runners. Until a shared persistence design and
+lease-to-container recovery protocol exist, concurrent or multi-host
+Worker-to-Sandbox dispatch must remain disabled.
+
+The integration must not automatically convert provider output into an
+approved command, auto-record human approval, auto-accept sandbox output, or
+retry an ambiguous Docker create. A lost lease, missing approval, stale
+manifest, daemon mismatch, unavailable journal, or ambiguous create outcome
+must fail closed and preserve evidence for explicit reconciliation.
+
+Required tests for the future adapter include stale-generation rejection
+before Docker calls, lease loss during preparation and execution, approval
+revocation or scope change immediately before create, daemon/endpoint mismatch,
+intent persistence failure, create-response loss, exact-ID binding failure,
+and restart recovery. Fake backends can prove orchestration behavior; they do
+not replace controlled real-host rootless-Docker validation.
