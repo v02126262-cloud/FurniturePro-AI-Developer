@@ -205,18 +205,22 @@ class PostgreSQLHandoffJournal:
                     "issues": [{"code": "missing_table", "detail": "agent_handoff_events"}],
                 }
             cursor.execute(
-                """SELECT tgname FROM pg_trigger
+                """SELECT tgname,tgenabled FROM pg_trigger
                    WHERE tgrelid=to_regclass('agent_handoff_events')
                      AND NOT tgisinternal"""
             )
-            triggers = {row[0] for row in cursor.fetchall()}
+            trigger_states = {row[0]: row[1] for row in cursor.fetchall()}
             for required in (
                 "agent_handoff_events_no_update_or_delete",
                 "agent_handoff_events_no_truncate",
             ):
-                if required not in triggers:
+                if required not in trigger_states:
                     issues.append({
                         "code": "missing_append_only_trigger", "detail": required,
+                    })
+                elif trigger_states[required] not in ("O", "A"):
+                    issues.append({
+                        "code": "disabled_append_only_trigger", "detail": required,
                     })
             cursor.execute("SELECT COUNT(*) FROM agent_handoff_events")
             count_row = cursor.fetchone()
