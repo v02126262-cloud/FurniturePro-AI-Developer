@@ -8,7 +8,11 @@ from time import sleep
 from unittest.mock import patch
 
 from orchestrator.worker_process_spec import WorkerProcessSpec
-from orchestrator.postgresql_worker_process_slots import (\n    PostgreSQLWorkerProcessSlotRegistry,\n    WorkerProcessSlotReservation,\n)\nfrom orchestrator.supervised_worker_dispatcher import (
+from orchestrator.postgresql_worker_process_slots import (
+    PostgreSQLWorkerProcessSlotRegistry,
+    WorkerProcessSlotReservation,
+)
+from orchestrator.supervised_worker_dispatcher import (
     SupervisedFleetDispatchError,
     run_supervised_worker_fleet,
 )
