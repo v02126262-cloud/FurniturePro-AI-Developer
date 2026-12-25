@@ -121,11 +121,11 @@ class DockerEngineAPIProbe:
         return self._get_object(path)
 
     def list_containers(self, *, all_containers: bool = True, limit: int = 100) -> tuple[Mapping[str, object], ...]:
-        """Return at most 100 container summaries; this endpoint is GET-only."""
+        """Return at most ``limit`` container summaries; this endpoint is GET-only."""
         if not isinstance(all_containers, bool):
             raise ValueError("all_containers must be a boolean.")
-        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
-            raise ValueError("Container inventory limit must be an integer from 1 to 100.")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 101:
+            raise ValueError("Container inventory limit must be an integer from 1 to 101.")
         path = f"/{self._api_version}/containers/json?all={1 if all_containers else 0}&limit={limit}"
         payload = self._get_payload(path)
         if not isinstance(payload, list) or len(payload) > limit:
