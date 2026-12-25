@@ -22,6 +22,16 @@ _EXECUTION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _BUILDER_SEAL = object()
 
 
+def build_worker_execution_id(task_id: str, lease_generation: int) -> str:
+    """Return a bounded, collision-resistant identity for one fenced worker attempt."""
+    if not isinstance(task_id, str) or not task_id.strip():
+        raise DockerSandboxError("A non-empty task ID is required for worker execution identity.")
+    if isinstance(lease_generation, bool) or not isinstance(lease_generation, int) or lease_generation < 1:
+        raise DockerSandboxError("Worker lease generation must be a positive integer.")
+    task_digest = hashlib.sha256(task_id.encode("utf-8")).hexdigest()[:32]
+    return f"exec-{task_digest}-g{lease_generation}"
+
+
 class DockerSandboxError(ValueError):
     """Raised when a Docker sandbox invocation cannot be safely constructed."""
 
