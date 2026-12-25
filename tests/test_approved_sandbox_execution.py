@@ -128,6 +128,26 @@ class ApprovedSandboxExecutionTests(unittest.TestCase):
             self.assertEqual(backend.calls, [])
             self.assertFalse(staged.exists())
 
+    def test_execution_rejects_legacy_task_scoped_identity(self):
+        with SQLiteApprovalLedger(self.db) as ledger:
+            session = prepare_sandbox_session(
+                self.spec, self.plan, str(self.source), self.image,
+            )
+            staged = Path(session.workspace_root)
+            ledger.record_decision(
+                self.plan.task_id, ApprovalStage.SANDBOX_EXECUTION,
+                "human-reviewer", session.manifest.approval_fingerprint, True,
+            )
+            backend = FakeBackend()
+            with self.assertRaisesRegex(RuntimeError, "per-attempt execution ID"):
+                execute_approved_sandbox_session(
+                    session, ledger, FakeProbe(self.image), backend,
+                    expected_daemon_id="PINNED-ROOTLESS-DAEMON",
+                    expected_docker_endpoint="unix:///run/user/1000/docker.sock",
+                )
+            self.assertEqual(backend.calls, [])
+            self.assertFalse(staged.exists())
+
     def test_missing_approval_prevents_docker_and_cleans_session(self):
         with SQLiteApprovalLedger(self.db) as ledger:
             session = prepare_sandbox_session(
