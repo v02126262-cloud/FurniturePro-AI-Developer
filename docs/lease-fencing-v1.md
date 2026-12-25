@@ -31,7 +31,9 @@ class LeaseClaim:
     lease_until: str  # ISO-8601 with an explicit UTC offset
 ```
 
-The SQLite fenced queue API exposes operations shaped around this value rather than accepting a bare worker ID for fenced mutations. `orchestrator.sqlite_execution_store.SQLiteFencedExecutionStore` now composes the queue and run store behind a single-file `FencedExecutionStore` boundary; callers persist a run with `persist_run(run, claim)` and cannot supply a mismatched second database path. This is a local adapter, not a remote backend. Its contract tests cover claim/persist/reload and stale-generation rejection with worker-ID reuse. The queue and run stores still open separate SQLite connections to the same file, and the run-store fence performs the ownership check and run/artifact writes in one `BEGIN IMMEDIATE` transaction.\n\nThe underlying SQLite fenced queue API exposes operations shaped around this value rather than accepting a bare worker ID for fenced mutations:
+The SQLite fenced queue API exposes operations shaped around this value rather than accepting a bare worker ID for fenced mutations. `orchestrator.sqlite_execution_store.SQLiteFencedExecutionStore` now composes the queue and run store behind a single-file `FencedExecutionStore` boundary; callers persist a run with `persist_run(run, claim)` and cannot supply a mismatched second database path. This is a local adapter, not a remote backend. Its contract tests cover claim/persist/reload and stale-generation rejection with worker-ID reuse. The queue and run stores still open separate SQLite connections to the same file, and the run-store fence performs the ownership check and run/artifact writes in one `BEGIN IMMEDIATE` transaction.
+
+The fenced queue API exposes the following operations:
 
 - `claim_next_fenced(worker_id, lease_seconds=..., now=...) -> LeaseClaim | None`
 - `renew_claim(claim, lease_seconds=..., now=...) -> LeaseClaim`
@@ -73,8 +75,9 @@ SQLite remains supported and is still the only implemented backend. The migratio
 3. Implemented: queued controller resume, heartbeat, and run persistence use the generation-bearing claim.
 4. Implemented: stale-generation renew, finish, and save rejection tests, including worker-ID reuse.
 5. Implemented: two concurrent SQLite claimers cannot acquire the same task, and exact lease-expiry boundary behavior is tested. Remaining: higher-contention stress and multi-process integration tests.
-6. Implemented: a local `FencedExecutionStore` facade (`SQLiteFencedExecutionStore`) that hides the queue/run shared-file path and provides one fenced persistence entrypoint.\n7. Not implemented: PostgreSQL adapter, migrations, or remote DB integration.
-7. Remaining: shared adapter contract suite before advertising remote worker support.
+6. Implemented: a local `FencedExecutionStore` facade (`SQLiteFencedExecutionStore`) that hides the queue/run shared-file path and provides one fenced persistence entrypoint.
+7. Not implemented: PostgreSQL adapter, migrations, or remote DB integration.
+8. Remaining: shared adapter contract suite before advertising remote worker support.
 
 ## Explicit non-goals
 

@@ -1,7 +1,8 @@
 name: AI Developer Foundation CI
-# Lease-expiry offset regression coverage
 
 on:
+  # Feature branches are validated by their pull-request runs. Keeping push
+  # validation on main avoids running the full PostgreSQL matrix twice.
   push:
     branches:
       - main
@@ -20,22 +21,9 @@ on:
       - feature/sqlite-claim-acquisition-readback
       - feature/sqlite-mutation-readback-atomicity
       - feature/postgresql-sqlite-queue-parity-contract
+  # Do not maintain a fragile allowlist of base branches: every PR in the
+  # dependency chain must receive the same required checks.
   pull_request:
-    branches:
-      - main
-      - feature/docker-daemon-preflight
-      - feature/remediation-scope-invariant
-      - feature/remote-anchor-reference-service
-      - feature/postgres-persistence-contract
-      - feature/sqlite-migration-atomicity
-      - feature/sqlite-read-snapshot
-      - feature/queue-journal-integrity
-      - feature/fenced-heartbeat-identity
-      - feature/utc-lease-expiry-comparison
-      - feature/sqlite-terminal-readback-atomicity
-      - feature/sqlite-claim-acquisition-readback
-      - feature/sqlite-mutation-readback-atomicity
-      - feature/postgresql-sqlite-queue-parity-contract
   workflow_dispatch:
 
 permissions:
