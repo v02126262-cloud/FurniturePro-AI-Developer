@@ -197,41 +197,68 @@ def inspect_task_queue_recovery(
                             "code": "event_history_gap",
                             "detail": f"event_id={event_id}",
                         })
-                    if event["attempt"] < previous["attempt"]:
-                        issues.append({
-                            "code": "event_attempt_regression",
-                            "detail": f"event_id={event_id}",
-                        })
-                    if event["lease_generation"] < previous["lease_generation"]:
-                        issues.append({
-                            "code": "event_generation_regression",
-                            "detail": f"event_id={event_id}",
-                        })
-                    if event["event_type"] in {"claimed", "reclaimed"}:
-                        if event["attempt"] != previous["attempt"] + 1:
+                    attempt_valid = (
+                        isinstance(event["attempt"], int)
+                        and not isinstance(event["attempt"], bool)
+                        and event["attempt"] >= 0
+                    )
+                    previous_attempt_valid = (
+                        isinstance(previous["attempt"], int)
+                        and not isinstance(previous["attempt"], bool)
+                        and previous["attempt"] >= 0
+                    )
+                    generation_valid = (
+                        isinstance(event["lease_generation"], int)
+                        and not isinstance(event["lease_generation"], bool)
+                        and event["lease_generation"] >= 0
+                    )
+                    previous_generation_valid = (
+                        isinstance(previous["lease_generation"], int)
+                        and not isinstance(previous["lease_generation"], bool)
+                        and previous["lease_generation"] >= 0
+                    )
+                    # Malformed counters are reported by the row-validation
+                    # pass above. Never compare untrusted SQLite values here:
+                    # SQLite's dynamic typing can otherwise raise TypeError
+                    # and abort the read-only diagnostic itself.
+                    if attempt_valid and previous_attempt_valid:
+                        if event["attempt"] < previous["attempt"]:
                             issues.append({
-                                "code": "event_attempt_step",
+                                "code": "event_attempt_regression",
                                 "detail": f"event_id={event_id}",
                             })
-                        # Pre-fencing journals were migrated with generation 0.
-                        # Preserve those histories, but enforce exact increments
-                        # as soon as a generation-bearing claim appears.
-                        if (event["lease_generation"] > 0
-                                and event["lease_generation"] != previous["lease_generation"] + 1):
+                        if event["event_type"] in {"claimed", "reclaimed"}:
+                            if event["attempt"] != previous["attempt"] + 1:
+                                issues.append({
+                                    "code": "event_attempt_step",
+                                    "detail": f"event_id={event_id}",
+                                })
+                        elif event["attempt"] != previous["attempt"]:
                             issues.append({
-                                "code": "event_generation_step",
+                                "code": "event_attempt_unexpected_change",
                                 "detail": f"event_id={event_id}",
                             })
-                    elif event["attempt"] != previous["attempt"]:
-                        issues.append({
-                            "code": "event_attempt_unexpected_change",
-                            "detail": f"event_id={event_id}",
-                        })
-                    elif event["lease_generation"] != previous["lease_generation"]:
-                        issues.append({
-                            "code": "event_generation_unexpected_change",
-                            "detail": f"event_id={event_id}",
-                        })
+                    if generation_valid and previous_generation_valid:
+                        if event["lease_generation"] < previous["lease_generation"]:
+                            issues.append({
+                                "code": "event_generation_regression",
+                                "detail": f"event_id={event_id}",
+                            })
+                        if event["event_type"] in {"claimed", "reclaimed"}:
+                            # Pre-fencing journals were migrated with generation 0.
+                            # Preserve those histories, but enforce exact increments
+                            # as soon as a generation-bearing claim appears.
+                            if (event["lease_generation"] > 0
+                                    and event["lease_generation"] != previous["lease_generation"] + 1):
+                                issues.append({
+                                    "code": "event_generation_step",
+                                    "detail": f"event_id={event_id}",
+                                })
+                        elif event["lease_generation"] != previous["lease_generation"]:
+                            issues.append({
+                                "code": "event_generation_unexpected_change",
+                                "detail": f"event_id={event_id}",
+                            })
                     if occurred_at is not None and previous_time is not None and occurred_at < previous_time:
                         issues.append({
                             "code": "event_time_regression",
