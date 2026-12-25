@@ -119,15 +119,15 @@ class DockerOrphanReconciliationTests(unittest.TestCase):
         item = ContainerInventoryItem(
             "a" * 64,
             {APP_LABEL: "true", NAMESPACE_LABEL: APP_NAMESPACE, EXECUTION_LABEL: "task-1"},
-            "exited", 1_000_001, "daemon-A", 1_000_001,
+            "exited", 1_000_001, "daemon-A", 999_999,
         )
-        self.assertEqual(self.plan([item]).rejected[0].reason, "invalid_finish_time")
+        self.assertEqual(self.plan([item]).rejected[0].reason, "invalid_creation_time")
 
     def test_negative_creation_time_is_rejected(self):
         item = ContainerInventoryItem(
             "a" * 64,
             {APP_LABEL: "true", NAMESPACE_LABEL: APP_NAMESPACE, EXECUTION_LABEL: "task-1"},
-            "exited", 1, "daemon-A", -1,
+            "exited", -1, "daemon-A", 1,
         )
         self.assertEqual(self.plan([item]).rejected[0].reason, "invalid_creation_time")
 
