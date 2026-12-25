@@ -33,7 +33,7 @@ class PostgreSQLDockerRecoveryJournal:
         except Exception as exc:
             raise RecoveryJournalError(
                 f"Could not connect to PostgreSQL recovery journal: {type(exc).__name__}"
-            ) from exc
+            ) from None
         if not callable(getattr(connection, "cursor", None)):
             try:
                 connection.close()
@@ -71,7 +71,7 @@ class PostgreSQLDockerRecoveryJournal:
                 separators=(",", ":"), allow_nan=False,
             )
         except (TypeError, ValueError) as exc:
-            raise RecoveryJournalError("Recovery event payload must be finite JSON data.") from exc
+            raise RecoveryJournalError("Recovery event payload must be finite JSON data.") from None
         if len(encoded.encode("utf-8")) > 16_384:
             raise RecoveryJournalError("Event payload exceeds the 16 KiB limit.")
         cursor.execute(
@@ -193,7 +193,7 @@ class PostgreSQLDockerRecoveryJournal:
             connection.rollback()
             raise RecoveryJournalError(
                 f"Could not reserve PostgreSQL recovery execution: {type(exc).__name__}"
-            ) from exc
+            ) from None
         finally:
             connection.close()
 
@@ -248,7 +248,7 @@ class PostgreSQLDockerRecoveryJournal:
             connection.rollback()
             raise RecoveryJournalError(
                 f"Could not append PostgreSQL recovery evidence: {type(exc).__name__}"
-            ) from exc
+            ) from None
         finally:
             connection.close()
 
@@ -295,7 +295,7 @@ class PostgreSQLDockerRecoveryJournal:
             connection.rollback()
             raise RecoveryJournalError(
                 f"Could not finish PostgreSQL recovery execution: {type(exc).__name__}"
-            ) from exc
+            ) from None
         finally:
             connection.close()
 
@@ -321,7 +321,7 @@ class PostgreSQLDockerRecoveryJournal:
             connection.rollback()
             raise RecoveryJournalError(
                 f"Could not read PostgreSQL recovery journal: {type(exc).__name__}"
-            ) from exc
+            ) from None
         finally:
             connection.close()
 
