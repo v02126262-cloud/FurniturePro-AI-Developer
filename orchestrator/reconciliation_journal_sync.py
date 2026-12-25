@@ -10,6 +10,8 @@ import hashlib
 import json
 import re
 
+_WORKER_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+
 from orchestrator.docker_orphan_reconciliation import DockerReconciliationPlan
 from orchestrator.execution_recovery_journal import (
     RecoveryJournalError, SQLiteDockerRecoveryJournal,
@@ -38,6 +40,18 @@ def journal_reconciliation_plan(
         raise RecoveryJournalError("A SQLite recovery journal is required.")
     if not isinstance(plan, DockerReconciliationPlan) or plan.dry_run is not True or plan.actions:
         raise RecoveryJournalError("Only an action-free dry-run reconciliation plan can be journaled.")
+    # Validate caller metadata even for an empty plan. Without this guard, no
+    # per-record journal.claim() call occurs and malformed worker/time/lease
+    # values would be silently accepted as a successful no-op.
+    if not isinstance(worker_id, str) or not _WORKER_ID.fullmatch(worker_id):
+        raise RecoveryJournalError("Invalid recovery worker ID.")
+    if isinstance(now_epoch, bool) or not isinstance(now_epoch, int) or now_epoch < 0:
+        raise RecoveryJournalError("now_epoch must be a non-negative integer.")
+    if (isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int)
+            or not 30 <= lease_seconds <= 3600):
+        raise RecoveryJournalError("lease_seconds must be between 30 and 3600.")
+    if not isinstance(plan.daemon_id, str) or not plan.daemon_id.strip():
+        raise RecoveryJournalError("A pinned Docker daemon identity is required.")
     canonical = {
         "daemon_id": plan.daemon_id,
         "candidates": [
