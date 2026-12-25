@@ -300,3 +300,38 @@ Docker mutation occurs when any pre-create gate fails.
 Until the durable request contract and parent-owned lease protocol exist,
 Worker Fleet and Sandbox Executor remain separate opt-in capabilities. Fake
 backend tests do not establish production readiness.
+
+## Durable sandbox execution request store
+
+A revisioned request store now records the proposed sandbox input separately from
+human approval and execution authority. The SQLite implementation is
+`SQLiteSandboxExecutionRequestStore`; the shared database adapter is
+`PostgreSQLSandboxExecutionRequestStore`, backed by migration
+`0015_durable_sandbox_execution_requests.sql`. Both store a canonical JSON
+request, SHA-256 request digest, task-scope digest, immutable request revision,
+current lifecycle projection, and append-only transition events.
+
+A request must include the TaskSpec scope digest, plan, source revision,
+immutable image digest, command, resource limits, and writable paths. Revisions
+are sequential and never overwritten. The SQLite implementation uses WAL,
+FULL synchronous durability, transactional writes, content-immutability and
+append-only triggers. PostgreSQL uses a revision primary key, transactional
+event insertion, an advisory lock for revision allocation, immutable content
+guards, and append-only update/delete/truncate protection.
+
+Approval is not a request-store boolean. Linking an approval requires the
+actual approval event to exist in the same database, belong to the same task,
+be a `sandbox_execution` decision, match the exact scope digest, be approved,
+and remain the latest decision for that task. Both adapters recheck the latest
+approval before entering `executing`; PostgreSQL also enforces this in its
+database trigger. An approval binding cannot be silently replaced. A later
+rejection or scope change blocks the execution transition.
+
+The request store is a persistence primitive, not the parent dispatcher. It
+does not stage files, derive an execution ID, own a task lease, heartbeat a
+claim, invoke Docker, or accept provider output as approval. It is not yet
+wired into Worker Fleet or `execute_approved_sandbox_session`. The PostgreSQL
+migration has been added but has not been applied to any operator database.
+Production use still requires migration rollout, adapter integration tests
+against supported PostgreSQL versions, and the parent-owned lease protocol
+described above.
