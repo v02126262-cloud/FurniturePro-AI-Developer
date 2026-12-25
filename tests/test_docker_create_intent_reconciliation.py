@@ -54,6 +54,28 @@ class DockerCreateIntentReconciliationTests(unittest.TestCase):
         self.assertEqual(result.bound_container_id, container_id)
         self.assertEqual(self.journal.get("exec-001").state, "bound")
 
+    def test_ambiguous_intent_can_be_bound_after_unique_inventory_match(self):
+        self.journal.mark_ambiguous(
+            "exec-001", "daemon-A", 4, now_epoch=150,
+            reason="Docker create response was lost",
+        )
+        container_id = "d" * 64
+        result = reconcile_docker_create_intent(
+            FakeProbe((container_id,), (container_id,)), self.journal,
+            "exec-001", now_epoch=200,
+        )
+        self.assertEqual(result.status, "bound")
+        self.assertEqual(self.journal.get("exec-001").state, "bound")
+
+    def test_duplicate_inventory_ids_abort_without_binding(self):
+        container_id = "e" * 64
+        with self.assertRaises(DockerEngineProbeError):
+            reconcile_docker_create_intent(
+                FakeProbe((container_id, container_id), (container_id,)),
+                self.journal, "exec-001", now_epoch=200,
+            )
+        self.assertEqual(self.journal.get("exec-001").state, "pending")
+
     def test_zero_matches_remains_pending(self):
         result = reconcile_docker_create_intent(
             FakeProbe(("a" * 64,)), self.journal, "exec-001", now_epoch=200,
