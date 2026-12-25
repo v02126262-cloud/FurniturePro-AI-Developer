@@ -9,8 +9,8 @@ from dataclasses import dataclass, replace
 import re
 from typing import Mapping
 
-from .agents import Phase, Role, WorkflowError, WorkflowState, advance, roles_for_task, validate_outputs
-from .task_contract import TaskSpec
+from .agents import Phase, ROLE_CATALOG, Role, WorkflowError, WorkflowState, advance, roles_for_task, validate_outputs
+from .task_contract import TaskContractError, TaskSpec, parse_task
 
 MAX_ARTIFACTS_PER_RUN = 40
 MAX_ARTIFACT_CHARS = 20_000
@@ -46,6 +46,94 @@ class TaskRun:
     artifacts: tuple[Artifact, ...] = ()
 
 
+def validate_run_snapshot(run: TaskRun) -> None:
+    """Validate persisted/in-memory task and artifact history before any handoff."""
+    if not isinstance(run, TaskRun):
+        raise DispatchError("A valid TaskRun is required.")
+    if not isinstance(run.task_id, str) or not _TASK_ID.fullmatch(run.task_id):
+        raise DispatchError("TaskRun contains an invalid task ID.")
+    if not isinstance(run.spec, TaskSpec):
+        raise DispatchError("TaskRun contains an invalid task specification.")
+    try:
+        canonical_spec = parse_task({
+            "task": run.spec.task,
+            "project": run.spec.project,
+            "allowed_paths": list(run.spec.allowed_paths),
+            "required_capabilities": list(run.spec.required_capabilities),
+            "required_roles": list(run.spec.required_roles),
+            "priority": run.spec.priority,
+        })
+    except (TaskContractError, TypeError) as exc:
+        raise DispatchError("TaskRun task specification failed contract validation.") from exc
+    if canonical_spec != run.spec:
+        raise DispatchError("TaskRun task specification is not canonical.")
+    if not isinstance(run.workflow, WorkflowState) or not isinstance(run.workflow.phase, Phase):
+        raise DispatchError("TaskRun contains an invalid workflow state.")
+    if not isinstance(run.workflow.history, tuple) or not run.workflow.history:
+        raise DispatchError("Workflow history must be a non-empty immutable tuple.")
+    valid_phases = tuple(item.value for item in Phase)
+    history = run.workflow.history
+    if (history[0] != Phase.INTAKE.value or history[-1] != run.workflow.phase.value
+            or any(not isinstance(item, str) or item not in valid_phases for item in history)
+            or len(history) > len(Phase)):
+        raise DispatchError("Workflow history does not match the current phase.")
+    path = (Phase.INTAKE.value, Phase.PLANNING.value, Phase.SPECIALIST_WORK.value,
+            Phase.QA.value, Phase.INDEPENDENT_REVIEW.value,
+            Phase.HUMAN_ACCEPTANCE.value, Phase.COMPLETE.value)
+    for previous, current in zip(history, history[1:]):
+        if current == Phase.BLOCKED.value:
+            if previous in {Phase.COMPLETE.value, Phase.BLOCKED.value}:
+                raise DispatchError("Workflow history contains an invalid blocked transition.")
+        elif previous not in path or current not in path or path.index(current) != path.index(previous) + 1:
+            raise DispatchError("Workflow history contains a skipped or reversed phase.")
+    if not isinstance(run.assignments, tuple):
+        raise DispatchError("Role assignments must be an immutable tuple.")
+    assignment_by_role = {}
+    for assignment in run.assignments:
+        if (not isinstance(assignment, Assignment) or not isinstance(assignment.role, Role)
+                or not isinstance(assignment.phase, Phase) or assignment.role in assignment_by_role):
+            raise DispatchError("TaskRun contains malformed or duplicate role assignments.")
+        assignment_by_role[assignment.role] = assignment.phase
+    expected_phase = {
+        Role.COORDINATOR: Phase.INTAKE,
+        Role.TECHNICAL_LEAD: Phase.PLANNING,
+        Role.SPECIALIST_ENGINEER: Phase.SPECIALIST_WORK,
+        Role.QA_ENGINEER: Phase.QA,
+        Role.SECURITY_REVIEWER: Phase.INDEPENDENT_REVIEW,
+        Role.INDEPENDENT_REVIEWER: Phase.INDEPENDENT_REVIEW,
+    }
+    if any(expected_phase[role] != phase for role, phase in assignment_by_role.items()):
+        raise DispatchError("Role assignment does not match the role catalog.")
+    if not isinstance(run.artifacts, tuple) or len(run.artifacts) > MAX_ARTIFACTS_PER_RUN:
+        raise DispatchError("Artifact history must be a bounded immutable tuple.")
+    seen_ids = set()
+    seen_outputs = set()
+    phase_position = {item.value: index for index, item in enumerate(Phase)}
+    for artifact in run.artifacts:
+        if (not isinstance(artifact, Artifact) or artifact.task_id != run.task_id
+                or not isinstance(artifact.role, Role) or not isinstance(artifact.phase, Phase)
+                or not isinstance(artifact.kind, str) or not isinstance(artifact.content, str)
+                or not artifact.content.strip() or artifact.content != artifact.content.strip()
+                or len(artifact.content) > MAX_ARTIFACT_CHARS):
+            raise DispatchError("TaskRun contains a malformed artifact.")
+        expected_id = f"{run.task_id}:{artifact.role.value}:{artifact.kind}"
+        assignment_phase = assignment_by_role.get(artifact.role)
+        required = next(item.required_outputs for item in ROLE_CATALOG if item.role == artifact.role)
+        key = (artifact.role, artifact.kind)
+        if (artifact.artifact_id != expected_id or artifact.artifact_id in seen_ids
+                or key in seen_outputs or artifact.kind not in required
+                or assignment_phase != artifact.phase
+                or artifact.phase.value not in history
+                or phase_position[artifact.phase.value] > phase_position[run.workflow.phase.value]):
+            raise DispatchError("TaskRun artifact history has a forged, duplicate, or out-of-phase record.")
+        seen_ids.add(artifact.artifact_id)
+        seen_outputs.add(key)
+    for flag in ("human_plan_approved", "human_implementation_approved", "qa_passed",
+                 "independent_review_passed", "human_final_accepted"):
+        if not isinstance(getattr(run.workflow, flag), bool):
+            raise DispatchError(f"Workflow field {flag} must be a boolean.")
+
+
 def create_run(spec: TaskSpec, task_id: str, *, needs_code: bool = True,
                needs_security: bool = True) -> TaskRun:
     """Create an isolated in-memory run with a stable role-to-phase plan."""
@@ -77,6 +165,7 @@ def current_assignments(run: TaskRun) -> tuple[Role, ...]:
 def advance_run(run: TaskRun, target: Phase, *, human_approval: bool = False,
                 qa_passed: bool = False, review_passed: bool = False) -> TaskRun:
     """Return a new run after a validated one-step workflow transition."""
+    validate_run_snapshot(run)
     if target != Phase.BLOCKED:
         missing_roles = tuple(
             role for role in current_assignments(run)
@@ -98,8 +187,9 @@ def advance_run(run: TaskRun, target: Phase, *, human_approval: bool = False,
 def record_role_outputs(run: TaskRun, role: Role,
                         outputs: Mapping[str, str]) -> TaskRun:
     """Validate a role's complete output contract and append immutable artifacts."""
-    if role not in current_assignments(run):
-        raise DispatchError(f"{role.value} is not assigned in phase {run.workflow.phase.value}.")
+    validate_run_snapshot(run)
+    if not isinstance(role, Role) or role not in current_assignments(run):
+        raise DispatchError("The requested role is not assigned in the current workflow phase.")
     if not isinstance(outputs, Mapping):
         raise DispatchError("outputs must be a mapping of artifact kind to text.")
     try:

@@ -40,8 +40,12 @@
 - [x] Add a local manual approval-recording CLI that requires explicit database paths and never starts execution.
 - [x] Require exact-scope durable human intake approval before a queued task can enter its first provider call; blocked-task requeue remains explicit and audited.
 - [x] Connect assigned agent roles to the provider gateway with strict JSON output validation.
-- Make every handoff explicit and auditable.
-- Validate structured agent outputs before accepting them.
+- [x] Make every SQLite-backed agent role handoff explicit and auditable with persisted artifact digests, idempotent event keys, and resume-time reconciliation.
+- [x] Validate structured agent outputs and restored task/artifact snapshots before accepting an agent handoff.
+- [x] Add an optional HTTPS handoff-anchor client with verified TLS, bounded payloads/timeouts, strong ETags, conditional compare-and-swap, and fail-closed error handling; no endpoint is configured.
+- [x] Wire optional signed external-anchor verification into controller resume and reconcile the anchor after each durable role handoff; bootstrap is an explicit operator action and missing anchors fail closed.
+- [x] Add versioned signing-key IDs, bounded verification keyrings, backward verification for legacy envelopes, and a documented staged rotation procedure; secret-manager provisioning remains deployment work.
+- [ ] Deploy and independently secure the remote anchor service; verify atomic server-side CAS, authorization, durability, backup/restore, key rotation, and rollback/fork rejection before production activation.
 
 ## Stage 4 — isolated execution sandbox
 

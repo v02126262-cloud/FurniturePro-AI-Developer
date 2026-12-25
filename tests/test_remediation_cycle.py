@@ -55,6 +55,34 @@ class RemediationCycleTests(unittest.TestCase):
             workspace_audit_passed=True,
         )
 
+    def test_remediation_rejects_handoff_with_forged_decision_flag(self):
+        handoff = self.failed_handoff()
+        forged = replace(handoff, requires_remediation=False)
+        with self.assertRaises(RemediationError):
+            create_remediation_cycle(spec=self.spec, handoff=forged)
+
+    def test_remediation_rejects_handoff_with_missing_blockers(self):
+        handoff = self.failed_handoff()
+        forged = replace(handoff, remediation_items=())
+        with self.assertRaises(RemediationError):
+            create_remediation_cycle(spec=self.spec, handoff=forged)
+
+    def test_remediation_rejects_handoff_with_forged_report_pass(self):
+        handoff = self.failed_handoff()
+        forged = replace(handoff, report=replace(handoff.report, passed=True))
+        with self.assertRaises(RemediationError):
+            create_remediation_cycle(spec=self.spec, handoff=forged)
+
+    def test_remediation_rejects_malformed_audit_finding(self):
+        handoff = self.failed_handoff()
+        malformed_finding = replace(handoff.report.findings[0], severity=99)
+        forged_report = replace(
+            handoff.report, findings=(malformed_finding,) + handoff.report.findings[1:]
+        )
+        forged = replace(handoff, report=forged_report)
+        with self.assertRaises(RemediationError):
+            create_remediation_cycle(spec=self.spec, handoff=forged)
+
     def test_creates_scoped_request_with_parent_link(self):
         cycle = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
         self.assertEqual(CycleStatus.NEEDS_AUTHORIZATION, cycle.status)
@@ -63,6 +91,18 @@ class RemediationCycleTests(unittest.TestCase):
         self.assertEqual(("src", "tests"), request.allowed_paths)
         self.assertIn("QA_NOT_PASSED", request.finding_codes)
         self.assertEqual(1, request.attempt)
+
+    def test_authorization_lookup_rejects_tampered_cycle_snapshot(self):
+        first = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
+        tampered = replace(first, max_attempts=99)
+        with self.assertRaises(RemediationError):
+            authorize_remediation_request(tampered, first.attempts[-1].remediation_id)
+
+    def test_authorization_lookup_rejects_malformed_attempt_history(self):
+        first = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
+        malformed = replace(first, attempts=(first.attempts[0], first.attempts[0]))
+        with self.assertRaises(RemediationError):
+            authorize_remediation_request(malformed, first.attempts[-1].remediation_id)
 
     def test_exact_request_lookup_requires_matching_id(self):
         cycle = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
@@ -119,6 +159,94 @@ class RemediationCycleTests(unittest.TestCase):
         request = first.attempts[-1]
         self.assertEqual(self.spec.allowed_paths, request.allowed_paths)
         self.assertNotIn("docs", request.allowed_paths)
+
+    def test_tampered_attempt_limit_is_rejected(self):
+        first = create_remediation_cycle(
+            spec=self.spec, handoff=self.failed_handoff(), max_attempts=2
+        )
+        tampered = replace(first, max_attempts=99)
+        with self.assertRaises(RemediationError):
+            record_remediation_result(
+                tampered, spec=self.spec, handoff=self.failed_handoff()
+            )
+
+    def test_non_boolean_audit_result_is_rejected(self):
+        first = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
+        malformed = replace(first, latest_audit_passed=0)
+        with self.assertRaises(RemediationError):
+            record_remediation_result(
+                malformed, spec=self.spec, handoff=self.failed_handoff()
+            )
+
+    def test_malformed_attempt_history_is_rejected(self):
+        first = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
+        malformed = replace(first, attempts=(first.attempts[0], first.attempts[0]))
+        with self.assertRaises(RemediationError):
+            record_remediation_result(
+                malformed, spec=self.spec, handoff=self.failed_handoff()
+            )
+
+    def test_boolean_attempt_number_is_rejected(self):
+        first = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
+        request = replace(first.attempts[0], attempt=True)
+        malformed = replace(first, attempts=(request,))
+        with self.assertRaises(RemediationError):
+            record_remediation_result(
+                malformed, spec=self.spec, handoff=self.failed_handoff()
+            )
+
+    def test_authorization_lookup_rejects_traversal_in_stored_scope(self):
+        first = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
+        request = replace(first.attempts[0], allowed_paths=("src/../.git",))
+        malformed = replace(first, attempts=(request,))
+        with self.assertRaises(RemediationError):
+            authorize_remediation_request(malformed, request.remediation_id)
+
+    def test_authorization_lookup_rejects_oversized_prompt(self):
+        first = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
+        request = replace(first.attempts[0], prompt="x" * 12_001)
+        malformed = replace(first, attempts=(request,))
+        with self.assertRaises(RemediationError):
+            authorize_remediation_request(malformed, request.remediation_id)
+
+    def test_mutable_or_non_string_path_payload_is_rejected(self):
+        first = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
+        request = replace(first.attempts[0], allowed_paths=["src", 7])
+        malformed = replace(first, attempts=(request,))
+        with self.assertRaises(RemediationError):
+            record_remediation_result(
+                malformed, spec=self.spec, handoff=self.failed_handoff()
+            )
+
+    def test_terminal_status_requires_matching_audit_evidence(self):
+        first = create_remediation_cycle(spec=self.spec, handoff=self.failed_handoff())
+        malformed = replace(first, status=CycleStatus.PASSED)
+        with self.assertRaises(RemediationError):
+            record_remediation_result(
+                malformed, spec=self.spec, handoff=self.failed_handoff()
+            )
+
+    def test_scope_expansion_is_rejected_on_next_attempt(self):
+        first = create_remediation_cycle(
+            spec=self.spec, handoff=self.failed_handoff(), max_attempts=2
+        )
+        expanded = replace(self.spec, allowed_paths=("src", "tests", "docs"))
+        with self.assertRaises(RemediationError):
+            record_remediation_result(
+                first, spec=expanded, handoff=self.failed_handoff(security=True)
+            )
+
+    def test_project_or_task_change_is_rejected_on_next_attempt(self):
+        first = create_remediation_cycle(
+            spec=self.spec, handoff=self.failed_handoff(), max_attempts=2
+        )
+        changed_project = replace(self.spec, project="other-project")
+        changed_task = replace(self.spec, task="Different task")
+        for changed in (changed_project, changed_task):
+            with self.subTest(spec=changed), self.assertRaises(RemediationError):
+                record_remediation_result(
+                    first, spec=changed, handoff=self.failed_handoff(security=True)
+                )
 
     def test_clean_audit_creates_no_remediation_request(self):
         cycle = create_remediation_cycle(spec=self.spec, handoff=self.passed_handoff())

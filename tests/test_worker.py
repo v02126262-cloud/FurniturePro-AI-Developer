@@ -1,9 +1,12 @@
+import sqlite3
+from dataclasses import replace
 import tempfile
 import unittest
 from pathlib import Path
 
 from orchestrator.approvals import ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
-from orchestrator.dispatcher import create_run
+from orchestrator.dispatcher import Artifact, create_run
+from orchestrator.agents import Phase, Role
 from orchestrator.providers import ProviderConfig, ProviderFailure, ProviderGateway
 from orchestrator.task_contract import TaskSpec
 from orchestrator.storage import SQLiteRunStore
@@ -218,6 +221,44 @@ class WorkerIterationTests(unittest.TestCase):
             self.assertEqual(self.queue.get(task_id).status, QueueStatus.BLOCKED)
         finally:
             ledger.close()
+
+    def test_worker_fails_closed_when_handoff_journal_is_corrupt_before_claim(self):
+        from orchestrator.handoff_journal import SQLiteHandoffJournal
+        from orchestrator.worker import WorkerError
+        with SQLiteHandoffJournal(self.db) as journal:
+            journal.record_handoff(
+                task_id="journal-task", from_agent="lead", to_agent="qa",
+                phase="qa", artifact_digests=("a" * 64,),
+                idempotency_key="journal-event-1", occurred_at=1,
+            )
+        with sqlite3.connect(self.db) as connection:
+            connection.execute("DROP TRIGGER agent_handoff_events_no_update")
+            connection.execute(
+                "UPDATE agent_handoff_events SET phase='tampered' WHERE sequence=1"
+            )
+        with self.assertRaises(WorkerError):
+            run_one_iteration(
+                "worker-corrupt-handoff", NeverCalledGateway(),
+                self.queue, self.store, self.approvals,
+            )
+        self.assertIsNone(self.queue.get("unrelated-task"))
+
+    def test_worker_rejects_missing_handoff_journal_when_artifacts_exist(self):
+        from orchestrator.worker import WorkerError
+        spec = TaskSpec("Existing artifact task", "AI Developer", ("src/a.py",))
+        run = create_run(spec, "legacy-artifact-task")
+        run = replace(run, artifacts=(Artifact(
+            "legacy-artifact-1", run.task_id, Role.COORDINATOR,
+            "task_record", "Captured task scope", Phase.INTAKE,
+        ),))
+        self.store.save(run)
+        with sqlite3.connect(self.db) as connection:
+            connection.execute("DROP TABLE IF EXISTS agent_handoff_events")
+        with self.assertRaises(WorkerError):
+            run_one_iteration(
+                "worker-missing-handoff", NeverCalledGateway(),
+                self.queue, self.store, self.approvals,
+            )
 
     def test_worker_fails_closed_when_provider_journal_is_corrupt(self):
         task_id = "worker-recovery-corrupt"
