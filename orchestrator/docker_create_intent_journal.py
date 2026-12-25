@@ -223,7 +223,7 @@ class SQLiteDockerCreateIntentJournal:
         self._validate(execution_id, daemon_id, generation, now_epoch)
         if not isinstance(container_id, str) or not _CONTAINER_ID.fullmatch(container_id):
             raise DockerCreateIntentError("A canonical full container ID is required.")
-        if evidence not in _EVIDENCE:
+        if not isinstance(evidence, str) or evidence not in _EVIDENCE:
             raise DockerCreateIntentError("Unsupported container binding evidence.")
         try:
             self._db.execute("BEGIN IMMEDIATE")
