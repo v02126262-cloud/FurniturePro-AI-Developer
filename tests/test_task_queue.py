@@ -26,6 +26,29 @@ class SQLiteTaskQueueTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_claim_next_returns_transaction_snapshot_without_post_commit_read(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("claim-readback", TASK, now=self.now)
+
+            def fail_post_commit_read(_task_id):
+                raise sqlite3.OperationalError("simulated post-commit read failure")
+
+            queue.get = fail_post_commit_read
+            claimed = queue.claim_next("worker-a", now=self.now)
+            self.assertEqual(claimed.task_id, "claim-readback")
+            self.assertEqual(claimed.status, QueueStatus.CLAIMED)
+            self.assertEqual(claimed.worker_id, "worker-a")
+            self.assertEqual(claimed.attempts, 1)
+
+            queue.get = SQLiteTaskQueue.get.__get__(queue, SQLiteTaskQueue)
+            persisted = queue.get("claim-readback")
+            self.assertEqual(persisted.status, QueueStatus.CLAIMED)
+            self.assertEqual(persisted.worker_id, "worker-a")
+            self.assertEqual(
+                [event.event_type for event in queue.events_for("claim-readback")],
+                ["enqueued", "claimed"],
+            )
+
     def test_claim_prefers_higher_priority_then_fifo_and_keeps_legacy_default(self):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("low-old", {**TASK, "priority": -5}, now=self.now)

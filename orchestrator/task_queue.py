@@ -461,8 +461,17 @@ class SQLiteTaskQueue:
                 row["task_id"], "reclaimed" if was_expired_claim else "claimed",
                 worker_id, stamp, row["status"], "claimed", row["attempts"] + 1,
             )
+            # Read the acquired task under the same write transaction. If a
+            # later read failed after commit, the worker would miss its lease
+            # while the task remained claimed until expiry.
+            claimed_row = self._connection.execute(
+                "SELECT * FROM queued_tasks WHERE task_id=?", (row["task_id"],)
+            ).fetchone()
+            if claimed_row is None:
+                raise QueueError("The acquired queue row could not be read before commit.")
+            claimed_task = _decode(claimed_row)
             self._connection.commit()
-            return self.get(row["task_id"])
+            return claimed_task
         except QueueError:
             self._connection.rollback()
             raise
