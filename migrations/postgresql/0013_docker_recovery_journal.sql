@@ -68,6 +68,7 @@ BEGIN
     NEW.updated_at := database_now;
     IF NEW.execution_id IS DISTINCT FROM OLD.execution_id
        OR NEW.container_id IS DISTINCT FROM OLD.container_id
+       OR database_now < OLD.updated_at
        OR OLD.status <> 'reserved' THEN
         RAISE EXCEPTION 'Docker recovery execution identity or terminal state is immutable'
             USING ERRCODE = '55000';
