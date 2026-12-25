@@ -14,6 +14,7 @@ from orchestrator.postgresql_worker_process_slots import (
     WorkerProcessSlotReservation,
 )
 from orchestrator.supervised_worker_dispatcher import (
+    _STOP_CALLBACK_WATCHER_SLOT,
     SupervisedFleetDispatchError,
     run_supervised_worker_fleet,
 )
@@ -407,6 +408,14 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
                 launcher.assert_called_once()
         finally:
             release_callback.set()
+            deadline = monotonic() + 2
+            while monotonic() < deadline:
+                if _STOP_CALLBACK_WATCHER_SLOT.acquire(blocking=False):
+                    _STOP_CALLBACK_WATCHER_SLOT.release()
+                    break
+                sleep(0.01)
+            else:
+                self.fail("Blocked callback watcher did not release its bounded slot.")
 
         self.assertTrue(first.cancelled)
         self.assertTrue(second.cancelled)
