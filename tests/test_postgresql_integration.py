@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 from threading import Barrier, Event
+from time import monotonic
 import shutil
 import subprocess
 import tempfile
@@ -39,7 +40,10 @@ from orchestrator.github_issue_source import IssueBatch, IssueTask
 from orchestrator.postgresql_issue_intake import PostgreSQLIssueIntake
 from orchestrator.postgresql_approvals import PostgreSQLApprovalLedger
 from orchestrator.postgresql_migrations import MigrationError, PostgreSQLMigrationRunner
-from orchestrator.postgresql_worker_process_slots import PostgreSQLWorkerProcessSlotRegistry
+from orchestrator.postgresql_worker_process_slots import (
+    PostgreSQLWorkerProcessSlotRegistry,
+    PostgreSQLWorkerSlotError,
+)
 from orchestrator.postgresql_fenced_run_store import PostgreSQLFencedRunStore
 from orchestrator.postgresql_execution_store import PostgreSQLFencedExecutionStore
 from orchestrator.storage_interfaces import FencedExecutionStore
@@ -362,6 +366,27 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(cls.schema))
         )
         cls.admin.commit()
+
+    def test_process_slot_registry_bounds_advisory_lock_wait(self):
+        blocker = self.connect()
+        try:
+            blocker.execute(
+                "SELECT pg_advisory_xact_lock(%s,%s)", (731904221, 1),
+            )
+            registry = PostgreSQLWorkerProcessSlotRegistry(
+                self.connect, lock_timeout_ms=150, statement_timeout_ms=1000,
+            )
+            started = monotonic()
+            with self.assertRaises(PostgreSQLWorkerSlotError):
+                registry.reserve(
+                    "integration-lock-timeout", "worker-lock-timeout",
+                    capacity=1, lease_seconds=30,
+                )
+            elapsed = monotonic() - started
+            self.assertLess(elapsed, 2.0)
+        finally:
+            blocker.rollback()
+            blocker.close()
 
     def test_global_process_slot_capacity_serializes_independent_dispatchers(self):
         barrier = Barrier(2)
