@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 import unittest
 from contextlib import contextmanager
-from threading import Lock
+from threading import Event, Lock
 from time import sleep
 from unittest.mock import patch
 
@@ -225,6 +225,52 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
         launch.assert_not_called()
         self.assertEqual(report.workers_failed, 1)
         self.assertEqual(report.results[0].error_code, "GlobalProcessCapacityReached")
+
+    def test_stalled_heartbeat_does_not_block_dispatcher_or_release_slot(self):
+        renew_started = Event()
+        allow_renew_to_finish = Event()
+
+        class StalledRegistry(PostgreSQLWorkerProcessSlotRegistry):
+            def __init__(self):
+                self.released = 0
+
+            def reserve(self, scope_id, worker_id, *, capacity, lease_seconds):
+                return WorkerProcessSlotReservation(
+                    scope_id, worker_id, uuid4(), 1, datetime.now(timezone.utc),
+                )
+
+            def renew(self, reservation_id, generation, *, lease_seconds):
+                renew_started.set()
+                allow_renew_to_finish.wait(timeout=10)
+                return True
+
+            def release(self, reservation_id, generation):
+                self.released += 1
+                return True
+
+        registry = StalledRegistry()
+
+        def launch(*args, **kwargs):
+            self.assertTrue(renew_started.wait(timeout=4))
+            return object()
+
+        try:
+            with patch_sqlite_launcher(side_effect=launch):
+                report = run_supervised_worker_fleet(
+                    ["worker-heartbeat-stall"], lambda worker_id: self.spec(worker_id),
+                    lambda worker_id: ("test-api-key", None),
+                    max_parallel_workers=1, slot_registry=registry,
+                    slot_scope_id="shared-fleet", global_capacity=1,
+                    slot_lease_seconds=5,
+                )
+            self.assertEqual(report.workers_failed, 1)
+            self.assertEqual(
+                report.results[0].error_code,
+                "ProcessSlotHeartbeatShutdownUnconfirmed",
+            )
+            self.assertEqual(registry.released, 0)
+        finally:
+            allow_renew_to_finish.set()
 
     def test_uncertain_child_cleanup_keeps_global_slot_for_ttl_recovery(self):
         class TrackingRegistry(PostgreSQLWorkerProcessSlotRegistry):
