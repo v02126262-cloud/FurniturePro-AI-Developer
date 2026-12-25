@@ -394,7 +394,7 @@ class LinuxParentDeathProtectionTests(unittest.TestCase):
                 "install_linux_parent_death_signal(sys.argv[1], sys.argv[2], sys.argv[3])\n"
                 "grandchild = subprocess.Popen((sys.executable, '-c', 'import time; time.sleep(60)'), start_new_session=True)\n"
                 "with open(sys.argv[4], 'w', encoding='ascii') as marker:\n"
-                "    marker.write(f"{os.getpid()} {grandchild.pid}"); marker.flush(); os.fsync(marker.fileno())\n"
+                "    marker.write(str(os.getpid()) + ' ' + str(grandchild.pid)); marker.flush(); os.fsync(marker.fileno())\n"
                 "time.sleep(60)\n"
             )
             helper_code = (
