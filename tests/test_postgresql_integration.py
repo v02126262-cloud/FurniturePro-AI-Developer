@@ -946,21 +946,24 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
 
     def test_postgresql_recovery_journal_lease_and_event_times_use_database_clock(self):
         journal = PostgreSQLDockerRecoveryJournal(self.connect)
+        with self.connect() as connection:
+            before = int(connection.execute(
+                "SELECT floor(extract(epoch from clock_timestamp()))::bigint"
+            ).fetchone()[0])
         claim = journal.claim(
             "pg-recovery-db-clock", "9" * 64, "worker-clock",
             lease_seconds=60,
         )
+        events = journal.events("pg-recovery-db-clock")
         with self.connect() as connection:
-            database_now = int(connection.execute(
+            after = int(connection.execute(
                 "SELECT floor(extract(epoch from clock_timestamp()))::bigint"
             ).fetchone()[0])
-        remaining = claim.lease_until - database_now
-        self.assertGreaterEqual(remaining, 58)
-        self.assertLessEqual(remaining, 60)
-        events = journal.events("pg-recovery-db-clock")
+        self.assertGreaterEqual(claim.lease_until, before + 60)
+        self.assertLessEqual(claim.lease_until, after + 60)
         self.assertEqual(len(events), 1)
-        self.assertGreaterEqual(events[0].occurred_at, database_now - 2)
-        self.assertLessEqual(events[0].occurred_at, database_now)
+        self.assertGreaterEqual(events[0].occurred_at, before)
+        self.assertLessEqual(events[0].occurred_at, after)
 
     def test_postgresql_recovery_journal_claim_is_exclusive_and_terminal(self):
         journal = PostgreSQLDockerRecoveryJournal(self.connect)
