@@ -43,6 +43,7 @@ class ReconciliationJournalSyncTests(unittest.TestCase):
             {"worker_id": "planner-1", "now_epoch": -1, "lease_seconds": 300},
             {"worker_id": "planner-1", "now_epoch": self.now, "lease_seconds": 5},
             {"worker_id": "planner-1", "now_epoch": True, "lease_seconds": 300},
+            {"worker_id": "planner-1", "now_epoch": 2**63, "lease_seconds": 300},
         )
         for kwargs in invalid_calls:
             with self.subTest(kwargs=kwargs):
