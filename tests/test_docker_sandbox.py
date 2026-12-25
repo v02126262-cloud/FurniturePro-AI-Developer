@@ -2,7 +2,7 @@ import unittest
 from dataclasses import replace
 
 from orchestrator.docker_sandbox import (
-    DockerSandboxError, build_docker_invocation, docker_sandbox_fingerprint,
+    DockerSandboxError, build_docker_invocation, build_worker_execution_id, docker_sandbox_fingerprint,
     require_builder_issued_invocation,
 )
 from orchestrator.sandbox import build_sandbox_plan
@@ -41,6 +41,16 @@ class DockerSandboxBuilderTests(unittest.TestCase):
         self.assertEqual(result.argv[-3:], ("-m", "unittest", "tests.test_feature"))
         self.assertEqual(len(result.writable_mounts), 1)
         self.assertIn("dst=/workspace/src/feature.py,rw", result.writable_mounts[0])
+
+    def test_worker_execution_id_is_fenced_by_lease_generation(self):
+        first = build_worker_execution_id("task-42", 4)
+        second = build_worker_execution_id("task-42", 5)
+        other_task = build_worker_execution_id("task-43", 4)
+        self.assertNotEqual(first, second)
+        self.assertNotEqual(first, other_task)
+        self.assertRegex(first, r"^exec-[0-9a-f]{32}-g4$")
+        with self.assertRaises(DockerSandboxError):
+            build_worker_execution_id("task-42", 0)
 
     def test_execution_id_is_per_attempt_and_bound_to_label_and_fingerprint(self):
         first = build_docker_invocation(
