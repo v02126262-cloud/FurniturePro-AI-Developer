@@ -287,6 +287,8 @@ class SQLiteSandboxExecutionRequestStore:
             raise SandboxRequestError("Unknown sandbox request state.")
         if new_state not in _TRANSITIONS[expected_state]:
             raise SandboxRequestError("Illegal sandbox request state transition.")
+        if new_state == "approved":
+            raise SandboxRequestError("Approval state can only be entered by linking a verified human approval event.")
         if not isinstance(actor_id, str) or not actor_id.strip() or len(actor_id) > 100:
             raise SandboxRequestError("A bounded non-empty actor ID is required.")
         if isinstance(now_epoch, bool) or not isinstance(now_epoch, int) or now_epoch < 0:
