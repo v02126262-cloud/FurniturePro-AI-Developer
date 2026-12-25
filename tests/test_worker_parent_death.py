@@ -394,7 +394,7 @@ class LinuxParentDeathProtectionTests(unittest.TestCase):
                 "install_linux_parent_death_signal(sys.argv[1], sys.argv[2], sys.argv[3])\n"
                 "grandchild = subprocess.Popen((sys.executable, '-c', 'import time; time.sleep(60)'), start_new_session=True)\n"
                 "with open(sys.argv[4], 'w', encoding='ascii') as marker:\n"
-                "    marker.write(str(grandchild.pid)); marker.flush(); os.fsync(marker.fileno())\n"
+                "    marker.write(f"{os.getpid()} {grandchild.pid}"); marker.flush(); os.fsync(marker.fileno())\n"
                 "time.sleep(60)\n"
             )
             helper_code = (
@@ -415,13 +415,21 @@ class LinuxParentDeathProtectionTests(unittest.TestCase):
                 (sys.executable, "-c", helper_code, project_root, marker_path, worker_code),
                 cwd=project_root, env=helper_env, close_fds=True,
             )
-            escaped_pid = None
+            worker_pid = escaped_pid = None
             try:
                 self.assertEqual(helper.wait(timeout=10.0), 0)
                 with open(marker_path, encoding="ascii") as marker:
-                    escaped_pid = int(marker.read().strip())
-                # The Worker should die from PDEATHSIG, but the new-session
-                # descendant is intentionally outside its process group.
+                    worker_pid, escaped_pid = map(int, marker.read().split())
+                # PDEATHSIG must kill the Worker; its new-session descendant
+                # remains alive because it no longer belongs to the Worker PGID.
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    state = self._process_state(worker_pid)
+                    if state is None or state in {"Z", "X"}:
+                        break
+                    time.sleep(0.02)
+                else:
+                    self.fail("Worker survived parent death despite its PDEATHSIG guard.")
                 deadline = time.monotonic() + 3.0
                 while time.monotonic() < deadline:
                     state = self._process_state(escaped_pid)
