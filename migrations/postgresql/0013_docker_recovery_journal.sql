@@ -44,7 +44,7 @@ BEGIN
     NEW.updated_at := database_now;
     IF NEW.status <> 'reserved' OR NEW.generation <> 1
        OR NEW.worker_id IS NULL OR NEW.lease_until IS NULL
-       OR NEW.lease_until < database_now + 30
+       OR NEW.lease_until < database_now + 29
        OR NEW.lease_until > database_now + 3600 THEN
         RAISE EXCEPTION 'Docker recovery executions must start with generation one and a live owner'
             USING ERRCODE = '55000';
@@ -75,7 +75,7 @@ BEGIN
     END IF;
     IF NEW.status = 'reserved' THEN
         IF NEW.generation <> OLD.generation + 1 OR OLD.lease_until > database_now
-           OR NEW.lease_until < database_now + 30
+           OR NEW.lease_until < database_now + 29
            OR NEW.lease_until > database_now + 3600 THEN
             RAISE EXCEPTION 'Docker recovery reclaim requires an expired lease and one generation advance'
                 USING ERRCODE = '55000';
