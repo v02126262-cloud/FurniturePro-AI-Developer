@@ -2,11 +2,12 @@ import unittest
 from dataclasses import replace
 
 from orchestrator.docker_sandbox import (
-    DockerSandboxError, build_docker_invocation, build_worker_execution_id, docker_sandbox_fingerprint,
+    DockerSandboxError, build_docker_invocation, build_worker_execution_id, build_worker_execution_id_from_claim, docker_sandbox_fingerprint,
     require_builder_issued_invocation,
 )
 from orchestrator.sandbox import build_sandbox_plan
 from orchestrator.task_contract import TaskSpec
+from orchestrator.task_queue import LeaseClaim
 
 
 class DockerSandboxBuilderTests(unittest.TestCase):
@@ -51,6 +52,15 @@ class DockerSandboxBuilderTests(unittest.TestCase):
         self.assertRegex(first, r"^exec-[0-9a-f]{32}-g4$")
         with self.assertRaises(DockerSandboxError):
             build_worker_execution_id("task-42", 0)
+
+    def test_execution_identity_comes_from_original_lease_claim(self):
+        claim = LeaseClaim("task-42", "worker-a", 9, "2026-12-25T10:00:00+00:00")
+        self.assertEqual(
+            build_worker_execution_id_from_claim(claim),
+            build_worker_execution_id("task-42", 9),
+        )
+        with self.assertRaises(DockerSandboxError):
+            build_worker_execution_id_from_claim(object())
 
     def test_execution_id_is_per_attempt_and_bound_to_label_and_fingerprint(self):
         first = build_docker_invocation(
