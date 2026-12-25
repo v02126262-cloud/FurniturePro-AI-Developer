@@ -274,7 +274,10 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
                     slot_lease_seconds=5,
                 )
             self.assertTrue(cancellation_observed.is_set())
-            self.assertEqual(report.workers_failed, 1)
+            # Cooperative cancellation is tracked separately from worker failures.
+            self.assertEqual(report.workers_failed, 0)
+            self.assertEqual(report.workers_attempted, 0)
+            self.assertTrue(report.cancelled)
             self.assertEqual(report.results[0].error_code, "ProcessCancelled")
             self.assertEqual(registry.released, 1)
         finally:
