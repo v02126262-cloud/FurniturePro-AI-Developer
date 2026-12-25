@@ -10,6 +10,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event, Lock, Thread
+from time import monotonic
 from typing import Callable
 
 from .postgresql_worker_process_slots import (
@@ -170,12 +171,18 @@ def run_supervised_worker_fleet(
         lease_lost = Event()
         heartbeat_thread: Thread | None = None
         heartbeat_started = False
+        lease_deadline: list[float] | None = None
         launcher_invoked = False
         safe_to_release = False
         outcome: WorkerProcessRun | None = None
         error_code: str | None = None
 
         def worker_cancelled() -> bool:
+            # The heartbeat network call may stall without reporting failure.
+            # Enforce the last confirmed lease deadline from the supervisor's
+            # regular cancellation polls, independently of that thread.
+            if lease_deadline is not None and monotonic() >= lease_deadline[0]:
+                lease_lost.set()
             if lease_lost.is_set():
                 stop_event.set()
                 return True
@@ -192,6 +199,8 @@ def run_supervised_worker_fleet(
                     error_code = "GlobalProcessCapacityReached"
 
             if error_code is None and reservation is not None:
+                lease_deadline = [monotonic() + slot_lease_seconds]
+
                 def renew_while_running() -> None:
                     interval = max(1.0, slot_lease_seconds / 3.0)
                     while not heartbeat_stop.wait(interval):
@@ -207,6 +216,8 @@ def run_supervised_worker_fleet(
                         if not renewed:
                             lease_lost.set()
                             return
+                        # Only a confirmed renewal moves the watchdog deadline.
+                        lease_deadline[0] = monotonic() + slot_lease_seconds
 
                 heartbeat_thread = Thread(
                     target=renew_while_running,
