@@ -29,6 +29,32 @@ class PostgreSQLWorkerProcessSlotValidationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             PostgreSQLWorkerProcessSlotRegistry(None)
 
+    def test_invalid_operation_timeout_settings_are_rejected_before_connecting(self):
+        factory = Mock(side_effect=AssertionError("connection must not be opened"))
+        invalid_settings = (
+            {"lock_timeout_ms": 0},
+            {"lock_timeout_ms": True},
+            {"statement_timeout_ms": 120001},
+            {"lock_timeout_ms": 5001, "statement_timeout_ms": 5000},
+        )
+        for settings in invalid_settings:
+            with self.subTest(settings=settings):
+                with self.assertRaises(ValueError):
+                    PostgreSQLWorkerProcessSlotRegistry(factory, **settings)
+        factory.assert_not_called()
+
+    def test_operation_timeouts_are_transaction_local_and_parameterized(self):
+        cursor = Mock()
+        registry = PostgreSQLWorkerProcessSlotRegistry(
+            Mock(), lock_timeout_ms=125, statement_timeout_ms=750,
+        )
+        registry._configure_operation_timeouts(cursor)
+        cursor.execute.assert_called_once_with(
+            "SELECT set_config('lock_timeout', %s, true), "
+            "set_config('statement_timeout', %s, true)",
+            ("125ms", "750ms"),
+        )
+
     def test_database_error_text_is_not_exposed(self):
         factory = Mock(side_effect=RuntimeError("postgres://private-password"))
         registry = PostgreSQLWorkerProcessSlotRegistry(factory)
