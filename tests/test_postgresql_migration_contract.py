@@ -190,6 +190,7 @@ class PostgreSQLSandboxExecutionRequestMigrationTests(unittest.TestCase):
         self.assertIn("a.scope_digest = new.scope_digest::text", self.normalized)
         self.assertIn("select max(latest.approval_id)", self.normalized)
         self.assertIn("illegal sandbox request state transition", self.normalized)
+        self.assertIn("pg_advisory_xact_lock(731904221, hashtext(new.task_id))", self.normalized)
 
     def test_migration_does_not_change_queue_or_create_docker_authority(self):
         self.assertNotIn("alter table queued_tasks", self.normalized)
