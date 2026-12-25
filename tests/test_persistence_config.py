@@ -112,14 +112,21 @@ class PersistenceConfigurationTests(unittest.TestCase):
             self.assertEqual(main(), 0)
         self.assertTrue(json.loads(output.getvalue())["ready"])
 
-    def test_postgres_accepts_required_tls_modes(self):
-        for mode in ("require", "verify-ca", "verify-full"):
+    def test_postgres_accepts_certificate_verifying_tls_modes(self):
+        for mode in ("verify-ca", "verify-full"):
             with self.subTest(mode=mode):
                 config = load_persistence_configuration({
                     "AI_DEV_PERSISTENCE_BACKEND": "postgresql",
                     "DATABASE_URL": f"postgres://db.example.test/app?sslmode={mode}",
                 })
                 self.assertEqual(config.database_host, "db.example.test")
+
+    def test_postgres_rejects_tls_without_certificate_verification(self):
+        with self.assertRaisesRegex(PersistenceConfigurationError, "authenticate the server certificate"):
+            load_persistence_configuration({
+                "AI_DEV_PERSISTENCE_BACKEND": "postgresql",
+                "DATABASE_URL": "postgres://db.example.test/app?sslmode=require",
+            })
 
 
 if __name__ == "__main__":
