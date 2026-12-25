@@ -38,6 +38,7 @@ from orchestrator.github_issue_source import IssueBatch, IssueTask
 from orchestrator.postgresql_issue_intake import PostgreSQLIssueIntake
 from orchestrator.postgresql_approvals import PostgreSQLApprovalLedger
 from orchestrator.postgresql_migrations import MigrationError, PostgreSQLMigrationRunner
+from orchestrator.postgresql_worker_process_slots import PostgreSQLWorkerProcessSlotRegistry
 from orchestrator.postgresql_fenced_run_store import PostgreSQLFencedRunStore
 from orchestrator.postgresql_execution_store import PostgreSQLFencedExecutionStore
 from orchestrator.storage_interfaces import FencedExecutionStore
@@ -350,7 +351,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             cls.connect, cls.migration_dir,
         )
         applied = self.migration_runner.apply_all()
-        if tuple(item.version for item in applied) != (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13):
+        if tuple(item.version for item in applied) != (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14):
             raise AssertionError("Fresh PostgreSQL schema did not apply all migrations.")
         self.now = datetime.now(timezone.utc)
 
@@ -360,6 +361,96 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(cls.schema))
         )
         cls.admin.commit()
+
+    def test_global_process_slot_capacity_serializes_independent_dispatchers(self):
+        barrier = Barrier(2)
+        registries = (
+            PostgreSQLWorkerProcessSlotRegistry(self.connect),
+            PostgreSQLWorkerProcessSlotRegistry(self.connect),
+        )
+
+        def reserve(index):
+            barrier.wait(timeout=10)
+            return registries[index].reserve(
+                "integration-global-fleet", f"worker-{index}",
+                capacity=1, lease_seconds=30,
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(reserve, (0, 1)))
+
+        winners = [item for item in outcomes if item is not None]
+        self.assertEqual(len(winners), 1)
+        self.assertTrue(registries[0].release(
+            winners[0].reservation_id, winners[0].generation,
+        ))
+        self.assertFalse(registries[0].release(
+            winners[0].reservation_id, winners[0].generation,
+        ))
+
+    def test_process_slot_generation_fences_stale_renewal_and_release(self):
+        registry = PostgreSQLWorkerProcessSlotRegistry(self.connect)
+        first = registry.reserve(
+            "integration-generation-fleet", "worker-generation",
+            capacity=1, lease_seconds=30,
+        )
+        self.assertIsNotNone(first)
+        self.assertTrue(registry.release(first.reservation_id, first.generation))
+
+        second = registry.reserve(
+            "integration-generation-fleet", "worker-generation",
+            capacity=1, lease_seconds=30,
+        )
+        self.assertIsNotNone(second)
+        self.assertEqual(second.generation, first.generation + 1)
+        self.assertFalse(registry.renew(
+            first.reservation_id, first.generation, lease_seconds=30,
+        ))
+        self.assertFalse(registry.release(first.reservation_id, first.generation))
+        self.assertTrue(registry.renew(
+            second.reservation_id, second.generation, lease_seconds=30,
+        ))
+        self.assertTrue(registry.release(
+            second.reservation_id, second.generation,
+        ))
+
+    def test_process_slot_expired_lease_is_reclaimed_with_new_generation(self):
+        registry = PostgreSQLWorkerProcessSlotRegistry(self.connect)
+        first = registry.reserve(
+            "integration-expiry-fleet", "worker-expiry",
+            capacity=1, lease_seconds=30,
+        )
+        self.assertIsNotNone(first)
+        with self.connect() as connection:
+            connection.execute(
+                """UPDATE worker_process_slot_reservations
+                   SET expires_at=clock_timestamp() - interval '1 second'
+                   WHERE reservation_id=%s""",
+                (first.reservation_id,),
+            )
+        second = registry.reserve(
+            "integration-expiry-fleet", "worker-expiry",
+            capacity=1, lease_seconds=30,
+        )
+        self.assertIsNotNone(second)
+        self.assertEqual(second.generation, first.generation + 1)
+        self.assertNotEqual(second.reservation_id, first.reservation_id)
+        self.assertFalse(registry.release(first.reservation_id, first.generation))
+        self.assertTrue(registry.release(second.reservation_id, second.generation))
+
+    def test_process_slot_active_worker_cannot_reserve_twice(self):
+        registry = PostgreSQLWorkerProcessSlotRegistry(self.connect)
+        first = registry.reserve(
+            "integration-duplicate-fleet", "worker-duplicate",
+            capacity=2, lease_seconds=30,
+        )
+        self.assertIsNotNone(first)
+        duplicate = registry.reserve(
+            "integration-duplicate-fleet", "worker-duplicate",
+            capacity=2, lease_seconds=30,
+        )
+        self.assertIsNone(duplicate)
+        self.assertTrue(registry.release(first.reservation_id, first.generation))
 
     def test_trusted_postgresql_child_process_runs_idle_iteration_with_verify_full(self):
         ssl_root_cert = os.environ.get("TEST_POSTGRES_SSLROOTCERT")
@@ -1424,7 +1515,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 "SELECT version,migration_name,checksum_sha256 FROM schema_migrations ORDER BY version"
             ).fetchall()
         tables = {row[0] for row in rows}
-        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
+        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14])
         self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
         self.assertTrue({
             "schema_migrations", "queued_tasks", "queue_events",
@@ -1438,7 +1529,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
     def test_migration_runner_upgrades_every_valid_applied_prefix(self):
         migration_files = sorted(self.migration_dir.glob("*.sql"))
         expected_names = [path.stem for path in migration_files]
-        self.assertEqual(len(migration_files), 13)
+        self.assertEqual(len(migration_files), 14)
 
         for prefix_length in range(1, len(migration_files)):
             with self.subTest(applied_prefix=prefix_length):
@@ -1775,12 +1866,12 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             applied_versions = sorted(
                 record.version for batch in results for record in batch
             )
-            self.assertEqual(applied_versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
+            self.assertEqual(applied_versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14])
             with connect_isolated() as connection:
                 rows = connection.execute(
                     "SELECT version FROM schema_migrations ORDER BY version"
                 ).fetchall()
-            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
+            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14])
         finally:
             with psycopg.connect(DSN) as admin:
                 admin.execute(
@@ -1827,7 +1918,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect_source, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14))
 
             with connect_source() as connection:
                 connection.execute(
@@ -1951,7 +2042,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ("backup-restore-task",),
                 ).fetchone()[0]
                 expected_table_rows = {
-                    "schema_migrations": 13,
+                    "schema_migrations": 14,
                     "agent_handoff_events": 0,
                     "queued_tasks": 1,
                     "queue_events": 1,
@@ -1979,7 +2070,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ).fetchone()[0]
                     restored_table_rows[table_name] = count
             self.assertEqual(restored_table_rows, expected_table_rows)
-            self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
+            self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14])
             self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
             self.assertEqual(run, ('{"task":"backup probe"}', '{"phase":"complete"}', '{"lead":"test"}'))
             self.assertEqual(artifact, ("durable evidence",))
@@ -3454,7 +3545,7 @@ COMMIT;
         try:
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14))
 
             task_id = "postgres-process-race-" + uuid.uuid4().hex[:12]
             run = make_run(task_id)
