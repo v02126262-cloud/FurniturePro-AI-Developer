@@ -165,7 +165,7 @@ class PostgreSQLSandboxExecutionRequestMigrationTests(unittest.TestCase):
 
     def test_migration_is_ordered_transactional_and_serialized(self):
         self.assertTrue(self.sql.lstrip().startswith("-- PostgreSQL migration 0015"))
-        self.assertIn("\\nbegin;", self.sql.lower())
+        self.assertIn("\nbegin;", self.sql.lower())
         self.assertTrue(self.sql.rstrip().endswith("COMMIT;"))
         self.assertIn("pg_advisory_xact_lock(731904221, 0)", self.normalized)
         self.assertIn(
