@@ -99,6 +99,46 @@ class SQLiteTaskQueueTests(unittest.TestCase):
                 ["enqueued", "claimed"],
             )
 
+    def test_concurrent_heartbeat_and_finish_preserve_one_valid_terminal_state(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("heartbeat-finish-race", TASK, now=self.now)
+            claim = queue.claim_next_fenced(
+                "race-worker", lease_seconds=300, now=self.now,
+            )
+        barrier = threading.Barrier(2)
+
+        def renew():
+            with SQLiteTaskQueue(self.path) as queue:
+                barrier.wait(timeout=5)
+                try:
+                    return ("renewed", queue.renew_claim(
+                        claim, lease_seconds=300, now=self.now + timedelta(seconds=1),
+                    ))
+                except QueueError:
+                    return ("rejected", None)
+
+        def finish():
+            with SQLiteTaskQueue(self.path) as queue:
+                barrier.wait(timeout=5)
+                return queue.finish_claim(claim, now=self.now + timedelta(seconds=2))
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            renew_future = pool.submit(renew)
+            finish_future = pool.submit(finish)
+            renewal = renew_future.result(timeout=10)
+            completed = finish_future.result(timeout=10)
+
+        self.assertEqual(completed.status, QueueStatus.COMPLETED)
+        self.assertIn(renewal[0], ("renewed", "rejected"))
+        with SQLiteTaskQueue(self.path) as queue:
+            self.assertEqual(queue.get("heartbeat-finish-race").status, QueueStatus.COMPLETED)
+            event_types = [event.event_type for event in queue.events_for("heartbeat-finish-race")]
+            self.assertIn(event_types, (
+                ["enqueued", "claimed", "completed"],
+                ["enqueued", "claimed", "lease_renewed", "completed"],
+            ))
+            self.assertEqual(event_types.count("completed"), 1)
+
     def test_claim_is_reclaimed_at_exact_lease_expiry_boundary(self):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("expiry-boundary", TASK, now=self.now)
