@@ -14,6 +14,7 @@ from pathlib import PurePosixPath
 
 from .sandbox import SandboxPlan, SandboxPolicyError, build_sandbox_plan
 from .task_contract import TaskSpec
+from .task_queue import LeaseClaim
 
 _IMAGE_DIGEST = re.compile(r"^[A-Za-z0-9._/-]+@sha256:[0-9a-f]{64}$")
 _SAFE_HOST_PATH = re.compile(r"^/[A-Za-z0-9_./ -]+$")
@@ -30,6 +31,14 @@ def build_worker_execution_id(task_id: str, lease_generation: int) -> str:
         raise DockerSandboxError("Worker lease generation must be a positive integer.")
     task_digest = hashlib.sha256(task_id.encode("utf-8")).hexdigest()[:32]
     return f"exec-{task_digest}-g{lease_generation}"
+
+
+
+def build_worker_execution_id_from_claim(claim: LeaseClaim) -> str:
+    """Derive sandbox identity only from the original generation-bearing queue claim."""
+    if not isinstance(claim, LeaseClaim):
+        raise DockerSandboxError("The original generation-bearing LeaseClaim is required.")
+    return build_worker_execution_id(claim.task_id, claim.lease_generation)
 
 
 class DockerSandboxError(ValueError):
