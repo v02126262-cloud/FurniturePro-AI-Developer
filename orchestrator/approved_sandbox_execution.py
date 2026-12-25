@@ -88,6 +88,8 @@ def execute_approved_sandbox_session(
     pids_limit = session.manifest.invocation.pids_limit
 
     try:
+        if session.manifest.execution_id == plan.task_id:
+            raise RuntimeError("A per-attempt execution ID derived from the worker lease generation is required.")
         _require_same_docker_endpoint(probe, backend, expected_docker_endpoint)
         # Validate the approval and exact staged content before preparing execution.
         authorized = require_docker_execution_approval(
