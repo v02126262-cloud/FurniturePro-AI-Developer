@@ -946,14 +946,14 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
 
     def test_postgresql_recovery_journal_claim_is_exclusive_and_terminal(self):
         journal = PostgreSQLDockerRecoveryJournal(self.connect)
-        first = journal.claim("pg-recovery-exclusive", "a" * 64, "worker-a", now_epoch=100)
+        first = journal.claim("pg-recovery-exclusive", "a" * 64, "worker-a")
         self.assertIsNotNone(first)
         self.assertIsNone(
-            journal.claim("pg-recovery-exclusive", "a" * 64, "worker-b", now_epoch=101)
+            journal.claim("pg-recovery-exclusive", "a" * 64, "worker-b")
         )
-        self.assertTrue(journal.finish(first, outcome="completed", now_epoch=110))
+        self.assertTrue(journal.finish(first, outcome="completed"))
         self.assertIsNone(
-            journal.claim("pg-recovery-exclusive", "a" * 64, "worker-b", now_epoch=500)
+            journal.claim("pg-recovery-exclusive", "a" * 64, "worker-b")
         )
         self.assertEqual(
             [event.event_type for event in journal.events("pg-recovery-exclusive")],
@@ -964,16 +964,32 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         journal = PostgreSQLDockerRecoveryJournal(self.connect)
         first = journal.claim(
             "pg-recovery-reclaim", "b" * 64, "worker-a",
-            now_epoch=100, lease_seconds=30,
+            lease_seconds=30,
         )
+        # Simulate lease expiry at the database, without sleeping for 30 seconds.
+        with self.connect() as connection:
+            connection.execute(
+                "ALTER TABLE docker_recovery_executions "
+                "DISABLE TRIGGER docker_recovery_executions_transition_guard"
+            )
+            connection.execute(
+                """UPDATE docker_recovery_executions
+                   SET lease_until=floor(extract(epoch from clock_timestamp()))::bigint - 1
+                   WHERE execution_id=%s""",
+                ("pg-recovery-reclaim",),
+            )
+            connection.execute(
+                "ALTER TABLE docker_recovery_executions "
+                "ENABLE TRIGGER docker_recovery_executions_transition_guard"
+            )
         second = journal.claim(
             "pg-recovery-reclaim", "b" * 64, "worker-b",
-            now_epoch=130, lease_seconds=30,
+            lease_seconds=30,
         )
         self.assertEqual(second.generation, first.generation + 1)
         with self.assertRaises(RecoveryJournalError):
-            journal.finish(first, outcome="completed", now_epoch=131)
-        journal.finish(second, outcome="blocked", now_epoch=140, reason="review required")
+            journal.finish(first, outcome="completed")
+        journal.finish(second, outcome="blocked", reason="review required")
         self.assertEqual(
             [event.event_type for event in journal.events("pg-recovery-reclaim")],
             ["reserved", "lease_expired", "reserved", "blocked"],
@@ -986,7 +1002,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             journal = PostgreSQLDockerRecoveryJournal(self.connect)
             barrier.wait(timeout=5)
             return journal.claim(
-                "pg-recovery-concurrent", "c" * 64, worker, now_epoch=200,
+                "pg-recovery-concurrent", "c" * 64, worker,
             )
 
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -1000,15 +1016,18 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         journal = PostgreSQLDockerRecoveryJournal(self.connect)
         journal.claim(
             "pg-recovery-db-guard", "e" * 64, "worker-a",
-            now_epoch=500, lease_seconds=60,
+            lease_seconds=60,
         )
         with self.connect() as connection:
             with self.assertRaises(psycopg.Error):
                 connection.execute(
                     """UPDATE docker_recovery_executions
-                       SET worker_id=%s,lease_until=%s,generation=generation+1,updated_at=%s
+                       SET worker_id=%s,
+                           lease_until=floor(extract(epoch from clock_timestamp()))::bigint + 700,
+                           generation=generation+1,
+                           updated_at=floor(extract(epoch from clock_timestamp()))::bigint
                        WHERE execution_id=%s""",
-                    ("worker-b", 700, 501, "pg-recovery-db-guard"),
+                    ("worker-b", "pg-recovery-db-guard"),
                 )
             connection.rollback()
             with self.assertRaises(psycopg.Error):
@@ -1022,25 +1041,29 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     """INSERT INTO docker_recovery_executions(
                            execution_id,container_id,status,worker_id,lease_until,
                            generation,updated_at
-                       ) VALUES (%s,%s,'reserved',%s,%s,2,%s)""",
-                    ("pg-recovery-invalid-generation", "f" * 64, "worker-x", 900, 600),
+                       ) VALUES (
+                           %s,%s,'reserved',%s,
+                           floor(extract(epoch from clock_timestamp()))::bigint + 900,
+                           2,
+                           floor(extract(epoch from clock_timestamp()))::bigint
+                       )""",
+                    ("pg-recovery-invalid-generation", "f" * 64, "worker-x"),
                 )
             connection.rollback()
 
     def test_postgresql_recovery_journal_replay_and_append_only_guards(self):
         journal = PostgreSQLDockerRecoveryJournal(self.connect)
-        claim = journal.claim("pg-recovery-events", "d" * 64, "worker-a", now_epoch=300)
+        claim = journal.claim("pg-recovery-events", "d" * 64, "worker-a")
         payload = {"reason": "stale stopped container"}
         self.assertTrue(journal.record(
-            claim, "candidate_recorded", payload=payload, now_epoch=301,
+            claim, "candidate_recorded", payload=payload,
         ))
         self.assertFalse(journal.record(
-            claim, "candidate_recorded", payload=payload, now_epoch=302,
+            claim, "candidate_recorded", payload=payload,
         ))
         with self.assertRaises(RecoveryJournalError):
             journal.record(
                 claim, "candidate_recorded", payload={"reason": "different"},
-                now_epoch=302,
             )
         with self.connect() as connection:
             with self.assertRaises(psycopg.Error):
