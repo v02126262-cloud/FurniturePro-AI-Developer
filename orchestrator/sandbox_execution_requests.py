@@ -136,6 +136,31 @@ class SQLiteSandboxExecutionRequestStore:
                     BEFORE UPDATE OF task_id,scope_digest,request_digest,request_json,created_by,created_at
                     ON sandbox_execution_requests
                     BEGIN SELECT RAISE(ABORT, 'sandbox request revision content is immutable'); END;
+                CREATE TRIGGER IF NOT EXISTS sandbox_request_state_guard
+                    BEFORE UPDATE OF state,approval_event_id ON sandbox_execution_requests
+                    WHEN NOT (
+                        (OLD.state = 'proposed' AND NEW.state IN ('awaiting_human_approval','blocked'))
+                        OR (OLD.state = 'awaiting_human_approval' AND NEW.state IN ('approved','rejected','blocked'))
+                        OR (OLD.state = 'approved' AND NEW.state IN ('executing','rejected','blocked'))
+                        OR (OLD.state = 'executing' AND NEW.state IN ('completed','blocked'))
+                    )
+                    OR (
+                        NEW.state IN ('approved','executing','completed')
+                        AND NOT EXISTS (
+                            SELECT 1 FROM approval_events a
+                            WHERE a.approval_id=NEW.approval_event_id
+                              AND a.task_id=NEW.task_id
+                              AND a.stage='sandbox_execution'
+                              AND a.scope_digest=NEW.scope_digest
+                              AND a.approved=1
+                              AND a.approval_id=(
+                                  SELECT MAX(latest.approval_id) FROM approval_events latest
+                                  WHERE latest.task_id=NEW.task_id
+                                    AND latest.stage='sandbox_execution'
+                              )
+                        )
+                    )
+                    BEGIN SELECT RAISE(ABORT, 'sandbox request transition requires latest exact human approval'); END;
                 CREATE TRIGGER IF NOT EXISTS sandbox_request_revision_no_delete
                     BEFORE DELETE ON sandbox_execution_requests
                     BEGIN SELECT RAISE(ABORT, 'sandbox request revisions cannot be deleted'); END;
