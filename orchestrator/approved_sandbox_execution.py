@@ -110,6 +110,7 @@ def execute_approved_sandbox_session(
             image_digest=image_digest,
             cpu_count=cpu_count,
             pids_limit=pids_limit,
+            execution_id=session.manifest.execution_id,
         )
         if readiness.invocation != authorized.invocation:
             raise RuntimeError("Docker readiness produced a different invocation than the approved manifest.")
@@ -132,6 +133,7 @@ def execute_approved_sandbox_session(
                 image_digest=image_digest,
                 cpu_count=cpu_count,
                 pids_limit=pids_limit,
+                execution_id=session.manifest.execution_id,
             )
             current_authorization = require_docker_execution_approval(
                 approval_ledger, spec, plan, workspace_root, image_digest,
