@@ -131,3 +131,20 @@ The provider worker runtime still calls `resume_claimed_task` directly and
 does not construct or execute sandbox sessions. End-to-end worker-to-sandbox
 orchestration, approval UX, and journal callbacks must be integrated and tested
 before this path is considered production-ready.
+
+
+#### Approved execution with durable create-intent callbacks
+
+`execute_approved_sandbox_session` can now accept the original `LeaseClaim`
+together with a `SQLiteDockerCreateIntentJournal`. It verifies that the claim
+task and generation-derived execution ID match the prepared manifest. The
+final approval/preflight gate runs first; the durable create intent is then
+written immediately before Docker create. A valid create response is bound to
+its exact full ID before start. A lost create response is marked ambiguous.
+If binding fails, the lifecycle preserves the created container untouched for
+reconciliation; if intent persistence fails, Docker create is never called.
+
+This is now a connected, tested approved-sandbox lifecycle path when explicitly
+invoked with the journal and original claim. The Worker Fleet provider runtime
+still does not call this approved sandbox executor, so the end-to-end worker
+dispatch integration remains open.
