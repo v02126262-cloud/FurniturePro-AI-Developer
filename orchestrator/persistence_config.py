@@ -172,6 +172,13 @@ def main() -> int:
     if not config.adapter_implemented:
         summary["ready"] = False
         summary["blocker"] = (
+            "The selected persistence adapter is not implemented. Keep worker startup disabled."
+        )
+        print(json.dumps(summary, sort_keys=True))
+        return 3
+    if config.backend == "postgresql":
+        summary["ready"] = False
+        summary["blocker"] = (
             "PostgreSQL adapters and integration tests exist, but queued-worker "
             "orchestration, shared quota/approval enforcement, and production "
             "operations are not enabled. Keep worker startup disabled."
