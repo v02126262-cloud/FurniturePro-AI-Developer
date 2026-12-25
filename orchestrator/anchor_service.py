@@ -113,9 +113,14 @@ class AnchorServiceApp:
         self._db_path = config.database_path
         self._tokens: dict[str, frozenset[str]] = {}
         for token, journal_ids in config.bearer_tokens.items():
-            if (not isinstance(token, str) or not token or len(token) > 4096
-                    or any(ord(ch) <= 32 or ord(ch) == 127 for ch in token)):
+            if not isinstance(token, str) or not token:
                 raise AnchorServiceError("invalid bearer token configuration")
+            token_bytes = token.encode("utf-8")
+            if (len(token_bytes) < 32 or len(token_bytes) > 4096
+                    or any(ord(ch) <= 32 or ord(ch) == 127 for ch in token)):
+                raise AnchorServiceError(
+                    "bearer tokens must contain 32..4096 UTF-8 bytes and no control characters"
+                )
             if not isinstance(journal_ids, (set, frozenset)) or not journal_ids:
                 raise AnchorServiceError("each token needs an explicit journal allowlist")
             if any(not isinstance(item, str) or not _JOURNAL.fullmatch(item) for item in journal_ids):
