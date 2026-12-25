@@ -119,6 +119,8 @@ class DockerEngineOrphanCleanupBackend:
         state = payload.get("State")
         labels = config.get("Labels") if isinstance(config, Mapping) else None
         state_name = state.get("Status") if isinstance(state, Mapping) else None
+        state_data = state if isinstance(state, Mapping) else {}
+        finished_text = state_data.get("FinishedAt")
         created_text = payload.get("Created")
         if actual_id != container_id or not isinstance(labels, Mapping) or not isinstance(state_name, str):
             raise DockerOrphanCleanupError("Docker inspect identity, labels, or state are invalid.")
@@ -133,12 +135,24 @@ class DockerEngineOrphanCleanupBackend:
             created_epoch = int(created.timestamp())
         except (TypeError, ValueError, OverflowError) as exc:
             raise DockerOrphanCleanupError("Docker inspect creation timestamp is invalid.") from exc
+        finished_epoch = None
+        if state_name in {"exited", "dead"}:
+            if not isinstance(finished_text, str):
+                raise DockerOrphanCleanupError("Docker inspect finish timestamp is missing.")
+            try:
+                finished = datetime.fromisoformat(finished_text.replace("Z", "+00:00"))
+                if finished.tzinfo is None:
+                    raise ValueError("timezone missing")
+                finished_epoch = int(finished.timestamp())
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise DockerOrphanCleanupError("Docker inspect finish timestamp is invalid.") from exc
         return ContainerInventoryItem(
             container_id=actual_id,
             labels=dict(labels),
             state=state_name,
             created_at=created_epoch,
             daemon_id=daemon_id,
+            finished_at=finished_epoch,
         )
 
     def remove(self, container_id: str, timeout_seconds: float) -> None:
@@ -359,9 +373,9 @@ def execute_approved_orphan_cleanup(
                 and labels.get(EXECUTION_LABEL) == candidate.execution_id
                 and isinstance(item.state, str)
                 and item.state in {"exited", "dead"}
-                and not isinstance(item.created_at, bool)
-                and isinstance(item.created_at, int)
-                and 0 <= item.created_at <= now_epoch - stale_after_seconds
+                and not isinstance(item.finished_at, bool)
+                and isinstance(item.finished_at, int)
+                and 0 <= item.finished_at <= now_epoch - stale_after_seconds
             )
 
         if not still_matches(fresh):
