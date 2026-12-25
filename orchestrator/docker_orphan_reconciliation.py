@@ -116,6 +116,10 @@ def plan_orphan_reconciliation(
         if not isinstance(item.state, str) or item.state not in _ALLOWED_STATES:
             rejected.append(ReconciliationRejection(cid, "unknown_container_state"))
             continue
+        if (isinstance(item.created_at, bool) or not isinstance(item.created_at, int)
+                or item.created_at < 0 or item.created_at > now_epoch):
+            rejected.append(ReconciliationRejection(cid, "invalid_creation_time"))
+            continue
         # Staleness is measured from termination, not container creation.
         # Missing or invalid FinishedAt must never make a container eligible.
         finished_at = item.finished_at
