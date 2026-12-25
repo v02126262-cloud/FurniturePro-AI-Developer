@@ -11,8 +11,9 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import time
 from threading import Lock
-from typing import Mapping
+from typing import Callable, Mapping
 
 
 _EXECUTION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -162,13 +163,9 @@ class SQLiteDockerCreateIntentJournal:
             if row is not None:
                 if (row["daemon_id"], row["generation"]) != (daemon_id, generation):
                     raise DockerCreateIntentError("Execution intent is already bound to another daemon or generation.")
-                self._append_event(
-                    execution_id=execution_id, daemon_id=daemon_id, generation=generation,
-                    event_type="create_intent", payload={"generation": generation},
-                    now_epoch=now_epoch,
+                raise DockerCreateIntentError(
+                    "A create intent already exists; reconcile it before any further Docker create attempt."
                 )
-                self._db.execute("COMMIT")
-                return self.get(execution_id)
             self._append_event(
                 execution_id=execution_id, daemon_id=daemon_id, generation=generation,
                 event_type="create_intent", payload={"generation": generation},
