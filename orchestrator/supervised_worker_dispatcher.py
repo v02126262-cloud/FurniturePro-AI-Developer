@@ -190,6 +190,7 @@ def run_supervised_worker_fleet(
 
         try:
             if slot_registry is not None:
+                reserve_started_at = monotonic()
                 reservation = slot_registry.reserve(
                     slot_scope_id, worker_id,
                     capacity=global_capacity,
@@ -199,12 +200,15 @@ def run_supervised_worker_fleet(
                     error_code = "GlobalProcessCapacityReached"
 
             if error_code is None and reservation is not None:
-                lease_deadline = [monotonic() + slot_lease_seconds]
+                # Anchor the local deadline before the network call so reserve
+                # latency cannot extend the database lease in the watchdog.
+                lease_deadline = [reserve_started_at + slot_lease_seconds]
 
                 def renew_while_running() -> None:
                     interval = max(1.0, slot_lease_seconds / 3.0)
                     while not heartbeat_stop.wait(interval):
                         try:
+                            renew_started_at = monotonic()
                             renewed = slot_registry.renew(
                                 reservation.reservation_id,
                                 reservation.generation,
@@ -216,8 +220,9 @@ def run_supervised_worker_fleet(
                         if not renewed:
                             lease_lost.set()
                             return
-                        # Only a confirmed renewal moves the watchdog deadline.
-                        lease_deadline[0] = monotonic() + slot_lease_seconds
+                        # Anchor renewal to call start, not response time: a slow
+                        # successful response must not extend the DB lease by its RTT.
+                        lease_deadline[0] = renew_started_at + slot_lease_seconds
 
                 heartbeat_thread = Thread(
                     target=renew_while_running,
