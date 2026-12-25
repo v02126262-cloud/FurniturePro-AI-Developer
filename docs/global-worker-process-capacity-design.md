@@ -45,13 +45,19 @@ dispatchers that do not opt in. It is not a multi-region consensus service.
   dispatcher fails closed rather than pretending a local counter is global.
 - If cleanup cannot be confirmed, the reservation is not reported as released;
   its lease expiry provides recovery after parent loss.
-- The registry accepts an explicit connection factory. That factory is also
-  responsible for bounding connection establishment (for example, with the
-  driver's finite connect timeout). The registry currently does not impose its
-  own timeout around the factory call. A stalled reserve/connect can therefore
-  occupy a dispatcher worker thread until the driver or caller-level timeout
-  ends it; this is a known integration requirement and review item, not a
-  property established by the passing CI suite.
+- The registry accepts an explicit connection factory. It applies
+  transaction-local `lock_timeout` (default 5 seconds) and
+  `statement_timeout` (default 10 seconds) before reservation and lease-update
+  SQL. Both values are configurable, validated, and bounded to 120 seconds;
+  the lock timeout cannot exceed the statement timeout.
+- The registry cannot interrupt a connection factory that blocks before
+  returning a connection. Every integration must configure a finite driver
+  connection timeout. The trusted PostgreSQL child connector uses
+  `connect_timeout=10`, `statement_timeout=90000`, and
+  `lock_timeout=30000`, plus an idle-in-transaction timeout of 120 seconds.
+  The real PostgreSQL integration DSN also configures bounded connection and
+  server-side waits. These defaults are not automatically inherited by an
+  arbitrary factory supplied to the optional global slot registry.
 
 ## Process containment and recovery boundaries
 
