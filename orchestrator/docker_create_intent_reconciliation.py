@@ -9,10 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Mapping
 
-from .docker_create_intent_journal import (
-    DockerCreateIntentError,
-    SQLiteDockerCreateIntentJournal,
-)
+from .docker_create_intent_journal import SQLiteDockerCreateIntentJournal
 from .docker_engine_probe import DockerEngineAPIProbe, DockerEngineProbeError
 from .docker_orphan_reconciliation import EXECUTION_LABEL
 
