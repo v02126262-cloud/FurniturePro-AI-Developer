@@ -113,3 +113,21 @@ returned without probing. This path does not start, stop, remove, or authorize
 cleanup of any container. It remains a standalone recovery primitive: wiring
 it to the Worker Fleet lease/retry path and shared durable persistence is still
 required before production use.
+
+
+#### Lease-claim-bound sandbox session identity
+
+The sandbox builder now exposes `build_worker_execution_id_from_claim`,
+which accepts the original immutable `LeaseClaim` and derives the execution
+identity from its task ID and positive lease generation. The session-preparation
+API accepts that claim directly via `lease_claim=`; callers cannot provide both
+a claim and a manually supplied execution ID in the same call. The generated
+identity is stored in the manifest and therefore participates in the existing
+approval fingerprint and Docker execution label.
+
+This makes the identity handoff less error-prone for a future trusted worker
+caller, but does not mean the Worker Fleet currently invokes the Docker Sandbox.
+The provider worker runtime still calls `resume_claimed_task` directly and
+does not construct or execute sandbox sessions. End-to-end worker-to-sandbox
+orchestration, approval UX, and journal callbacks must be integrated and tested
+before this path is considered production-ready.
