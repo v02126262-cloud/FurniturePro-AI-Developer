@@ -944,6 +944,24 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 connection.execute("TRUNCATE remediation_dispatch_events")
             connection.rollback()
 
+    def test_postgresql_recovery_journal_lease_and_event_times_use_database_clock(self):
+        journal = PostgreSQLDockerRecoveryJournal(self.connect)
+        claim = journal.claim(
+            "pg-recovery-db-clock", "9" * 64, "worker-clock",
+            lease_seconds=60,
+        )
+        with self.connect() as connection:
+            database_now = int(connection.execute(
+                "SELECT floor(extract(epoch from clock_timestamp()))::bigint"
+            ).fetchone()[0])
+        remaining = claim.lease_until - database_now
+        self.assertGreaterEqual(remaining, 59)
+        self.assertLessEqual(remaining, 60)
+        events = journal.events("pg-recovery-db-clock")
+        self.assertEqual(len(events), 1)
+        self.assertGreaterEqual(events[0].occurred_at, database_now - 1)
+        self.assertLessEqual(events[0].occurred_at, database_now)
+
     def test_postgresql_recovery_journal_claim_is_exclusive_and_terminal(self):
         journal = PostgreSQLDockerRecoveryJournal(self.connect)
         first = journal.claim("pg-recovery-exclusive", "a" * 64, "worker-a")
