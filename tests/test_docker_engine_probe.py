@@ -127,7 +127,9 @@ class DockerEngineAPIProbeTests(unittest.TestCase):
 
     def test_container_inventory_limit_validation(self):
         probe, connection = self.make_probe(FakeResponse(body=b'[]'))
-        for limit in (0, 101, True, 1.5):
+        self.assertEqual(probe.list_containers(limit=101), ())
+        self.assertIn("limit=101", connection.request_args[1])
+        for limit in (0, 102, True, 1.5):
             with self.subTest(limit=limit), self.assertRaises(ValueError):
                 probe.list_containers(limit=limit)
         self.assertIsNone(connection.request_args)
