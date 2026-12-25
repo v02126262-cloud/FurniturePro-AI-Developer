@@ -243,8 +243,6 @@ class DockerContainerLifecycleTests(unittest.TestCase):
     def test_create_response_lost_marks_intent_ambiguous_and_does_not_retry_or_cleanup(self):
         with tempfile.TemporaryDirectory() as directory:
             with SQLiteDockerCreateIntentJournal(Path(directory) / "intent.sqlite") as journal:
-                journal.begin_create(self.invocation.execution_id, "daemon-A", 1, now_epoch=100)
-
                 def create_then_lose_response(invocation, timeout):
                     self.backend.calls.append(("create", timeout))
                     raise TimeoutError("response lost after daemon mutation")
@@ -254,6 +252,9 @@ class DockerContainerLifecycleTests(unittest.TestCase):
                     execute_docker_container(
                         self.invocation, self.backend, timeout_seconds=30,
                         output_limit_bytes=1_000_000,
+                        before_create=lambda: journal.begin_create(
+                            self.invocation.execution_id, "daemon-A", 1, now_epoch=100,
+                        ),
                         on_create_uncertain=lambda reason: journal.mark_ambiguous(
                             self.invocation.execution_id, "daemon-A", 1,
                             now_epoch=101, reason=reason,
