@@ -125,6 +125,11 @@ class SQLiteDockerCreateIntentJournalTests(unittest.TestCase):
                     "exec-001", "daemon-A", 1, "a" * 64, now_epoch=101,
                     evidence="label_only",
                 )
+            with self.assertRaises(DockerCreateIntentError):
+                journal.bind_container(
+                    "exec-001", "daemon-A", 1, "a" * 64, now_epoch=101,
+                    evidence=[],
+                )
             journal.bind_container(
                 "exec-001", "daemon-A", 1, "a" * 64, now_epoch=101,
                 evidence="create_response",
