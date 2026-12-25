@@ -383,5 +383,63 @@ class LinuxParentDeathProtectionTests(unittest.TestCase):
                         pass
 
 
+    def test_worker_parent_death_does_not_contain_descendant_that_calls_setsid(self):
+        """Pin the documented boundary: a new session escapes the worker PGID."""
+        project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with tempfile.TemporaryDirectory() as directory:
+            marker_path = os.path.join(directory, "escaped-grandchild.pid")
+            worker_code = (
+                "import os, subprocess, sys, time\\n"
+                "from orchestrator.worker_parent_death import install_linux_parent_death_signal\\n"
+                "install_linux_parent_death_signal(sys.argv[1], sys.argv[2], sys.argv[3])\\n"
+                "grandchild = subprocess.Popen((sys.executable, '-c', 'import time; time.sleep(60)'), start_new_session=True)\\n"
+                "with open(sys.argv[4], 'w', encoding='ascii') as marker:\\n"
+                "    marker.write(str(grandchild.pid)); marker.flush(); os.fsync(marker.fileno())\\n"
+                "time.sleep(60)\\n"
+            )
+            helper_code = (
+                "import os, subprocess, sys, time\\n"
+                "from orchestrator.worker_parent_death import current_linux_parent_thread_identity\\n"
+                "root, marker_path, worker_code = sys.argv[1:]\\n"
+                "tid, start = current_linux_parent_thread_identity()\\n"
+                "env = dict(os.environ); env['PYTHONPATH'] = root\\n"
+                "worker = subprocess.Popen((sys.executable, '-c', worker_code, str(os.getpid()), str(tid), str(start), marker_path), cwd=root, env=env, close_fds=True, start_new_session=True)\\n"
+                "deadline = time.monotonic() + 8.0\\n"
+                "while time.monotonic() < deadline and not os.path.exists(marker_path): time.sleep(0.01)\\n"
+                "if not os.path.exists(marker_path): os._exit(92)\\n"
+                "os._exit(0)\\n"
+            )
+            helper_env = dict(os.environ)
+            helper_env["PYTHONPATH"] = project_root
+            helper = subprocess.Popen(
+                (sys.executable, "-c", helper_code, project_root, marker_path, worker_code),
+                cwd=project_root, env=helper_env, close_fds=True,
+            )
+            escaped_pid = None
+            try:
+                self.assertEqual(helper.wait(timeout=10.0), 0)
+                with open(marker_path, encoding="ascii") as marker:
+                    escaped_pid = int(marker.read().strip())
+                # The Worker should die from PDEATHSIG, but the new-session
+                # descendant is intentionally outside its process group.
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    state = self._process_state(escaped_pid)
+                    if state is not None and state not in {"Z", "X"}:
+                        break
+                    time.sleep(0.02)
+                else:
+                    self.fail("Expected escaped descendant to remain alive, documenting the containment boundary.")
+            finally:
+                if helper.poll() is None:
+                    helper.kill()
+                    helper.wait(timeout=5.0)
+                if escaped_pid is not None:
+                    try:
+                        os.kill(escaped_pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+
+
 if __name__ == "__main__":
     unittest.main()
