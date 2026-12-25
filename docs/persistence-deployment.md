@@ -1,6 +1,6 @@
 # Persistence deployment preflight
 
-**Status:** SQLite single-host configuration is supported. PostgreSQL persistence adapters, ten ordered migrations, and real-server integration tests are implemented. PostgreSQL-backed queued-worker orchestration is not yet enabled; this preflight intentionally keeps it blocked.
+**Status:** SQLite single-host configuration is supported. PostgreSQL persistence adapters, eleven ordered migrations, and real-server integration tests are implemented. A bounded PostgreSQL worker API now composes shared quota, token-budget, approval, provider-recovery, and handoff-journal controls; production worker service activation remains intentionally blocked.
 
 Run the credential-free configuration check before enabling any worker:
 
@@ -29,15 +29,15 @@ Exit codes:
 - An in-memory SQLite database is rejected when workers are enabled because independent connections do not share durable lease state.
 - SQLite workers are rejected on GitHub-hosted Actions when `GITHUB_ACTIONS=true`: each hosted runner is ephemeral and its local filesystem is not a cross-run queue.
 - Multi-host workers require a PostgreSQL configuration with TLS. Passing this check validates configuration syntax only; it does not authorize or start workers.
-- PostgreSQL adapter availability is reported accurately, but `runtime_ready` remains false until the durable worker service is wired to shared queue, quota, token-budget, and human-approval enforcement and the operational gates are reviewed.
+- PostgreSQL adapter availability is reported accurately, but `runtime_ready` remains false until the bounded worker API passes the full CI matrix and the deployed service has operator-reviewed stop controls, shared database credentials, restore drills, and least-privilege enforcement.
 - Diagnostics expose the database hostname only. They never print the connection URI, username, password, or query credentials.
 
 ## Implemented PostgreSQL boundary
 
-The repository contains ten ordered, checksum-verified transactional migrations and PostgreSQL adapters for the fenced task queue, fenced run/artifact persistence, approvals, request quotas, token budgets, provider request/usage journals, free-tier evidence, and GitHub issue intake. Disposable CI applies the migrations and runs real-server integration tests on PostgreSQL 15, 16, 17, and 18. It also performs a disposable `pg_dump`/`pg_restore` rehearsal for representative durable records.
+The repository contains eleven ordered, checksum-verified transactional migrations and PostgreSQL adapters for the fenced task queue, fenced run/artifact persistence, approvals, request quotas, token budgets, provider request/usage journals, free-tier evidence, and GitHub issue intake. Disposable CI applies the migrations and runs real-server integration tests on PostgreSQL 15, 16, 17, and 18. It also performs a disposable `pg_dump`/`pg_restore` rehearsal for representative durable records.
 
-These checks are test evidence, not production backup automation. Follow the [PostgreSQL backup and restore runbook](postgresql-operations-runbook.md) for the operator-led procedure; it still requires deployment-specific credentials, encryption-key custody, retention, and restore drills. Historical upgrade paths, full SQLite/PostgreSQL behavioral parity, operator-provisioned connection and secret handling, and end-to-end worker integration remain open.
+These checks are test evidence, not production backup automation. Follow the [PostgreSQL backup and restore runbook](postgresql-operations-runbook.md) for the operator-led procedure; it still requires deployment-specific credentials, encryption-key custody, retention, and restore drills. Historical upgrade paths, full SQLite/PostgreSQL behavioral parity, operator-provisioned connection and secret handling, and production worker operations remain open.
 
-The controller exposes a portable fenced-execution resume path, but the current `orchestrator.worker.run_one_iteration` and `run_worker_loop` still require SQLite queue/run/approval implementations. The cross-store task-resume inspector and durable agent-handoff journal are also SQLite-specific. There is not yet a PostgreSQL worker runtime that composes the PostgreSQL queue, fenced run store, approvals, request/token quotas, provider journal, and recovery inspection into one end-to-end loop. This is a hard deployment blocker, not a configuration toggle.
+The original `orchestrator.worker.run_one_iteration` remains SQLite-specific. A separate bounded PostgreSQL worker API now exists in `orchestrator.postgresql_worker`: it composes the PostgreSQL queue, fenced run store, approvals, shared request quota, provider journal, read-only replay-safety inspection, and hash-chained handoff journal. Its runtime requires migration 0011 and fails closed if any recovery check or approval is missing. This is an API, not a deployed or supervised production worker service; external database provisioning, stop controls, restore drills, least-privilege credentials, and full operational sign-off remain mandatory.
 
 The GitHub Actions workflow remains offline and does not start workers or call AI providers. Do not enable scheduled AI calls or autonomous dispatch until the shared worker integration and operational gates pass.

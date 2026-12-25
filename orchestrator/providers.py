@@ -108,6 +108,7 @@ class GenerationRequest:
     prompt: str
     task_id: str | None = None
     phase: str | None = None
+    lease_claim: object | None = None
 
     def __post_init__(self) -> None:
         for name, value in (("task_id", self.task_id), ("phase", self.phase)):
@@ -116,6 +117,16 @@ class GenerationRequest:
                 or not all(ch.isalnum() or ch in "._-" for ch in value)
             ):
                 raise ValueError(f"{name} must be a short opaque identifier when supplied.")
+        if (self.task_id is None) != (self.phase is None):
+            raise ValueError("task_id and phase must be supplied together.")
+        if self.lease_claim is not None:
+            claim_task = getattr(self.lease_claim, "task_id", None)
+            worker_id = getattr(self.lease_claim, "worker_id", None)
+            generation = getattr(self.lease_claim, "lease_generation", None)
+            if (claim_task != self.task_id or not isinstance(worker_id, str)
+                    or not worker_id.strip() or not isinstance(generation, int)
+                    or isinstance(generation, bool) or generation < 1):
+                raise ValueError("lease_claim must be the exact generation-bearing claim for task_id.")
 
 
 @dataclass(frozen=True)
@@ -232,13 +243,30 @@ class ProviderGateway:
         request_attempt_id = None
         if self.telemetry_ledger is not None:
             try:
-                request_attempt_id = self.telemetry_ledger.begin_request(
-                    provider_id=self.config.provider_id,
-                    model_id=self.config.model_id,
-                    role=request.role,
-                    task_id=request.task_id,
-                    phase=request.phase,
-                )
+                if request.lease_claim is not None:
+                    fenced_begin = getattr(
+                        self.telemetry_ledger, "begin_request_fenced", None
+                    )
+                    if not callable(fenced_begin):
+                        raise ProviderError(
+                            "The provider journal cannot atomically fence request start to the active queue claim."
+                        )
+                    request_attempt_id = fenced_begin(
+                        provider_id=self.config.provider_id,
+                        model_id=self.config.model_id,
+                        role=request.role,
+                        task_id=request.task_id,
+                        phase=request.phase,
+                        lease_claim=request.lease_claim,
+                    )
+                else:
+                    request_attempt_id = self.telemetry_ledger.begin_request(
+                        provider_id=self.config.provider_id,
+                        model_id=self.config.model_id,
+                        role=request.role,
+                        task_id=request.task_id,
+                        phase=request.phase,
+                    )
             except (ProviderUsageLedgerError, ValueError) as exc:
                 # No quota has been consumed yet and the network call has not started.
                 raise ProviderError("Provider request start could not be durably recorded; network call was not started.") from exc

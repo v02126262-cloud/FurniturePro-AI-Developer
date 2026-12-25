@@ -1,7 +1,10 @@
 """Read-only preflight for exact Docker workspace bind mounts.
 
-This checks the current filesystem state only. It does not prevent TOCTOU races;
-a future executor must stage a private workspace or hold a trusted workspace lock.
+This validates the filesystem state at inspection time; it is not itself a
+TOCTOU lock. For execution, callers should use the fd-based private staging
+path in sandbox_staging/sandbox_session and revalidate that staged tree
+immediately before launch. Direct source-workspace validation alone is not
+sufficient authorization to execute against a mutable repository directory.
 """
 from __future__ import annotations
 

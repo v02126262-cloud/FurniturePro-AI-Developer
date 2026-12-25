@@ -188,6 +188,16 @@ class SQLiteHandoffJournal:
             "event_hash": row["event_hash"],
         } for row in rows)
 
+    def verify(
+        self, *, max_rows: int = _MAX_ROWS,
+        checkpoint_sequence: int | None = None,
+    ) -> dict[str, object]:
+        """Verify the complete journal using a separate read-only snapshot."""
+        return verify_handoff_journal(
+            self.db_path, max_rows=max_rows,
+            checkpoint_sequence=checkpoint_sequence,
+        )
+
     def close(self) -> None:
         self._db.close()
 

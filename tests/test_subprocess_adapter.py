@@ -45,6 +45,28 @@ class PosixSubprocessAdapterTests(unittest.TestCase):
         self.assertEqual(result.output_bytes, 128)
         self.assertTrue(result.terminated)
 
+    def test_close_kills_descendant_that_closed_both_output_pipes(self):
+        marker = os.path.join(self.temp.name, "descendant-survived")
+        code = chr(10).join((
+            "import os, time",
+            "pid = os.fork()",
+            "if pid == 0:",
+            "    os.close(1)",
+            "    os.close(2)",
+            "    time.sleep(0.5)",
+            "    open(" + repr(marker) + ", 'w').write('alive')",
+            "    os._exit(0)",
+            "os._exit(0)",
+        ))
+        result = supervise_process(
+            (self.executable, "-c", code), self.launcher,
+            timeout_seconds=5, output_limit_bytes=1024,
+        )
+        self.assertEqual(result.exit_code, 0, result.stderr.decode('utf-8', errors='replace'))
+        import time
+        time.sleep(0.7)
+        self.assertFalse(os.path.exists(marker))
+
     def test_rejects_executable_outside_exact_allowlist(self):
         with self.assertRaises(SubprocessAdapterError):
             self.launcher(("/bin/echo", "unsafe"))

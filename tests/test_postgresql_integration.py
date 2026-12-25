@@ -30,7 +30,7 @@ except ImportError:  # pragma: no cover - optional outside the PostgreSQL CI job
 from orchestrator.agents import Phase, Role
 from orchestrator.approvals import ApprovalError, ApprovalStage
 from orchestrator.dispatcher import advance_run, create_run, record_role_outputs
-from orchestrator.controller import ControllerError, resume_claimed_task
+from orchestrator.controller import ControllerError, resume_claimed_task, role_artifact_digests, verify_task_handoff_coverage
 from orchestrator.approvals import scope_fingerprint
 from orchestrator.free_tier_registry import FreeTierVerificationError
 from orchestrator.github_issue_source import IssueBatch, IssueTask
@@ -38,11 +38,18 @@ from orchestrator.postgresql_issue_intake import PostgreSQLIssueIntake
 from orchestrator.postgresql_approvals import PostgreSQLApprovalLedger
 from orchestrator.postgresql_migrations import MigrationError, PostgreSQLMigrationRunner
 from orchestrator.postgresql_fenced_run_store import PostgreSQLFencedRunStore
+from orchestrator.postgresql_execution_store import PostgreSQLFencedExecutionStore
+from orchestrator.storage_interfaces import FencedExecutionStore
+from orchestrator.postgresql_handoff_journal import PostgreSQLHandoffJournal
+from orchestrator.handoff_journal import HandoffJournalError
 from orchestrator.postgresql_free_tier_registry import PostgreSQLFreeTierRegistry
 from orchestrator.postgresql_provider_usage import PostgreSQLProviderUsageLedger
+from orchestrator.provider_usage import ProviderUsageLedgerError
 from orchestrator.postgresql_quota_ledger import PostgreSQLDailyUsageLedger
 from orchestrator.postgresql_task_queue import PostgreSQLTaskQueue
 from orchestrator.postgresql_token_quota import PostgreSQLDailyTokenUsageLedger
+from orchestrator.postgresql_worker import run_one_postgresql_iteration
+from orchestrator.postgresql_task_resume import inspect_postgresql_task_resume_state
 from orchestrator.providers import ProviderConfig, ProviderGateway
 from orchestrator.quota_ledger import DailyQuotaExceeded
 from orchestrator.storage import RunStoreError, SQLiteRunStore
@@ -327,7 +334,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             cls.connect, cls.migration_dir,
         )
         applied = self.migration_runner.apply_all()
-        if tuple(item.version for item in applied) != (1, 2, 3, 4, 5, 6, 7, 8, 9, 10):
+        if tuple(item.version for item in applied) != (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
             raise AssertionError("Fresh PostgreSQL schema did not apply all migrations.")
         self.now = datetime.now(timezone.utc)
 
@@ -337,6 +344,501 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(cls.schema))
         )
         cls.admin.commit()
+
+    def test_postgresql_handoff_journal_is_idempotent_append_only_and_concurrency_safe(self):
+        journal = PostgreSQLHandoffJournal(self.connect)
+        base = {
+            "task_id": "handoff-contract-main",
+            "from_agent": "orchestrator",
+            "to_agent": "specialist-engineer",
+            "phase": "implementation",
+            "artifact_digests": ("a" * 64, "b" * 64),
+            "idempotency_key": "handoff-main-1",
+            "occurred_at": 1_800_000_000,
+        }
+        self.assertTrue(journal.record_handoff(**base))
+        self.assertFalse(journal.record_handoff(**base))
+        changed = dict(base, artifact_digests=("c" * 64,))
+        with self.assertRaises(HandoffJournalError):
+            journal.record_handoff(**changed)
+
+        events = journal.events(base["task_id"])
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["artifact_digests"], ["a" * 64, "b" * 64])
+        report = journal.verify()
+        self.assertTrue(report["ok"], report["issues"])
+        self.assertEqual(report["event_count"], 1)
+
+        # The database, not just the Python adapter, protects immutable history.
+        with self.connect() as connection:
+            with self.assertRaises(psycopg.Error):
+                connection.execute(
+                    "UPDATE agent_handoff_events SET phase='tampered' WHERE idempotency_key=%s",
+                    (base["idempotency_key"],),
+                )
+            connection.rollback()
+            with self.assertRaises(psycopg.Error):
+                connection.execute("TRUNCATE agent_handoff_events")
+            connection.rollback()
+
+        barrier = Barrier(2)
+
+        def append_concurrently(index):
+            worker_journal = PostgreSQLHandoffJournal(self.connect)
+            barrier.wait(timeout=10)
+            return worker_journal.record_handoff(
+                task_id=f"handoff-concurrent-{index}",
+                from_agent="orchestrator",
+                to_agent="qa-engineer",
+                phase="qa",
+                artifact_digests=(str(index) * 64,),
+                idempotency_key=f"handoff-concurrent-key-{index}",
+                occurred_at=1_800_000_010 + index,
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            appended = list(pool.map(append_concurrently, (1, 2)))
+        self.assertEqual(appended, [True, True])
+        final_report = journal.verify()
+        self.assertTrue(final_report["ok"], final_report["issues"])
+        self.assertEqual(final_report["event_count"], 3)
+        self.assertEqual(len(final_report["last_hash"]), 64)
+
+    def test_postgresql_handoff_verifier_rejects_disabled_append_only_trigger(self):
+        journal = PostgreSQLHandoffJournal(self.connect)
+        base = {
+            "task_id": "handoff-disabled-trigger",
+            "from_agent": "orchestrator",
+            "to_agent": "technical-lead",
+            "phase": "planning",
+            "artifact_digests": ("d" * 64,),
+            "idempotency_key": "handoff-disabled-trigger-1",
+            "occurred_at": 1_800_000_100,
+        }
+        journal.record_handoff(**base)
+        with self.connect() as connection:
+            connection.execute(
+                "ALTER TABLE agent_handoff_events "
+                "DISABLE TRIGGER agent_handoff_events_no_update_or_delete"
+            )
+        try:
+            report = journal.verify()
+        finally:
+            with self.connect() as connection:
+                connection.execute(
+                    "ALTER TABLE agent_handoff_events "
+                    "ENABLE TRIGGER agent_handoff_events_no_update_or_delete"
+                )
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            {
+                "code": "disabled_append_only_trigger",
+                "detail": "agent_handoff_events_no_update_or_delete",
+            },
+            report["issues"],
+        )
+
+    def test_postgresql_provider_recovery_inspector_rejects_disabled_journal_trigger(self):
+        with self.connect() as connection:
+            connection.execute(
+                "ALTER TABLE provider_request_events "
+                "DISABLE TRIGGER provider_request_no_update_or_delete"
+            )
+        try:
+            report = inspect_postgresql_task_resume_state(self.connect)
+        finally:
+            with self.connect() as connection:
+                connection.execute(
+                    "ALTER TABLE provider_request_events "
+                    "ENABLE TRIGGER provider_request_no_update_or_delete"
+                )
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["provider_safety"], "manual_reconciliation_required")
+        self.assertFalse(report["automatic_provider_retry"])
+        self.assertIn(
+            {
+                "code": "disabled_append_only_trigger",
+                "detail": "provider_request_events.provider_request_no_update_or_delete",
+            },
+            report["issues"],
+        )
+
+    def test_postgresql_composite_execution_store_implements_portable_fenced_boundary(self):
+        store = PostgreSQLFencedExecutionStore(self.connect)
+        self.assertIsInstance(store, FencedExecutionStore)
+        run = make_run("pg-composite-execution")
+        store.enqueue(run.task_id, {
+            "task": run.spec.task,
+            "project": run.spec.project,
+            "allowed_paths": list(run.spec.allowed_paths),
+        }, now=self.now)
+        stale = store.claim_next_fenced(
+            "pg-composite-worker-a", lease_seconds=30, now=self.now,
+        )
+        current = store.claim_next_fenced(
+            "pg-composite-worker-b", lease_seconds=60,
+            now=self.now + timedelta(seconds=31),
+        )
+        self.assertIsNotNone(stale)
+        self.assertIsNotNone(current)
+        self.assertGreater(current.lease_generation, stale.lease_generation)
+
+        with self.assertRaises(RunStoreError):
+            store.persist_run(
+                run, stale, now=self.now + timedelta(seconds=32),
+            )
+        with store.heartbeat(
+            current, lease_seconds=60, interval_seconds=10,
+        ) as heartbeat:
+            heartbeat.require_live()
+            store.persist_run(
+                run, current, now=self.now + timedelta(seconds=33),
+            )
+        self.assertEqual(store.load_run(run.task_id), run)
+        completed = store.complete_claim(
+            current, now=self.now + timedelta(seconds=34),
+        )
+        self.assertEqual(completed.status.value, "completed")
+        store.close()
+
+    def test_postgresql_worker_blocks_unapproved_task_without_provider_call(self):
+        factory = self.connect
+        queue = PostgreSQLTaskQueue(factory)
+        store = PostgreSQLFencedRunStore(factory)
+        approvals = PostgreSQLApprovalLedger(factory)
+        quota = PostgreSQLDailyUsageLedger(factory)
+        telemetry = PostgreSQLProviderUsageLedger(factory)
+
+        class NeverCallAdapter:
+            provider_id = "offline-worker"
+            model_id = "deterministic-v1"
+
+            def __init__(self):
+                self.calls = 0
+
+            def generate(self, request):
+                self.calls += 1
+                raise AssertionError("Provider must not be called without intake approval.")
+
+        adapter = NeverCallAdapter()
+        gateway = ProviderGateway(
+            ProviderConfig(
+                "offline-worker", "deterministic-v1",
+                free_tier_only=False, max_requests_per_day=10,
+            ),
+            adapter, usage_ledger=quota, telemetry_ledger=telemetry,
+        )
+        run = make_run("pg-worker-unapproved")
+        queue.enqueue(run.task_id, {
+            "task": run.spec.task,
+            "project": run.spec.project,
+            "allowed_paths": list(run.spec.allowed_paths),
+        }, now=self.now)
+        seed_claim = queue.claim_next_fenced(
+            "pg-worker-seed", lease_seconds=60, now=self.now,
+        )
+        store.save_if_claim_owned(
+            run, seed_claim, now=self.now + timedelta(seconds=1),
+        )
+        journal = PostgreSQLHandoffJournal(factory)
+        for role, phase in (
+            (Role.COORDINATOR, Phase.INTAKE),
+            (Role.TECHNICAL_LEAD, Phase.PLANNING),
+        ):
+            journal.record_handoff(
+                task_id=run.task_id, from_agent="orchestrator",
+                to_agent=role.value, phase=phase.value,
+                artifact_digests=role_artifact_digests(run, role, phase=phase),
+                idempotency_key=f"role:{run.task_id}:{phase.value}:{role.value}",
+                occurred_at=int(self.now.timestamp()),
+            )
+        journal.close()
+        queue.block_claim(seed_claim, reason="prepare saved run", now=self.now + timedelta(seconds=2))
+        queue.requeue(
+            run.task_id, "pg-worker-operator",
+            reason="return seeded task to pending", now=self.now + timedelta(seconds=3),
+        )
+
+        result = run_one_postgresql_iteration(
+            "pg-worker", gateway, queue, store, approvals,
+            connection_factory=factory, lease_seconds=60,
+            now=self.now + timedelta(seconds=4),
+        )
+        self.assertEqual(result.outcome, "BLOCKED")
+        self.assertEqual(result.reason_code, "ControllerError")
+        self.assertEqual(adapter.calls, 0)
+        self.assertEqual(queue.get(run.task_id).status.value, "blocked")
+        with self.connect() as connection:
+            request_count = connection.execute(
+                "SELECT COUNT(*) FROM provider_request_events WHERE task_id=%s",
+                (run.task_id,),
+            ).fetchone()[0]
+        self.assertEqual(request_count, 0)
+
+    def test_postgresql_worker_reconciles_saved_role_artifact_into_handoff_journal(self):
+        factory = self.connect
+        queue = PostgreSQLTaskQueue(factory)
+        store = PostgreSQLFencedRunStore(factory)
+        approvals = PostgreSQLApprovalLedger(factory)
+        quota = PostgreSQLDailyUsageLedger(factory)
+        telemetry = PostgreSQLProviderUsageLedger(factory)
+
+        class NeverCallAdapter:
+            provider_id = "offline-handoff"
+            model_id = "deterministic-v1"
+
+            def __init__(self):
+                self.calls = 0
+
+            def generate(self, request):
+                self.calls += 1
+                raise AssertionError("Saved role artifacts must be reused without provider calls.")
+
+        adapter = NeverCallAdapter()
+        gateway = ProviderGateway(
+            ProviderConfig(
+                "offline-handoff", "deterministic-v1",
+                free_tier_only=False, max_requests_per_day=10,
+            ),
+            adapter, usage_ledger=quota, telemetry_ledger=telemetry,
+        )
+        run = make_run("pg-worker-handoff-reconcile")
+        queue.enqueue(run.task_id, {
+            "task": run.spec.task,
+            "project": run.spec.project,
+            "allowed_paths": list(run.spec.allowed_paths),
+        }, now=self.now)
+        seed_claim = queue.claim_next_fenced(
+            "pg-handoff-seed", lease_seconds=60, now=self.now,
+        )
+        store.save_if_claim_owned(
+            run, seed_claim, now=self.now + timedelta(seconds=1),
+        )
+        journal = PostgreSQLHandoffJournal(factory)
+        historical_digests = role_artifact_digests(
+            run, Role.COORDINATOR, phase=Phase.INTAKE,
+        )
+        journal.record_handoff(
+            task_id=run.task_id, from_agent="orchestrator",
+            to_agent=Role.COORDINATOR.value, phase=Phase.INTAKE.value,
+            artifact_digests=historical_digests,
+            idempotency_key=f"role:{run.task_id}:intake:{Role.COORDINATOR.value}",
+            occurred_at=int(self.now.timestamp()),
+        )
+        approvals.record_decision(
+            run.task_id, ApprovalStage.INTAKE, "pg-human-reviewer",
+            scope_fingerprint(run.spec), True, now=self.now + timedelta(seconds=2),
+        )
+        queue.block_claim(seed_claim, reason="prepare saved run", now=self.now + timedelta(seconds=3))
+        queue.requeue(
+            run.task_id, "pg-handoff-operator",
+            reason="return seeded task to pending", now=self.now + timedelta(seconds=4),
+        )
+
+        result = run_one_postgresql_iteration(
+            "pg-handoff-worker", gateway, queue, store, approvals,
+            connection_factory=factory, lease_seconds=60,
+            now=self.now + timedelta(seconds=5),
+        )
+        self.assertEqual(result.outcome, "PHASE_EXECUTED")
+        self.assertEqual(adapter.calls, 0)
+        report = journal.verify()
+        self.assertTrue(report["ok"], report["issues"])
+        events = journal.events(run.task_id)
+        self.assertEqual(len(events), 2)
+        current_event = next(event for event in events if event["phase"] == run.workflow.phase.value)
+        self.assertEqual(current_event["from_agent"], "orchestrator")
+        self.assertEqual(current_event["to_agent"], Role.TECHNICAL_LEAD.value)
+        self.assertEqual(len(current_event["artifact_digests"]), 2)
+
+    def test_postgresql_worker_blocks_legacy_artifacts_without_historical_handoff(self):
+        factory = self.connect
+        queue = PostgreSQLTaskQueue(factory)
+        store = PostgreSQLFencedRunStore(factory)
+        approvals = PostgreSQLApprovalLedger(factory)
+        quota = PostgreSQLDailyUsageLedger(factory)
+        telemetry = PostgreSQLProviderUsageLedger(factory)
+
+        class NeverCallAdapter:
+            provider_id = "offline-legacy-handoff"
+            model_id = "deterministic-v1"
+
+            def __init__(self):
+                self.calls = 0
+
+            def generate(self, request):
+                self.calls += 1
+                raise AssertionError("Legacy handoff gaps must block before provider calls.")
+
+        adapter = NeverCallAdapter()
+        gateway = ProviderGateway(
+            ProviderConfig(
+                "offline-legacy-handoff", "deterministic-v1",
+                free_tier_only=False, max_requests_per_day=10,
+            ),
+            adapter, usage_ledger=quota, telemetry_ledger=telemetry,
+        )
+        run = make_run("pg-worker-legacy-handoff")
+        queue.enqueue(run.task_id, {
+            "task": run.spec.task,
+            "project": run.spec.project,
+            "allowed_paths": list(run.spec.allowed_paths),
+        }, now=self.now)
+        seed_claim = queue.claim_next_fenced(
+            "pg-legacy-seed", lease_seconds=60, now=self.now,
+        )
+        store.save_if_claim_owned(
+            run, seed_claim, now=self.now + timedelta(seconds=1),
+        )
+        approvals.record_decision(
+            run.task_id, ApprovalStage.INTAKE, "pg-human-reviewer",
+            scope_fingerprint(run.spec), True, now=self.now + timedelta(seconds=2),
+        )
+        queue.block_claim(seed_claim, reason="prepare legacy run", now=self.now + timedelta(seconds=3))
+        queue.requeue(
+            run.task_id, "pg-legacy-operator",
+            reason="exercise historical handoff coverage", now=self.now + timedelta(seconds=4),
+        )
+
+        result = run_one_postgresql_iteration(
+            "pg-legacy-worker", gateway, queue, store, approvals,
+            connection_factory=factory, lease_seconds=60,
+            now=self.now + timedelta(seconds=5),
+        )
+        self.assertEqual(result.outcome, "BLOCKED")
+        self.assertEqual(result.reason_code, "HandoffJournalCoverageFailure")
+        self.assertEqual(adapter.calls, 0)
+        self.assertEqual(queue.get(run.task_id).status.value, "blocked")
+
+    def test_postgresql_worker_blocks_ambiguous_provider_attempt_without_replay(self):
+        factory = self.connect
+        queue = PostgreSQLTaskQueue(factory)
+        store = PostgreSQLFencedRunStore(factory)
+        approvals = PostgreSQLApprovalLedger(factory)
+        quota = PostgreSQLDailyUsageLedger(factory)
+        telemetry = PostgreSQLProviderUsageLedger(factory)
+
+        class NeverReplayAdapter:
+            provider_id = "offline-recovery"
+            model_id = "deterministic-v1"
+
+            def __init__(self):
+                self.calls = 0
+
+            def generate(self, request):
+                self.calls += 1
+                raise AssertionError("An ambiguous provider attempt must never be replayed.")
+
+        adapter = NeverReplayAdapter()
+        gateway = ProviderGateway(
+            ProviderConfig(
+                "offline-recovery", "deterministic-v1",
+                free_tier_only=False, max_requests_per_day=10,
+            ),
+            adapter, usage_ledger=quota, telemetry_ledger=telemetry,
+        )
+        run = make_run("pg-worker-ambiguous")
+        queue.enqueue(run.task_id, {
+            "task": run.spec.task,
+            "project": run.spec.project,
+            "allowed_paths": list(run.spec.allowed_paths),
+        }, now=self.now)
+        seed_claim = queue.claim_next_fenced(
+            "pg-ambiguous-seed", lease_seconds=60, now=self.now,
+        )
+        store.save_if_claim_owned(
+            run, seed_claim, now=self.now + timedelta(seconds=1),
+        )
+        # Seed the durable historical handoffs for the already-saved artifacts.
+        # The worker must pass artifact coverage before it can inspect the
+        # ambiguous provider attempt; otherwise the test exercises the wrong gate.
+        journal = PostgreSQLHandoffJournal(factory)
+        for role, phase in (
+            (Role.COORDINATOR, Phase.INTAKE),
+            (Role.TECHNICAL_LEAD, Phase.PLANNING),
+        ):
+            journal.record_handoff(
+                task_id=run.task_id, from_agent="orchestrator",
+                to_agent=role.value, phase=phase.value,
+                artifact_digests=role_artifact_digests(run, role, phase=phase),
+                idempotency_key=f"role:{run.task_id}:{phase.value}:{role.value}",
+                occurred_at=int(self.now.timestamp()),
+            )
+        coverage = verify_task_handoff_coverage(run, journal)
+        self.assertTrue(coverage.get("ok"), coverage.get("issues"))
+        journal.close()
+        attempt_id = telemetry.begin_request(
+            provider_id="offline-recovery", model_id="deterministic-v1",
+            role="technical_lead", task_id=run.task_id,
+            phase=run.workflow.phase.value, now=self.now + timedelta(seconds=2),
+        )
+        telemetry.finish_request(
+            attempt_id, "transport_error_unknown",
+            now=self.now + timedelta(seconds=3),
+        )
+        queue.block_claim(seed_claim, reason="prepare ambiguous attempt", now=self.now + timedelta(seconds=4))
+        queue.requeue(
+            run.task_id, "pg-ambiguous-operator",
+            reason="recovery inspection must decide replay safety", now=self.now + timedelta(seconds=5),
+        )
+
+        result = run_one_postgresql_iteration(
+            "pg-ambiguous-worker", gateway, queue, store, approvals,
+            connection_factory=factory, lease_seconds=60,
+            now=self.now + timedelta(seconds=6),
+        )
+        self.assertEqual(result.outcome, "BLOCKED")
+        self.assertEqual(result.reason_code, "ProviderReconciliationRequired")
+        self.assertEqual(adapter.calls, 0)
+        self.assertEqual(queue.get(run.task_id).status.value, "blocked")
+
+    def test_postgresql_provider_start_is_fenced_to_live_queue_generation(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        ledger = PostgreSQLProviderUsageLedger(self.connect)
+        task_id = "pg-fenced-provider-start"
+        actual_now = datetime.now(timezone.utc)
+        queue.enqueue(task_id, {
+            "task": "Check provider dispatch fencing",
+            "project": "Integration Demo",
+            "allowed_paths": ["orchestrator/providers.py"],
+        }, now=actual_now)
+        stale = queue.claim_next_fenced(
+            "pg-dispatch-worker-a", lease_seconds=30, now=actual_now,
+        )
+        current = queue.claim_next_fenced(
+            "pg-dispatch-worker-b", lease_seconds=60,
+            now=actual_now + timedelta(seconds=31),
+        )
+        self.assertGreater(current.lease_generation, stale.lease_generation)
+
+        with self.assertRaises(ProviderUsageLedgerError):
+            ledger.begin_request_fenced(
+                provider_id="offline-fenced", model_id="deterministic-v1",
+                role="technical_lead", task_id=task_id, phase="planning",
+                lease_claim=stale,
+            )
+        with self.connect() as connection:
+            self.assertEqual(
+                connection.execute(
+                    "SELECT COUNT(*) FROM provider_request_events WHERE task_id=%s",
+                    (task_id,),
+                ).fetchone()[0],
+                0,
+            )
+
+        attempt_id = ledger.begin_request_fenced(
+            provider_id="offline-fenced", model_id="deterministic-v1",
+            role="technical_lead", task_id=task_id, phase="planning",
+            lease_claim=current,
+        )
+        ledger.finish_request(attempt_id, "provider_rejected")
+        with self.connect() as connection:
+            rows = connection.execute(
+                """SELECT event_type FROM provider_request_events
+                   WHERE attempt_id=%s ORDER BY event_id""",
+                (attempt_id,),
+            ).fetchall()
+        self.assertEqual([row[0] for row in rows], ["started", "provider_rejected"])
 
     def test_postgresql_issue_intake_is_atomic_idempotent_and_conflict_safe(self):
         intake = PostgreSQLIssueIntake(self.connect)
@@ -843,7 +1345,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 "SELECT version,migration_name,checksum_sha256 FROM schema_migrations ORDER BY version"
             ).fetchall()
         tables = {row[0] for row in rows}
-        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
         self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
         self.assertTrue({
             "schema_migrations", "queued_tasks", "queue_events",
@@ -851,13 +1353,13 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             "provider_daily_usage", "provider_token_budget_guard",
             "provider_daily_token_events", "provider_token_reservations",
             "provider_request_events", "provider_request_reconciliations",
-            "provider_usage_events", "free_tier_verifications", "github_issue_intake",
+            "provider_usage_events", "free_tier_verifications", "github_issue_intake", "agent_handoff_events",
         }.issubset(tables))
 
     def test_migration_runner_upgrades_every_valid_applied_prefix(self):
         migration_files = sorted(self.migration_dir.glob("*.sql"))
         expected_names = [path.stem for path in migration_files]
-        self.assertEqual(len(migration_files), 10)
+        self.assertEqual(len(migration_files), 11)
 
         for prefix_length in range(1, len(migration_files)):
             with self.subTest(applied_prefix=prefix_length):
@@ -1194,12 +1696,12 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             applied_versions = sorted(
                 record.version for batch in results for record in batch
             )
-            self.assertEqual(applied_versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+            self.assertEqual(applied_versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
             with connect_isolated() as connection:
                 rows = connection.execute(
                     "SELECT version FROM schema_migrations ORDER BY version"
                 ).fetchall()
-            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
         finally:
             with psycopg.connect(DSN) as admin:
                 admin.execute(
@@ -1246,7 +1748,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect_source, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11))
 
             with connect_source() as connection:
                 connection.execute(
@@ -1370,7 +1872,8 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ("backup-restore-task",),
                 ).fetchone()[0]
                 expected_table_rows = {
-                    "schema_migrations": 10,
+                    "schema_migrations": 11,
+                    "agent_handoff_events": 0,
                     "queued_tasks": 1,
                     "queue_events": 1,
                     "task_runs": 1,
@@ -1397,7 +1900,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ).fetchone()[0]
                     restored_table_rows[table_name] = count
             self.assertEqual(restored_table_rows, expected_table_rows)
-            self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+            self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
             self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
             self.assertEqual(run, ('{"task":"backup probe"}', '{"phase":"complete"}', '{"lead":"test"}'))
             self.assertEqual(artifact, ("durable evidence",))
@@ -2838,7 +3341,7 @@ COMMIT;
         try:
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11))
 
             task_id = "postgres-process-race-" + uuid.uuid4().hex[:12]
             run = make_run(task_id)

@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 from orchestrator.quota_ledger import DailyUsageLedger
@@ -11,6 +12,7 @@ from orchestrator.provider_usage import ProviderUsageLedgerError
 from orchestrator.providers import (
     AdapterResponse, GenerationRequest, ProviderConfig, ProviderError, ProviderGateway,
 )
+from orchestrator.task_queue import LeaseClaim
 
 
 class FakeAdapter:
@@ -111,6 +113,13 @@ class FakeProviderUsageStore:
     def finish_request(self, attempt_id, event_type, **kwargs):
         self.requests.append((event_type, attempt_id))
         return len(self.requests)
+
+
+class FencedFakeProviderUsageStore(FakeProviderUsageStore):
+    def begin_request_fenced(self, **kwargs):
+        self.fenced_start = dict(kwargs)
+        kwargs.pop("lease_claim")
+        return self.begin_request(**kwargs)
 
 
 class ProviderGatewayTests(unittest.TestCase):
@@ -376,6 +385,26 @@ class ProviderGatewayTests(unittest.TestCase):
                 gateway.generate(GenerationRequest("qa", "task"))
             self.assertEqual(adapter.calls, 1)
 
+
+    def test_generation_request_uses_claim_fenced_provider_journal_start(self):
+        claim = LeaseClaim(
+            "fenced-provider-task", "worker-a", 1,
+            datetime.now(timezone.utc).isoformat(),
+        )
+        telemetry = FencedFakeProviderUsageStore()
+        gateway = ProviderGateway(
+            self.config(), FakeAdapter("fenced response"),
+            telemetry_ledger=telemetry,
+        )
+        result = gateway.generate(GenerationRequest(
+            "specialist", "bounded prompt",
+            task_id="fenced-provider-task", phase="planning",
+            lease_claim=claim,
+        ))
+        self.assertEqual(result.text, "fenced response")
+        self.assertIs(telemetry.fenced_start["lease_claim"], claim)
+        self.assertEqual(telemetry.fenced_start["task_id"], "fenced-provider-task")
+        self.assertEqual(telemetry.requests[0][0], "started")
 
     def test_free_tier_only_is_fail_closed_by_default(self):
         config = ProviderConfig("offline-test", "deterministic-v1")

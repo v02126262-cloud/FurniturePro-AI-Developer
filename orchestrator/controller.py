@@ -50,14 +50,80 @@ def _require_queued_gateway_controls(gateway: ProviderGateway, run: TaskRun) -> 
         )
 
 
-def _ensure_role_handoff(journal: SQLiteHandoffJournal, run: TaskRun, role) -> None:
-    """Reconcile a durable role artifact with its idempotent journal event."""
-    artifacts = artifacts_for_role(run, role)
-    if not artifacts:
-        raise ControllerError("A role handoff cannot be journaled without saved artifacts.")
-    if len(artifacts) > 40:
-        raise ControllerError("A role handoff exceeds the journal artifact limit.")
-    digests = tuple(
+def role_artifact_digests(run: TaskRun, role, *, phase=None) -> tuple[str, ...]:
+    """Return stable content digests for one role/phase artifact group."""
+    selected = tuple(
+        item for item in run.artifacts
+        if item.role == role and (phase is None or item.phase == phase)
+    )
+    if not selected or len(selected) > 40:
+        raise ControllerError("A role handoff requires between 1 and 40 saved artifacts.")
+    return tuple(
+        hashlib.sha256(json.dumps({
+            "artifact_id": item.artifact_id,
+            "task_id": item.task_id,
+            "role": item.role.value,
+            "kind": item.kind,
+            "phase": item.phase.value,
+            "content": item.content,
+        }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+        for item in selected
+    )
+
+
+def verify_task_handoff_coverage(
+    run: TaskRun, journal, *, allow_current_phase_missing: bool = True,
+) -> dict[str, object]:
+    """Ensure every historical artifact group is represented by its exact handoff.
+
+    A missing event is repairable only for the current phase: the controller
+    can append it from already persisted immutable artifacts before continuing.
+    Missing historical evidence or an event without matching artifacts fails closed.
+    """
+    expected: dict[tuple[object, object], tuple[object, ...]] = {}
+    for artifact in run.artifacts:
+        key = (artifact.phase, artifact.role)
+        expected.setdefault(key, ())
+        expected[key] = expected[key] + (artifact,)
+    events = journal.events(run.task_id)
+    by_key: dict[str, dict[str, object]] = {}
+    issues: list[dict[str, str]] = []
+    for event in events:
+        event_key = event.get("idempotency_key")
+        if not isinstance(event_key, str) or event_key in by_key:
+            issues.append({"code": "duplicate_or_invalid_handoff_key", "detail": str(event_key)})
+            continue
+        by_key[event_key] = event
+
+    expected_keys: set[str] = set()
+    for (phase, role), artifacts in expected.items():
+        key = f"role:{run.task_id}:{phase.value}:{role.value}"
+        expected_keys.add(key)
+        digests = role_artifact_digests_for_items(artifacts)
+        event = by_key.get(key)
+        if event is None:
+            if allow_current_phase_missing and phase == run.workflow.phase:
+                continue
+            issues.append({"code": "missing_historical_handoff", "detail": key})
+            continue
+        event_digests = event.get("artifact_digests")
+        if (
+            event.get("from_agent") != "orchestrator"
+            or event.get("to_agent") != role.value
+            or event.get("phase") != phase.value
+            or not isinstance(event_digests, (list, tuple))
+            or tuple(event_digests) != digests
+        ):
+            issues.append({"code": "handoff_artifact_mismatch", "detail": key})
+
+    for event_key in by_key:
+        if event_key not in expected_keys:
+            issues.append({"code": "handoff_without_saved_artifacts", "detail": event_key})
+    return {"ok": not issues, "issues": issues, "checked_groups": len(expected)}
+
+
+def role_artifact_digests_for_items(artifacts) -> tuple[str, ...]:
+    return tuple(
         hashlib.sha256(json.dumps({
             "artifact_id": item.artifact_id,
             "task_id": item.task_id,
@@ -68,6 +134,15 @@ def _ensure_role_handoff(journal: SQLiteHandoffJournal, run: TaskRun, role) -> N
         }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
         for item in artifacts
     )
+
+
+def _ensure_role_handoff(journal, run: TaskRun, role) -> None:
+    """Reconcile a durable role artifact with its idempotent journal event."""
+    artifacts = tuple(
+        item for item in run.artifacts
+        if item.role == role and item.phase == run.workflow.phase
+    )
+    digests = role_artifact_digests_for_items(artifacts)
     key = f"role:{run.task_id}:{run.workflow.phase.value}:{role.value}"
     existing = next(
         (item for item in journal.events(run.task_id)
@@ -115,6 +190,7 @@ def execute_current_phase(
     lease_claim=None,
     fenced_persist: Callable[[TaskRun], None] | None = None,
     fenced_store: FencedRunStore | None = None,
+    handoff_journal=None,
     handoff_anchor: SignedHandoffAnchor | None = None,
     anchor_journal_id: str | None = None,
 ) -> PhaseExecution:
@@ -131,6 +207,11 @@ def execute_current_phase(
         raise ControllerError("lease_owner must contain the queue database path and worker ID.")
     if (handoff_anchor is None) != (anchor_journal_id is None):
         raise ControllerError("handoff_anchor and anchor_journal_id must be supplied together.")
+    if handoff_journal is not None and any(
+        not callable(getattr(handoff_journal, name, None))
+        for name in ("events", "record_handoff", "verify", "close")
+    ):
+        raise ControllerError("handoff_journal must implement events, record_handoff, verify, and close.")
     if handoff_anchor is not None:
         if not isinstance(handoff_anchor, SignedHandoffAnchor):
             raise ControllerError("An explicit SignedHandoffAnchor is required.")
@@ -201,10 +282,15 @@ def execute_current_phase(
                     "The legacy queue lease could not be atomically verified with run persistence."
                 ) from exc
 
-    # SQLite-backed runs always get a journal in the same durable database.
+    # SQLite gets its same-file journal by default. Server-backed execution
+    # injects its journal adapter so handoff evidence shares the durable backend.
     # A crash after artifact persistence but before journal append is repaired
     # on resume by reconciling the already-saved role artifact below.
-    journal = SQLiteHandoffJournal(store.db_path) if isinstance(store, SQLiteRunStore) else None
+    owns_journal = False
+    journal = handoff_journal
+    if journal is None and isinstance(store, SQLiteRunStore):
+        journal = SQLiteHandoffJournal(store.db_path)
+        owns_journal = True
     try:
         # Verify local integrity and, when configured, reconcile the external
         # checkpoint before any provider call or workflow-state write.
@@ -215,7 +301,7 @@ def execute_current_phase(
                         handoff_anchor, store.db_path, anchor_journal_id,
                     )
                 else:
-                    verification = verify_handoff_journal(store.db_path)
+                    verification = journal.verify()
                     if not verification.get("ok", False):
                         raise ControllerError("The durable handoff journal failed integrity verification.")
             except Exception as exc:
@@ -244,8 +330,16 @@ def execute_current_phase(
                 continue
             if lease_guard is not None:
                 lease_guard()
+            provider_claim = (
+                lease_claim
+                if callable(getattr(
+                    getattr(gateway, "telemetry_ledger", None),
+                    "begin_request_fenced", None,
+                )) else None
+            )
             execution: AgentExecution = execute_current_role(
-                current, role, gateway, approved_lessons
+                current, role, gateway, approved_lessons,
+                lease_claim=provider_claim,
             )
             current = execution.run
             # A provider may return after this worker's lease has expired or been
@@ -270,7 +364,7 @@ def execute_current_phase(
 
         return PhaseExecution(current, tuple(completed), tuple(skipped))
     finally:
-        if journal is not None:
+        if owns_journal and journal is not None:
             journal.close()
 
 
@@ -322,6 +416,7 @@ def resume_claimed_execution(
     lease_seconds: int = 900,
     now: datetime | None = None,
     lease_claim=None,
+    handoff_journal=None,
 ) -> PhaseExecution:
     """Resume through one transactional queue/run boundary, independent of SQLite.
 
@@ -347,6 +442,7 @@ def resume_claimed_execution(
         raise ControllerError("No saved workflow exists for this queued task; refusing to create or replay provider work.")
     if saved.spec != queued.spec:
         raise ControllerError("Queued task scope does not match the saved workflow specification.")
+    _require_queued_gateway_controls(gateway, saved)
     try:
         approval_ledger.require_approved(
             task_id, ApprovalStage.INTAKE, scope_fingerprint(saved.spec)
@@ -393,6 +489,8 @@ def resume_claimed_execution(
             approval_ledger, learning_ledger, learning_scope,
             lease_guard=require_live_claim,
             fenced_persist=lambda current: execution_store.persist_run(current, claim),
+            lease_claim=claim,
+            handoff_journal=handoff_journal,
         )
 
 
@@ -411,6 +509,7 @@ def resume_claimed_task(
     lease_claim: LeaseClaim | None = None,
     handoff_anchor: SignedHandoffAnchor | None = None,
     anchor_journal_id: str | None = None,
+    handoff_journal=None,
 ) -> PhaseExecution:
     """Resume a saved workflow under a portable, exact-generation queue claim.
 
@@ -488,6 +587,7 @@ def resume_claimed_task(
             lease_guard=require_live_claim, lease_claim=claim,
             fenced_store=fenced_store,
             handoff_anchor=handoff_anchor, anchor_journal_id=anchor_journal_id,
+            handoff_journal=handoff_journal,
         )
 
 

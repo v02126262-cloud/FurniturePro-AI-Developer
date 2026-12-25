@@ -113,5 +113,40 @@ class PostgreSQLMigrationLedgerProtectionTests(unittest.TestCase):
         self.assertIn("version = 3 and migration_name = '0003_github_issue_intake'", self.normalized)
 
 
+
+HANDOFF_MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "postgresql"
+    / "0011_agent_handoff_journal.sql"
+)
+
+
+class PostgreSQLHandoffJournalMigrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sql = HANDOFF_MIGRATION.read_text(encoding="utf-8")
+        cls.normalized = " ".join(cls.sql.lower().split())
+
+    def test_handoff_journal_migration_is_ordered_and_transactional(self):
+        self.assertTrue(self.sql.lstrip().startswith("-- PostgreSQL migration"))
+        self.assertIn("\nbegin;", self.sql.lower())
+        self.assertTrue(self.sql.rstrip().endswith("COMMIT;"))
+        self.assertIn("version = 10", self.normalized)
+        self.assertIn("'0010_token_reservation_dispatch_recovery'", self.normalized)
+        self.assertIn("pg_advisory_xact_lock(731904221, 0)", self.normalized)
+
+    def test_handoff_journal_is_hash_chained_and_database_append_only(self):
+        self.assertIn("create table agent_handoff_events", self.normalized)
+        self.assertIn("idempotency_key varchar(128) not null unique", self.normalized)
+        self.assertIn("previous_hash char(64) not null", self.normalized)
+        self.assertIn("event_hash char(64) not null unique", self.normalized)
+        self.assertIn("create trigger agent_handoff_events_no_update_or_delete", self.normalized)
+        self.assertIn("before update or delete on agent_handoff_events", self.normalized)
+        self.assertIn("create trigger agent_handoff_events_no_truncate", self.normalized)
+        self.assertIn("before truncate on agent_handoff_events", self.normalized)
+        self.assertIn("execute function reject_append_only_mutation()", self.normalized)
+
+
 if __name__ == "__main__":
     unittest.main()
