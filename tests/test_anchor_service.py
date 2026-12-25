@@ -9,7 +9,7 @@ import sqlite3
 import tempfile
 import unittest
 
-from orchestrator.anchor_service import AnchorServiceApp, AnchorServiceConfig
+from orchestrator.anchor_service import AnchorServiceApp, AnchorServiceConfig, AnchorServiceError
 
 
 
@@ -38,6 +38,14 @@ def _process_conditional_put(db_path, token, key, payload, start_event, result_q
 
 
 class AnchorServiceTests(unittest.TestCase):
+    def test_rejects_ephemeral_in_memory_database(self):
+        with self.assertRaisesRegex(AnchorServiceError, "durable file"):
+            AnchorServiceApp(AnchorServiceConfig(
+                database_path=":memory:",
+                bearer_tokens={"token": frozenset({"journal-1"})},
+                verification_keys={"journal-1": {"key-1": b"k" * 32}},
+            ))
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.db_path = os.path.join(self.temp.name, "anchor.sqlite3")
