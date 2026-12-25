@@ -84,6 +84,10 @@ class PostgreSQLApprovalLedger:
         try:
             cursor = connection.cursor()
             cursor.execute(
+                "SELECT pg_advisory_xact_lock(731904221, hashtext(%s))",
+                (task_id,),
+            )
+            cursor.execute(
                 """INSERT INTO approval_events(
                        task_id,stage,actor_id,scope_digest,approved,decided_at
                    ) VALUES (%s,%s,%s,%s,%s,%s)
