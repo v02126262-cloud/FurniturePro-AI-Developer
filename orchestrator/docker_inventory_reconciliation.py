@@ -44,6 +44,7 @@ def build_inventory_plan_and_journal(
     journal: SQLiteDockerRecoveryJournal,
     *,
     worker_id: str,
+    expected_daemon_id: str,
     now_epoch: int,
     stale_after_seconds: int = 3600,
     max_inventory: int = 100,
@@ -57,6 +58,10 @@ def build_inventory_plan_and_journal(
     daemon_id = before.get("ID") if isinstance(before, Mapping) else None
     if not isinstance(daemon_id, str) or not daemon_id.strip():
         raise DockerEngineProbeError("Docker daemon identity is missing.")
+    if not isinstance(expected_daemon_id, str) or not expected_daemon_id.strip() or daemon_id != expected_daemon_id:
+        raise DockerEngineProbeError("Docker daemon identity differs from the operator-pinned identity.")
+    if isinstance(max_inventory, bool) or not isinstance(max_inventory, int) or not 1 <= max_inventory <= 100:
+        raise ValueError("max_inventory must be an integer from 1 to 100.")
     summaries = probe.list_containers(all_containers=True, limit=max_inventory)
     inventory = []
     for summary in summaries:
