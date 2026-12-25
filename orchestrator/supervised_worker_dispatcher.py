@@ -10,6 +10,10 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event, Lock, Thread
+
+# A permanently blocked caller callback must not create an unbounded number of
+# daemon threads across repeated fleet dispatches in one parent process.
+_STOP_CALLBACK_WATCHER_SLOT = Lock()
 from time import monotonic
 from typing import Callable
 
@@ -171,13 +175,33 @@ def run_supervised_worker_fleet(
             stop_watcher_stop.wait(0.05)
 
     stop_watcher: Thread | None = None
+    stop_watcher_slot_acquired = False
     if should_stop is not None:
-        stop_watcher = Thread(
-            target=watch_stop_callback,
-            name="supervised-worker-stop-watcher",
-            daemon=True,
-        )
-        stop_watcher.start()
+        # A caller callback can block forever and Python cannot safely kill a
+        # thread. Permit only one such watcher per parent process. If it is
+        # already occupied, fail this dispatch closed rather than leaking an
+        # unbounded number of daemon threads under repeated stuck callbacks.
+        stop_watcher_slot_acquired = _STOP_CALLBACK_WATCHER_SLOT.acquire(blocking=False)
+        if not stop_watcher_slot_acquired:
+            stop_event.set()
+        else:
+            def watch_stop_callback_with_slot() -> None:
+                try:
+                    watch_stop_callback()
+                finally:
+                    _STOP_CALLBACK_WATCHER_SLOT.release()
+
+            stop_watcher = Thread(
+                target=watch_stop_callback_with_slot,
+                name="supervised-worker-stop-watcher",
+                daemon=True,
+            )
+            try:
+                stop_watcher.start()
+            except BaseException:
+                _STOP_CALLBACK_WATCHER_SLOT.release()
+                stop_watcher_slot_acquired = False
+                stop_event.set()
 
     def cancellation_requested() -> bool:
         if stop_event.is_set():
