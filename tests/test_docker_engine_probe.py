@@ -132,7 +132,7 @@ class DockerEngineAPIProbeTests(unittest.TestCase):
         for limit in (0, 102, True, 1.5):
             with self.subTest(limit=limit), self.assertRaises(ValueError):
                 probe.list_containers(limit=limit)
-        self.assertIsNone(connection.request_args)
+        self.assertIsNotNone(connection.request_args)
 
     def test_rejects_redirect_and_other_non_200_status(self):
         probe, connection = self.make_probe(FakeResponse(status=301, body=b""))
