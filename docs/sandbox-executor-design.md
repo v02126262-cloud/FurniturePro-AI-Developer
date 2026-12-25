@@ -94,3 +94,22 @@ removed; it is left untouched for explicit reconciliation. Existing create
 intents reject every subsequent create attempt until reconciled. This closes
 the blind-retry path, but it does not itself implement daemon inventory
 reconciliation or Worker Fleet lease orchestration.
+
+
+#### Read-only create-intent reconciliation
+
+`reconcile_docker_create_intent` now performs the recovery lookup without
+mutating Docker. It requires the daemon ID stored in the intent to match both
+the pre-inventory and post-inventory daemon reads, inspects each canonical
+full container ID, validates the inspect identity and string labels, and
+matches the exact execution-ID label. An inventory that reaches its configured
+bound is rejected because completeness cannot be established.
+
+Exactly one match may be bound to the intent. Zero matches remain pending or
+ambiguous; multiple matches are returned for manual review and are never bound.
+Malformed inventory, duplicate IDs, inspect mismatches, malformed labels, or
+daemon changes abort without changing the journal. Already-bound intents are
+returned without probing. This path does not start, stop, remove, or authorize
+cleanup of any container. It remains a standalone recovery primitive: wiring
+it to the Worker Fleet lease/retry path and shared durable persistence is still
+required before production use.
