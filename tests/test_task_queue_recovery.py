@@ -125,5 +125,32 @@ class TaskQueueRecoveryTests(unittest.TestCase):
         )
 
 
+    def test_malformed_event_counters_fail_closed_without_crashing_inspector(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("bad-attempt", TASK, now=self.now)
+            queue.claim_next("worker-a", now=self.now, lease_seconds=300)
+            queue.enqueue("bad-generation", TASK, now=self.now)
+            queue.claim_next("worker-b", now=self.now, lease_seconds=300)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER queue_events_no_update")
+            connection.execute(
+                "UPDATE queue_events SET attempt='not-an-integer' "
+                "WHERE task_id='bad-attempt' AND event_type='claimed'"
+            )
+            connection.execute(
+                "UPDATE queue_events SET lease_generation='not-an-integer' "
+                "WHERE task_id='bad-generation' AND event_type='claimed'"
+            )
+
+        report = inspect_task_queue_recovery(self.path, now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["reason"], "queue_validation_failed")
+        self.assertIn(
+            "invalid_event_counters",
+            {item["code"] for item in report["issues"]},
+        )
+        self.assertEqual(report["items"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
