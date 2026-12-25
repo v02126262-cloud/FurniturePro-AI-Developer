@@ -284,7 +284,16 @@ def run_supervised_worker_fleet(
         finally:
             heartbeat_stop.set()
             if heartbeat_started and heartbeat_thread is not None:
-                heartbeat_thread.join()
+                # A coordinator call can stall independently of the child process.
+                # Never let an unbounded join hang the dispatcher forever. If the
+                # heartbeat cannot stop promptly, leave the reservation to expire;
+                # an in-flight renewal may extend it once, but no further renewals
+                # are scheduled after heartbeat_stop is set.
+                heartbeat_thread.join(timeout=5.0)
+                if heartbeat_thread.is_alive():
+                    safe_to_release = False
+                    outcome = None
+                    error_code = "ProcessSlotHeartbeatShutdownUnconfirmed"
             if reservation is not None and safe_to_release:
                 try:
                     if not slot_registry.release(
