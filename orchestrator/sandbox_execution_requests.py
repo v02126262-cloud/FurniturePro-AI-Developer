@@ -14,6 +14,8 @@ import sqlite3
 from threading import Lock
 from typing import Mapping
 
+from .approvals import SQLiteApprovalLedger
+
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _TASK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
@@ -88,6 +90,10 @@ class SQLiteSandboxExecutionRequestStore:
             raise SandboxRequestError("Sandbox requests require a durable database file.")
         self.db_path = str(Path(db_path).expanduser().resolve())
         try:
+            # The state-guard trigger queries approval_events even before any
+            # approval exists. Ensure the shared ledger schema before installing it.
+            with SQLiteApprovalLedger(self.db_path):
+                pass
             with _INIT_LOCK:
                 self._db = sqlite3.connect(self.db_path, timeout=10, isolation_level=None)
                 self._db.row_factory = sqlite3.Row
