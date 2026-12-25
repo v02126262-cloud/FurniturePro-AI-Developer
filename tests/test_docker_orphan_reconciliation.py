@@ -62,6 +62,12 @@ class DockerOrphanReconciliationTests(unittest.TestCase):
         self.assertEqual(plan.candidates, ())
         self.assertEqual(plan.rejected[0].reason, "container_not_stale")
 
+    def test_finish_time_before_creation_is_rejected(self):
+        item = self.item("a", age=7200, finish_age=9000)
+        plan = self.plan([item])
+        self.assertEqual(plan.candidates, ())
+        self.assertEqual(plan.rejected[0].reason, "invalid_finish_time")
+
     def test_missing_finish_time_is_rejected(self):
         item = ContainerInventoryItem(
             "a" * 64,
