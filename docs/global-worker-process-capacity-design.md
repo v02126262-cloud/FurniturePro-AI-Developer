@@ -1,124 +1,100 @@
-# Global supervised worker-process capacity design
+# Global supervised worker-process capacity
 
 ## Status
 
-Proposed design; not implemented. The current supervised dispatcher remains bounded to four
-children per invocation. This document defines the next coordination layer without changing
-existing worker-task leases or enabling a distributed limit prematurely.
+Implemented as an **opt-in** PostgreSQL-backed coordination path on the
+`feature/supervised-worker-fleet-refresh-3` branch. The implementation is
+covered by unit, dispatcher, migration-contract, and real PostgreSQL integration
+tests. CI run 51725979603 passed all seven jobs on commit
+`9282928701ec991ee2a2d3602bf9e85af1782599`, including PostgreSQL 15, 16, 17,
+and 18 and the Windows platform baseline.
+
+This is not enabled by default, merged, or deployed. No production migration
+has been run. The existing per-dispatcher ceiling remains independently enforced.
 
 ## Problem and scope
 
 `MAX_SUPERVISED_FLEET_PARALLEL_WORKERS` limits one call to
-`run_supervised_worker_fleet`. Two independent parent processes can each start four children.
-The existing SQLite presence registry is a single-host worker-loop registry and is not a
-cross-host coordinator. A PostgreSQL task lease is ownership of one queued task; it is not a
-reservation for an operating-system child-process slot.
+`run_supervised_worker_fleet`. Independent parent processes can otherwise each
+start their own children. SQLite presence records and PostgreSQL task leases are
+not global operating-system process-slot reservations.
 
-The proposed feature is a separate, opt-in process-slot coordinator shared by independent
-supervised dispatchers. Its limit applies to a named fleet scope in one explicitly configured
-coordination database. It must not silently infer that scope from the worker's task database.
+The opt-in coordinator applies a cap only to dispatchers that are explicitly
+configured with the same PostgreSQL coordination database and the same
+`scope_id`. It is not a universal cap across unrelated databases, scopes, or
+dispatchers that do not opt in. It is not a multi-region consensus service.
 
-## Non-goals
+## Implementation
 
-- Do not change queue task claim, lease renewal, task fencing, retries, or recovery semantics.
-- Do not treat worker presence records or task leases as process-slot reservations.
-- Do not change the existing per-dispatch ceiling of four.
-- Do not enable a global cap for SQLite workers until a trusted coordinator can be supplied
-  independently of the SQLite worker database.
-- Do not add production database migration execution, provider calls, or secret-bearing
-  configuration to tests.
-- Do not claim that a PostgreSQL coordinator is a multi-region consensus service.
+- Migration `0014_global_worker_process_slot_registry.sql` adds a dedicated
+  process-slot reservation table; migrations 0001-0013 remain unchanged.
+- `PostgreSQLWorkerProcessSlotRegistry` provides atomic reserve, renew, and
+  release operations using database time and a transaction-scoped advisory lock.
+- A scope's configured capacity is immutable once recorded. A conflicting
+  capacity is rejected.
+- Reservations have UUID identities and monotonically increasing generations;
+  renewals and releases are generation-fenced.
+- Expired active reservations can be reclaimed. Only unexpired active
+  reservations count toward the configured scope capacity.
+- The dispatcher requires an explicit registry, stable scope identifier, and
+  capacity. It reserves before credential resolution and child launch, renews
+  while the child runs, and releases only after the trusted launcher confirms
+  process containment cleanup.
+- If the coordinator is unavailable or a reservation cannot be confirmed, the
+  dispatcher fails closed rather than pretending a local counter is global.
+- If cleanup cannot be confirmed, the reservation is not reported as released;
+  its lease expiry provides recovery after parent loss.
 
-## Required lifecycle
+## Process containment and recovery boundaries
 
-1. Validate worker IDs, specs, coordinator configuration, and the requested global capacity
-   before resolving provider credentials.
-2. The parent dispatcher reserves one process slot transactionally before creating a child.
-   A failed reservation must not launch a child.
-3. The reservation returns an opaque reservation ID and monotonically increasing generation.
-   The generation fences stale renewals and releases.
-4. While the child is alive, the parent renews the reservation on a bounded heartbeat cadence.
-   A heartbeat failure or lost generation sets the same cancellation signal used by the
-   supervised process runner. The process supervisor must then prove the complete child
-   process group/job has stopped before the slot can be released.
-5. The parent releases the reservation in a `finally` path only after the launcher confirms
-   child and contained descendants have stopped. Release is idempotent and generation-fenced.
-6. If the parent crashes, the reservation expires after its lease deadline. The child lifecycle
-   containment must independently stop descendants: Linux uses the existing parent-death
-   process-group guard; Windows uses the existing Job Object kill-on-close behavior.
-7. A stale parent must not renew or release a newer reservation generation for the same
-   worker identity. An expired reservation may be reclaimed atomically by another dispatcher.
+The process supervisor requires confirmation that the complete contained
+process group/job has stopped before normal release.
 
-## PostgreSQL coordinator contract
+On Linux, the trusted child installs `PR_SET_PDEATHSIG` and uses a dedicated
+signal handler to kill its isolated process group. Tests exercise parent death,
+spawning-thread death, and cleanup of an ordinary grandchild. This is process
+group containment, **not a cgroup boundary**: a descendant that deliberately
+creates a new session/process group can escape it.
 
-Implement a narrow coordinator interface first, then a PostgreSQL-backed implementation:
+On Windows, the trusted launcher places the suspended child into a Job Object
+with kill-on-close behavior before resuming it. The Windows integration test
+abruptly terminates the owning helper and verifies that the grandchild is
+terminated when the final Job Object handle closes.
 
-- `reserve(scope_id, worker_id, capacity, lease_seconds) -> reservation`
-- `renew(reservation_id, generation, lease_seconds) -> renewed | lost`
-- `release(reservation_id, generation) -> released | already_released | lost`
+Lease expiry is recovery from parent loss, not the primary child termination
+mechanism. The coordinator's TTL must not be treated as proof that an orphaned
+process has already stopped. Deployment environments must preserve the trusted
+launcher and containment assumptions.
 
-The PostgreSQL implementation must:
+## Non-goals and safety
 
-- use a dedicated migration after 0013; migrations 0001-0013 are immutable;
-- serialize capacity decisions for one scope using a transaction-scoped advisory lock;
-- persist one immutable capacity value per scope and reject dispatchers that supply a different value;
-- count only unexpired active reservations in that scope;
-- reclaim expired rows in the same transaction that checks and reserves capacity;
-- reject invalid capacity/lease values and duplicate active worker identities;
-- use database time for expiry decisions, not caller clocks;
-- use a generation token on every renewal and release;
-- keep reservation state separate from task queue and provider quota ledgers;
-- avoid storing DSNs, API keys, or other credentials in rows;
-- avoid logging raw connection errors or secret-bearing exception text.
+- No changes to queue task claims, task leases, fencing, retries, or recovery.
+- No implicit reuse of a worker task DSN as the coordinator connection.
+- No credentials in process specs, argv, reservation rows, reports, logs, or
+  raised error messages.
+- No automatic retry of child execution after reservation or launch failure.
+- No fallback to a local counter when global coordination is unavailable.
+- No production database migration, provider call, or deployment is performed
+  by this implementation.
+- No claim of global coordination across different databases or scope IDs.
 
-The coordinator connection factory must be supplied through an explicit trusted dependency. It must
-not reuse a worker DSN implicitly, because SQLite workers currently have no PostgreSQL worker DSN
-and a future deployment may intentionally use a separate coordination database.
+## Validation
 
-## Lease and containment policy
+The CI run on commit `9282928701ec991ee2a2d3602bf9e85af1782599` completed
+successfully with all seven jobs:
 
-The current process supervisor enforces a maximum child wall-clock deadline of 600 seconds even
-though the serialized worker spec permits a larger runtime value. The initial lease/heartbeat
-defaults must be derived from that enforced deadline and bounded termination grace, not from
-the broader spec field. A parent heartbeat must renew well before expiry. If renewal cannot be
-confirmed, the parent fails closed and terminates the child.
+1. Unit tests (1,271 tests).
+2. Windows platform baseline.
+3. Rootless Docker integration.
+4. Real PostgreSQL integration on version 15.
+5. Real PostgreSQL integration on version 16.
+6. Real PostgreSQL integration on version 17.
+7. Real PostgreSQL integration on version 18.
 
-Lease expiry is recovery from parent loss, not the primary child termination mechanism.
-Linux parent-death handling and Windows Job Object containment must remain mandatory for the
-trusted launchers. A slot must never be considered safely released merely because the direct
-child exited; the existing supervisor contract requires the entire process group/job to stop.
+The PostgreSQL integration suite includes reservation concurrency, capacity
+enforcement, expiry reclamation, generation fencing, TLS `verify-full` child
+execution, and dispatcher-to-registry lifecycle coverage.
 
-## Security and failure behavior
-
-- No secret values in the process spec, argv, reservation row, report, logs, or raised errors.
-- Reservation occurs before provider credentials are resolved.
-- No automatic retry of child execution after a reservation or launch failure.
-- If reservation storage is unavailable, reject new launches; do not fall back to a per-process
-  counter and claim the global limit still holds.
-- If a heartbeat is lost, cancel the child and do not release until process cleanup is confirmed.
-- If cleanup cannot be confirmed, surface a failure and allow the lease to expire; do not report
-  successful slot release.
-- Coordinator SQL uses parameterized values; identifiers and scope keys are validated.
-- PostgreSQL integration tests use isolated temporary schemas and test credentials only.
-
-## Test and rollout gates
-
-1. Unit-test validation, lease boundaries, stale generations, idempotent release, and error
-   sanitization without a live database.
-2. Add migration contract tests for ordering, transactional DDL, advisory-lock serialization,
-   schema preflight, constraints, and absence of secrets/external dependencies.
-3. Test two independent database connections racing for the final slot; exactly one succeeds.
-4. Test expired-lease reclamation, duplicate worker identity, stale renew/release rejection,
-   and concurrent renewal/release.
-5. Test dispatcher integration: reserve-before-launch, no launch on capacity rejection,
-   heartbeat-loss cancellation, and release only after confirmed process-group cleanup.
-6. Run PostgreSQL integration against supported versions 15-18 and the Windows platform suite.
-7. Keep the feature opt-in until independent review confirms process containment and migration
-   behavior. Do not merge or deploy as part of this implementation step.
-
-## Current implementation boundary
-
-The current PR already provides a per-invocation ceiling, sanitized parent-side reports,
-bounded child execution, Linux parent-death process-group cleanup, and Windows Job Object
-supervision. It does not yet provide a shared process-slot registry. This design deliberately
-preserves that distinction until every lifecycle gate above is implemented and tested.
+The feature remains opt-in and the pull request remains a draft pending
+independent review. Passing CI does not establish live provider or production
+database operation, and does not authorize merge or deployment.
