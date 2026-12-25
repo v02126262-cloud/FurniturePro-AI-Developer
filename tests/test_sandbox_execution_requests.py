@@ -97,6 +97,29 @@ class SQLiteSandboxExecutionRequestStoreTests(unittest.TestCase):
                     now_epoch=104,
                 )
 
+    def test_revocation_after_link_prevents_execution_transition(self):
+        with SQLiteApprovalLedger(self.path) as approvals, SQLiteSandboxExecutionRequestStore(self.path) as store:
+            self.create(store)
+            store.transition("req-001", 1, "proposed", "awaiting_human_approval",
+                             "operator", now_epoch=101)
+            record = approvals.record_decision(
+                "task-001", ApprovalStage.SANDBOX_EXECUTION, "reviewer",
+                self.scope, True,
+            )
+            store.link_human_approval(
+                "req-001", 1, record.approval_id, "reviewer", self.scope,
+                now_epoch=103,
+            )
+            approvals.record_decision(
+                "task-001", ApprovalStage.SANDBOX_EXECUTION, "reviewer",
+                self.scope, False,
+            )
+            with self.assertRaises(SandboxRequestError):
+                store.transition(
+                    "req-001", 1, "approved", "executing", "orchestrator",
+                    now_epoch=105,
+                )
+
     def test_approval_for_another_task_or_scope_is_rejected(self):
         with SQLiteApprovalLedger(self.path) as approvals, SQLiteSandboxExecutionRequestStore(self.path) as store:
             self.create(store)
