@@ -1,4 +1,6 @@
 import os
+from datetime import datetime, timezone
+from uuid import uuid4
 import unittest
 from contextlib import contextmanager
 from threading import Lock
@@ -6,7 +8,7 @@ from time import sleep
 from unittest.mock import patch
 
 from orchestrator.worker_process_spec import WorkerProcessSpec
-from orchestrator.supervised_worker_dispatcher import (
+from orchestrator.postgresql_worker_process_slots import (\n    PostgreSQLWorkerProcessSlotRegistry,\n    WorkerProcessSlotReservation,\n)\nfrom orchestrator.supervised_worker_dispatcher import (
     SupervisedFleetDispatchError,
     run_supervised_worker_fleet,
 )
@@ -151,6 +153,103 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
         self.assertEqual(report.workers_failed, 1)
         self.assertEqual(report.results[0].error_code, "RuntimeError")
         self.assertNotIn("private-secret-value", repr(report))
+
+
+    def test_global_slot_is_reserved_before_credentials_and_released_after_child_exit(self):
+        events = []
+
+        class FakeRegistry(PostgreSQLWorkerProcessSlotRegistry):
+            def __init__(self):
+                self.released = []
+
+            def reserve(self, scope_id, worker_id, *, capacity, lease_seconds):
+                events.append(("reserve", worker_id, capacity, lease_seconds))
+                return WorkerProcessSlotReservation(
+                    scope_id, worker_id, uuid4(), 1, datetime.now(timezone.utc),
+                )
+
+            def renew(self, reservation_id, generation, *, lease_seconds):
+                events.append(("renew", generation, lease_seconds))
+                return True
+
+            def release(self, reservation_id, generation):
+                events.append(("release", generation))
+                self.released.append((reservation_id, generation))
+                return True
+
+        registry = FakeRegistry()
+
+        def resolve(worker_id):
+            events.append(("credentials", worker_id))
+            return ("test-api-key", None)
+
+        def launch(*args, **kwargs):
+            events.append(("launch", args[0].worker_id))
+            return object()
+
+        with patch_sqlite_launcher(side_effect=launch):
+            report = run_supervised_worker_fleet(
+                ["worker-slot"], lambda worker_id: self.spec(worker_id),
+                resolve, max_parallel_workers=1, slot_registry=registry,
+                slot_scope_id="shared-fleet", global_capacity=2,
+                slot_lease_seconds=30,
+            )
+
+        self.assertEqual(report.workers_succeeded, 1)
+        self.assertEqual(
+            [event[0] for event in events],
+            ["reserve", "credentials", "launch", "release"],
+        )
+        self.assertEqual(events[0], ("reserve", "worker-slot", 2, 30))
+        self.assertEqual(len(registry.released), 1)
+
+    def test_global_capacity_rejection_prevents_credentials_and_child_launch(self):
+        class FullRegistry(PostgreSQLWorkerProcessSlotRegistry):
+            def __init__(self):
+                pass
+
+            def reserve(self, *args, **kwargs):
+                return None
+
+        with patch_sqlite_launcher() as launch:
+            report = run_supervised_worker_fleet(
+                ["worker-full"], lambda worker_id: self.spec(worker_id),
+                lambda worker_id: self.fail("credentials must not be resolved"),
+                max_parallel_workers=1, slot_registry=FullRegistry(),
+                slot_scope_id="shared-fleet", global_capacity=1,
+            )
+        launch.assert_not_called()
+        self.assertEqual(report.workers_failed, 1)
+        self.assertEqual(report.results[0].error_code, "GlobalProcessCapacityReached")
+
+    def test_uncertain_child_cleanup_keeps_global_slot_for_ttl_recovery(self):
+        class TrackingRegistry(PostgreSQLWorkerProcessSlotRegistry):
+            def __init__(self):
+                self.released = 0
+
+            def reserve(self, scope_id, worker_id, *, capacity, lease_seconds):
+                return WorkerProcessSlotReservation(
+                    scope_id, worker_id, uuid4(), 1, datetime.now(timezone.utc),
+                )
+
+            def renew(self, reservation_id, generation, *, lease_seconds):
+                return True
+
+            def release(self, reservation_id, generation):
+                self.released += 1
+                return True
+
+        registry = TrackingRegistry()
+        with patch_sqlite_launcher(side_effect=RuntimeError("cleanup not confirmed")):
+            report = run_supervised_worker_fleet(
+                ["worker-uncertain"], lambda worker_id: self.spec(worker_id),
+                lambda worker_id: ("test-api-key", None),
+                max_parallel_workers=1, slot_registry=registry,
+                slot_scope_id="shared-fleet", global_capacity=1,
+            )
+        self.assertEqual(report.workers_failed, 1)
+        self.assertEqual(report.results[0].error_code, "RuntimeError")
+        self.assertEqual(registry.released, 0)
 
     def test_rejects_unhashable_worker_ids_as_dispatch_validation_error(self):
         with self.assertRaises(SupervisedFleetDispatchError):
