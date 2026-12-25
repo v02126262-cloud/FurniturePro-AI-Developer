@@ -19,15 +19,15 @@ def complete_accepted_task(
     task_id: str,
     worker_id: str,
     workflow: WorkflowState,
-    approval_ledger: SQLiteApprovalLedger | None = None,
+    approval_ledger: SQLiteApprovalLedger,
 ) -> QueuedTask:
-    """Complete a claimed queue item only after final human acceptance."""
+    """Complete a claimed queue item only after durable final human acceptance."""
     if not isinstance(queue, SQLiteTaskQueue):
         raise TypeError("queue must be an SQLiteTaskQueue.")
     if not isinstance(workflow, WorkflowState):
         raise TypeError("workflow must be a WorkflowState.")
-    if approval_ledger is not None and not isinstance(approval_ledger, SQLiteApprovalLedger):
-        raise TypeError("approval_ledger must be an SQLiteApprovalLedger when supplied.")
+    if not isinstance(approval_ledger, SQLiteApprovalLedger):
+        raise TypeError("A durable SQLiteApprovalLedger is required for final acceptance.")
     expected_history = (
         Phase.INTAKE.value,
         Phase.PLANNING.value,
@@ -52,13 +52,17 @@ def complete_accepted_task(
             "implementation approval, passing QA, passing independent review, "
             "and final human acceptance."
         )
-    if approval_ledger is not None:
-        try:
-            approval_ledger.require_approved(
-                task_id, ApprovalStage.FINAL_ACCEPTANCE, scope_fingerprint(queue.get(task_id).spec)
-            )
-        except (ApprovalError, AttributeError) as exc:
-            raise AcceptanceError("Durable final human approval for this exact task scope is required.") from exc
+    queued = queue.get(task_id)
+    if queued is None:
+        raise AcceptanceError("The queued task does not exist; final approval cannot be verified.")
+    try:
+        approval_ledger.require_approved(
+            task_id, ApprovalStage.FINAL_ACCEPTANCE, scope_fingerprint(queued.spec)
+        )
+    except ApprovalError as exc:
+        raise AcceptanceError(
+            "Durable final human approval for this exact task scope is required."
+        ) from exc
     try:
         return queue.complete(task_id, worker_id)
     except QueueError:
