@@ -167,6 +167,50 @@ def assert_fenced_queue_contract(testcase, queue, *, now):
         [0, 1, 1, 2, 2],
     )
 
+    # Retry persistence must have identical timing, fencing and journal semantics
+    # on SQLite and PostgreSQL, including the exact not-before boundary.
+    from orchestrator.retry_policy import RetryPolicy
+    retry_id = "contract-retry-" + uuid.uuid4().hex[:16]
+    queue.enqueue(retry_id, TASK, now=now)
+    retry_claim = queue.claim_next_fenced(
+        "contract-retry-worker-a", lease_seconds=300, now=now,
+    )
+    decision = queue.schedule_retry(
+        retry_claim, failure_class="timeout",
+        policy=RetryPolicy(initial_delay_seconds=30, jitter_fraction=0),
+        now=now + timedelta(seconds=1),
+    )
+    testcase.assertEqual(decision.action, "retry_recommended")
+    testcase.assertEqual(decision.next_attempt_at, (now + timedelta(seconds=31)).isoformat())
+    pending = queue.get(retry_id)
+    testcase.assertEqual(pending.status.value, "pending")
+    testcase.assertIsNone(pending.worker_id)
+    testcase.assertEqual(pending.next_attempt_at, decision.next_attempt_at)
+    testcase.assertIsNone(queue.claim_next_fenced(
+        "contract-retry-too-early", now=now + timedelta(seconds=30),
+    ))
+    retry_claim_2 = queue.claim_next_fenced(
+        "contract-retry-worker-b", now=now + timedelta(seconds=31),
+    )
+    testcase.assertIsNotNone(retry_claim_2)
+    testcase.assertEqual(retry_claim_2.lease_generation, retry_claim.lease_generation + 1)
+    manual = queue.schedule_retry(
+        retry_claim_2, failure_class="security", now=now + timedelta(seconds=32),
+    )
+    testcase.assertEqual(manual.action, "manual_review")
+    blocked = queue.get(retry_id)
+    testcase.assertEqual(blocked.status.value, "blocked")
+    testcase.assertIsNone(blocked.next_attempt_at)
+    retry_events = queue.events_for(retry_id)
+    testcase.assertEqual(
+        [event.event_type for event in retry_events],
+        ["enqueued", "claimed", "retry_scheduled", "claimed", "blocked"],
+    )
+    testcase.assertEqual(
+        [event.lease_generation for event in retry_events],
+        [0, 1, 1, 2, 2],
+    )
+
 
 def assert_request_quota_contract(testcase, ledger, *, now):
     """Exercise daily request quota semantics against any RequestQuotaStore."""

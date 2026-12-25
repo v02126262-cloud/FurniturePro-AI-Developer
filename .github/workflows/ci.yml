@@ -20,6 +20,7 @@ on:
       - feature/sqlite-terminal-readback-atomicity
       - feature/sqlite-claim-acquisition-readback
       - feature/sqlite-mutation-readback-atomicity
+      - feature/postgresql-sqlite-queue-parity-contract
   # Do not maintain a fragile allowlist of base branches: every PR in the
   # dependency chain must receive the same required checks.
   pull_request:

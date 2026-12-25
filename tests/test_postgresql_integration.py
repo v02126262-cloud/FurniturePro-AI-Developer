@@ -338,6 +338,9 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         )
         cls.admin.commit()
 
+    def test_shared_fenced_queue_behavior_contract(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        assert_fenced_queue_contract(self, queue, now=self.now)
     def test_postgresql_issue_intake_is_atomic_idempotent_and_conflict_safe(self):
         intake = PostgreSQLIssueIntake(self.connect)
         spec = TaskSpec(
