@@ -99,6 +99,27 @@ def execute_authorized_sandbox_session(
             raise AuthorizedSandboxExecutionError(
                 "Docker preflight trust anchors differ from the approved execution."
             )
+        try:
+            current_authorized = require_docker_execution_approval(
+                approval_ledger, spec, session.manifest.plan,
+                session.workspace_root, session.manifest.image_digest,
+                cpu_count=session.manifest.invocation.cpu_count,
+                pids_limit=session.manifest.invocation.pids_limit,
+            )
+        except Exception as exc:
+            raise AuthorizedSandboxExecutionError(
+                "Sandbox approval was revoked or became unavailable during Docker preflight."
+            ) from exc
+        if (
+            current_authorized.approval.approval_id != authorized.approval.approval_id
+            or current_authorized.invocation != session.manifest.invocation
+            or current_authorized.workspace != session.manifest.workspace
+            or current_authorized.approval.scope_digest != session.manifest.approval_fingerprint
+        ):
+            raise AuthorizedSandboxExecutionError(
+                "Sandbox approval changed during Docker preflight; a fresh execution request is required."
+            )
+        authorized = current_authorized
         container = execute_docker_container(
             authorized.invocation,
             backend,

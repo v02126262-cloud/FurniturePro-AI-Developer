@@ -10,17 +10,21 @@ on:
       - feature/remediation-scope-invariant
       - feature/remote-anchor-reference-service
       - feature/postgres-persistence-contract
+      - feature/postgresql-remediation-cycles
+      - feature/authorized-sandbox-runtime
       - feature/postgresql-docker-recovery-journal
   pull_request:
     branches:
       - main
       - feature/queue-event-chain-audit
-      - feature/postgresql-docker-recovery-journal
-      - feature/authorized-sandbox-runtime
-      - feature/postgresql-recovery-inspector
+      - feature/postgresql-worker-runtime
+      - feature/postgresql-remediation-cycles
       - feature/docker-daemon-preflight
       - feature/remediation-scope-invariant
       - feature/remote-anchor-reference-service
+      - feature/authorized-sandbox-runtime
+      - feature/postgresql-docker-recovery-journal
+      - feature/postgresql-recovery-inspector
   workflow_dispatch:
 
 permissions:
