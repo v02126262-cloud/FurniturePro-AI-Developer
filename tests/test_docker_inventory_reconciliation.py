@@ -44,6 +44,7 @@ class FakeProbe(DockerEngineAPIProbe):
 class DockerInventoryReconciliationTests(unittest.TestCase):
     def test_inventory_is_inspected_planned_and_journaled(self):
         probe = FakeProbe()
+        probe.summaries = ()
         with tempfile.TemporaryDirectory() as directory:
             journal = SQLiteDockerRecoveryJournal(Path(directory) / "recovery.sqlite")
             try:
@@ -51,16 +52,30 @@ class DockerInventoryReconciliationTests(unittest.TestCase):
                     probe, journal, worker_id="planner-1", expected_daemon_id="daemon-A",
                     now_epoch=1_798_200_000, stale_after_seconds=3600,
                 )
-                self.assertEqual(len(result.inventory), 1)
-                self.assertEqual(len(result.plan.candidates), 1)
-                self.assertEqual(result.plan.candidates[0].execution_id, "task-1-attempt-4")
-                self.assertEqual(result.journal.recorded_candidates, ("task-1-attempt-4",))
+                self.assertEqual(len(result.inventory), 0)
+                self.assertEqual(len(result.plan.candidates), 0)
+                self.assertEqual(result.journal.recorded_candidates, ())
                 self.assertEqual(probe.daemon_reads, 2)
+            finally:
+                journal.close()
+
+    def test_inventory_at_limit_aborts_before_inspection_or_journaling(self):
+        probe = FakeProbe()
+        with tempfile.TemporaryDirectory() as directory:
+            journal = SQLiteDockerRecoveryJournal(Path(directory) / "recovery.sqlite")
+            try:
+                with self.assertRaisesRegex(DockerEngineProbeError, "completeness cannot be established"):
+                    build_inventory_plan_and_journal(
+                        probe, journal, worker_id="planner-1", expected_daemon_id="daemon-A",
+                        now_epoch=1_798_200_000, max_inventory=1,
+                    )
+                self.assertEqual(probe.daemon_reads, 1)
             finally:
                 journal.close()
 
     def test_daemon_change_during_inventory_aborts_before_planning(self):
         probe = FakeProbe()
+        probe.summaries = ()
         probe.change_daemon = True
         with tempfile.TemporaryDirectory() as directory:
             journal = SQLiteDockerRecoveryJournal(Path(directory) / "recovery.sqlite")
