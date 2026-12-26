@@ -14,6 +14,7 @@ import sqlite3
 import time
 from threading import Lock
 from typing import Callable, Mapping
+from urllib.parse import quote
 
 
 _EXECUTION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -48,6 +49,64 @@ class DockerCreateIntentEvent:
     event_type: str
     payload: Mapping[str, object]
     occurred_at: int
+
+
+def read_docker_create_intents(
+    db_path: str | Path, *, limit: int = 100,
+) -> tuple[DockerCreateIntent, ...]:
+    """Read a complete bounded projection snapshot using a read-only SQLite handle."""
+    if not isinstance(db_path, (str, Path)) or not str(db_path).strip():
+        raise DockerCreateIntentError("An explicit journal database path is required.")
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+        raise DockerCreateIntentError("Intent inventory limit must be an integer from 1 to 1000.")
+    path = Path(db_path).expanduser().resolve()
+    if not path.is_file():
+        raise DockerCreateIntentError("Create-intent journal does not exist.")
+    uri = f"file:{quote(str(path), safe='/')}?mode=ro"
+    connection = sqlite3.connect(uri, uri=True, timeout=5)
+    connection.row_factory = sqlite3.Row
+    try:
+        connection.execute("PRAGMA query_only=ON")
+        connection.execute("BEGIN")
+        tables = {
+            row["name"] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+        if "docker_create_intents" not in tables:
+            raise DockerCreateIntentError("Create-intent projection table is missing.")
+        rows = connection.execute(
+            """SELECT execution_id, daemon_id, generation, state, container_id,
+                      created_at, updated_at
+               FROM docker_create_intents
+               ORDER BY created_at, execution_id
+               LIMIT ?""",
+            (limit + 1,),
+        ).fetchall()
+        if len(rows) > limit:
+            raise DockerCreateIntentError(
+                "Create-intent inventory exceeded its bound; completeness cannot be established."
+            )
+        result = tuple(DockerCreateIntent(
+            execution_id=row["execution_id"], daemon_id=row["daemon_id"],
+            generation=row["generation"], state=row["state"],
+            container_id=row["container_id"], created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        ) for row in rows)
+        connection.execute("COMMIT")
+        return result
+    except DockerCreateIntentError:
+        if connection.in_transaction:
+            connection.execute("ROLLBACK")
+        raise
+    except sqlite3.Error as exc:
+        if connection.in_transaction:
+            connection.execute("ROLLBACK")
+        raise DockerCreateIntentError(
+            f"Could not read Docker create-intent inventory: {type(exc).__name__}"
+        ) from exc
+    finally:
+        connection.close()
 
 
 class SQLiteDockerCreateIntentJournal:
@@ -272,6 +331,10 @@ class SQLiteDockerCreateIntentJournal:
             container_id=row["container_id"], created_at=row["created_at"],
             updated_at=row["updated_at"],
         )
+
+    def list_intents(self, *, limit: int = 100) -> tuple[DockerCreateIntent, ...]:
+        """Return a complete bounded snapshot through a read-only SQLite handle."""
+        return read_docker_create_intents(self.db_path, limit=limit)
 
     def events(self, execution_id: str) -> tuple[DockerCreateIntentEvent, ...]:
         if not isinstance(execution_id, str) or not _EXECUTION_ID.fullmatch(execution_id):

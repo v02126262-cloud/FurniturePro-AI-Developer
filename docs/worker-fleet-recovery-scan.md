@@ -1,0 +1,84 @@
+# Worker Fleet recovery scan
+
+## Purpose
+
+`inspect_worker_fleet_recovery()` is an explicit, operator-invoked, read-only
+inspection primitive. It cross-checks the Docker create-intent journal, the
+Docker recovery journal, and one bounded inventory from one operator-pinned
+Docker daemon.
+
+It is not a startup hook, scheduler, task resumer, or cleanup command.
+
+## Invocation
+
+Call the function from a trusted operator process after obtaining the exact
+Docker socket path and expected daemon ID from the deployment's trusted
+configuration. Do not discover the expected ID from the same untrusted socket
+and then treat it as the operator's pin.
+
+```python
+import time
+
+from orchestrator.docker_engine_probe import DockerEngineAPIProbe
+from orchestrator.worker_fleet_recovery_scan import inspect_worker_fleet_recovery
+
+# Load this exact ID from trusted operator/deployment configuration.
+EXPECTED_DAEMON_ID = "replace-with-operator-pinned-daemon-id"
+probe = DockerEngineAPIProbe("/run/user/1000/docker.sock")
+report = inspect_worker_fleet_recovery(
+    probe,
+    create_intent_journal_path="/var/lib/furniturepro/create-intents.sqlite",
+    recovery_journal_path="/var/lib/furniturepro/recovery.sqlite",
+    expected_daemon_id=EXPECTED_DAEMON_ID,
+    now_epoch=int(time.time()),
+)
+if report["ok"] is not True:
+    raise RuntimeError(f"Recovery inspection failed: {report['reason']}")
+```
+
+The example paths and daemon ID are deployment placeholders. The caller must
+supply the actual configured paths, trusted socket, pinned daemon ID, and
+current UTC Unix timestamp.
+
+## Safety contract
+
+- Both SQLite journals are verified before inspection and re-verified after it.
+- Create-intent projection reads use a separate SQLite `mode=ro` connection
+  with `PRAGMA query_only=ON`.
+- Journal enumeration and Docker inventory are bounded. If a bound would
+  truncate the result, the scan fails closed.
+- The Docker daemon ID is checked before and after the full inventory.
+- Every listed container is inspected by canonical full ID.
+- A container is associated with an execution only when all three labels match:
+  managed marker `true`, namespace `worker-sandbox-v1`, and exact execution ID.
+- The report does not bind intents, claim recovery leases, resume work, stop or
+  remove containers, or authorize cleanup.
+- A `bound_container_present` result means the exact ID and ownership labels
+  were observed in this daemon inventory. The container state is reported
+  separately; presence does not imply running, healthy, or durable liveness
+  after the scan returns.
+
+## Classifications
+
+- `no_container_match`: pending/ambiguous intent has no matching owned container object in the daemon inventory.
+- `container_present_unbound`: exactly one owned container object is present in the daemon inventory, but journal state
+  remains pending/ambiguous; operator review is required.
+- `multiple_containers_present`: more than one owned container object is present in the daemon inventory for the execution.
+- `bound_container_present`: the recorded full ID is present in the daemon
+  inventory and its ownership labels still match, regardless of its state.
+- `bound_container_missing`: the recorded full ID is absent from the inventory.
+- `bound_container_ownership_mismatch`: recorded ID exists but labels no longer
+  prove the same application/namespace/execution ownership.
+- `intent_daemon_mismatch`: journal intent is pinned to a different daemon.
+
+Cross-journal disagreement is returned as a flag. Records present in one journal
+but not the other are reported separately; absence is not automatically treated
+as corruption because the journals represent different stages of the workflow.
+
+## Remaining validation
+
+The current CI rootless Docker job is a daemon identity/read-only API probe. It
+does not yet exercise real container create/start, abrupt supervisor death,
+daemon-surviving crash recovery, concurrent child creation, or post-restart
+reconciliation. Those Linux integration tests remain required before claiming
+crash-recovery containment or enabling automatic recovery.
