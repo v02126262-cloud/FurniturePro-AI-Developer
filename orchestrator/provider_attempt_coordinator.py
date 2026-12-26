@@ -278,12 +278,8 @@ class SQLiteProviderAttemptCoordinator:
                         attempt["provider_id"], attempt["model_id"], attempt["utc_date"],
                         attempt["reserved_max_tokens"],
                     )
-                db.commit()
-                return PreparedProviderAttempt(
-                    attempt_id, attempt["task_id"], attempt["worker_id"],
-                    attempt["lease_generation"], attempt["provider_id"], attempt["model_id"],
-                    attempt["utc_date"], attempt["daily_request_count"], attempt["state"],
-                    attempt["token_reservation_id"], attempt["reserved_max_tokens"], True,
+                raise ProviderAttemptError(
+                    "Dispatch intent is already durable; replay is ambiguous and must never authorize another provider call."
                 )
             if attempt["state"] != "prepared":
                 raise ProviderAttemptError("Only a prepared provider attempt can enter dispatch.")
