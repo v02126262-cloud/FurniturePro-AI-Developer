@@ -10,6 +10,7 @@ import os
 import selectors
 import signal
 import subprocess
+import sys
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -205,8 +206,14 @@ class PosixSubprocessLauncher:
             validate_docker_socket_path(docker_host[len("unix://"):])
         process: subprocess.Popen[bytes] | None = None
         try:
+            launch_argv = argv
+            if sys.platform.startswith("linux"):
+                guard = Path(__file__).with_name("posix_exec_guard.py")
+                if not guard.is_file():
+                    raise SubprocessAdapterError("Linux process-group guard is missing.")
+                launch_argv = (sys.executable, str(guard), "--", *argv)
             process = subprocess.Popen(
-                argv,
+                launch_argv,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

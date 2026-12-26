@@ -47,6 +47,34 @@ class PosixSubprocessAdapterTests(unittest.TestCase):
         self.assertEqual(result.output_bytes, 128)
         self.assertTrue(result.terminated)
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux seccomp guard only")
+    def test_descendants_cannot_escape_group_with_setpgid_or_setsid(self):
+        marker = os.path.join(self.temp.name, "escape-attempts")
+        code = chr(10).join((
+            "import os, time",
+            "pid = os.fork()",
+            "if pid == 0:",
+            "    outcomes = []",
+            "    for operation in (os.setpgid, os.setsid):",
+            "        try:",
+            "            operation(0, 0) if operation is os.setpgid else operation()",
+            "            outcomes.append('UNEXPECTED_SUCCESS')",
+            "        except PermissionError as exc:",
+            "            outcomes.append(str(exc.errno))",
+            "    open(" + repr(marker) + ", 'w').write(','.join(outcomes))",
+            "    time.sleep(30)",
+            "    os._exit(0)",
+            "os._exit(0)",
+        ))
+        result = supervise_process(
+            (self.executable, "-c", code), self.launcher,
+            timeout_seconds=0.5, output_limit_bytes=1024,
+            termination_grace_seconds=0.2,
+        )
+        self.assertTrue(result.terminated)
+        with open(marker, encoding="ascii") as stream:
+            self.assertEqual(stream.read(), "1,1")
+
     def test_close_kills_descendant_that_closed_both_output_pipes(self):
         marker = os.path.join(self.temp.name, "descendant-survived")
         code = chr(10).join((

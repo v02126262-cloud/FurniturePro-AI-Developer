@@ -13,6 +13,8 @@ import signal
 import sys
 import threading
 
+from .posix_exec_guard import install_linux_process_group_guard
+
 
 class ParentDeathProtectionError(RuntimeError):
     """Raised when the required Linux parent-death guard cannot be installed."""
@@ -116,4 +118,8 @@ def install_linux_parent_death_signal(
     # and prctl, no signal is sent retroactively. Recheck both identities.
     if not parent_identity_matches():
         raise ParentDeathProtectionError("Worker parent exited during protection setup.")
+    try:
+        install_linux_process_group_guard()
+    except RuntimeError as exc:
+        raise ParentDeathProtectionError("Linux process-group escape protection could not be installed.") from exc
     return True
