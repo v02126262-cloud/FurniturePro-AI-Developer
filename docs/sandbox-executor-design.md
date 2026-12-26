@@ -73,9 +73,11 @@ If the create response is lost, the intent can be marked `ambiguous` and
 survives process restart. Binding after reconciliation is only safe when the
 caller has independently verified the same daemon ID, exactly one full-ID
 container match, and the expected execution label. A label by itself is not
-authorization to stop or remove anything. This journal is currently a
-standalone persistence primitive; wiring it into the Docker lifecycle and
-worker lease path remains a separate integration task.
+authorization to stop or remove anything. The journal is now connected to the approved Docker lifecycle through
+optional callbacks when the caller supplies the original lease claim and this
+journal together. It remains a local SQLite persistence boundary and does not
+renew or validate live task-queue ownership; parent-owned lease orchestration
+and shared durable recovery remain separate integration requirements.
 
 
 #### Lifecycle callback protocol
@@ -216,30 +218,28 @@ do not pass a Docker socket or endpoint into the child, and do not start a
 sandbox after the child returns while assuming the task lease is still live.
 That would cross the trust boundary and leave a lease-expiry/reclaim race.
 
-### Missing durable input
+### Durable request input: implemented, dispatch linkage still open
 
-There is currently no durable, versioned task-scoped sandbox execution request
-store. `TaskSpec` validates task metadata and allowed paths, and
-`SandboxPlan` validates a proposed bounded command, but neither is a
-durable, independently reviewed execution request linked to a queue generation.
-Provider output or an artifact must never be deserialized directly into an
-approved `SandboxPlan`.
+A durable, revisioned task-scoped sandbox execution request store now exists:
+`SQLiteSandboxExecutionRequestStore` for single-host persistence and
+`PostgreSQLSandboxExecutionRequestStore` for shared database persistence,
+with PostgreSQL migration `0015_durable_sandbox_execution_requests.sql`.
+The request records the validated task-scope digest, plan, source revision,
+immutable image digest, command, resource limits, writable paths, canonical
+request digest, and append-only lifecycle evidence. The PostgreSQL adapter is
+covered by integration tests across the supported PostgreSQL matrix.
 
-Before implementation, add a durable request contract that records at least:
-- task ID and immutable request revision;
-- validated `TaskSpec` identity and allowed-path scope digest;
-- proposed `SandboxPlan` fields and canonical plan digest;
-- source workspace identity/revision and staged-content digest;
-- immutable image digest, command, resource limits, and writable paths;
-- request creator/source and creation timestamp;
-- explicit lifecycle state (proposed, awaiting-human-approval, approved,
-  rejected, executing, completed, blocked) with append-only transition evidence.
+This closes the earlier missing-request-store prerequisite, but it does not
+close the Worker Fleet integration gap. The request store is not yet wired into
+the parent dispatcher or `execute_approved_sandbox_session`; the caller must
+still independently load and validate the latest request revision and exact
+human approval. Provider output or an artifact must never be deserialized
+directly into an approved `SandboxPlan`.
 
-The request store must support both SQLite single-host and PostgreSQL shared
-coordination semantics, or explicitly declare itself single-host only. It must
-not infer approval from a state field written by an agent. The existing
-`SANDBOX_EXECUTION` approval remains a separate human decision over the exact
-manifest fingerprint.
+Approval remains a separate human `SANDBOX_EXECUTION` decision over the exact
+manifest fingerprint. A request state field is never itself proof of approval.
+The request store does not own the queue lease, renew a claim, invoke Docker,
+or authorize automatic execution.
 
 ### Required parent-side sequence
 
@@ -297,9 +297,10 @@ ambiguous provider outcome; create response loss and exact-ID reconciliation;
 result persistence failure; heartbeat shutdown failure; and proof that no
 Docker mutation occurs when any pre-create gate fails.
 
-Until the durable request contract and parent-owned lease protocol exist,
-Worker Fleet and Sandbox Executor remain separate opt-in capabilities. Fake
-backend tests do not establish production readiness.
+The durable request contract now exists, but until it is integrated with
+the parent-owned lease protocol and recovery boundary, Worker Fleet and Sandbox
+Executor must remain separate opt-in capabilities. Fake backend tests do not
+establish production readiness.
 
 ## Durable sandbox execution request store
 
