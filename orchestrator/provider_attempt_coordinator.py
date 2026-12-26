@@ -46,6 +46,22 @@ class SQLiteProviderAttemptCoordinator:
             raise ProviderAttemptError("Coordinator initialization requires an idle connection.")
         self.connection = connection
         self.connection.row_factory = sqlite3.Row
+        try:
+            # SQLite disables FK enforcement by default on each connection. This
+            # coordinator relies on the reservation -> attempt relationship, so
+            # explicitly enable and verify enforcement before creating its schema.
+            connection.execute("PRAGMA foreign_keys = ON")
+            foreign_keys_enabled = connection.execute(
+                "PRAGMA foreign_keys"
+            ).fetchone()[0]
+            if foreign_keys_enabled != 1:
+                raise ProviderAttemptError(
+                    "SQLite foreign-key enforcement could not be enabled."
+                )
+        except sqlite3.Error as exc:
+            raise ProviderAttemptError(
+                f"Could not enable SQLite foreign-key enforcement: {type(exc).__name__}"
+            ) from exc
         required = {"queued_tasks", "provider_daily_usage", "provider_request_events"}
         present = {
             row["name"] for row in connection.execute(
