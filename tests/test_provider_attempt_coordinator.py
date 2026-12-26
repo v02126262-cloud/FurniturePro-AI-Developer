@@ -95,7 +95,10 @@ class SQLiteProviderAttemptCoordinatorTests(unittest.TestCase):
         dispatched = coordinator.mark_dispatch_intent(prepared.attempt_id, self.now)
         replay = coordinator.mark_dispatch_intent(prepared.attempt_id, self.now)
         self.assertEqual(dispatched.state, "dispatch_intent")
-        self.assertEqual(replay, dispatched)
+        self.assertFalse(dispatched.dispatch_replayed)
+        self.assertTrue(replay.dispatch_replayed)
+        self.assertEqual(replay.attempt_id, dispatched.attempt_id)
+        self.assertEqual(replay.token_reservation_id, dispatched.token_reservation_id)
         self.assertEqual(
             db.execute(
                 "SELECT COUNT(*) FROM provider_token_reservation_events "
@@ -175,6 +178,10 @@ class SQLiteProviderAttemptCoordinatorTests(unittest.TestCase):
         self.assertEqual(
             db.execute("SELECT COUNT(*) FROM provider_daily_token_events WHERE metered=1").fetchone()[0], 1
         )
+        with self.assertRaisesRegex(ProviderAttemptError, "replayed provider usage differs"):
+            coordinator.finalize_attempt(
+                prepared.attempt_id, "success", input_tokens=80, output_tokens=120, now=self.now
+            )
         db.close()
 
     def test_finalize_unknown_records_unmetered_evidence_and_pauses_future_reserve(self):
