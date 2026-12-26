@@ -279,6 +279,38 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
         ])
         self.assertEqual(result[0].workers_succeeded, 1)
 
+
+    def test_expired_slot_after_credential_resolution_prevents_child_launch(self):
+        class ExpiredRegistry(PostgreSQLWorkerProcessSlotRegistry):
+            def __init__(self):
+                self.release_calls = 0
+
+            def reserve(self, scope_id, worker_id, *, capacity, lease_seconds):
+                return WorkerProcessSlotReservation(
+                    scope_id, worker_id, uuid4(), 1, datetime.now(timezone.utc),
+                )
+
+            def renew(self, reservation_id, generation, *, lease_seconds):
+                return False
+
+            def release(self, reservation_id, generation):
+                self.release_calls += 1
+                return True
+
+        registry = ExpiredRegistry()
+        with patch_sqlite_launcher() as launch:
+            report = run_supervised_worker_fleet(
+                ["worker-expired-slot"], lambda worker_id: self.spec(worker_id),
+                lambda worker_id: ("test-api-key", None),
+                max_parallel_workers=1, slot_registry=registry,
+                slot_scope_id="shared-fleet", global_capacity=1,
+            )
+
+        launch.assert_not_called()
+        self.assertEqual(report.workers_failed, 1)
+        self.assertEqual(report.results[0].error_code, "ProcessSlotLeaseLost")
+        self.assertEqual(registry.release_calls, 0)
+
     def test_global_capacity_rejection_prevents_credentials_and_child_launch(self):
         class FullRegistry(PostgreSQLWorkerProcessSlotRegistry):
             def __init__(self):
