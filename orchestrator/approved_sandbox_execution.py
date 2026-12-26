@@ -56,19 +56,21 @@ def execute_approved_sandbox_session(
     """
     if not isinstance(session, PreparedSandboxSession):
         raise TypeError("A PreparedSandboxSession is required.")
-    if not callable(getattr(approval_ledger, "require_approved", None)):
-        raise TypeError("An ApprovalStore implementation is required.")
-    if not isinstance(expected_daemon_id, str) or not expected_daemon_id.strip():
-        raise ValueError("An operator-pinned Docker daemon ID is required.")
-
-    spec = session.spec
-    plan = session.manifest.plan
-    workspace_root = session.workspace_root
-    image_digest = session.manifest.image_digest
-    cpu_count = session.manifest.invocation.cpu_count
-    pids_limit = session.manifest.invocation.pids_limit
 
     try:
+        # Once a valid session is supplied, every exit path consumes and cleans it.
+        if not callable(getattr(approval_ledger, "require_approved", None)):
+            raise TypeError("An ApprovalStore implementation is required.")
+        if not isinstance(expected_daemon_id, str) or not expected_daemon_id.strip():
+            raise ValueError("An operator-pinned Docker daemon ID is required.")
+
+        spec = session.spec
+        plan = session.manifest.plan
+        workspace_root = session.workspace_root
+        image_digest = session.manifest.image_digest
+        cpu_count = session.manifest.invocation.cpu_count
+        pids_limit = session.manifest.invocation.pids_limit
+
         # Validate the approval and exact staged content before preparing execution.
         authorized = require_docker_execution_approval(
             approval_ledger, spec, plan, workspace_root, image_digest,
