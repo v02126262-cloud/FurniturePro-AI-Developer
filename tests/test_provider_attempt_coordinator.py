@@ -93,12 +93,10 @@ class SQLiteProviderAttemptCoordinatorTests(unittest.TestCase):
         coordinator = SQLiteProviderAttemptCoordinator(db)
         prepared = self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=250)
         dispatched = coordinator.mark_dispatch_intent(prepared.attempt_id, self.now)
-        replay = coordinator.mark_dispatch_intent(prepared.attempt_id, self.now)
         self.assertEqual(dispatched.state, "dispatch_intent")
         self.assertFalse(dispatched.dispatch_replayed)
-        self.assertTrue(replay.dispatch_replayed)
-        self.assertEqual(replay.attempt_id, dispatched.attempt_id)
-        self.assertEqual(replay.token_reservation_id, dispatched.token_reservation_id)
+        with self.assertRaisesRegex(ProviderAttemptError, "already durable"):
+            coordinator.mark_dispatch_intent(prepared.attempt_id, self.now)
         self.assertEqual(
             db.execute(
                 "SELECT COUNT(*) FROM provider_token_reservation_events "
