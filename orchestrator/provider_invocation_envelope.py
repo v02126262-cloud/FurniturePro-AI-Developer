@@ -43,8 +43,12 @@ def _nonnegative_int(value: object, field: str) -> int:
 
 
 def _canonical_json(payload: dict[str, Any]) -> str:
-    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    if len(encoded.encode("utf-8")) > MAX_ENVELOPE_BYTES:
+    try:
+        encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        encoded_bytes = encoded.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ProviderEnvelopeError("Provider envelope contains invalid Unicode text.") from exc
+    if len(encoded_bytes) > MAX_ENVELOPE_BYTES:
         raise ProviderEnvelopeError("Provider envelope exceeds the maximum encoded size.")
     return encoded
 
