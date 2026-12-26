@@ -1106,6 +1106,39 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             len(journal.events("pg-inspector-terminal")), 2,
         )
 
+    def test_postgresql_recovery_inspector_rejects_missing_or_disabled_guard_triggers(self):
+        required = (
+            ("docker_recovery_executions", "docker_recovery_executions_insert_guard"),
+            ("docker_recovery_executions", "docker_recovery_executions_transition_guard"),
+            ("docker_recovery_executions", "docker_recovery_executions_no_delete"),
+            ("docker_recovery_executions", "docker_recovery_executions_no_truncate"),
+            ("docker_recovery_events", "docker_recovery_events_claim_guard"),
+            ("docker_recovery_events", "docker_recovery_events_no_update_or_delete"),
+            ("docker_recovery_events", "docker_recovery_events_no_truncate"),
+        )
+        for table, trigger in required:
+            with self.subTest(table=table, trigger=trigger):
+                with self.connect() as connection:
+                    connection.execute(
+                        f"ALTER TABLE {table} DISABLE TRIGGER {trigger}"
+                    )
+                try:
+                    report = verify_postgresql_recovery_journal(self.connect)
+                finally:
+                    with self.connect() as connection:
+                        connection.execute(
+                            f"ALTER TABLE {table} ENABLE TRIGGER {trigger}"
+                        )
+                self.assertFalse(report["ok"])
+                self.assertTrue(report["read_only"])
+                self.assertIn(
+                    {
+                        "code": "disabled_required_trigger",
+                        "detail": f"{table}.{trigger}",
+                    },
+                    report["issues"],
+                )
+
     def test_postgresql_recovery_inspector_rejects_same_count_snapshot_changes(self):
         journal = PostgreSQLDockerRecoveryJournal(self.connect)
         journal.claim(
