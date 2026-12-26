@@ -125,8 +125,10 @@ class ProviderInvocationEnvelopeTests(unittest.TestCase):
             ProviderInvocationRequest.from_json('{"schema_version":1,"schema_version":1}')
 
     def test_parser_rejects_invalid_unicode_scalar(self) -> None:
+        payload = json.loads(request().to_json())
+        payload["prompt"] = "\\ud800"
         with self.assertRaises(ProviderEnvelopeError):
-            ProviderInvocationRequest.from_json('"\\ud800"')
+            ProviderInvocationRequest.from_json(json.dumps(payload))
 
 
 if __name__ == "__main__":
