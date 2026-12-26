@@ -121,7 +121,7 @@ import psycopg
 from orchestrator.postgresql_migrations import PostgreSQLMigrationRunner
 
 runner = PostgreSQLMigrationRunner(
-    lambda: psycopg.connect(os.environ["AI_DEVELOPER_DATABASE_URL"]),
+    lambda: psycopg.connect(os.environ["AI_DEVELOPER_DATABASE_URL"], connect_timeout=10),
     Path("migrations/postgresql"),
 )
 applied = runner.apply_all()
