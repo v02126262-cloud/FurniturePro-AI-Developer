@@ -49,6 +49,20 @@ def _canonical_json(payload: dict[str, Any]) -> str:
     return encoded
 
 
+def _schema_v1(data: dict[str, Any]) -> bool:
+    version = data.get("schema_version")
+    return type(version) is int and version == 1
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ProviderEnvelopeError("Provider envelope contains duplicate JSON keys.")
+        result[key] = value
+    return result
+
+
 @dataclass(frozen=True, slots=True)
 class ProviderInvocationRequest:
     task_id: str
@@ -73,16 +87,10 @@ class ProviderInvocationRequest:
 
     def _payload(self) -> dict[str, Any]:
         return {
-            "schema_version": 1,
-            "task_id": self.task_id,
-            "worker_id": self.worker_id,
-            "lease_generation": self.lease_generation,
-            "attempt_id": self.attempt_id,
-            "provider_id": self.provider_id,
-            "model_id": self.model_id,
-            "role": self.role,
-            "prompt": self.prompt,
-            "max_output_chars": self.max_output_chars,
+            "schema_version": 1, "task_id": self.task_id, "worker_id": self.worker_id,
+            "lease_generation": self.lease_generation, "attempt_id": self.attempt_id,
+            "provider_id": self.provider_id, "model_id": self.model_id,
+            "role": self.role, "prompt": self.prompt, "max_output_chars": self.max_output_chars,
         }
 
     @property
@@ -99,7 +107,7 @@ class ProviderInvocationRequest:
             "schema_version", "task_id", "worker_id", "lease_generation", "attempt_id",
             "provider_id", "model_id", "role", "prompt", "max_output_chars", "request_digest",
         }
-        if set(data) != expected or data.get("schema_version") != 1:
+        if set(data) != expected or not _schema_v1(data):
             raise ProviderEnvelopeError("Unsupported or non-canonical provider request fields.")
         supplied_digest = data.pop("request_digest")
         data.pop("schema_version")
@@ -149,8 +157,7 @@ class ProviderInvocationResult:
 
     def validate_for(self, request: ProviderInvocationRequest) -> None:
         if (
-            self.task_id != request.task_id
-            or self.worker_id != request.worker_id
+            self.task_id != request.task_id or self.worker_id != request.worker_id
             or self.lease_generation != request.lease_generation
             or self.attempt_id != request.attempt_id
             or self.request_digest != request.request_digest
@@ -161,16 +168,10 @@ class ProviderInvocationResult:
 
     def to_json(self) -> str:
         return _canonical_json({
-            "schema_version": 1,
-            "task_id": self.task_id,
-            "worker_id": self.worker_id,
-            "lease_generation": self.lease_generation,
-            "attempt_id": self.attempt_id,
-            "request_digest": self.request_digest,
-            "outcome": self.outcome,
-            "text": self.text,
-            "input_tokens": self.input_tokens,
-            "output_tokens": self.output_tokens,
+            "schema_version": 1, "task_id": self.task_id, "worker_id": self.worker_id,
+            "lease_generation": self.lease_generation, "attempt_id": self.attempt_id,
+            "request_digest": self.request_digest, "outcome": self.outcome, "text": self.text,
+            "input_tokens": self.input_tokens, "output_tokens": self.output_tokens,
             "error_code": self.error_code,
         })
 
@@ -181,17 +182,21 @@ class ProviderInvocationResult:
             "schema_version", "task_id", "worker_id", "lease_generation", "attempt_id",
             "request_digest", "outcome", "text", "input_tokens", "output_tokens", "error_code",
         }
-        if set(data) != expected or data.get("schema_version") != 1:
+        if set(data) != expected or not _schema_v1(data):
             raise ProviderEnvelopeError("Unsupported or non-canonical provider result fields.")
         data.pop("schema_version")
         return cls(**data)
 
 
 def _decode_object(raw: str) -> dict[str, Any]:
-    if not isinstance(raw, str) or len(raw.encode("utf-8")) > MAX_ENVELOPE_BYTES:
+    if not isinstance(raw, str):
         raise ProviderEnvelopeError("Provider envelope is missing or oversized.")
     try:
-        value = json.loads(raw)
+        if len(raw.encode("utf-8")) > MAX_ENVELOPE_BYTES:
+            raise ProviderEnvelopeError("Provider envelope is missing or oversized.")
+        value = json.loads(raw, object_pairs_hook=_unique_object)
+    except ProviderEnvelopeError:
+        raise
     except (json.JSONDecodeError, UnicodeEncodeError) as exc:
         raise ProviderEnvelopeError("Provider envelope is not valid JSON.") from exc
     if not isinstance(value, dict):
