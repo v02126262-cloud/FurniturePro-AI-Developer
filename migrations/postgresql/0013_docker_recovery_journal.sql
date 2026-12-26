@@ -37,9 +37,15 @@ CREATE OR REPLACE FUNCTION guard_docker_recovery_execution_insert()
 RETURNS trigger
 LANGUAGE plpgsql
 AS $function$
+DECLARE
+    database_now bigint;
 BEGIN
+    database_now := floor(extract(epoch from clock_timestamp()))::bigint;
+    NEW.updated_at := database_now;
     IF NEW.status <> 'reserved' OR NEW.generation <> 1
-       OR NEW.worker_id IS NULL OR NEW.lease_until IS NULL THEN
+       OR NEW.worker_id IS NULL OR NEW.lease_until IS NULL
+       OR NEW.lease_until < database_now + 29
+       OR NEW.lease_until > database_now + 3600 THEN
         RAISE EXCEPTION 'Docker recovery executions must start with generation one and a live owner'
             USING ERRCODE = '55000';
     END IF;
@@ -55,21 +61,27 @@ CREATE OR REPLACE FUNCTION guard_docker_recovery_execution_transition()
 RETURNS trigger
 LANGUAGE plpgsql
 AS $function$
+DECLARE
+    database_now bigint;
 BEGIN
+    database_now := floor(extract(epoch from clock_timestamp()))::bigint;
+    NEW.updated_at := database_now;
     IF NEW.execution_id IS DISTINCT FROM OLD.execution_id
        OR NEW.container_id IS DISTINCT FROM OLD.container_id
-       OR NEW.updated_at < OLD.updated_at
+       OR database_now < OLD.updated_at
        OR OLD.status <> 'reserved' THEN
         RAISE EXCEPTION 'Docker recovery execution identity or terminal state is immutable'
             USING ERRCODE = '55000';
     END IF;
     IF NEW.status = 'reserved' THEN
-        IF NEW.generation <> OLD.generation + 1 OR OLD.lease_until > NEW.updated_at THEN
+        IF NEW.generation <> OLD.generation + 1 OR OLD.lease_until > database_now
+           OR NEW.lease_until < database_now + 29
+           OR NEW.lease_until > database_now + 3600 THEN
             RAISE EXCEPTION 'Docker recovery reclaim requires an expired lease and one generation advance'
                 USING ERRCODE = '55000';
         END IF;
     ELSIF NEW.status IN ('completed','blocked') THEN
-        IF NEW.generation <> OLD.generation OR OLD.lease_until <= NEW.updated_at THEN
+        IF NEW.generation <> OLD.generation OR OLD.lease_until <= database_now THEN
             RAISE EXCEPTION 'Docker recovery terminal transition requires a live lease and stable generation'
                 USING ERRCODE = '55000';
         END IF;
@@ -115,17 +127,21 @@ LANGUAGE plpgsql
 AS $function$
 DECLARE
     current_execution docker_recovery_executions%ROWTYPE;
+    database_now bigint;
 BEGIN
+    database_now := floor(extract(epoch from clock_timestamp()))::bigint;
+    NEW.occurred_at := database_now;
     SELECT * INTO current_execution
     FROM docker_recovery_executions
-    WHERE execution_id = NEW.execution_id;
+    WHERE execution_id = NEW.execution_id
+    FOR UPDATE;
     IF NOT FOUND
        OR current_execution.container_id <> NEW.container_id
        OR current_execution.worker_id <> NEW.worker_id
        OR current_execution.generation <> NEW.generation
        OR current_execution.status <> 'reserved'
-       OR (NEW.event_type = 'lease_expired' AND current_execution.lease_until > NEW.occurred_at)
-       OR (NEW.event_type <> 'lease_expired' AND current_execution.lease_until <= NEW.occurred_at) THEN
+       OR (NEW.event_type = 'lease_expired' AND current_execution.lease_until > database_now)
+       OR (NEW.event_type <> 'lease_expired' AND current_execution.lease_until <= database_now) THEN
         RAISE EXCEPTION 'Docker recovery event is not bound to the current live generation'
             USING ERRCODE = '55000';
     END IF;

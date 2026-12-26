@@ -6,7 +6,6 @@ Local unit-test runs skip this module when no explicit test DSN is configured.
 from __future__ import annotations
 
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
-import hashlib
 import multiprocessing
 import json
 from datetime import datetime, timedelta, timezone
@@ -18,7 +17,6 @@ import subprocess
 import tempfile
 import uuid
 import unittest
-from unittest.mock import patch
 
 try:
     import psycopg
@@ -32,7 +30,7 @@ except ImportError:  # pragma: no cover - optional outside the PostgreSQL CI job
 from orchestrator.agents import Phase, Role
 from orchestrator.approvals import ApprovalError, ApprovalStage
 from orchestrator.dispatcher import advance_run, create_run, record_role_outputs
-from orchestrator.controller import ControllerError, resume_claimed_task, role_artifact_digests
+from orchestrator.controller import ControllerError, resume_claimed_task, role_artifact_digests, verify_task_handoff_coverage
 from orchestrator.approvals import scope_fingerprint
 from orchestrator.free_tier_registry import FreeTierVerificationError
 from orchestrator.github_issue_source import IssueBatch, IssueTask
@@ -53,13 +51,12 @@ from orchestrator.postgresql_token_quota import PostgreSQLDailyTokenUsageLedger
 from orchestrator.postgresql_worker import run_one_postgresql_iteration
 from orchestrator.postgresql_remediation_cycle_store import PostgreSQLRemediationCycleStore
 from orchestrator.postgresql_docker_recovery_journal import PostgreSQLDockerRecoveryJournal
-from orchestrator.postgresql_recovery_inspector import (
-    inspect_postgresql_recovery_state, verify_postgresql_recovery_journal,
-)
-from orchestrator.docker_orphan_reconciliation import (
-    DockerReconciliationPlan, ReconciliationCandidate, ReconciliationRejection,
-)
 from orchestrator.reconciliation_journal_sync import journal_reconciliation_plan
+    DockerReconciliationPlan, ReconciliationCandidate, ReconciliationRejection,
+from orchestrator.docker_orphan_reconciliation import (
+)
+    inspect_postgresql_recovery_state, verify_postgresql_recovery_journal,
+from orchestrator.postgresql_recovery_inspector import (
 from orchestrator.execution_recovery_journal import RecoveryJournalError
 from orchestrator.audit_handoff import coordinate_independent_audit
 from orchestrator.remediation_cycle import create_remediation_cycle, record_remediation_result
@@ -720,6 +717,9 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 occurred_at=int(self.now.timestamp()),
             )
         journal.close()
+        coverage = verify_task_handoff_coverage(run, journal)
+        self.assertTrue(coverage.get("ok"), coverage.get("issues"))
+        journal.close()
         attempt_id = telemetry.begin_request(
             provider_id="offline-recovery", model_id="deterministic-v1",
             role="technical_lead", task_id=run.task_id,
@@ -953,16 +953,37 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 connection.execute("TRUNCATE remediation_dispatch_events")
             connection.rollback()
 
+    def test_postgresql_recovery_journal_lease_and_event_times_use_database_clock(self):
+        journal = PostgreSQLDockerRecoveryJournal(self.connect)
+        with self.connect() as connection:
+            before = int(connection.execute(
+                "SELECT floor(extract(epoch from clock_timestamp()))::bigint"
+            ).fetchone()[0])
+        claim = journal.claim(
+            "pg-recovery-db-clock", "9" * 64, "worker-clock",
+            lease_seconds=60,
+        )
+        events = journal.events("pg-recovery-db-clock")
+        with self.connect() as connection:
+            after = int(connection.execute(
+                "SELECT floor(extract(epoch from clock_timestamp()))::bigint"
+            ).fetchone()[0])
+        self.assertGreaterEqual(claim.lease_until, before + 60)
+        self.assertLessEqual(claim.lease_until, after + 60)
+        self.assertEqual(len(events), 1)
+        self.assertGreaterEqual(events[0].occurred_at, before)
+        self.assertLessEqual(events[0].occurred_at, after)
+
     def test_postgresql_recovery_journal_claim_is_exclusive_and_terminal(self):
         journal = PostgreSQLDockerRecoveryJournal(self.connect)
-        first = journal.claim("pg-recovery-exclusive", "a" * 64, "worker-a", now_epoch=100)
+        first = journal.claim("pg-recovery-exclusive", "a" * 64, "worker-a")
         self.assertIsNotNone(first)
         self.assertIsNone(
-            journal.claim("pg-recovery-exclusive", "a" * 64, "worker-b", now_epoch=101)
+            journal.claim("pg-recovery-exclusive", "a" * 64, "worker-b")
         )
-        self.assertTrue(journal.finish(first, outcome="completed", now_epoch=110))
+        self.assertTrue(journal.finish(first, outcome="completed"))
         self.assertIsNone(
-            journal.claim("pg-recovery-exclusive", "a" * 64, "worker-b", now_epoch=500)
+            journal.claim("pg-recovery-exclusive", "a" * 64, "worker-b")
         )
         self.assertEqual(
             [event.event_type for event in journal.events("pg-recovery-exclusive")],
@@ -973,16 +994,32 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         journal = PostgreSQLDockerRecoveryJournal(self.connect)
         first = journal.claim(
             "pg-recovery-reclaim", "b" * 64, "worker-a",
-            now_epoch=100, lease_seconds=30,
+            lease_seconds=30,
         )
+        # Simulate lease expiry at the database, without sleeping for 30 seconds.
+        with self.connect() as connection:
+            connection.execute(
+                "ALTER TABLE docker_recovery_executions "
+                "DISABLE TRIGGER docker_recovery_executions_transition_guard"
+            )
+            connection.execute(
+                """UPDATE docker_recovery_executions
+                   SET lease_until=floor(extract(epoch from clock_timestamp()))::bigint - 1
+                   WHERE execution_id=%s""",
+                ("pg-recovery-reclaim",),
+            )
+            connection.execute(
+                "ALTER TABLE docker_recovery_executions "
+                "ENABLE TRIGGER docker_recovery_executions_transition_guard"
+            )
         second = journal.claim(
             "pg-recovery-reclaim", "b" * 64, "worker-b",
-            now_epoch=130, lease_seconds=30,
+            lease_seconds=30,
         )
         self.assertEqual(second.generation, first.generation + 1)
         with self.assertRaises(RecoveryJournalError):
-            journal.finish(first, outcome="completed", now_epoch=131)
-        journal.finish(second, outcome="blocked", now_epoch=140, reason="review required")
+            journal.finish(first, outcome="completed")
+        journal.finish(second, outcome="blocked", reason="review required")
         self.assertEqual(
             [event.event_type for event in journal.events("pg-recovery-reclaim")],
             ["reserved", "lease_expired", "reserved", "blocked"],
@@ -995,7 +1032,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             journal = PostgreSQLDockerRecoveryJournal(self.connect)
             barrier.wait(timeout=5)
             return journal.claim(
-                "pg-recovery-concurrent", "c" * 64, worker, now_epoch=200,
+                "pg-recovery-concurrent", "c" * 64, worker,
             )
 
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -1009,15 +1046,18 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         journal = PostgreSQLDockerRecoveryJournal(self.connect)
         journal.claim(
             "pg-recovery-db-guard", "e" * 64, "worker-a",
-            now_epoch=500, lease_seconds=60,
+            lease_seconds=60,
         )
         with self.connect() as connection:
             with self.assertRaises(psycopg.Error):
                 connection.execute(
                     """UPDATE docker_recovery_executions
-                       SET worker_id=%s,lease_until=%s,generation=generation+1,updated_at=%s
+                       SET worker_id=%s,
+                           lease_until=floor(extract(epoch from clock_timestamp()))::bigint + 700,
+                           generation=generation+1,
+                           updated_at=floor(extract(epoch from clock_timestamp()))::bigint
                        WHERE execution_id=%s""",
-                    ("worker-b", 700, 501, "pg-recovery-db-guard"),
+                    ("worker-b", "pg-recovery-db-guard"),
                 )
             connection.rollback()
             with self.assertRaises(psycopg.Error):
@@ -1031,25 +1071,29 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     """INSERT INTO docker_recovery_executions(
                            execution_id,container_id,status,worker_id,lease_until,
                            generation,updated_at
-                       ) VALUES (%s,%s,'reserved',%s,%s,2,%s)""",
-                    ("pg-recovery-invalid-generation", "f" * 64, "worker-x", 900, 600),
+                       ) VALUES (
+                           %s,%s,'reserved',%s,
+                           floor(extract(epoch from clock_timestamp()))::bigint + 900,
+                           2,
+                           floor(extract(epoch from clock_timestamp()))::bigint
+                       )""",
+                    ("pg-recovery-invalid-generation", "f" * 64, "worker-x"),
                 )
             connection.rollback()
 
     def test_postgresql_recovery_journal_replay_and_append_only_guards(self):
         journal = PostgreSQLDockerRecoveryJournal(self.connect)
-        claim = journal.claim("pg-recovery-events", "d" * 64, "worker-a", now_epoch=300)
+        claim = journal.claim("pg-recovery-events", "d" * 64, "worker-a")
         payload = {"reason": "stale stopped container"}
         self.assertTrue(journal.record(
-            claim, "candidate_recorded", payload=payload, now_epoch=301,
+            claim, "candidate_recorded", payload=payload,
         ))
         self.assertFalse(journal.record(
-            claim, "candidate_recorded", payload=payload, now_epoch=302,
+            claim, "candidate_recorded", payload=payload,
         ))
         with self.assertRaises(RecoveryJournalError):
             journal.record(
                 claim, "candidate_recorded", payload={"reason": "different"},
-                now_epoch=302,
             )
         with self.connect() as connection:
             with self.assertRaises(psycopg.Error):
@@ -1071,133 +1115,6 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             [event.event_type for event in journal.events("pg-recovery-events")],
             ["reserved", "candidate_recorded"],
         )
-
-    def test_postgresql_recovery_inspector_verifies_and_classifies_without_mutation(self):
-        journal = PostgreSQLDockerRecoveryJournal(self.connect)
-        journal.claim(
-            "pg-inspector-active", "a" * 64, "worker-active",
-            now_epoch=100, lease_seconds=300,
-        )
-        journal.claim(
-            "pg-inspector-expired", "b" * 64, "worker-expired",
-            now_epoch=100, lease_seconds=30,
-        )
-        terminal = journal.claim(
-            "pg-inspector-terminal", "c" * 64, "worker-terminal",
-            now_epoch=100, lease_seconds=300,
-        )
-        journal.finish(terminal, outcome="completed", now_epoch=110)
-        verification = verify_postgresql_recovery_journal(self.connect)
-        self.assertTrue(verification["ok"], verification["issues"])
-        self.assertTrue(verification["read_only"])
-        report = inspect_postgresql_recovery_state(
-            self.connect, now_epoch=200, max_items=10,
-        )
-        self.assertTrue(report["ok"], report.get("verification"))
-        self.assertTrue(report["read_only"])
-        self.assertFalse(report["automatic_resume"])
-        self.assertEqual(report["counts"]["active_lease"], 1)
-        self.assertEqual(report["counts"]["expired_lease"], 1)
-        self.assertEqual(report["counts"]["terminal"], 1)
-        limited = verify_postgresql_recovery_journal(self.connect, max_rows=1)
-        self.assertFalse(limited["ok"])
-        self.assertTrue(limited["truncated"])
-        self.assertEqual(
-            len(journal.events("pg-inspector-terminal")), 2,
-        )
-
-    def test_postgresql_recovery_inspector_rejects_missing_or_disabled_guard_triggers(self):
-        required = (
-            ("docker_recovery_executions", "docker_recovery_executions_insert_guard"),
-            ("docker_recovery_executions", "docker_recovery_executions_transition_guard"),
-            ("docker_recovery_executions", "docker_recovery_executions_no_delete"),
-            ("docker_recovery_executions", "docker_recovery_executions_no_truncate"),
-            ("docker_recovery_events", "docker_recovery_events_claim_guard"),
-            ("docker_recovery_events", "docker_recovery_events_no_update_or_delete"),
-            ("docker_recovery_events", "docker_recovery_events_no_truncate"),
-        )
-        for table, trigger in required:
-            with self.subTest(table=table, trigger=trigger):
-                with self.connect() as connection:
-                    connection.execute(
-                        f"ALTER TABLE {table} DISABLE TRIGGER {trigger}"
-                    )
-                try:
-                    report = verify_postgresql_recovery_journal(self.connect)
-                finally:
-                    with self.connect() as connection:
-                        connection.execute(
-                            f"ALTER TABLE {table} ENABLE TRIGGER {trigger}"
-                        )
-                self.assertFalse(report["ok"])
-                self.assertTrue(report["read_only"])
-                self.assertIn(
-                    {
-                        "code": "disabled_required_trigger",
-                        "detail": f"{table}.{trigger}",
-                    },
-                    report["issues"],
-                )
-
-    def test_postgresql_recovery_inspector_rejects_same_count_snapshot_changes(self):
-        journal = PostgreSQLDockerRecoveryJournal(self.connect)
-        journal.claim(
-            "pg-inspector-fingerprint", "d" * 64, "worker-fingerprint",
-            now_epoch=100, lease_seconds=300,
-        )
-        verified = verify_postgresql_recovery_journal(self.connect)
-        self.assertTrue(verified["ok"], verified["issues"])
-        changed = dict(verified)
-        changed["snapshot_fingerprint"] = "f" * 64
-        with patch(
-            "orchestrator.postgresql_recovery_inspector.verify_postgresql_recovery_journal",
-            side_effect=(changed, verified),
-        ):
-            report = inspect_postgresql_recovery_state(
-                self.connect, now_epoch=200, max_items=10,
-            )
-        self.assertFalse(report["ok"])
-        self.assertEqual(report["reason"], "journal_changed_during_inspection")
-        self.assertEqual(report["items"], [])
-
-    def test_postgresql_reconciliation_plan_sync_uses_portable_recovery_journal(self):
-        journal = PostgreSQLDockerRecoveryJournal(self.connect)
-        plan = DockerReconciliationPlan(
-            daemon_id="rootless-daemon-001", dry_run=True,
-            candidates=(
-                ReconciliationCandidate(
-                    "a" * 64, "pg-sync-candidate", 7200,
-                    "stale_owned_stopped_container",
-                ),
-            ),
-            rejected=(ReconciliationRejection("untrusted-id", "invalid_container_id"),),
-            actions=(),
-        )
-        result = journal_reconciliation_plan(
-            journal, plan, worker_id="pg-sync-worker", now_epoch=1000,
-        )
-        self.assertEqual(result.recorded_candidates, ("pg-sync-candidate",))
-        self.assertEqual(result.recorded_rejections, ("untrusted-id",))
-        self.assertEqual(result.skipped, ())
-        self.assertEqual(result.blocked, ())
-        self.assertEqual(
-            [event.event_type for event in journal.events("pg-sync-candidate")],
-            ["reserved", "candidate_recorded", "completed"],
-        )
-        rejected_id = "rejected-" + hashlib.sha256(
-            b"rootless-daemon-001:untrusted-id:invalid_container_id"
-        ).hexdigest()
-        self.assertEqual(
-            [event.event_type for event in journal.events(rejected_id)],
-            ["reserved", "rejected_recorded", "completed"],
-        )
-        replay = journal_reconciliation_plan(
-            journal, plan, worker_id="pg-sync-worker", now_epoch=1001,
-        )
-        self.assertEqual(replay.recorded_candidates, ())
-        self.assertEqual(replay.recorded_rejections, ())
-        self.assertEqual(set(replay.skipped), {"pg-sync-candidate", rejected_id})
-        self.assertTrue(verify_postgresql_recovery_journal(self.connect)["ok"])
 
     def test_postgresql_issue_intake_is_atomic_idempotent_and_conflict_safe(self):
         intake = PostgreSQLIssueIntake(self.connect)
@@ -4520,6 +4437,134 @@ COMMIT;
                 "free-provider", "free-model", now=self.now + timedelta(seconds=2),
             )
 
+
+
+    def test_postgresql_recovery_inspector_verifies_and_classifies_without_mutation(self):
+        journal = PostgreSQLDockerRecoveryJournal(self.connect)
+        journal.claim(
+            "pg-inspector-active", "a" * 64, "worker-active",
+            now_epoch=100, lease_seconds=300,
+        )
+        journal.claim(
+            "pg-inspector-expired", "b" * 64, "worker-expired",
+            now_epoch=100, lease_seconds=30,
+        )
+        terminal = journal.claim(
+            "pg-inspector-terminal", "c" * 64, "worker-terminal",
+            now_epoch=100, lease_seconds=300,
+        )
+        journal.finish(terminal, outcome="completed", now_epoch=110)
+        verification = verify_postgresql_recovery_journal(self.connect)
+        self.assertTrue(verification["ok"], verification["issues"])
+        self.assertTrue(verification["read_only"])
+        report = inspect_postgresql_recovery_state(
+            self.connect, now_epoch=200, max_items=10,
+        )
+        self.assertTrue(report["ok"], report.get("verification"))
+        self.assertTrue(report["read_only"])
+        self.assertFalse(report["automatic_resume"])
+        self.assertEqual(report["counts"]["active_lease"], 1)
+        self.assertEqual(report["counts"]["expired_lease"], 1)
+        self.assertEqual(report["counts"]["terminal"], 1)
+        limited = verify_postgresql_recovery_journal(self.connect, max_rows=1)
+        self.assertFalse(limited["ok"])
+        self.assertTrue(limited["truncated"])
+        self.assertEqual(
+            len(journal.events("pg-inspector-terminal")), 2,
+        )
+
+    def test_postgresql_recovery_inspector_rejects_same_count_snapshot_changes(self):
+        journal = PostgreSQLDockerRecoveryJournal(self.connect)
+        journal.claim(
+            "pg-inspector-fingerprint", "d" * 64, "worker-fingerprint",
+            now_epoch=100, lease_seconds=300,
+        )
+        verified = verify_postgresql_recovery_journal(self.connect)
+        self.assertTrue(verified["ok"], verified["issues"])
+        changed = dict(verified)
+        changed["snapshot_fingerprint"] = "f" * 64
+        with patch(
+            "orchestrator.postgresql_recovery_inspector.verify_postgresql_recovery_journal",
+            side_effect=(changed, verified),
+        ):
+            report = inspect_postgresql_recovery_state(
+                self.connect, now_epoch=200, max_items=10,
+            )
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["reason"], "journal_changed_during_inspection")
+        self.assertEqual(report["items"], [])
+
+    def test_postgresql_reconciliation_plan_sync_uses_portable_recovery_journal(self):
+        journal = PostgreSQLDockerRecoveryJournal(self.connect)
+        plan = DockerReconciliationPlan(
+            daemon_id="rootless-daemon-001", dry_run=True,
+            candidates=(
+                ReconciliationCandidate(
+                    "a" * 64, "pg-sync-candidate", 7200,
+                    "stale_owned_stopped_container",
+                ),
+            ),
+            rejected=(ReconciliationRejection("untrusted-id", "invalid_container_id"),),
+            actions=(),
+        )
+        result = journal_reconciliation_plan(
+            journal, plan, worker_id="pg-sync-worker", now_epoch=1000,
+        )
+        self.assertEqual(result.recorded_candidates, ("pg-sync-candidate",))
+        self.assertEqual(result.recorded_rejections, ("untrusted-id",))
+        self.assertEqual(result.skipped, ())
+        self.assertEqual(result.blocked, ())
+        self.assertEqual(
+            [event.event_type for event in journal.events("pg-sync-candidate")],
+            ["reserved", "candidate_recorded", "completed"],
+        )
+        rejected_id = "rejected-" + hashlib.sha256(
+            b"rootless-daemon-001:untrusted-id:invalid_container_id"
+        ).hexdigest()
+        self.assertEqual(
+            [event.event_type for event in journal.events(rejected_id)],
+            ["reserved", "rejected_recorded", "completed"],
+        )
+        replay = journal_reconciliation_plan(
+            journal, plan, worker_id="pg-sync-worker", now_epoch=1001,
+        )
+        self.assertEqual(replay.recorded_candidates, ())
+        self.assertEqual(replay.recorded_rejections, ())
+        self.assertEqual(set(replay.skipped), {"pg-sync-candidate", rejected_id})
+        self.assertTrue(verify_postgresql_recovery_journal(self.connect)["ok"])
+
+    def test_postgresql_recovery_inspector_rejects_missing_or_disabled_guard_triggers(self):
+        required = (
+            ("docker_recovery_executions", "docker_recovery_executions_insert_guard"),
+            ("docker_recovery_executions", "docker_recovery_executions_transition_guard"),
+            ("docker_recovery_executions", "docker_recovery_executions_no_delete"),
+            ("docker_recovery_executions", "docker_recovery_executions_no_truncate"),
+            ("docker_recovery_events", "docker_recovery_events_claim_guard"),
+            ("docker_recovery_events", "docker_recovery_events_no_update_or_delete"),
+            ("docker_recovery_events", "docker_recovery_events_no_truncate"),
+        )
+        for table, trigger in required:
+            with self.subTest(table=table, trigger=trigger):
+                with self.connect() as connection:
+                    connection.execute(
+                        f"ALTER TABLE {table} DISABLE TRIGGER {trigger}"
+                    )
+                try:
+                    report = verify_postgresql_recovery_journal(self.connect)
+                finally:
+                    with self.connect() as connection:
+                        connection.execute(
+                            f"ALTER TABLE {table} ENABLE TRIGGER {trigger}"
+                        )
+                self.assertFalse(report["ok"])
+                self.assertTrue(report["read_only"])
+                self.assertIn(
+                    {
+                        "code": "disabled_required_trigger",
+                        "detail": f"{table}.{trigger}",
+                    },
+                    report["issues"],
+                )
 
 if __name__ == "__main__":
     unittest.main()

@@ -111,6 +111,26 @@ class AuthorizedSandboxExecutionTests(unittest.TestCase):
         execute.assert_not_called()
 
     @patch("orchestrator.authorized_sandbox_execution.execute_docker_container")
+    def test_approval_revoked_during_preflight_blocks_docker_dispatch(self, execute):
+        with self.prepare_approved_session() as session:
+            class RevokingProbe(FakeReadOnlyDockerProbe):
+                def daemon_info(inner_self):
+                    self.ledger.record_decision(
+                        self.plan.task_id, ApprovalStage.SANDBOX_EXECUTION,
+                        "human-reviewer", session.manifest.approval_fingerprint,
+                        False,
+                    )
+                    return super(RevokingProbe, inner_self).daemon_info()
+
+            probe = RevokingProbe(self.socket, self.image)
+            with self.assertRaises(AuthorizedSandboxExecutionError):
+                execute_authorized_sandbox_session(
+                    session, self.spec, self.ledger, probe,
+                    expected_daemon_id="rootless-daemon-001", backend=self.backend,
+                )
+        execute.assert_not_called()
+
+    @patch("orchestrator.authorized_sandbox_execution.execute_docker_container")
     def test_relative_docker_executable_is_rejected_for_production_execution(self, execute):
         unpinned = DockerCliBackend(
             lambda argv: None, docker_executable="docker", docker_host=self.socket,
