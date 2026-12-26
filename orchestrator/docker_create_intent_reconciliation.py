@@ -1,8 +1,10 @@
 """Read-only reconciliation of durable Docker create intents.
 
 A pending/ambiguous intent is bound only after a daemon-pinned, bounded,
-full-ID inventory yields exactly one container with the exact execution label.
-This module never starts, stops, or removes containers.
+full-ID inventory yields exactly one container with all exact application-ownership
+labels and the exact execution label.
+This module never starts, stops, or removes containers. A journal-already-bound
+result reports durable journal state only; it does not assert daemon presence.
 """
 from __future__ import annotations
 
@@ -11,7 +13,9 @@ from typing import Mapping
 
 from .docker_create_intent_journal import SQLiteDockerCreateIntentJournal
 from .docker_engine_probe import DockerEngineAPIProbe, DockerEngineProbeError
-from .docker_orphan_reconciliation import EXECUTION_LABEL
+from .docker_orphan_reconciliation import (
+    APP_LABEL, APP_NAMESPACE, EXECUTION_LABEL, NAMESPACE_LABEL,
+)
 
 _CONTAINER_ID_LENGTH = 64
 
@@ -45,8 +49,12 @@ def reconcile_docker_create_intent(
 
     intent = journal.get(execution_id)
     if intent.state == "bound":
+        # This is deliberately a journal-only idempotency result. The operator
+        # recovery scan is responsible for separately checking current daemon
+        # inventory and container state; do not imply that the recorded object
+        # is still present or running.
         return DockerCreateIntentReconciliationResult(
-            execution_id, intent.daemon_id, "already_bound", (intent.container_id,), intent.container_id,
+            execution_id, intent.daemon_id, "journal_already_bound", (), intent.container_id,
         )
 
     before = probe.daemon_info()
@@ -82,7 +90,15 @@ def reconcile_docker_create_intent(
             for key, value in labels.items()
         ):
             raise DockerEngineProbeError("Docker inspect returned missing or malformed labels.")
-        if labels.get(EXECUTION_LABEL) == execution_id:
+        # An execution label alone is not proof of ownership: labels can be
+        # supplied by any Docker client with access to the daemon. Require the
+        # same managed marker and namespace used by the sandbox builder and
+        # orphan planner before this intent can claim a container.
+        if (
+            labels.get(APP_LABEL) == "true"
+            and labels.get(NAMESPACE_LABEL) == APP_NAMESPACE
+            and labels.get(EXECUTION_LABEL) == execution_id
+        ):
             matches.append(container_id)
 
     after = probe.daemon_info()
