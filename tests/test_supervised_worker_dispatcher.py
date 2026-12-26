@@ -306,6 +306,7 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
         class StalledRegistry(PostgreSQLWorkerProcessSlotRegistry):
             def __init__(self):
                 self.released = 0
+                self.renew_calls = 0
 
             def reserve(self, scope_id, worker_id, *, capacity, lease_seconds):
                 return WorkerProcessSlotReservation(
@@ -313,6 +314,11 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
                 )
 
             def renew(self, reservation_id, generation, *, lease_seconds):
+                self.renew_calls += 1
+                if self.renew_calls == 1:
+                    # Initial renewal happens after credentials resolve and
+                    # before the child starts; stall only the live heartbeat.
+                    return True
                 renew_started.set()
                 allow_renew_to_finish.wait(timeout=12)
                 return True
