@@ -32,6 +32,7 @@ class PreparedProviderAttempt:
     state: str
     token_reservation_id: str | None = None
     reserved_max_tokens: int | None = None
+    dispatch_replayed: bool = False
 
 
 class SQLiteProviderAttemptCoordinator:
@@ -96,7 +97,9 @@ class SQLiteProviderAttemptCoordinator:
                     updated_at TEXT NOT NULL,
                     token_reservation_id TEXT,
                     token_daily_limit INTEGER,
-                    reserved_max_tokens INTEGER
+                    reserved_max_tokens INTEGER,
+                    input_tokens INTEGER,
+                    output_tokens INTEGER
                 )
             """)
             attempt_columns = {
@@ -108,6 +111,8 @@ class SQLiteProviderAttemptCoordinator:
                 ("token_reservation_id", "TEXT"),
                 ("token_daily_limit", "INTEGER"),
                 ("reserved_max_tokens", "INTEGER"),
+                ("input_tokens", "INTEGER"),
+                ("output_tokens", "INTEGER"),
             ):
                 if column not in attempt_columns:
                     connection.execute(
@@ -278,7 +283,7 @@ class SQLiteProviderAttemptCoordinator:
                     attempt_id, attempt["task_id"], attempt["worker_id"],
                     attempt["lease_generation"], attempt["provider_id"], attempt["model_id"],
                     attempt["utc_date"], attempt["daily_request_count"], attempt["state"],
-                    attempt["token_reservation_id"], attempt["reserved_max_tokens"],
+                    attempt["token_reservation_id"], attempt["reserved_max_tokens"], True,
                 )
             if attempt["state"] != "prepared":
                 raise ProviderAttemptError("Only a prepared provider attempt can enter dispatch.")
@@ -388,6 +393,9 @@ class SQLiteProviderAttemptCoordinator:
             if attempt["state"] in ("success", "failure", "unknown", "not_sent"):
                 if attempt["state"] != outcome:
                     raise ProviderAttemptError("The provider attempt was already finalized with a different outcome.")
+                if (attempt["input_tokens"] != input_tokens
+                        or attempt["output_tokens"] != output_tokens):
+                    raise ProviderAttemptError("The replayed provider usage differs from the original terminal outcome.")
                 if reservation_id:
                     if not self._token_schema_columns(db):
                         raise ProviderAttemptError("The token reservation ledger schema is incompatible.")
@@ -403,9 +411,19 @@ class SQLiteProviderAttemptCoordinator:
                     ).fetchone()
                     expected_event = "settled" if outcome in ("success", "failure") else outcome
                     expected_tokens = input_tokens + output_tokens if outcome in ("success", "failure") else 0
+                    usage = None if terminal is None or terminal["usage_event_id"] is None else db.execute(
+                        "SELECT input_tokens,output_tokens,metered FROM provider_daily_token_events WHERE event_id=?",
+                        (terminal["usage_event_id"],),
+                    ).fetchone()
+                    exact_usage = (
+                        usage is not None and usage["metered"] == 1
+                        and usage["input_tokens"] == input_tokens
+                        and usage["output_tokens"] == output_tokens
+                    ) if outcome in ("success", "failure") else True
                     if (
                         terminal is None or terminal["event_type"] != expected_event
-                        or (outcome in ("success", "failure") and terminal["token_count"] != expected_tokens)
+                        or (outcome in ("success", "failure") and
+                            (terminal["token_count"] != expected_tokens or not exact_usage))
                     ):
                         raise ProviderAttemptError("The finalized attempt does not match its immutable terminal evidence.")
                 db.commit()
@@ -474,9 +492,9 @@ class SQLiteProviderAttemptCoordinator:
                     (reservation_id,),
                 )
             db.execute(
-                """UPDATE provider_attempts SET state=?,updated_at=?
+                """UPDATE provider_attempts SET state=?,input_tokens=?,output_tokens=?,updated_at=?
                    WHERE attempt_id=? AND state=?""",
-                (outcome, moment.isoformat(), attempt_id, expected_state),
+                (outcome, input_tokens, output_tokens, moment.isoformat(), attempt_id, expected_state),
             )
             if db.execute("SELECT changes()").fetchone()[0] != 1:
                 raise ProviderAttemptError("The provider attempt changed during finalization.")
