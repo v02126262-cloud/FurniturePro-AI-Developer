@@ -138,9 +138,11 @@ class SQLiteProviderAttemptCoordinatorTests(unittest.TestCase):
         db = sqlite3.connect(self.path)
         coordinator = SQLiteProviderAttemptCoordinator(db)
         prepared = self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=250)
-        db.execute("DROP TRIGGER provider_token_reservation_delete_requires_terminal")
-        db.execute("DELETE FROM provider_token_reservations WHERE reservation_id=?",
-                   (prepared.token_reservation_id,))
+        # Simulate a broken coordinator pointer without damaging the ledger schema.
+        db.execute(
+            "UPDATE provider_attempts SET token_reservation_id='missing-reservation' WHERE attempt_id=?",
+            (prepared.attempt_id,),
+        )
         db.commit()
         with self.assertRaisesRegex(ProviderAttemptError, "active token reservation"):
             coordinator.mark_dispatch_intent(prepared.attempt_id, self.now)
