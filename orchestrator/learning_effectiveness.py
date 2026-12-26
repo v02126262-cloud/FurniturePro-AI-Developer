@@ -65,14 +65,19 @@ def evaluate_learning_effectiveness(
     all_reviews = baseline + candidate
     identity_fields = ("benchmark_version", "task_id", "task_digest", "provider_id", "model_id")
     for field in identity_fields:
-        if len({getattr(item, field) for item in all_reviews}) != 1:
+        values = [getattr(item, field) for item in all_reviews]
+        if any(not isinstance(value, str) or not value.strip() for value in values):
+            raise ValueError(f"{field} must be non-empty text.")
+        if len(set(values)) != 1:
             raise ValueError(f"Before/after reviews must share the exact {field}.")
     task_digest = baseline[0].task_digest
-    if not isinstance(task_digest, str) or not _DIGEST.fullmatch(task_digest):
+    if not _DIGEST.fullmatch(task_digest):
         raise ValueError("task_digest must be a lowercase SHA-256 digest.")
 
     for label, reviews in (("baseline", baseline), ("candidate", candidate)):
         reviewers = [item.reviewer_id for item in reviews]
+        if any(not isinstance(reviewer, str) or not reviewer.strip() for reviewer in reviewers):
+            raise ValueError("Every review must identify its reviewer with non-empty text.")
         if len(reviewers) != len(set(reviewers)):
             raise ValueError(f"{label} must contain exactly one review per reviewer.")
         if len(set(reviewers)) < minimum_reviewers:
@@ -83,22 +88,20 @@ def evaluate_learning_effectiveness(
                     or not math.isfinite(item.weighted_score)
                     or not 0 <= item.weighted_score <= 100):
                 raise ValueError("Human weighted scores must be finite values from 0 to 100.")
-            if not isinstance(item.reviewer_id, str) or not item.reviewer_id.strip():
-                raise ValueError("Every review must identify its reviewer.")
 
     baseline_by_reviewer = {item.reviewer_id: item for item in baseline}
     candidate_by_reviewer = {item.reviewer_id: item for item in candidate}
     if set(baseline_by_reviewer) != set(candidate_by_reviewer):
         raise ValueError("Baseline and candidate must use the exact same reviewer panel.")
+    output_digests = [item.output_digest for item in all_reviews]
+    if any(not isinstance(value, str) or not _DIGEST.fullmatch(value) for value in output_digests):
+        raise ValueError("Output digests must be lowercase SHA-256 values.")
     if len({item.output_digest for item in baseline}) != 1 or len(
         {item.output_digest for item in candidate}
     ) != 1:
         raise ValueError("Each review set must refer to one exact output digest.")
     baseline_digest = baseline[0].output_digest
     candidate_digest = candidate[0].output_digest
-    if (not isinstance(baseline_digest, str) or not _DIGEST.fullmatch(baseline_digest)
-            or not isinstance(candidate_digest, str) or not _DIGEST.fullmatch(candidate_digest)):
-        raise ValueError("Output digests must be lowercase SHA-256 values.")
     if baseline_digest == candidate_digest:
         raise ValueError("Before/after output digests must differ.")
 
