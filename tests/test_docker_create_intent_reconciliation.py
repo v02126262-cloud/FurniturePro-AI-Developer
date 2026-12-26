@@ -65,6 +65,7 @@ class DockerCreateIntentReconciliationTests(unittest.TestCase):
         )
         self.assertEqual(result.status, "bound")
         self.assertEqual(result.bound_container_id, container_id)
+        self.assertEqual(result.matching_container_ids, ())
         self.assertEqual(self.journal.get("exec-001").state, "bound")
 
     def test_ambiguous_intent_can_be_bound_after_unique_inventory_match(self):
@@ -191,7 +192,7 @@ class DockerCreateIntentReconciliationTests(unittest.TestCase):
             )
         self.assertEqual(self.journal.get("exec-001").state, "pending")
 
-    def test_bound_intent_does_not_probe_or_rebind(self):
+    def test_bound_intent_reports_journal_state_without_claiming_daemon_presence(self):
         container_id = "c" * 64
         self.journal.bind_container(
             "exec-001", "daemon-A", 4, container_id,
@@ -200,7 +201,7 @@ class DockerCreateIntentReconciliationTests(unittest.TestCase):
         result = reconcile_docker_create_intent(
             FakeProbe(), self.journal, "exec-001", now_epoch=200,
         )
-        self.assertEqual(result.status, "already_bound")
+        self.assertEqual(result.status, "journal_already_bound")
         self.assertEqual(result.bound_container_id, container_id)
 
 
