@@ -178,6 +178,16 @@ def verify_docker_create_intent_journal(
             ):
                 issues.append({"code": "event_identity_mismatch", "detail": execution_id})
             types = [item["event_type"] for item in history]
+            event_timestamps = [
+                item["occurred_at"] for item in history
+                if isinstance(item["occurred_at"], int)
+                and not isinstance(item["occurred_at"], bool)
+            ]
+            if any(
+                current < previous
+                for previous, current in zip(event_timestamps, event_timestamps[1:])
+            ):
+                issues.append({"code": "event_timestamp_regression", "detail": execution_id})
             if not types or types[0] != "create_intent" or types.count("create_intent") != 1:
                 issues.append({"code": "missing_or_duplicate_create_intent", "detail": execution_id})
             if types.count("create_ambiguous") > 1 or types.count("container_bound") > 1:
@@ -221,13 +231,17 @@ def verify_docker_create_intent_journal(
                         issues.append({"code": "invalid_create_intent_payload", "detail": execution_id})
                 elif event_type == "create_ambiguous":
                     reason = payload.get("reason")
-                    if not isinstance(reason, str) or not reason or len(reason) > 500:
+                    if (
+                        set(payload) != {"reason"}
+                        or not isinstance(reason, str) or not reason or len(reason) > 500
+                    ):
                         issues.append({"code": "invalid_ambiguity_payload", "detail": execution_id})
                 elif event_type == "container_bound":
                     evidence = payload.get("evidence")
                     event_container = payload.get("container_id")
                     if (
-                        not isinstance(event_container, str)
+                        set(payload) != {"container_id", "evidence"}
+                        or not isinstance(event_container, str)
                         or not _CONTAINER_ID.fullmatch(event_container)
                         or not isinstance(evidence, str) or evidence not in _EVIDENCE
                     ):
