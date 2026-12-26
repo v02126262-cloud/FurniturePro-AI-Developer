@@ -130,6 +130,22 @@ class RootlessDaemon:
                     "Rootless daemon API remained available after exact process-group escalation."
                 )
 
+        # Ensure no wrapper/child in the exact daemon process group was
+        # left behind even if the API socket disappeared before the wrapper.
+        try:
+            os.killpg(process.pid, 0)
+        except ProcessLookupError:
+            pass
+        else:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("Rootless daemon process group did not terminate.") from exc
+
         self.process = None
         if self.log_handle is not None:
             self.log_handle.close()
