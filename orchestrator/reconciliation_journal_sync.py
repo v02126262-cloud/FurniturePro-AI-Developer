@@ -11,9 +11,8 @@ import json
 import re
 
 from orchestrator.docker_orphan_reconciliation import DockerReconciliationPlan
-from orchestrator.execution_recovery_journal import (
-    RecoveryJournalError, SQLiteDockerRecoveryJournal,
-)
+from orchestrator.execution_recovery_journal import RecoveryJournalError
+from orchestrator.storage_interfaces import RecoveryJournalStore
 
 
 @dataclass(frozen=True)
@@ -26,7 +25,7 @@ class JournalSyncResult:
 
 
 def journal_reconciliation_plan(
-    journal: SQLiteDockerRecoveryJournal,
+    journal: RecoveryJournalStore,
     plan: DockerReconciliationPlan,
     *,
     worker_id: str,
@@ -34,8 +33,8 @@ def journal_reconciliation_plan(
     lease_seconds: int = 300,
 ) -> JournalSyncResult:
     """Persist plan evidence under exclusive, durable per-execution claims."""
-    if not isinstance(journal, SQLiteDockerRecoveryJournal):
-        raise RecoveryJournalError("A SQLite recovery journal is required.")
+    if not all(callable(getattr(journal, name, None)) for name in ("claim", "record", "finish")):
+        raise RecoveryJournalError("A durable recovery journal is required.")
     if not isinstance(plan, DockerReconciliationPlan) or plan.dry_run is not True or plan.actions:
         raise RecoveryJournalError("Only an action-free dry-run reconciliation plan can be journaled.")
     canonical = {

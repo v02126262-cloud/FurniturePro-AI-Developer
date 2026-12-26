@@ -16,6 +16,7 @@ on:
       - feature/postgresql-remediation-cycles
       - feature/authorized-sandbox-runtime
       - feature/postgresql-docker-recovery-journal
+      - feature/postgresql-recovery-inspector
   # Do not maintain a fragile allowlist of base branches: every PR in the
   # dependency chain must receive the same required checks.
   pull_request:
