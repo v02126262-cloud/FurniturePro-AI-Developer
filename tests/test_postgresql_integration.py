@@ -4741,7 +4741,7 @@ COMMIT;
         PostgreSQLTaskQueue(self.connect).enqueue(task_id, {
             "task": "Run an isolated, bounded validation",
             "project": "PostgreSQL sandbox integration",
-            "allowed_paths": ["reports/"],
+            "allowed_paths": ["reports"],
         }, now=self.now)
         scope_digest = "a" * 64
         request_json = {
