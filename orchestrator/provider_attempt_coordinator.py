@@ -42,6 +42,8 @@ class SQLiteProviderAttemptCoordinator:
     def __init__(self, connection: sqlite3.Connection):
         if not callable(getattr(connection, "execute", None)):
             raise ValueError("A SQLite connection is required.")
+        if connection.in_transaction:
+            raise ProviderAttemptError("Coordinator initialization requires an idle connection.")
         self.connection = connection
         self.connection.row_factory = sqlite3.Row
         required = {"queued_tasks", "provider_daily_usage", "provider_request_events"}
@@ -152,7 +154,8 @@ class SQLiteProviderAttemptCoordinator:
             ).fetchone()
             if existing is not None:
                 reservation = db.execute(
-                    "SELECT daily_limit FROM provider_attempt_request_reservations WHERE attempt_id=?",
+                    """SELECT provider_id,utc_date,daily_limit,daily_request_count
+                       FROM provider_attempt_request_reservations WHERE attempt_id=?""",
                     (attempt_id,),
                 ).fetchone()
                 if reservation is None:
@@ -163,9 +166,11 @@ class SQLiteProviderAttemptCoordinator:
                     existing["task_id"], existing["worker_id"], existing["lease_generation"],
                     existing["provider_id"], existing["model_id"], existing["role"],
                     existing["phase"], existing["request_digest"], existing["utc_date"],
-                    reservation["daily_limit"],
+                    reservation["provider_id"], reservation["utc_date"],
+                    reservation["daily_limit"], reservation["daily_request_count"],
                 )
-                if existing_identity != identity:
+                expected_identity = identity + (provider_id, utc_date, existing["daily_request_count"])
+                if existing_identity != expected_identity:
                     raise ProviderAttemptError("attempt_id is already bound to a different request identity.")
                 db.commit()
                 return PreparedProviderAttempt(
