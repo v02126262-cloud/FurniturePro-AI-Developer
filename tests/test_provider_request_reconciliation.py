@@ -3,10 +3,12 @@ import io
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from orchestrator.provider_usage import SQLiteProviderUsageLedger
 from orchestrator.reconcile_provider_request import main
+from orchestrator.task_queue import QueueError
 
 
 class ProviderRequestReconciliationCliTests(unittest.TestCase):
@@ -37,6 +39,34 @@ class ProviderRequestReconciliationCliTests(unittest.TestCase):
         self.assertEqual(record["resolution"], "confirmed_not_received")
         with SQLiteProviderUsageLedger(self.path) as ledger:
             self.assertEqual(ledger.unresolved_requests(), ())
+
+
+    def test_cli_returns_failure_when_attestation_is_saved_but_requeue_fails(self):
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            attempt_id = ledger.begin_request(
+                provider_id="offline", model_id="fixture", role="QA_ENGINEER",
+                task_id="task-42", phase="QA",
+            )
+            ledger.finish_request(attempt_id, "transport_error_unknown")
+        output = io.StringIO()
+        with patch("orchestrator.reconcile_provider_request.SQLiteTaskQueue") as queue_type:
+            queue = queue_type.return_value.__enter__.return_value
+            queue.get.side_effect = QueueError("queue unavailable")
+            with contextlib.redirect_stdout(output):
+                code = main([
+                    "--db", str(self.path), "--queue-database", str(self.path),
+                    "--attempt-id", attempt_id, "--actor-id", "local-reviewer",
+                    "--resolution", "confirmed_not_received",
+                    "--evidence-ref", "provider-case-124",
+                ])
+        self.assertEqual(code, 2)
+        record = json.loads(output.getvalue())
+        self.assertTrue(record["ok"])
+        self.assertTrue(record["task_status"].startswith("requeue_failed:"))
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            reconciliations = ledger.list_reconciliations()
+        self.assertEqual(len(reconciliations), 1)
+        self.assertEqual(reconciliations[0]["resolution"], "confirmed_not_received")
 
     def test_cli_rejects_unsafe_evidence_reference(self):
         with SQLiteProviderUsageLedger(self.path) as ledger:
