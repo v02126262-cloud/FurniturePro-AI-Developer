@@ -83,6 +83,19 @@ class LinuxCgroupV2PreflightTests(unittest.TestCase):
                     mountinfo_path=mountinfo, cgroup_path=cgroup,
                 )
 
+    def test_rejects_truncated_cgroup2_mountinfo_without_leaking_index_error(self):
+        with tempfile.TemporaryDirectory() as temp:
+            mountinfo, cgroup, _ = self._fixture(Path(temp))
+            path = Path(mountinfo)
+            path.write_text(
+                "29 23 0:26 / /sys/fs/cgroup - cgroup2 cgroup rw\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(CgroupV2InspectionError, "Malformed cgroup v2 mountinfo"):
+                inspect_delegated_cgroup_v2(
+                    mountinfo_path=mountinfo, cgroup_path=cgroup,
+                )
+
     def test_rejects_multiple_cgroup2_mounts_as_ambiguous(self):
         with tempfile.TemporaryDirectory() as temp:
             mountinfo, cgroup, _ = self._fixture(Path(temp))
