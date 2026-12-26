@@ -377,6 +377,7 @@ class SQLiteLearningLedger:
             tasks = {row["task_id"] for row in rows}
             kinds = {row["kind"] for row in rows}
             flags: list[str] = []
+            reviewed_text = (candidate["scope"], candidate["lesson"])
             if len(rows) < 2:
                 flags.append("single_evidence_item")
             if len(sources) < 2:
@@ -387,9 +388,13 @@ class SQLiteLearningLedger:
                 flags.append("model_only_evidence")
             if len({row["source_digest"] for row in rows}) < 2:
                 flags.append("duplicate_source_content")
-            if any(pattern.search(candidate["lesson"]) for pattern in _SENSITIVE_TEXT):
+            if any(
+                pattern.search(text)
+                for text in reviewed_text
+                for pattern in _SENSITIVE_TEXT
+            ):
                 flags.append("possible_sensitive_data")
-            if _INJECTION_TEXT.search(candidate["lesson"]):
+            if any(_INJECTION_TEXT.search(text) for text in reviewed_text):
                 flags.append("instruction_injection_pattern")
             accepted = self._connection.execute(
                 """
