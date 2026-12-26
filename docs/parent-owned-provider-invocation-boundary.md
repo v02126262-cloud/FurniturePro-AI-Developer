@@ -42,6 +42,16 @@ ProviderGateway itself supports an optional token_usage_ledger and token-budget 
 
 The same runtime constructors instantiate queue, run-store, approval, request-quota, provider-usage, and free-tier adapters inside the worker runtime. The SQLite runtime passes those adapters to run_worker_loop; the PostgreSQL runtime passes them to run_postgresql_worker_loop. This confirms that the current supervised child runtime still owns the queue lifecycle and performs provider accounting through its own gateway. It is not yet the bounded child-only provider invocation described by the parent-owned design contract.
 
+## SQLite provider-attempt preparation prototype
+
+A first isolated primitive now exists in `orchestrator/provider_attempt_coordinator.py`. It accepts a caller-owned SQLite connection and refuses initialization unless the connection is idle and the same database already contains the queue, daily request counter, and provider request journal tables.
+
+`prepare_attempt` opens one `BEGIN IMMEDIATE` transaction, verifies the exact claimed task, worker ID, lease generation, and unexpired timezone-aware lease, then binds a caller-supplied stable attempt ID to the request identity and SHA-256 request digest. It reserves the daily request count, writes an idempotency reservation row, creates the provider-attempt record, and appends the journal start event before committing. Replays return the original durable count only when the full identity and reservation linkage match. Conflicting reuse and incomplete reservation evidence fail closed. No network operation occurs inside this transaction.
+
+Focused tests cover replay, conflicting identity, stale/expired claims, daily-limit contention between different attempts, rollback after an injected journal failure, and two independent connections racing on the same attempt ID.
+
+This is deliberately a preparation prototype, not yet the production coordinator: it is not wired into Worker Runtime or ProviderGateway; it does not yet reserve token quota; it does not yet persist dispatch intent or idempotent terminal settlement; and it does not remove queue/database write authority from the child. Those integration and lifecycle steps remain mandatory before replacing the current runtime path.
+
 ## Transaction-boundary findings
 
 A common database file or connection factory does not mean the current operations share one transaction:
