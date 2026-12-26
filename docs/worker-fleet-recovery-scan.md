@@ -54,8 +54,9 @@ current UTC Unix timestamp.
 - The report does not bind intents, claim recovery leases, resume work, stop or
   remove containers, or authorize cleanup.
 - A `bound_container_present` result means the exact ID and ownership labels
-  were observed on this daemon during this scan. It is not a durable liveness
-  guarantee after the scan returns.
+  were observed in this daemon inventory. The container state is reported
+  separately; presence does not imply running, healthy, or durable liveness
+  after the scan returns.
 
 ## Classifications
 
@@ -63,8 +64,8 @@ current UTC Unix timestamp.
 - `container_present_unbound`: exactly one owned container object is present in the daemon inventory, but journal state
   remains pending/ambiguous; operator review is required.
 - `multiple_containers_present`: more than one owned container object is present in the daemon inventory for the execution.
-- `bound_container_present`: the recorded full ID exists and its ownership
-  labels still match.
+- `bound_container_present`: the recorded full ID is present in the daemon
+  inventory and its ownership labels still match, regardless of its state.
 - `bound_container_missing`: the recorded full ID is absent from the inventory.
 - `bound_container_ownership_mismatch`: recorded ID exists but labels no longer
   prove the same application/namespace/execution ownership.
