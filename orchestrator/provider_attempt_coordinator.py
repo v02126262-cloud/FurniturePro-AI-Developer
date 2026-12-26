@@ -166,8 +166,8 @@ class SQLiteProviderAttemptCoordinator:
                     existing["task_id"], existing["worker_id"], existing["lease_generation"],
                     existing["provider_id"], existing["model_id"], existing["role"],
                     existing["phase"], existing["request_digest"], existing["utc_date"],
-                    reservation["provider_id"], reservation["utc_date"],
-                    reservation["daily_limit"], reservation["daily_request_count"],
+                    reservation["daily_limit"], reservation["provider_id"],
+                    reservation["utc_date"], reservation["daily_request_count"],
                 )
                 expected_identity = identity + (provider_id, utc_date, existing["daily_request_count"])
                 if existing_identity != expected_identity:
