@@ -62,6 +62,25 @@ A common database file or connection factory does not mean the current operation
 
 The existing supervised child runtime also still invokes the worker loop with queue and ledger adapters in the child. This is not parent-owned provider accounting. Do not describe the parent-owned boundary as implemented until the child contract is narrowed to the bounded provider invocation and parent-side persistence is wired end-to-end.
 
+## Token-reservation integration contract
+
+The provider setup example intentionally places `DailyUsageLedger`, `DailyTokenUsageLedger`, and `SQLiteProviderUsageLedger` on one configured SQLite file. That permits a future coordinator to use one caller-owned connection, but it does not make the existing ledger methods transaction-scoped: `DailyTokenUsageLedger.reserve()` opens and commits its own transaction.
+
+The current token ledger enforces several important invariants through unique partial indexes and triggers:
+
+- one `reserved` event per non-null attempt ID;
+- at most one dispatch-intent event and one terminal event per reservation;
+- dispatch intent and terminal settlement must follow a matching reserved event;
+- linked reservations cannot be settled as `settled` or `unknown` before dispatch intent;
+- a reservation cannot be deleted without a terminal event;
+- terminal usage must match exact immutable usage evidence.
+
+A parent-owned coordinator must preserve these invariants rather than bypassing them. It must not call `DailyTokenUsageLedger.reserve()` while holding its own transaction because that method executes `BEGIN IMMEDIATE` on a separate connection and commits independently.
+
+The coordinator's durable attempt record must also retain the token reservation identity and reserved maximum after the active reservation row is removed by settlement. Otherwise a replay after successful settlement cannot distinguish “already settled for this attempt” from “no reservation exists” and may incorrectly create a second reservation. The terminal event and exact usage evidence must be compared on replay; absence of an active reservation alone is not proof of successful settlement.
+
+Before implementation, add schema-compatibility checks against the existing token ledger tables, indexes, and triggers. Tests must cover same-attempt replay before dispatch, after dispatch intent, after settlement, and after an unknown outcome; a conflicting token ceiling for the same attempt; policy changes racing reservation; daily budget contention across independent connections; and rollback when any token-event trigger rejects the transaction. Existing non-coordinator gateway callers must remain compatible.
+
 ## Required next implementation
 
 Before Worker Fleet integration, add a durable attempt coordinator with a caller-supplied stable attempt ID and atomic idempotency guarantees. It must coordinate queue-claim fencing, attempt/journal creation, daily request quota reservation, token reservation, dispatch-intent commit, terminal result, and token settlement.
