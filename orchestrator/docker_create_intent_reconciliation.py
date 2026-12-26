@@ -3,7 +3,8 @@
 A pending/ambiguous intent is bound only after a daemon-pinned, bounded,
 full-ID inventory yields exactly one container with all exact application-ownership
 labels and the exact execution label.
-This module never starts, stops, or removes containers.
+This module never starts, stops, or removes containers. A journal-already-bound
+result reports durable journal state only; it does not assert daemon presence.
 """
 from __future__ import annotations
 
@@ -48,8 +49,12 @@ def reconcile_docker_create_intent(
 
     intent = journal.get(execution_id)
     if intent.state == "bound":
+        # This is deliberately a journal-only idempotency result. The operator
+        # recovery scan is responsible for separately checking current daemon
+        # inventory and container state; do not imply that the recorded object
+        # is still present or running.
         return DockerCreateIntentReconciliationResult(
-            execution_id, intent.daemon_id, "already_bound", (intent.container_id,), intent.container_id,
+            execution_id, intent.daemon_id, "journal_already_bound", (), intent.container_id,
         )
 
     before = probe.daemon_info()
