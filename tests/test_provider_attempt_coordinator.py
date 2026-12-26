@@ -151,6 +151,96 @@ class SQLiteProviderAttemptCoordinatorTests(unittest.TestCase):
         )
         db.close()
 
+    def test_finalize_success_atomically_settles_exact_usage_and_replays(self):
+        self._configure_token_budget()
+        db = sqlite3.connect(self.path)
+        coordinator = SQLiteProviderAttemptCoordinator(db)
+        prepared = self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=250)
+        coordinator.mark_dispatch_intent(prepared.attempt_id, self.now)
+        final = coordinator.finalize_attempt(
+            prepared.attempt_id, "success", input_tokens=120, output_tokens=80, now=self.now
+        )
+        replay = coordinator.finalize_attempt(
+            prepared.attempt_id, "success", input_tokens=120, output_tokens=80, now=self.now
+        )
+        self.assertEqual(final.state, "success")
+        self.assertEqual(replay, final)
+        self.assertEqual(
+            db.execute("SELECT state FROM provider_attempts WHERE attempt_id=?",
+                       (prepared.attempt_id,)).fetchone()[0], "success"
+        )
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM provider_token_reservations").fetchone()[0], 0)
+        self.assertEqual(
+            db.execute("SELECT COUNT(*) FROM provider_daily_token_events WHERE metered=1").fetchone()[0], 1
+        )
+        db.close()
+
+    def test_finalize_unknown_records_unmetered_evidence_and_pauses_future_reserve(self):
+        self._configure_token_budget()
+        db = sqlite3.connect(self.path)
+        coordinator = SQLiteProviderAttemptCoordinator(db)
+        prepared = self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=250)
+        coordinator.mark_dispatch_intent(prepared.attempt_id, self.now)
+        final = coordinator.finalize_attempt(prepared.attempt_id, "unknown", now=self.now)
+        self.assertEqual(final.state, "unknown")
+        self.assertEqual(
+            db.execute("SELECT COUNT(*) FROM provider_daily_token_events WHERE metered=0").fetchone()[0], 1
+        )
+        with self.assertRaisesRegex(RuntimeError, "persisted daily token policy|previous provider attempt"):
+            self._prepare(coordinator, attempt_id="attempt-2",
+                          token_daily_limit=1000, max_tokens_per_request=100)
+        db.close()
+
+    def test_finalize_not_sent_releases_only_pre_dispatch_reservation(self):
+        self._configure_token_budget()
+        db = sqlite3.connect(self.path)
+        coordinator = SQLiteProviderAttemptCoordinator(db)
+        prepared = self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=250)
+        final = coordinator.finalize_attempt(prepared.attempt_id, "not_sent", now=self.now)
+        self.assertEqual(final.state, "not_sent")
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM provider_token_reservations").fetchone()[0], 0)
+        self.assertEqual(
+            db.execute("SELECT COUNT(*) FROM provider_token_reservation_events WHERE event_type='not_sent'").fetchone()[0], 1
+        )
+        db.close()
+
+    def test_finalize_rejects_not_sent_after_dispatch_and_rolls_back(self):
+        self._configure_token_budget()
+        db = sqlite3.connect(self.path)
+        coordinator = SQLiteProviderAttemptCoordinator(db)
+        prepared = self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=250)
+        coordinator.mark_dispatch_intent(prepared.attempt_id, self.now)
+        with self.assertRaisesRegex(ProviderAttemptError, "state does not permit"):
+            coordinator.finalize_attempt(prepared.attempt_id, "not_sent", now=self.now)
+        self.assertEqual(
+            db.execute("SELECT state FROM provider_attempts WHERE attempt_id=?",
+                       (prepared.attempt_id,)).fetchone()[0], "dispatch_intent"
+        )
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM provider_token_reservations").fetchone()[0], 1)
+        db.close()
+
+    def test_finalize_trigger_failure_rolls_back_usage_terminal_and_attempt_state(self):
+        self._configure_token_budget()
+        db = sqlite3.connect(self.path)
+        coordinator = SQLiteProviderAttemptCoordinator(db)
+        prepared = self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=250)
+        coordinator.mark_dispatch_intent(prepared.attempt_id, self.now)
+        db.execute("""CREATE TRIGGER reject_terminal BEFORE INSERT ON provider_token_reservation_events
+                      WHEN NEW.event_type='settled'
+                      BEGIN SELECT RAISE(ABORT, 'injected terminal failure'); END""")
+        db.commit()
+        with self.assertRaisesRegex(ProviderAttemptError, "finalize provider attempt"):
+            coordinator.finalize_attempt(
+                prepared.attempt_id, "success", input_tokens=120, output_tokens=80, now=self.now
+            )
+        self.assertEqual(
+            db.execute("SELECT state FROM provider_attempts WHERE attempt_id=?",
+                       (prepared.attempt_id,)).fetchone()[0], "dispatch_intent"
+        )
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM provider_daily_token_events").fetchone()[0], 0)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM provider_token_reservations").fetchone()[0], 1)
+        db.close()
+
     def test_token_reservation_replay_after_settlement_keeps_original_identity(self):
         self._configure_token_budget()
         db = sqlite3.connect(self.path)
