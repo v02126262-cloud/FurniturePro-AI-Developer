@@ -715,7 +715,7 @@ class WindowsProcessTreeLifecycleRegressionTests(unittest.TestCase):
             process_handles = []
             try:
                 deadline = time.monotonic() + 12
-                while time.monotonic() < deadline and not ready and helper.poll() is None:
+                while time.monotonic() < deadline and not os.path.exists(ready) and helper.poll() is None:
                     time.sleep(0.01)
                 self.assertTrue(os.path.exists(ready), "launcher owner did not publish child readiness")
                 with open(pids_file, encoding="ascii") as marker:
