@@ -17,6 +17,42 @@ class DailyTokenUsageLedgerTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_transaction_scoped_reservation_leaves_commit_to_caller(self):
+        from orchestrator.token_quota import reserve_token_budget_in_transaction
+
+        with DailyTokenUsageLedger(self.path) as ledger:
+            db = ledger._connection
+            db.execute("BEGIN IMMEDIATE")
+            reservation = reserve_token_budget_in_transaction(
+                db, "p-tx", "m", 100, 40, self.now, attempt_id="attempt-tx"
+            )
+            self.assertTrue(db.in_transaction)
+            db.rollback()
+            self.assertEqual(
+                db.execute("SELECT COUNT(*) FROM provider_token_reservations").fetchone()[0], 0
+            )
+            self.assertEqual(
+                db.execute("SELECT COUNT(*) FROM provider_token_reservation_events").fetchone()[0], 0
+            )
+
+    def test_transaction_scoped_reservation_commits_with_caller(self):
+        from orchestrator.token_quota import reserve_token_budget_in_transaction
+
+        with DailyTokenUsageLedger(self.path) as ledger:
+            db = ledger._connection
+            db.execute("BEGIN IMMEDIATE")
+            reservation = reserve_token_budget_in_transaction(
+                db, "p-tx-commit", "m", 100, 40, self.now, attempt_id="attempt-tx-commit"
+            )
+            self.assertTrue(db.in_transaction)
+            db.commit()
+            self.assertEqual(
+                db.execute(
+                    "SELECT COUNT(*) FROM provider_token_reservation_events "
+                    "WHERE reservation_id=? AND event_type='reserved'", (reservation,)
+                ).fetchone()[0], 1
+            )
+
     def test_exact_usage_and_remaining_budget(self):
         with DailyTokenUsageLedger(self.path) as ledger:
             ledger.record("p", "m", 100, 50, self.now)
