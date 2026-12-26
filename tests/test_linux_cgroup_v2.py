@@ -55,6 +55,21 @@ class LinuxCgroupV2PreflightTests(unittest.TestCase):
         self.assertFalse(report["delegated_candidate"])
         self.assertFalse(report["containment_established"])
 
+    def test_read_only_mount_is_not_reported_as_delegated(self):
+        with tempfile.TemporaryDirectory() as temp:
+            mountinfo, cgroup, _ = self._fixture(Path(temp))
+            path = Path(mountinfo)
+            path.write_text(
+                path.read_text(encoding="utf-8").replace(" rw,nosuid", " ro,nosuid"),
+                encoding="utf-8",
+            )
+            report = inspect_delegated_cgroup_v2(
+                mountinfo_path=mountinfo, cgroup_path=cgroup,
+            )
+        self.assertTrue(report["mount_read_only"])
+        self.assertFalse(report["delegated_candidate"])
+        self.assertFalse(report["containment_established"])
+
     def test_rejects_membership_outside_visible_mount_root(self):
         with tempfile.TemporaryDirectory() as temp:
             mountinfo, cgroup, _ = self._fixture(Path(temp), membership="/outside")
