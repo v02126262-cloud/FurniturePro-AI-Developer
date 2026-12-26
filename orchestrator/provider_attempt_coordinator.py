@@ -139,9 +139,9 @@ class SQLiteProviderAttemptCoordinator:
     def _token_schema_columns(db: sqlite3.Connection) -> bool:
         required = {
             "provider_token_budget_limits": {"provider_id", "model_id", "daily_limit", "configured_at", "limit_id"},
-            "provider_daily_token_events": {"provider_id", "model_id", "utc_date", "input_tokens", "output_tokens", "metered"},
+            "provider_daily_token_events": {"event_id", "provider_id", "model_id", "utc_date", "input_tokens", "output_tokens", "metered"},
             "provider_token_reservations": {"reservation_id", "provider_id", "model_id", "utc_date", "reserved_tokens", "created_at", "attempt_id"},
-            "provider_token_reservation_events": {"reservation_id", "provider_id", "model_id", "utc_date", "event_type", "token_count", "recorded_at", "attempt_id"},
+            "provider_token_reservation_events": {"event_id", "reservation_id", "provider_id", "model_id", "utc_date", "event_type", "token_count", "recorded_at", "usage_event_id", "attempt_id"},
         }
         for table, expected in required.items():
             actual = {
@@ -149,7 +149,105 @@ class SQLiteProviderAttemptCoordinator:
             }
             if not expected.issubset(actual):
                 return False
-        return True
+        required_objects = {
+            "provider_token_reservation_reserved_once": "index",
+            "provider_token_reservation_terminal_once": "index",
+            "provider_token_reservation_dispatch_once": "index",
+            "provider_token_reservation_attempt_once": "index",
+            "provider_token_reservation_usage_once": "index",
+            "provider_token_reservation_event_validate_insert": "trigger",
+            "provider_token_reservation_delete_requires_terminal": "trigger",
+            "provider_token_reservation_events_no_update": "trigger",
+            "provider_token_reservation_events_no_delete": "trigger",
+            "provider_daily_token_no_update": "trigger",
+            "provider_daily_token_no_delete": "trigger",
+        }
+        objects = {
+            row["name"]: row["type"]
+            for row in db.execute(
+                "SELECT name,type FROM sqlite_master WHERE type IN ('index','trigger')"
+            ).fetchall()
+        }
+        return all(objects.get(name) == kind for name, kind in required_objects.items())
+
+    @staticmethod
+    def _validate_token_reservation_replay(
+        db: sqlite3.Connection, reservation_id: str, attempt_id: str,
+        provider_id: str, model_id: str, utc_date: str, reserved_max_tokens: int,
+    ) -> None:
+        active = db.execute(
+            """SELECT provider_id,model_id,utc_date,reserved_tokens,attempt_id
+               FROM provider_token_reservations WHERE reservation_id=?""",
+            (reservation_id,),
+        ).fetchone()
+        events = db.execute(
+            """SELECT event_type,provider_id,model_id,utc_date,token_count,
+                      usage_event_id,attempt_id
+               FROM provider_token_reservation_events
+               WHERE reservation_id=? ORDER BY event_id""",
+            (reservation_id,),
+        ).fetchall()
+        reserved = [e for e in events if e["event_type"] == "reserved"]
+        dispatch = [e for e in events if e["event_type"] == "dispatch_intent"]
+        terminal = [e for e in events if e["event_type"] in ("settled", "unknown", "not_sent")]
+        if len(reserved) != 1 or len(dispatch) > 1 or len(terminal) > 1:
+            raise ProviderAttemptError("The token reservation lifecycle journal is inconsistent.")
+        start = reserved[0]
+        if (
+            start["provider_id"] != provider_id or start["model_id"] != model_id
+            or start["utc_date"] != utc_date or start["attempt_id"] != attempt_id
+            or start["token_count"] != reserved_max_tokens
+        ):
+            raise ProviderAttemptError("The durable token reservation identity does not match the provider attempt.")
+        for event in events:
+            if (
+                event["provider_id"] != provider_id or event["model_id"] != model_id
+                or event["utc_date"] != utc_date or event["attempt_id"] != attempt_id
+            ):
+                raise ProviderAttemptError("A token reservation lifecycle event has conflicting identity.")
+        if active is not None:
+            if (
+                active["provider_id"] != provider_id or active["model_id"] != model_id
+                or active["utc_date"] != utc_date or active["attempt_id"] != attempt_id
+                or active["reserved_tokens"] != reserved_max_tokens or terminal
+            ):
+                raise ProviderAttemptError("The active token reservation conflicts with its durable journal.")
+            if dispatch and (dispatch[0]["token_count"] != 0 or dispatch[0]["usage_event_id"] is not None):
+                raise ProviderAttemptError("The token dispatch-intent event has an invalid shape.")
+            return
+        if len(terminal) != 1:
+            raise ProviderAttemptError("The token reservation is neither active nor durably finalized.")
+        end = terminal[0]
+        if end["event_type"] == "not_sent":
+            if dispatch or end["token_count"] != 0 or end["usage_event_id"] is not None:
+                raise ProviderAttemptError("The not-sent token reservation evidence is inconsistent.")
+            return
+        if len(dispatch) != 1 or dispatch[0]["token_count"] != 0 or dispatch[0]["usage_event_id"] is not None:
+            raise ProviderAttemptError("A finalized dispatched reservation has no valid dispatch-intent evidence.")
+        usage = db.execute(
+            """SELECT provider_id,model_id,utc_date,input_tokens,output_tokens,metered
+               FROM provider_daily_token_events WHERE event_id=?""",
+            (end["usage_event_id"],),
+        ).fetchone()
+        if usage is None:
+            raise ProviderAttemptError("The terminal token event has no exact usage evidence.")
+        exact_identity = (
+            usage["provider_id"] == provider_id and usage["model_id"] == model_id
+            and usage["utc_date"] == utc_date
+        )
+        if end["event_type"] == "settled":
+            valid_usage = (
+                usage["metered"] == 1 and usage["input_tokens"] is not None
+                and usage["output_tokens"] is not None
+                and usage["input_tokens"] + usage["output_tokens"] == end["token_count"]
+            )
+        else:
+            valid_usage = (
+                usage["metered"] == 0 and usage["input_tokens"] is None
+                and usage["output_tokens"] is None and end["token_count"] == 0
+            )
+        if not exact_identity or not valid_usage:
+            raise ProviderAttemptError("The terminal token event does not match exact immutable usage evidence.")
 
     @staticmethod
     def _utc(now: datetime | None) -> datetime:
@@ -254,13 +352,10 @@ class SQLiteProviderAttemptCoordinator:
                     token_schema = self._token_schema_columns(db)
                     if not token_schema:
                         raise ProviderAttemptError("The token reservation ledger schema is incompatible.")
-                    reserved_event = db.execute(
-                        """SELECT COUNT(*) FROM provider_token_reservation_events
-                           WHERE reservation_id=? AND event_type='reserved' AND attempt_id=?""",
-                        (token_reservation_id, attempt_id),
-                    ).fetchone()[0]
-                    if reserved_event != 1:
-                        raise ProviderAttemptError("The durable token reservation event is missing or inconsistent.")
+                    self._validate_token_reservation_replay(
+                        db, token_reservation_id, attempt_id, provider_id, model_id,
+                        utc_date, existing["reserved_max_tokens"],
+                    )
                 db.commit()
                 return PreparedProviderAttempt(
                     attempt_id, task_id, worker_id, lease_generation, provider_id,
