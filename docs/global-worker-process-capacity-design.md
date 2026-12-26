@@ -71,9 +71,13 @@ group containment, **not a cgroup boundary**: a descendant that deliberately
 creates a new session/process group can escape it.
 
 On Windows, the trusted launcher places the suspended child into a Job Object
-with kill-on-close behavior before resuming it. The Windows integration test
-abruptly terminates the owning helper and verifies that the grandchild is
-terminated when the final Job Object handle closes.
+with `KILL_ON_JOB_CLOSE` before resuming it. Current Windows tests cover Job
+Object assignment ordering, rollback after launch failures, cancellation-driven
+process-tree termination, and descendant-held-pipe cleanup. The implementation
+sets the kill-on-close limit, but CI does not yet include an integration test
+that abruptly terminates the launcher-owning process and independently verifies
+that closing its final Job Object handle kills the remaining descendants. Treat
+that owner-crash path as implemented but not yet directly integration-tested.
 
 Lease expiry is recovery from parent loss, not the primary child termination
 mechanism. The coordinator's TTL must not be treated as proof that an orphaned
