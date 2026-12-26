@@ -111,6 +111,25 @@ class SQLiteProviderAttemptCoordinatorTests(unittest.TestCase):
         )
         db.close()
 
+    def test_replay_rejects_attempt_state_that_conflicts_with_token_journal(self):
+        self._configure_token_budget()
+        db = sqlite3.connect(self.path)
+        coordinator = SQLiteProviderAttemptCoordinator(db)
+        prepared = self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=250)
+        coordinator.mark_dispatch_intent(prepared.attempt_id, self.now)
+        db.execute(
+            "UPDATE provider_attempts SET state='prepared' WHERE attempt_id=?",
+            (prepared.attempt_id,),
+        )
+        db.commit()
+        with self.assertRaisesRegex(ProviderAttemptError, "state conflicts"):
+            self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=250)
+        self.assertEqual(
+            db.execute("SELECT COUNT(*) FROM provider_token_reservation_events WHERE event_type='dispatch_intent'").fetchone()[0],
+            1,
+        )
+        db.close()
+
     def test_dispatch_intent_rolls_back_both_journals_on_trigger_rejection(self):
         self._configure_token_budget()
         db = sqlite3.connect(self.path)
