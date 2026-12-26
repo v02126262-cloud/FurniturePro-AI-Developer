@@ -72,7 +72,7 @@ def reserve_token_budget_in_transaction(
            FROM provider_token_reservations
            WHERE provider_id=? AND model_id=? AND utc_date=?""",
         (provider_id, model_id, utc_day),
-    ).fetchone()["total"]
+    ).fetchone()[0]
     if int(usage[1] or 0):
         raise TokenUsageUnavailable(
             "A previous provider attempt had no exact token counts; token-budget enforcement is paused."
