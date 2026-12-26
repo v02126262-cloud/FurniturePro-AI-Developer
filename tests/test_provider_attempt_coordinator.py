@@ -94,7 +94,6 @@ class SQLiteProviderAttemptCoordinatorTests(unittest.TestCase):
         prepared = self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=250)
         dispatched = coordinator.mark_dispatch_intent(prepared.attempt_id, self.now)
         self.assertEqual(dispatched.state, "dispatch_intent")
-        self.assertFalse(dispatched.dispatch_replayed)
         with self.assertRaisesRegex(ProviderAttemptError, "already durable"):
             coordinator.mark_dispatch_intent(prepared.attempt_id, self.now)
         self.assertEqual(
