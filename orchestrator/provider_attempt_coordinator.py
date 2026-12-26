@@ -178,6 +178,7 @@ class SQLiteProviderAttemptCoordinator:
     def _validate_token_reservation_replay(
         db: sqlite3.Connection, reservation_id: str, attempt_id: str,
         provider_id: str, model_id: str, utc_date: str, reserved_max_tokens: int,
+        attempt_state: str,
     ) -> None:
         active = db.execute(
             """SELECT provider_id,model_id,utc_date,reserved_tokens,attempt_id
@@ -191,6 +192,9 @@ class SQLiteProviderAttemptCoordinator:
                WHERE reservation_id=? ORDER BY event_id""",
             (reservation_id,),
         ).fetchall()
+        allowed_types = {"reserved", "dispatch_intent", "settled", "unknown", "not_sent"}
+        if any(e["event_type"] not in allowed_types for e in events):
+            raise ProviderAttemptError("The token reservation journal contains an unknown event type.")
         reserved = [e for e in events if e["event_type"] == "reserved"]
         dispatch = [e for e in events if e["event_type"] == "dispatch_intent"]
         terminal = [e for e in events if e["event_type"] in ("settled", "unknown", "not_sent")]
@@ -218,10 +222,19 @@ class SQLiteProviderAttemptCoordinator:
                 raise ProviderAttemptError("The active token reservation conflicts with its durable journal.")
             if dispatch and (dispatch[0]["token_count"] != 0 or dispatch[0]["usage_event_id"] is not None):
                 raise ProviderAttemptError("The token dispatch-intent event has an invalid shape.")
+            if (attempt_state == "prepared" and dispatch) or (attempt_state == "dispatch_intent" and len(dispatch) != 1):
+                raise ProviderAttemptError("The provider attempt state conflicts with its active token lifecycle journal.")
+            if attempt_state not in ("prepared", "dispatch_intent"):
+                raise ProviderAttemptError("A terminal provider attempt still has an active token reservation.")
             return
+        if attempt_state in ("prepared", "dispatch_intent"):
+            raise ProviderAttemptError("A non-terminal provider attempt has no active token reservation.")
         if len(terminal) != 1:
             raise ProviderAttemptError("The token reservation is neither active nor durably finalized.")
         end = terminal[0]
+        expected_terminal = {"success": "settled", "failure": "settled", "unknown": "unknown", "not_sent": "not_sent"}.get(attempt_state)
+        if end["event_type"] != expected_terminal:
+            raise ProviderAttemptError("The provider attempt state conflicts with its terminal token journal.")
         if end["event_type"] == "not_sent":
             if dispatch or end["token_count"] != 0 or end["usage_event_id"] is not None:
                 raise ProviderAttemptError("The not-sent token reservation evidence is inconsistent.")
@@ -275,7 +288,7 @@ class SQLiteProviderAttemptCoordinator:
                     self._validate_token_reservation_replay(
                         db, attempt["token_reservation_id"], attempt_id,
                         attempt["provider_id"], attempt["model_id"], attempt["utc_date"],
-                        attempt["reserved_max_tokens"],
+                        attempt["reserved_max_tokens"], attempt["state"],
                     )
                 raise ProviderAttemptError(
                     "Dispatch intent is already durable; replay is ambiguous and must never authorize another provider call."
@@ -396,7 +409,7 @@ class SQLiteProviderAttemptCoordinator:
                         raise ProviderAttemptError("The token reservation ledger schema is incompatible.")
                     self._validate_token_reservation_replay(
                         db, reservation_id, attempt_id, attempt["provider_id"],
-                        attempt["model_id"], attempt["utc_date"], attempt["reserved_max_tokens"],
+                        attempt["model_id"], attempt["utc_date"], attempt["reserved_max_tokens"], attempt["state"],
                     )
                     terminal = db.execute(
                         """SELECT event_type,token_count,usage_event_id
@@ -436,7 +449,7 @@ class SQLiteProviderAttemptCoordinator:
                     raise ProviderAttemptError("The token reservation ledger schema is incompatible.")
                 self._validate_token_reservation_replay(
                     db, reservation_id, attempt_id, attempt["provider_id"],
-                    attempt["model_id"], attempt["utc_date"], attempt["reserved_max_tokens"],
+                    attempt["model_id"], attempt["utc_date"], attempt["reserved_max_tokens"], attempt["state"],
                 )
                 reservation = db.execute(
                     """SELECT provider_id,model_id,utc_date,reserved_tokens,attempt_id
@@ -617,7 +630,7 @@ class SQLiteProviderAttemptCoordinator:
                         raise ProviderAttemptError("The token reservation ledger schema is incompatible.")
                     self._validate_token_reservation_replay(
                         db, token_reservation_id, attempt_id, provider_id, model_id,
-                        utc_date, existing["reserved_max_tokens"],
+                        utc_date, existing["reserved_max_tokens"], existing["state"],
                     )
                 db.commit()
                 return PreparedProviderAttempt(
