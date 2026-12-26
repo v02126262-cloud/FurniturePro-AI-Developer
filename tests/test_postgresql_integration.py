@@ -42,6 +42,7 @@ from orchestrator.postgresql_approvals import PostgreSQLApprovalLedger
 from orchestrator.postgresql_sandbox_execution_requests import (
     PostgreSQLSandboxExecutionRequestStore,
 )
+from orchestrator.sandbox_execution_requests import SandboxRequestError
 from orchestrator.postgresql_migrations import MigrationError, PostgreSQLMigrationRunner
 from orchestrator.postgresql_worker_process_slots import (
     PostgreSQLWorkerProcessSlotRegistry,
@@ -4807,7 +4808,7 @@ COMMIT;
             request.task_id, ApprovalStage.SANDBOX_EXECUTION,
             "reviewer", scope_digest, False, now=self.now + timedelta(seconds=4),
         )
-        with self.assertRaises(psycopg.Error):
+        with self.assertRaises(SandboxRequestError):
             store.transition(
                 request.request_id, 1, "approved", "executing",
                 "orchestrator", now_epoch=int(self.now.timestamp()) + 5,
