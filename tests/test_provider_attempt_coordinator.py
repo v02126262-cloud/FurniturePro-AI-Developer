@@ -87,12 +87,35 @@ class SQLiteProviderAttemptCoordinatorTests(unittest.TestCase):
         self.assertEqual(db.execute("SELECT COUNT(*) FROM provider_token_reservations").fetchone()[0], 1)
         db.close()
 
+    def test_token_reservation_replay_after_settlement_keeps_original_identity(self):
+        self._configure_token_budget()
+        db = sqlite3.connect(self.path)
+        coordinator = SQLiteProviderAttemptCoordinator(db)
+        first = self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=250)
+        with DailyTokenUsageLedger(self.path) as ledger:
+            ledger.mark_dispatch_intent(first.token_reservation_id, self.now)
+            ledger.settle(first.token_reservation_id, 120, 80, self.now)
+        replay = self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=250)
+        self.assertEqual(replay.token_reservation_id, first.token_reservation_id)
+        self.assertEqual(
+            db.execute("SELECT COUNT(*) FROM provider_token_reservations").fetchone()[0], 0
+        )
+        self.assertEqual(
+            db.execute(
+                "SELECT COUNT(*) FROM provider_token_reservation_events "
+                "WHERE reservation_id=? AND event_type='settled'",
+                (first.token_reservation_id,),
+            ).fetchone()[0],
+            1,
+        )
+        db.close()
+
     def test_token_reservation_failure_rolls_back_request_attempt_and_quota(self):
         self._configure_token_budget(daily_limit=100)
         db = sqlite3.connect(self.path)
         coordinator = SQLiteProviderAttemptCoordinator(db)
-        with self.assertRaises(ProviderAttemptError):
-            self._prepare(coordinator, token_daily_limit=100, max_tokens_per_request=150)
+        with self.assertRaisesRegex(RuntimeError, "persisted daily token policy"):
+            self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=150)
         self.assertEqual(db.execute("SELECT COUNT(*) FROM provider_attempts").fetchone()[0], 0)
         self.assertEqual(db.execute("SELECT COUNT(*) FROM provider_daily_usage").fetchone()[0], 0)
         self.assertEqual(db.execute("SELECT COUNT(*) FROM provider_request_events").fetchone()[0], 0)
