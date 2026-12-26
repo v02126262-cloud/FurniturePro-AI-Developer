@@ -203,7 +203,7 @@ def _assert_owned(probe: DockerEngineAPIProbe, container_id: str, execution_id: 
     if not isinstance(labels, dict) or any(labels.get(key) != value for key, value in expected.items()):
         raise RuntimeError("Container ownership labels changed across daemon restart.")
     state = payload.get("State")
-    if not isinstance(state, dict) or state.get("Status") not in {"created", "running", "exited"}:
+    if not isinstance(state, dict) or state.get("Status") not in {"created", "running", "paused", "restarting", "removing", "exited", "dead"}:
         raise RuntimeError(f"Container state after daemon restart is not recognized: {state!r}")
     return payload
 
@@ -328,4 +328,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
