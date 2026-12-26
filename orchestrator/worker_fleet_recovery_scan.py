@@ -191,11 +191,11 @@ def inspect_worker_fleet_recovery(
                 else:
                     classification = "bound_container_ownership_mismatch"
         elif not matching_ids:
-            classification = "no_live_match"
+            classification = "no_container_match"
         elif len(matching_ids) == 1:
-            classification = "live_match_unbound"
+            classification = "container_present_unbound"
         else:
-            classification = "multiple_live_matches"
+            classification = "multiple_containers_present"
 
         recovery = recovery_by_execution.get(intent.execution_id)
         if recovery is not None:
@@ -212,7 +212,7 @@ def inspect_worker_fleet_recovery(
             "create_intent_state": intent.state,
             "journal_container_id": intent.container_id,
             "live_matching_container_ids": matching_ids,
-            "live_bound_container_state": live_bound.get("state") if live_bound else None,
+            "present_bound_container_state": live_bound.get("state") if live_bound else None,
             "classification": classification,
             "recovery_journal_record": (
                 {
