@@ -28,6 +28,7 @@ on:
       - feature/typed-worker-process-spec
       - feature/worker-child-bootstrap
       - feature/supervised-worker-fleet-refresh-3
+      - feat/linux-cgroup-v2-capability-preflight
   workflow_dispatch:
 
 permissions:
