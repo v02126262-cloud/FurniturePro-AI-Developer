@@ -64,5 +64,62 @@ class PostgreSQLWorkerProcessSlotValidationTests(unittest.TestCase):
         self.assertNotIn("private-password", str(raised.exception))
 
 
+    def test_ambiguous_reserve_commit_fails_closed_without_returning_a_slot(self):
+        from datetime import datetime, timezone
+        from uuid import uuid4
+
+        class Cursor:
+            rowcount = 1
+
+            def __init__(self):
+                self.fetchone_values = iter((None, (0,), (uuid4(), 1, datetime.now(timezone.utc))))
+
+            def execute(self, *_args):
+                pass
+
+            def fetchall(self):
+                return []
+
+            def fetchone(self):
+                return next(self.fetchone_values)
+
+            def close(self):
+                pass
+
+        cursor = Cursor()
+        connection = Mock(autocommit=False)
+        connection.cursor.return_value = cursor
+        connection.commit.side_effect = OSError("connection lost after server commit")
+        registry = PostgreSQLWorkerProcessSlotRegistry(Mock(return_value=connection))
+
+        with self.assertRaisesRegex(PostgreSQLWorkerSlotError, "reservation failed: OSError"):
+            registry.reserve("fleet", "worker-a", capacity=1, lease_seconds=30)
+
+        connection.rollback.assert_called_once()
+        connection.close.assert_called_once()
+
+    def test_ambiguous_renew_and_release_commits_are_errors_not_success(self):
+        from uuid import uuid4
+
+        for operation in ("renew", "release"):
+            with self.subTest(operation=operation):
+                cursor = Mock(rowcount=1)
+                connection = Mock(autocommit=False)
+                connection.cursor.return_value = cursor
+                connection.commit.side_effect = OSError("connection lost after server commit")
+                registry = PostgreSQLWorkerProcessSlotRegistry(
+                    Mock(return_value=connection)
+                )
+
+                with self.assertRaisesRegex(PostgreSQLWorkerSlotError, "update failed: OSError"):
+                    if operation == "renew":
+                        registry.renew(uuid4(), 1, lease_seconds=30)
+                    else:
+                        registry.release(uuid4(), 1)
+
+                connection.rollback.assert_called_once()
+                connection.close.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()
