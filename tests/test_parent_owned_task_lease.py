@@ -29,6 +29,7 @@ class _FakeHeartbeat:
         self.stopped = False
         self.fail_stop = False
         self.fail_live = False
+        self.fail_start = False
 
     @property
     def current_claim(self):
@@ -36,6 +37,8 @@ class _FakeHeartbeat:
 
     def start(self):
         self.queue.events.append("heartbeat_start")
+        if self.fail_start:
+            raise QueueError("injected startup failure")
         return self
 
     def require_live(self):
@@ -120,6 +123,27 @@ class ParentOwnedTaskLeaseTests(unittest.TestCase):
             lease.acquire()
         self.assertEqual(queue.events, ["claim", "renew"])
         self.assertIsNone(queue.heartbeat)
+        self.assertNotIn("complete", queue.events)
+
+    def test_heartbeat_start_failure_attempts_shutdown_and_prevents_dispatch(self):
+        queue = _FakeQueue()
+        lease = self.make_coordinator(queue)
+        original_factory = lease.heartbeat_factory
+
+        def failing_factory(*args, **kwargs):
+            heartbeat = original_factory(*args, **kwargs)
+            heartbeat.fail_start = True
+            queue.heartbeat = heartbeat
+            return heartbeat
+
+        lease.heartbeat_factory = failing_factory
+        with self.assertRaises(ParentOwnedLeaseError):
+            lease.acquire()
+        self.assertEqual(
+            queue.events,
+            ["claim", "renew", "heartbeat_start", "heartbeat_stop"],
+        )
+        self.assertTrue(queue.heartbeat.stopped)
         self.assertNotIn("complete", queue.events)
 
     def test_no_available_task_does_not_start_heartbeat(self):
