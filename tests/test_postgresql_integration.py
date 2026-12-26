@@ -48,6 +48,7 @@ from orchestrator.postgresql_fenced_run_store import PostgreSQLFencedRunStore
 from orchestrator.postgresql_execution_store import PostgreSQLFencedExecutionStore
 from orchestrator.storage_interfaces import FencedExecutionStore
 from orchestrator.postgresql_handoff_journal import PostgreSQLHandoffJournal
+from orchestrator.postgresql_task_resume import inspect_postgresql_task_resume_state
 from orchestrator.handoff_journal import HandoffJournalError
 from orchestrator.postgresql_free_tier_registry import PostgreSQLFreeTierRegistry
 from orchestrator.postgresql_provider_usage import PostgreSQLProviderUsageLedger
@@ -771,6 +772,65 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         self.assertTrue(final_report["ok"], final_report["issues"])
         self.assertEqual(final_report["event_count"], 3)
         self.assertEqual(len(final_report["last_hash"]), 64)
+
+    def test_postgresql_handoff_verifier_rejects_disabled_append_only_trigger(self):
+        journal = PostgreSQLHandoffJournal(self.connect)
+        base = {
+            "task_id": "handoff-disabled-trigger",
+            "from_agent": "orchestrator",
+            "to_agent": "technical-lead",
+            "phase": "planning",
+            "artifact_digests": ("d" * 64,),
+            "idempotency_key": "handoff-disabled-trigger-1",
+            "occurred_at": 1_800_000_100,
+        }
+        journal.record_handoff(**base)
+        with self.connect() as connection:
+            connection.execute(
+                "ALTER TABLE agent_handoff_events "
+                "DISABLE TRIGGER agent_handoff_events_no_update_or_delete"
+            )
+        try:
+            report = journal.verify()
+        finally:
+            with self.connect() as connection:
+                connection.execute(
+                    "ALTER TABLE agent_handoff_events "
+                    "ENABLE TRIGGER agent_handoff_events_no_update_or_delete"
+                )
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            {
+                "code": "disabled_append_only_trigger",
+                "detail": "agent_handoff_events_no_update_or_delete",
+            },
+            report["issues"],
+        )
+
+    def test_postgresql_provider_recovery_inspector_rejects_disabled_journal_trigger(self):
+        with self.connect() as connection:
+            connection.execute(
+                "ALTER TABLE provider_request_events "
+                "DISABLE TRIGGER provider_request_no_update_or_delete"
+            )
+        try:
+            report = inspect_postgresql_task_resume_state(self.connect)
+        finally:
+            with self.connect() as connection:
+                connection.execute(
+                    "ALTER TABLE provider_request_events "
+                    "ENABLE TRIGGER provider_request_no_update_or_delete"
+                )
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["provider_safety"], "manual_reconciliation_required")
+        self.assertFalse(report["automatic_provider_retry"])
+        self.assertIn(
+            {
+                "code": "disabled_append_only_trigger",
+                "detail": "provider_request_events.provider_request_no_update_or_delete",
+            },
+            report["issues"],
+        )
 
     def test_postgresql_composite_execution_store_implements_portable_fenced_boundary(self):
         store = PostgreSQLFencedExecutionStore(self.connect)
