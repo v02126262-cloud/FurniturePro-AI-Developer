@@ -456,28 +456,28 @@ class LinuxParentDeathProtectionTests(unittest.TestCase):
             escaped_pid_file = os.path.join(directory, "escaped.pid")
             worker_pid_file = os.path.join(directory, "worker.pid")
             worker_code = (
-                "import os, subprocess, sys, time\\n"
-                "from orchestrator.worker_parent_death import install_linux_parent_death_signal\\n"
-                "install_linux_parent_death_signal(sys.argv[1], sys.argv[2], sys.argv[3])\\n"
+                "import os, subprocess, sys, time\n"
+                "from orchestrator.worker_parent_death import install_linux_parent_death_signal\n"
+                "install_linux_parent_death_signal(sys.argv[1], sys.argv[2], sys.argv[3])\n"
                 "escaped = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], "
-                "start_new_session=True, close_fds=True)\\n"
-                "with open(sys.argv[4], 'w', encoding='ascii') as marker:\\n"
-                " marker.write(str(escaped.pid)); marker.flush(); os.fsync(marker.fileno())\\n"
-                "time.sleep(60)\\n"
+                "start_new_session=True, close_fds=True)\n"
+                "with open(sys.argv[4], 'w', encoding='ascii') as marker:\n"
+                " marker.write(str(escaped.pid)); marker.flush(); os.fsync(marker.fileno())\n"
+                "time.sleep(60)\n"
             )
             helper_code = (
-                "import os, subprocess, sys, time\\n"
-                "from orchestrator.worker_parent_death import current_linux_parent_thread_identity\\n"
-                "root, escaped_file, worker_file, worker_code = sys.argv[1:]\\n"
-                "tid, start = current_linux_parent_thread_identity()\\n"
-                "env = dict(os.environ); env['PYTHONPATH'] = root\\n"
+                "import os, subprocess, sys, time\n"
+                "from orchestrator.worker_parent_death import current_linux_parent_thread_identity\n"
+                "root, escaped_file, worker_file, worker_code = sys.argv[1:]\n"
+                "tid, start = current_linux_parent_thread_identity()\n"
+                "env = dict(os.environ); env['PYTHONPATH'] = root\n"
                 "worker = subprocess.Popen((sys.executable, '-c', worker_code, str(os.getpid()), "
-                "str(tid), str(start), escaped_file), cwd=root, env=env, close_fds=True, start_new_session=True)\\n"
-                "with open(worker_file, 'w', encoding='ascii') as marker: marker.write(str(worker.pid))\\n"
-                "deadline = time.monotonic() + 5.0\\n"
-                "while time.monotonic() < deadline and not os.path.exists(escaped_file): time.sleep(0.01)\\n"
-                "if not os.path.exists(escaped_file): os._exit(91)\\n"
-                "os._exit(0)\\n"
+                "str(tid), str(start), escaped_file), cwd=root, env=env, close_fds=True, start_new_session=True)\n"
+                "with open(worker_file, 'w', encoding='ascii') as marker: marker.write(str(worker.pid))\n"
+                "deadline = time.monotonic() + 5.0\n"
+                "while time.monotonic() < deadline and not os.path.exists(escaped_file): time.sleep(0.01)\n"
+                "if not os.path.exists(escaped_file): os._exit(91)\n"
+                "os._exit(0)\n"
             )
             helper_env = dict(os.environ)
             helper_env["PYTHONPATH"] = project_root
