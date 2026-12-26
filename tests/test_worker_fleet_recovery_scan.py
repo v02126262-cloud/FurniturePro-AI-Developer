@@ -115,6 +115,17 @@ class WorkerFleetRecoveryScanTests(unittest.TestCase):
             report["intents"][0]["flags"],
         )
 
+    def test_recovery_reference_without_live_create_intent_match_is_flagged(self):
+        with SQLiteDockerRecoveryJournal(self.recovery_path) as journal:
+            claim = journal.claim("exec-a", "b" * 64, "scanner-test", now_epoch=200)
+            journal.finish(claim, outcome="completed", now_epoch=201)
+        report = self.scan(FakeProbe())
+        self.assertEqual(report["intents"][0]["classification"], "no_live_match")
+        self.assertIn(
+            "recovery_journal_container_mismatch",
+            report["intents"][0]["flags"],
+        )
+
     def test_corrupt_create_intent_journal_fails_before_docker_calls(self):
         import sqlite3
         with sqlite3.connect(self.create_path) as connection:
