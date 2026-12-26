@@ -87,6 +87,46 @@ def verify_postgresql_recovery_journal(
                 "truncated": False,
             }
 
+        required_triggers = {
+            "docker_recovery_executions": (
+                "docker_recovery_executions_insert_guard",
+                "docker_recovery_executions_transition_guard",
+                "docker_recovery_executions_no_delete",
+                "docker_recovery_executions_no_truncate",
+            ),
+            "docker_recovery_events": (
+                "docker_recovery_events_claim_guard",
+                "docker_recovery_events_no_update_or_delete",
+                "docker_recovery_events_no_truncate",
+            ),
+        }
+        cursor.execute(
+            """SELECT c.relname,t.tgname,t.tgenabled
+               FROM pg_trigger t
+               JOIN pg_class c ON c.oid=t.tgrelid
+               WHERE t.tgrelid IN (
+                   to_regclass('docker_recovery_executions'),
+                   to_regclass('docker_recovery_events')
+               )
+                 AND NOT t.tgisinternal"""
+        )
+        trigger_states = {
+            (table, name): enabled for table, name, enabled in cursor.fetchall()
+        }
+        for table, names in required_triggers.items():
+            for name in names:
+                enabled = trigger_states.get((table, name))
+                if enabled is None:
+                    issues.append({
+                        "code": "missing_required_trigger",
+                        "detail": f"{table}.{name}",
+                    })
+                elif enabled not in ("O", "A"):
+                    issues.append({
+                        "code": "disabled_required_trigger",
+                        "detail": f"{table}.{name}",
+                    })
+
         cursor.execute(
             """SELECT
                    (SELECT COUNT(*) FROM docker_recovery_executions),
