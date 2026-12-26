@@ -30,6 +30,8 @@ class PreparedProviderAttempt:
     utc_date: str
     daily_request_count: int
     state: str
+    token_reservation_id: str | None = None
+    reserved_max_tokens: int | None = None
 
 
 class SQLiteProviderAttemptCoordinator:
@@ -91,8 +93,30 @@ class SQLiteProviderAttemptCoordinator:
                     utc_date TEXT NOT NULL,
                     daily_request_count INTEGER NOT NULL CHECK (daily_request_count > 0),
                     created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
+                    updated_at TEXT NOT NULL,
+                    token_reservation_id TEXT,
+                    token_daily_limit INTEGER,
+                    reserved_max_tokens INTEGER
                 )
+            """)
+            attempt_columns = {
+                row["name"] for row in connection.execute(
+                    "PRAGMA table_info(provider_attempts)"
+                ).fetchall()
+            }
+            for column, declaration in (
+                ("token_reservation_id", "TEXT"),
+                ("token_daily_limit", "INTEGER"),
+                ("reserved_max_tokens", "INTEGER"),
+            ):
+                if column not in attempt_columns:
+                    connection.execute(
+                        f"ALTER TABLE provider_attempts ADD COLUMN {column} {declaration}"
+                    )
+            connection.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS provider_attempt_token_reservation_once
+                ON provider_attempts(token_reservation_id)
+                WHERE token_reservation_id IS NOT NULL
             """)
             connection.execute("""
                 CREATE TABLE IF NOT EXISTS provider_attempt_request_reservations (
@@ -112,6 +136,22 @@ class SQLiteProviderAttemptCoordinator:
             ) from exc
 
     @staticmethod
+    def _token_schema_columns(db: sqlite3.Connection) -> bool:
+        required = {
+            "provider_token_budget_limits": {"provider_id", "model_id", "daily_limit", "configured_at", "limit_id"},
+            "provider_daily_token_events": {"provider_id", "model_id", "utc_date", "input_tokens", "output_tokens", "metered"},
+            "provider_token_reservations": {"reservation_id", "provider_id", "model_id", "utc_date", "reserved_tokens", "created_at", "attempt_id"},
+            "provider_token_reservation_events": {"reservation_id", "provider_id", "model_id", "utc_date", "event_type", "token_count", "recorded_at", "attempt_id"},
+        }
+        for table, expected in required.items():
+            actual = {
+                row["name"] for row in db.execute(f"PRAGMA table_info({table})").fetchall()
+            }
+            if not expected.issubset(actual):
+                return False
+        return True
+
+    @staticmethod
     def _utc(now: datetime | None) -> datetime:
         moment = now or datetime.now(timezone.utc)
         if not isinstance(moment, datetime) or moment.tzinfo is None:
@@ -123,6 +163,8 @@ class SQLiteProviderAttemptCoordinator:
         lease_generation: int, provider_id: str, model_id: str, role: str,
         request_digest: str, daily_limit: int, phase: str | None = None,
         now: datetime | None = None,
+        token_daily_limit: int | None = None,
+        max_tokens_per_request: int | None = None,
     ) -> PreparedProviderAttempt:
         if not isinstance(attempt_id, str) or not _ATTEMPT_ID.fullmatch(attempt_id):
             raise ValueError("attempt_id must be 1-128 safe ASCII characters.")
@@ -139,6 +181,17 @@ class SQLiteProviderAttemptCoordinator:
             raise ValueError("request_digest must be a lowercase SHA-256 hex digest.")
         if not isinstance(daily_limit, int) or isinstance(daily_limit, bool) or daily_limit < 1:
             raise ValueError("daily_limit must be a positive integer.")
+        if (token_daily_limit is None) != (max_tokens_per_request is None):
+            raise ValueError("token_daily_limit and max_tokens_per_request must be supplied together.")
+        if token_daily_limit is not None:
+            for name, value in (("token_daily_limit", token_daily_limit),
+                                ("max_tokens_per_request", max_tokens_per_request)):
+                if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                    raise ValueError(f"{name} must be a positive integer.")
+            if max_tokens_per_request > token_daily_limit:
+                raise ValueError("max_tokens_per_request cannot exceed token_daily_limit.")
+            if len(attempt_id) > 64:
+                raise ValueError("attempt_id must be at most 64 characters when token quota is enabled.")
 
         moment = self._utc(now)
         stamp = moment.isoformat()
@@ -188,10 +241,31 @@ class SQLiteProviderAttemptCoordinator:
                 expected_identity = identity + (provider_id, utc_date, existing["daily_request_count"])
                 if existing_identity != expected_identity:
                     raise ProviderAttemptError("attempt_id is already bound to a different request identity.")
+                stored_token_identity = (
+                    existing["token_daily_limit"], existing["reserved_max_tokens"]
+                )
+                requested_token_identity = (token_daily_limit, max_tokens_per_request)
+                if stored_token_identity != requested_token_identity:
+                    raise ProviderAttemptError("attempt_id is already bound to a different token reservation policy.")
+                token_reservation_id = existing["token_reservation_id"]
+                if token_daily_limit is not None:
+                    if not token_reservation_id:
+                        raise ProviderAttemptError("The existing attempt has no durable token reservation identity.")
+                    token_schema = self._token_schema_columns(db)
+                    if not token_schema:
+                        raise ProviderAttemptError("The token reservation ledger schema is incompatible.")
+                    reserved_event = db.execute(
+                        """SELECT COUNT(*) FROM provider_token_reservation_events
+                           WHERE reservation_id=? AND event_type='reserved' AND attempt_id=?""",
+                        (token_reservation_id, attempt_id),
+                    ).fetchone()[0]
+                    if reserved_event != 1:
+                        raise ProviderAttemptError("The durable token reservation event is missing or inconsistent.")
                 db.commit()
                 return PreparedProviderAttempt(
                     attempt_id, task_id, worker_id, lease_generation, provider_id,
                     model_id, utc_date, existing["daily_request_count"], existing["state"],
+                    token_reservation_id, existing["reserved_max_tokens"],
                 )
 
             quota = db.execute(
@@ -228,10 +302,26 @@ class SQLiteProviderAttemptCoordinator:
                 ) VALUES(?,?,?,?,?,?,?,'started')""",
                 (attempt_id, stamp, provider_id, model_id, role, task_id, phase),
             )
+            token_reservation_id = None
+            if token_daily_limit is not None:
+                if not self._token_schema_columns(db):
+                    raise ProviderAttemptError("The token reservation ledger schema is missing or incompatible.")
+                from orchestrator.token_quota import reserve_token_budget_in_transaction
+                token_reservation_id = reserve_token_budget_in_transaction(
+                    db, provider_id, model_id, token_daily_limit,
+                    max_tokens_per_request, moment, attempt_id=attempt_id,
+                )
+                db.execute(
+                    """UPDATE provider_attempts
+                       SET token_reservation_id=?, token_daily_limit=?, reserved_max_tokens=?
+                       WHERE attempt_id=?""",
+                    (token_reservation_id, token_daily_limit, max_tokens_per_request, attempt_id),
+                )
             db.commit()
             return PreparedProviderAttempt(
                 attempt_id, task_id, worker_id, lease_generation, provider_id,
-                model_id, utc_date, count, "prepared",
+                model_id, utc_date, count, "prepared", token_reservation_id,
+                max_tokens_per_request,
             )
         except ProviderAttemptError:
             db.rollback()
