@@ -5,7 +5,9 @@ from pathlib import Path
 from orchestrator.docker_create_intent_journal import SQLiteDockerCreateIntentJournal
 from orchestrator.docker_create_intent_reconciliation import reconcile_docker_create_intent
 from orchestrator.docker_engine_probe import DockerEngineAPIProbe, DockerEngineProbeError
-from orchestrator.docker_orphan_reconciliation import EXECUTION_LABEL
+from orchestrator.docker_orphan_reconciliation import (
+    APP_LABEL, APP_NAMESPACE, EXECUTION_LABEL, NAMESPACE_LABEL,
+)
 
 
 class FakeProbe(DockerEngineAPIProbe):
@@ -29,7 +31,14 @@ class FakeProbe(DockerEngineAPIProbe):
     def inspect_container(self, container_id):
         if container_id in self.inspect_override:
             return self.inspect_override[container_id]
-        labels = {EXECUTION_LABEL: "exec-001"} if container_id in self.matching else {}
+        labels = (
+            {
+                APP_LABEL: "true",
+                NAMESPACE_LABEL: APP_NAMESPACE,
+                EXECUTION_LABEL: "exec-001",
+            }
+            if container_id in self.matching else {}
+        )
         labels.update(self.labels_override.get(container_id, {}))
         return {"Id": container_id, "Config": {"Labels": labels}}
 
@@ -66,6 +75,49 @@ class DockerCreateIntentReconciliationTests(unittest.TestCase):
         )
         self.assertEqual(result.status, "bound")
         self.assertEqual(self.journal.get("exec-001").state, "bound")
+
+
+    def test_execution_label_without_application_ownership_is_not_bound(self):
+        container_id = "f" * 64
+        probe = FakeProbe((container_id,), (container_id,))
+        probe.labels_override[container_id] = {
+            EXECUTION_LABEL: "exec-001",
+            APP_LABEL: "false",
+            NAMESPACE_LABEL: APP_NAMESPACE,
+        }
+        result = reconcile_docker_create_intent(
+            probe, self.journal, "exec-001", now_epoch=200,
+        )
+        self.assertEqual(result.status, "no_match")
+        self.assertIsNone(result.bound_container_id)
+        self.assertEqual(self.journal.get("exec-001").state, "pending")
+
+    def test_execution_label_in_foreign_namespace_is_not_bound(self):
+        container_id = "1" * 64
+        probe = FakeProbe((container_id,), (container_id,))
+        probe.labels_override[container_id] = {
+            APP_LABEL: "true",
+            NAMESPACE_LABEL: "foreign-worker",
+            EXECUTION_LABEL: "exec-001",
+        }
+        result = reconcile_docker_create_intent(
+            probe, self.journal, "exec-001", now_epoch=200,
+        )
+        self.assertEqual(result.status, "no_match")
+        self.assertEqual(self.journal.get("exec-001").state, "pending")
+
+    def test_execution_label_without_namespace_is_not_bound(self):
+        container_id = "2" * 64
+        probe = FakeProbe((container_id,), (container_id,))
+        probe.labels_override[container_id] = {
+            APP_LABEL: "true",
+            EXECUTION_LABEL: "exec-001",
+        }
+        result = reconcile_docker_create_intent(
+            probe, self.journal, "exec-001", now_epoch=200,
+        )
+        self.assertEqual(result.status, "no_match")
+        self.assertEqual(self.journal.get("exec-001").state, "pending")
 
     def test_duplicate_inventory_ids_abort_without_binding(self):
         container_id = "e" * 64
