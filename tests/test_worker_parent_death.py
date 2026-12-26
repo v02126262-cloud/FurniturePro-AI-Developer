@@ -89,7 +89,8 @@ class LinuxParentDeathProtectionTests(unittest.TestCase):
         try:
             with open(f"/proc/{pid}/stat", encoding="ascii") as status:
                 raw = status.read()
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
+            # The process can exit after the /proc path lookup but before open/read.
             return None
         return raw.rsplit(")", 1)[1].strip().split()[0]
 
