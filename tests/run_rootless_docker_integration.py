@@ -53,7 +53,7 @@ def _crash_worker(argv: list[str]) -> int:
             )
         # Simulate abrupt supervisor death after Docker accepted create but
         # before the full container ID was durably bound into the journal.
-        os.write(1, (container_id + "\\n").encode("ascii"))
+        os.write(1, (container_id + "\n").encode("ascii"))
         os._exit(_CRASH_AFTER_CREATE)
     if mode == "start":
         _, container_id = argv
@@ -183,7 +183,7 @@ def main() -> int:
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] in {"create", "start"}:
-        sys.exit(_crash_worker(sys.argv[2:]))
+        sys.exit(_crash_worker(sys.argv[1:]))
     # The worker mode is invoked by this file itself; keeping dispatch explicit
     # prevents accidental execution of helper logic on normal CI invocation.
     sys.exit(main())
