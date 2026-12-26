@@ -211,7 +211,13 @@ def verify_docker_create_intent_journal(
                 if not isinstance(payload, dict):
                     continue
                 if event_type == "create_intent":
-                    if payload != {"generation": generation}:
+                    payload_generation = payload.get("generation")
+                    if (
+                        set(payload) != {"generation"}
+                        or isinstance(payload_generation, bool)
+                        or not isinstance(payload_generation, int)
+                        or payload_generation != generation
+                    ):
                         issues.append({"code": "invalid_create_intent_payload", "detail": execution_id})
                 elif event_type == "create_ambiguous":
                     reason = payload.get("reason")
@@ -223,7 +229,7 @@ def verify_docker_create_intent_journal(
                     if (
                         not isinstance(event_container, str)
                         or not _CONTAINER_ID.fullmatch(event_container)
-                        or evidence not in _EVIDENCE
+                        or not isinstance(evidence, str) or evidence not in _EVIDENCE
                     ):
                         issues.append({"code": "invalid_binding_payload", "detail": execution_id})
             if history and isinstance(created_at, int):
