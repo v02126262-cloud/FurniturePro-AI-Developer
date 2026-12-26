@@ -167,10 +167,17 @@ def inspect_worker_fleet_recovery(
     known_execution_ids: set[str] = set()
     for intent in intents:
         known_execution_ids.add(intent.execution_id)
-        matching_ids = tuple(sorted(owned_by_execution.get(intent.execution_id, [])))
+        daemon_matches = intent.daemon_id == daemon_id
+        matching_ids = (
+            tuple(sorted(owned_by_execution.get(intent.execution_id, [])))
+            if daemon_matches else ()
+        )
         live_bound = live_by_id.get(intent.container_id) if intent.container_id else None
         flags: list[str] = []
-        if intent.state == "bound":
+        if not daemon_matches:
+            classification = "intent_daemon_mismatch"
+            flags.append("create_intent_daemon_mismatch")
+        elif intent.state == "bound":
             if live_bound is None:
                 classification = "bound_container_missing"
             else:
