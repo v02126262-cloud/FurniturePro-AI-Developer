@@ -13,6 +13,7 @@ from .task_contract import TaskSpec
 class PreparedSandboxSession:
     staged_workspace: StagedWorkspace
     manifest: SandboxManifest
+    spec: TaskSpec
 
     @property
     def workspace_root(self) -> str:
@@ -49,7 +50,7 @@ def prepare_sandbox_session(
             spec, plan, staged.root, image_digest,
             cpu_count=cpu_count, pids_limit=pids_limit,
         )
-        return PreparedSandboxSession(staged_workspace=staged, manifest=manifest)
+        return PreparedSandboxSession(staged_workspace=staged, manifest=manifest, spec=spec)
     except Exception:
         staged.cleanup()
         raise

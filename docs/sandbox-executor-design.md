@@ -25,8 +25,28 @@ The lifecycle controller is an execution primitive, not an authorization engine.
 
 The invocation builder enforces network disabled, read-only root filesystem, dropped capabilities, no-new-privileges, non-root UID, CPU/memory/PID/file-size/file-descriptor limits, no image pulls, and individually approved writable file mounts. Host process launch uses argument arrays, `shell=False`, minimal environment, `stdin=DEVNULL`, closed descriptors, and a new process session. The Docker daemon remains in the trusted computing base; never mount its socket into the workload.
 
+## Authorized execution composition
+
+`orchestrator.approved_sandbox_execution.execute_approved_sandbox_session`
+now composes the prepared session, backend-neutral `ApprovalStore`, pinned
+rootless-daemon/image preflight, bounded container lifecycle, and post-run
+workspace audit. It rechecks the exact staged-content approval and daemon
+trust anchor in a `before_create` gate immediately before the first Docker
+mutation. Both SQLite and PostgreSQL approval adapters implement the same
+contract. The function consumes the prepared session and removes its private
+staging directory on success and failure. A successful zero exit plus complete
+logs and confirmed container removal is only an execution result; it is not
+human final acceptance of the task.
+
+This composition is covered by fake-backend tests, including missing approval,
+staged-content tampering before execution, and tampering during the final
+pre-create gate. CI does not start a real Docker daemon. Real rootless Docker
+integration, host-specific daemon/socket identity binding, cancellation from
+the worker supervisor, and operator-controlled production enablement remain
+required before production use.
+
 ## Remaining production gates
 
-The CLI lifecycle adapter still requires integration testing against a real, operator-controlled rootless Docker daemon. Before enabling agent-triggered execution, add and verify the full approval/session/audit orchestration, daemon identity recheck immediately before create, a separately approved cleanup workflow built on the dry-run reconciliation plan, cancellation handling, and cleanup confirmation. Recovery journal data must be included in the future shared transactional persistence boundary before multi-runner deployment. CI does not launch Docker or execute model-generated code.
+The high-level approval/session/audit orchestration and immediate pre-create daemon/approval rechecks are implemented and covered by fake-backend tests; they are not yet production-validated. Remaining gates are integration testing against a real, operator-controlled rootless Docker daemon, binding the preflight identity to the exact daemon/socket used by the CLI lifecycle adapter, a separately approved cleanup workflow built on the dry-run reconciliation plan, worker-supervisor cancellation handling, and cleanup confirmation under host failure. Recovery journal data must be included in the future shared transactional persistence boundary before multi-runner deployment. CI does not launch Docker or execute model-generated code.
 
 No automatic Git commit, push, pull request, merge, or deployment is permitted. Real Docker execution remains disabled by default until the operator explicitly enables it on a trusted host.

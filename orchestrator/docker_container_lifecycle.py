@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 import time
-from typing import Protocol
+from typing import Callable, Protocol
 
 from .docker_sandbox import DockerSandboxInvocation
 from .process_supervisor import ProcessResult, supervise_process
@@ -70,6 +70,7 @@ def execute_docker_container(
     output_limit_bytes: int,
     cleanup_timeout_seconds: float = 10.0,
     clock=time.monotonic,
+    before_create: Callable[[], None] | None = None,
 ) -> DockerContainerReport:
     """Create, start, wait, collect bounded logs, and always remove one container."""
     if not isinstance(invocation, DockerSandboxInvocation):
@@ -84,6 +85,8 @@ def execute_docker_container(
     for method in ("create", "start", "wait", "logs", "stop", "remove"):
         if not callable(getattr(backend, method, None)):
             raise TypeError("A complete Docker container lifecycle backend is required.")
+    if before_create is not None and not callable(before_create):
+        raise TypeError("before_create must be callable when supplied.")
 
     deadline = clock() + float(timeout_seconds)
     container_id = ""
@@ -95,6 +98,10 @@ def execute_docker_container(
     log_result = ProcessResult(None, b"", b"", 0, False, False, False)
     timed_out = False
     try:
+        # Run the trusted authorization/preflight gate at the last controlled
+        # point before any Docker mutation. A failure means no container exists.
+        if before_create is not None:
+            before_create()
         container_id = backend.create(invocation, _remaining(deadline, clock))
         if not isinstance(container_id, str) or not _CONTAINER_ID.fullmatch(container_id):
             raise DockerLifecycleError("Docker create did not return a canonical container ID.")
