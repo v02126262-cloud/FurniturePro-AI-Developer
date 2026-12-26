@@ -199,6 +199,55 @@ def main() -> int:
                     if journal.get(concurrent_id).container_id != concurrent_container_id:
                         raise RuntimeError("Concurrent intent was bound to another worker's container.")
 
+            # Verify PID-limit enforcement only when the rootless daemon actually
+            # exposes a delegated cgroup pids controller. HostConfig alone is not
+            # treated as proof: the workload must observe and hit pids.max.
+            pids_execution_id = "ci-" + uuid.uuid4().hex
+            pids_container_id = _docker(
+                "create",
+                "--network=none",
+                "--restart=no",
+                "--pids-limit=16",
+                "--label", f"{APP_LABEL}=true",
+                "--label", f"{NAMESPACE_LABEL}={APP_NAMESPACE}",
+                "--label", f"{EXECUTION_LABEL}={pids_execution_id}",
+                image,
+                "sh", "-c",
+                "if [ ! -r /sys/fs/cgroup/pids.max ]; then "
+                "echo ROOTLESS_DOCKER_PIDS_LIMIT_UNSUPPORTED reason=no-readable-pids-controller; exit 0; fi; "
+                "read limit < /sys/fs/cgroup/pids.max; "
+                "if [ \"$limit\" != 16 ]; then "
+                "echo ROOTLESS_DOCKER_PIDS_LIMIT_UNSUPPORTED reason=controller-limit-not-applied; exit 0; fi; "
+                "i=0; pids=''; "
+                "while [ \"$i\" -lt 40 ]; do "
+                "sleep 30 & child=$!; "
+                "if kill -0 \"$child\" 2>/dev/null; then pids=\"$pids $child\"; i=$((i + 1)); fi; "
+                "done; "
+                "read current < /sys/fs/cgroup/pids.current; "
+                "echo ROOTLESS_DOCKER_PIDS_LIMIT_OBSERVED limit=$limit spawned=$i current=$current; "
+                "for child in $pids; do kill \"$child\" 2>/dev/null || true; done; wait 2>/dev/null || true; "
+                "[ \"$i\" -lt 40 ] && [ \"$current\" -eq 16 ]",
+            )
+            if len(pids_container_id) != 64 or any(
+                ch not in "0123456789abcdef" for ch in pids_container_id
+            ):
+                raise RuntimeError("PID-limit test did not return a canonical full container ID.")
+            owned_containers.append((pids_container_id, pids_execution_id))
+            pids_inspect = probe.inspect_container(pids_container_id)
+            pids_host_config = pids_inspect.get("HostConfig")
+            if not isinstance(pids_host_config, dict) or pids_host_config.get("PidsLimit") != 16:
+                raise RuntimeError("Docker did not preserve the requested PID limit in HostConfig.")
+            pids_output = _docker("start", "--attach", pids_container_id, timeout=90)
+            if "ROOTLESS_DOCKER_PIDS_LIMIT_OBSERVED" in pids_output:
+                print(pids_output)
+            elif "ROOTLESS_DOCKER_PIDS_LIMIT_UNSUPPORTED" in pids_output:
+                print(pids_output)
+            else:
+                raise RuntimeError(
+                    "PID-limit workload neither demonstrated enforcement nor reported an unsupported controller: "
+                    + repr(pids_output[-1000:])
+                )
+
             print(
                 "ROOTLESS_DOCKER_CRASH_RECOVERY_PASS "
                 f"engine={probe.daemon_version().get('Version')} "
