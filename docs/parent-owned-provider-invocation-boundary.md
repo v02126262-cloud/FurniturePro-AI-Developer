@@ -34,6 +34,14 @@ The primitives are not yet a parent-owned idempotent dispatch protocol:
 
 Consequently, a retry around the current gateway can double-reserve daily request quota, or encounter a duplicate token reservation rather than safely recovering the original reservation. Do not reuse these methods from a new parent dispatcher and assume retries are safe.
 
+## Trusted runtime wiring audit
+
+The current trusted SQLite and PostgreSQL worker runtime constructors instantiate and pass the daily request-count ledger and provider request journal to ProviderGateway. They do not instantiate or pass DailyTokenUsageLedger / PostgreSQLDailyTokenUsageLedger, and they do not configure max_tokens_per_day or max_tokens_per_request. Token-budget primitives and migrations therefore exist, but the supervised trusted runtime does not currently enforce a durable daily token budget through its gateway configuration.
+
+ProviderGateway itself supports an optional token_usage_ledger and token-budget configuration, but that optional capability is not wired by either trusted runtime constructor. Do not claim token quota enforcement in the supervised runtime until the configuration and persistence path are explicitly connected and tested.
+
+The same runtime constructors instantiate queue, run-store, approval, request-quota, provider-usage, and free-tier adapters inside the worker runtime. The SQLite runtime passes those adapters to run_worker_loop; the PostgreSQL runtime passes them to run_postgresql_worker_loop. This confirms that the current supervised child runtime still owns the queue lifecycle and performs provider accounting through its own gateway. It is not yet the bounded child-only provider invocation described by the parent-owned design contract.
+
 ## Transaction-boundary findings
 
 A common database file or connection factory does not mean the current operations share one transaction:
