@@ -4446,22 +4446,26 @@ COMMIT;
         journal = PostgreSQLDockerRecoveryJournal(self.connect)
         journal.claim(
             "pg-inspector-active", "a" * 64, "worker-active",
-            now_epoch=100, lease_seconds=300,
+            lease_seconds=300,
         )
         journal.claim(
             "pg-inspector-expired", "b" * 64, "worker-expired",
-            now_epoch=100, lease_seconds=30,
+            lease_seconds=30,
         )
         terminal = journal.claim(
             "pg-inspector-terminal", "c" * 64, "worker-terminal",
-            now_epoch=100, lease_seconds=300,
+            lease_seconds=300,
         )
-        journal.finish(terminal, outcome="completed", now_epoch=110)
+        journal.finish(terminal, outcome="completed")
         verification = verify_postgresql_recovery_journal(self.connect)
         self.assertTrue(verification["ok"], verification["issues"])
         self.assertTrue(verification["read_only"])
+        with self.connect() as connection:
+            inspection_now = int(connection.execute(
+                "SELECT floor(extract(epoch from clock_timestamp()))::bigint"
+            ).fetchone()[0]) + 60
         report = inspect_postgresql_recovery_state(
-            self.connect, now_epoch=200, max_items=10,
+            self.connect, now_epoch=inspection_now, max_items=10,
         )
         self.assertTrue(report["ok"], report.get("verification"))
         self.assertTrue(report["read_only"])
@@ -4513,18 +4517,22 @@ COMMIT;
         journal = PostgreSQLDockerRecoveryJournal(self.connect)
         journal.claim(
             "pg-inspector-fingerprint", "d" * 64, "worker-fingerprint",
-            now_epoch=100, lease_seconds=300,
+            lease_seconds=300,
         )
         verified = verify_postgresql_recovery_journal(self.connect)
         self.assertTrue(verified["ok"], verified["issues"])
         changed = dict(verified)
         changed["snapshot_fingerprint"] = "f" * 64
+        with self.connect() as connection:
+            inspection_now = int(connection.execute(
+                "SELECT floor(extract(epoch from clock_timestamp()))::bigint"
+            ).fetchone()[0]) + 60
         with patch(
             "orchestrator.postgresql_recovery_inspector.verify_postgresql_recovery_journal",
             side_effect=(changed, verified),
         ):
             report = inspect_postgresql_recovery_state(
-                self.connect, now_epoch=200, max_items=10,
+                self.connect, now_epoch=inspection_now, max_items=10,
             )
         self.assertFalse(report["ok"])
         self.assertEqual(report["reason"], "journal_changed_during_inspection")
