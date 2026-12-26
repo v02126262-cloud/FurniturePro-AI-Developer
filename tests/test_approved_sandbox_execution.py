@@ -152,6 +152,19 @@ class ApprovedSandboxExecutionTests(unittest.TestCase):
             self.assertEqual(backend.calls, [])
             self.assertFalse(staged.exists())
 
+    def test_invalid_daemon_pin_still_cleans_prepared_session(self):
+        with SQLiteApprovalLedger(self.db) as ledger:
+            session = self.prepare_approved(ledger)
+            staged = Path(session.workspace_root)
+            backend = FakeBackend()
+            with self.assertRaises(ValueError):
+                execute_approved_sandbox_session(
+                    session, ledger, FakeProbe(self.image), backend,
+                    expected_daemon_id="",
+                )
+            self.assertEqual(backend.calls, [])
+            self.assertFalse(staged.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
