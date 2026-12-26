@@ -1,0 +1,154 @@
+import sqlite3
+import tempfile
+import threading
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from orchestrator.provider_attempt_coordinator import (
+    ProviderAttemptError, SQLiteProviderAttemptCoordinator,
+)
+
+
+class SQLiteProviderAttemptCoordinatorTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.path = Path(self.temp.name) / "worker.sqlite3"
+        self.now = datetime(2026, 12, 26, 12, 0, tzinfo=timezone.utc)
+        self._initialize_database()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _initialize_database(self):
+        db = sqlite3.connect(self.path)
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+            CREATE TABLE queued_tasks (
+                task_id TEXT PRIMARY KEY, status TEXT NOT NULL, worker_id TEXT,
+                lease_generation INTEGER NOT NULL, lease_until TEXT
+            );
+            CREATE TABLE provider_daily_usage (
+                provider_id TEXT NOT NULL, utc_date TEXT NOT NULL,
+                requests INTEGER NOT NULL CHECK(requests >= 0),
+                PRIMARY KEY(provider_id, utc_date)
+            );
+            CREATE TABLE provider_request_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                attempt_id TEXT NOT NULL, occurred_at TEXT NOT NULL,
+                provider_id TEXT NOT NULL, model_id TEXT NOT NULL, role TEXT NOT NULL,
+                task_id TEXT, phase TEXT,
+                event_type TEXT NOT NULL CHECK(event_type IN
+                    ('started','response_received','transport_error_unknown','provider_rejected','not_sent'))
+            );
+            INSERT INTO queued_tasks(task_id,status,worker_id,lease_generation,lease_until)
+            VALUES('task-1','claimed','worker-1',7,'2026-12-26T13:00:00+00:00');
+        """)
+        db.commit()
+        db.close()
+
+    def _prepare(self, coordinator, attempt_id="attempt-1", **overrides):
+        args = dict(
+            attempt_id=attempt_id, task_id="task-1", worker_id="worker-1",
+            lease_generation=7, provider_id="openrouter", model_id="model:free",
+            role="engineer", phase="implementation", request_digest="a" * 64,
+            daily_limit=2, now=self.now,
+        )
+        args.update(overrides)
+        return coordinator.prepare_attempt(**args)
+
+    def test_same_attempt_replay_is_idempotent(self):
+        db = sqlite3.connect(self.path)
+        coordinator = SQLiteProviderAttemptCoordinator(db)
+        first = self._prepare(coordinator)
+        replay = self._prepare(coordinator)
+        self.assertEqual(first, replay)
+        self.assertEqual(first.daily_request_count, 1)
+        self.assertEqual(db.execute("SELECT requests FROM provider_daily_usage").fetchone()[0], 1)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM provider_attempts").fetchone()[0], 1)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM provider_request_events").fetchone()[0], 1)
+        db.close()
+
+    def test_attempt_id_cannot_be_rebound_to_different_request(self):
+        db = sqlite3.connect(self.path)
+        coordinator = SQLiteProviderAttemptCoordinator(db)
+        self._prepare(coordinator)
+        with self.assertRaisesRegex(ProviderAttemptError, "different request identity"):
+            self._prepare(coordinator, request_digest="b" * 64)
+        self.assertEqual(db.execute("SELECT requests FROM provider_daily_usage").fetchone()[0], 1)
+        db.close()
+
+    def test_expired_or_stale_claim_is_rejected_without_writes(self):
+        db = sqlite3.connect(self.path)
+        coordinator = SQLiteProviderAttemptCoordinator(db)
+        with self.assertRaisesRegex(ProviderAttemptError, "fencing claim"):
+            self._prepare(coordinator, lease_generation=6)
+        db.execute(
+            "UPDATE queued_tasks SET lease_until=? WHERE task_id='task-1'",
+            ((self.now - timedelta(seconds=1)).isoformat(),),
+        )
+        db.commit()
+        with self.assertRaisesRegex(ProviderAttemptError, "expired"):
+            self._prepare(coordinator)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM provider_attempts").fetchone()[0], 0)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM provider_daily_usage").fetchone()[0], 0)
+        db.close()
+
+    def test_daily_limit_is_serialized_across_different_attempts(self):
+        db = sqlite3.connect(self.path)
+        coordinator = SQLiteProviderAttemptCoordinator(db)
+        self._prepare(coordinator, daily_limit=1)
+        with self.assertRaisesRegex(ProviderAttemptError, "Daily provider request limit"):
+            self._prepare(coordinator, attempt_id="attempt-2", daily_limit=1)
+        self.assertEqual(db.execute("SELECT requests FROM provider_daily_usage").fetchone()[0], 1)
+        db.close()
+
+    def test_failure_after_quota_update_rolls_back_everything(self):
+        db = sqlite3.connect(self.path)
+        coordinator = SQLiteProviderAttemptCoordinator(db)
+        db.execute("""
+            CREATE TRIGGER reject_provider_journal BEFORE INSERT ON provider_request_events
+            BEGIN SELECT RAISE(ABORT, 'injected journal failure'); END
+        """)
+        db.commit()
+        with self.assertRaisesRegex(ProviderAttemptError, "prepare provider attempt"):
+            self._prepare(coordinator)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM provider_daily_usage").fetchone()[0], 0)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM provider_attempts").fetchone()[0], 0)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM provider_attempt_request_reservations").fetchone()[0], 0)
+        db.close()
+
+    def test_two_connections_racing_same_attempt_return_one_reservation(self):
+        barrier = threading.Barrier(2)
+        results = []
+        errors = []
+
+        def run():
+            db = sqlite3.connect(self.path, timeout=5)
+            try:
+                coordinator = SQLiteProviderAttemptCoordinator(db)
+                barrier.wait(timeout=5)
+                results.append(self._prepare(coordinator))
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                db.close()
+
+        threads = [threading.Thread(target=run) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+        self.assertFalse(any(thread.is_alive() for thread in threads))
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0], results[1])
+        db = sqlite3.connect(self.path)
+        self.assertEqual(db.execute("SELECT requests FROM provider_daily_usage").fetchone()[0], 1)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM provider_attempts").fetchone()[0], 1)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM provider_request_events").fetchone()[0], 1)
+        db.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
