@@ -273,6 +273,43 @@ class SQLiteDockerCreateIntentJournal:
             updated_at=row["updated_at"],
         )
 
+    def list_intents(self, *, limit: int = 100) -> tuple[DockerCreateIntent, ...]:
+        """Return a complete, stable, bounded projection snapshot.
+
+        If more than the limit rows exist, fail closed rather than returning a
+        truncated inventory that could be mistaken for a complete recovery view.
+        Rows are ordered by creation time and execution ID for deterministic
+        operator reports. This method performs no journal mutation.
+        """
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise DockerCreateIntentError("Intent inventory limit must be an integer from 1 to 1000.")
+        try:
+            self._db.execute("BEGIN")
+            rows = self._db.execute(
+                """SELECT execution_id, daemon_id, generation, state, container_id,
+                          created_at, updated_at
+                   FROM docker_create_intents
+                   ORDER BY created_at, execution_id
+                   LIMIT ?""",
+                (limit + 1,),
+            ).fetchall()
+            if len(rows) > limit:
+                raise DockerCreateIntentError(
+                    "Create-intent inventory exceeded its bound; completeness cannot be established."
+                )
+            result = tuple(DockerCreateIntent(
+                execution_id=row["execution_id"], daemon_id=row["daemon_id"],
+                generation=row["generation"], state=row["state"],
+                container_id=row["container_id"], created_at=row["created_at"],
+                updated_at=row["updated_at"],
+            ) for row in rows)
+            self._db.execute("COMMIT")
+            return result
+        except Exception:
+            if self._db.in_transaction:
+                self._db.execute("ROLLBACK")
+            raise
+
     def events(self, execution_id: str) -> tuple[DockerCreateIntentEvent, ...]:
         if not isinstance(execution_id, str) or not _EXECUTION_ID.fullmatch(execution_id):
             raise DockerCreateIntentError("Invalid execution ID.")
