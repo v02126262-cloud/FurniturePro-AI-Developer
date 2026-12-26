@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 import multiprocessing
+import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 import os
@@ -17,6 +18,7 @@ import subprocess
 import tempfile
 import uuid
 import unittest
+from unittest.mock import patch
 
 try:
     import psycopg
@@ -51,12 +53,13 @@ from orchestrator.postgresql_token_quota import PostgreSQLDailyTokenUsageLedger
 from orchestrator.postgresql_worker import run_one_postgresql_iteration
 from orchestrator.postgresql_remediation_cycle_store import PostgreSQLRemediationCycleStore
 from orchestrator.postgresql_docker_recovery_journal import PostgreSQLDockerRecoveryJournal
-from orchestrator.reconciliation_journal_sync import journal_reconciliation_plan
-    DockerReconciliationPlan, ReconciliationCandidate, ReconciliationRejection,
-from orchestrator.docker_orphan_reconciliation import (
-)
-    inspect_postgresql_recovery_state, verify_postgresql_recovery_journal,
 from orchestrator.postgresql_recovery_inspector import (
+    inspect_postgresql_recovery_state, verify_postgresql_recovery_journal,
+)
+from orchestrator.docker_orphan_reconciliation import (
+    DockerReconciliationPlan, ReconciliationCandidate, ReconciliationRejection,
+)
+from orchestrator.reconciliation_journal_sync import journal_reconciliation_plan
 from orchestrator.execution_recovery_journal import RecoveryJournalError
 from orchestrator.audit_handoff import coordinate_independent_audit
 from orchestrator.remediation_cycle import create_remediation_cycle, record_remediation_result
