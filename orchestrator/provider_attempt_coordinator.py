@@ -357,6 +357,148 @@ class SQLiteProviderAttemptCoordinator:
             db.rollback()
             raise
 
+    def finalize_attempt(
+        self, attempt_id: str, outcome: str, *,
+        input_tokens: int | None = None, output_tokens: int | None = None,
+        now: datetime | None = None,
+    ) -> PreparedProviderAttempt:
+        """Atomically persist provider outcome and exact token terminal evidence."""
+        if not isinstance(attempt_id, str) or not _ATTEMPT_ID.fullmatch(attempt_id):
+            raise ValueError("attempt_id must be 1-128 safe ASCII characters.")
+        if outcome not in ("success", "failure", "unknown", "not_sent"):
+            raise ValueError("outcome must be success, failure, unknown, or not_sent.")
+        if outcome in ("success", "failure"):
+            for name, value in (("input_tokens", input_tokens), ("output_tokens", output_tokens)):
+                if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                    raise ValueError(f"{name} must be a non-negative integer for a metered outcome.")
+        elif input_tokens is not None or output_tokens is not None:
+            raise ValueError("Token counts are accepted only for success or failure outcomes.")
+        moment = self._utc(now)
+        db = self.connection
+        if db.in_transaction:
+            raise ProviderAttemptError("Coordinator requires an idle connection; nested transactions are refused.")
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            attempt = db.execute(
+                "SELECT * FROM provider_attempts WHERE attempt_id=?", (attempt_id,)
+            ).fetchone()
+            if attempt is None:
+                raise ProviderAttemptError("The provider attempt does not exist.")
+            reservation_id = attempt["token_reservation_id"]
+            if attempt["state"] in ("success", "failure", "unknown", "not_sent"):
+                if attempt["state"] != outcome:
+                    raise ProviderAttemptError("The provider attempt was already finalized with a different outcome.")
+                if reservation_id:
+                    if not self._token_schema_columns(db):
+                        raise ProviderAttemptError("The token reservation ledger schema is incompatible.")
+                    self._validate_token_reservation_replay(
+                        db, reservation_id, attempt_id, attempt["provider_id"],
+                        attempt["model_id"], attempt["utc_date"], attempt["reserved_max_tokens"],
+                    )
+                    terminal = db.execute(
+                        """SELECT event_type,token_count,usage_event_id
+                           FROM provider_token_reservation_events
+                           WHERE reservation_id=? AND event_type IN ('settled','unknown','not_sent')""",
+                        (reservation_id,),
+                    ).fetchone()
+                    expected_event = "settled" if outcome in ("success", "failure") else outcome
+                    expected_tokens = input_tokens + output_tokens if outcome in ("success", "failure") else 0
+                    if (
+                        terminal is None or terminal["event_type"] != expected_event
+                        or (outcome in ("success", "failure") and terminal["token_count"] != expected_tokens)
+                    ):
+                        raise ProviderAttemptError("The finalized attempt does not match its immutable terminal evidence.")
+                db.commit()
+                return PreparedProviderAttempt(
+                    attempt_id, attempt["task_id"], attempt["worker_id"],
+                    attempt["lease_generation"], attempt["provider_id"], attempt["model_id"],
+                    attempt["utc_date"], attempt["daily_request_count"], attempt["state"],
+                    reservation_id, attempt["reserved_max_tokens"],
+                )
+            expected_state = "prepared" if outcome == "not_sent" else "dispatch_intent"
+            if attempt["state"] != expected_state:
+                raise ProviderAttemptError("The provider attempt state does not permit this terminal outcome.")
+            if reservation_id:
+                if not self._token_schema_columns(db):
+                    raise ProviderAttemptError("The token reservation ledger schema is incompatible.")
+                self._validate_token_reservation_replay(
+                    db, reservation_id, attempt_id, attempt["provider_id"],
+                    attempt["model_id"], attempt["utc_date"], attempt["reserved_max_tokens"],
+                )
+                reservation = db.execute(
+                    """SELECT provider_id,model_id,utc_date,reserved_tokens,attempt_id
+                       FROM provider_token_reservations WHERE reservation_id=?""",
+                    (reservation_id,),
+                ).fetchone()
+                if reservation is None:
+                    raise ProviderAttemptError("The active token reservation is missing before finalization.")
+                if outcome == "not_sent":
+                    dispatch = db.execute(
+                        """SELECT COUNT(*) FROM provider_token_reservation_events
+                           WHERE reservation_id=? AND event_type='dispatch_intent'""",
+                        (reservation_id,),
+                    ).fetchone()[0]
+                    if dispatch:
+                        raise ProviderAttemptError("A dispatched provider attempt cannot be finalized as not_sent.")
+                    event_type, token_count, usage_event_id = "not_sent", 0, None
+                else:
+                    dispatch = db.execute(
+                        """SELECT COUNT(*) FROM provider_token_reservation_events
+                           WHERE reservation_id=? AND event_type='dispatch_intent'""",
+                        (reservation_id,),
+                    ).fetchone()[0]
+                    if dispatch != 1:
+                        raise ProviderAttemptError("A dispatched terminal outcome requires one durable dispatch-intent event.")
+                    metered = outcome in ("success", "failure")
+                    usage_cursor = db.execute(
+                        """INSERT INTO provider_daily_token_events
+                           (provider_id,model_id,utc_date,input_tokens,output_tokens,metered,recorded_at)
+                           VALUES (?,?,?,?,?,?,?)""",
+                        (attempt["provider_id"], attempt["model_id"], attempt["utc_date"],
+                         input_tokens, output_tokens, int(metered), moment.isoformat()),
+                    )
+                    usage_event_id = usage_cursor.lastrowid
+                    event_type = "settled" if metered else "unknown"
+                    token_count = input_tokens + output_tokens if metered else 0
+                db.execute(
+                    """INSERT INTO provider_token_reservation_events
+                       (reservation_id,provider_id,model_id,utc_date,event_type,token_count,
+                        recorded_at,usage_event_id,attempt_id)
+                       VALUES (?,?,?,?,?,?,?,?,?)""",
+                    (reservation_id, attempt["provider_id"], attempt["model_id"],
+                     attempt["utc_date"], event_type, token_count, moment.isoformat(),
+                     usage_event_id, attempt_id),
+                )
+                db.execute(
+                    "DELETE FROM provider_token_reservations WHERE reservation_id=?",
+                    (reservation_id,),
+                )
+            db.execute(
+                """UPDATE provider_attempts SET state=?,updated_at=?
+                   WHERE attempt_id=? AND state=?""",
+                (outcome, moment.isoformat(), attempt_id, expected_state),
+            )
+            if db.execute("SELECT changes()").fetchone()[0] != 1:
+                raise ProviderAttemptError("The provider attempt changed during finalization.")
+            db.commit()
+            return PreparedProviderAttempt(
+                attempt_id, attempt["task_id"], attempt["worker_id"],
+                attempt["lease_generation"], attempt["provider_id"], attempt["model_id"],
+                attempt["utc_date"], attempt["daily_request_count"], outcome,
+                reservation_id, attempt["reserved_max_tokens"],
+            )
+        except ProviderAttemptError:
+            db.rollback()
+            raise
+        except sqlite3.Error as exc:
+            db.rollback()
+            raise ProviderAttemptError(
+                f"Could not finalize provider attempt: {type(exc).__name__}"
+            ) from exc
+        except Exception:
+            db.rollback()
+            raise
+
     @staticmethod
     def _utc(now: datetime | None) -> datetime:
         moment = now or datetime.now(timezone.utc)
