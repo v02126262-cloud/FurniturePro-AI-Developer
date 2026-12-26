@@ -271,9 +271,10 @@ class SQLiteProviderAttemptCoordinatorTests(unittest.TestCase):
         db = sqlite3.connect(self.path)
         coordinator = SQLiteProviderAttemptCoordinator(db)
         first = self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=250)
-        with DailyTokenUsageLedger(self.path) as ledger:
-            ledger.mark_dispatch_intent(first.token_reservation_id, self.now)
-            ledger.settle(first.token_reservation_id, 120, 80, self.now)
+        coordinator.mark_dispatch_intent(first.attempt_id, self.now)
+        coordinator.finalize_attempt(
+            first.attempt_id, "success", input_tokens=120, output_tokens=80, now=self.now
+        )
         replay = self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=250)
         self.assertEqual(replay.token_reservation_id, first.token_reservation_id)
         self.assertEqual(
@@ -294,9 +295,8 @@ class SQLiteProviderAttemptCoordinatorTests(unittest.TestCase):
         db = sqlite3.connect(self.path)
         coordinator = SQLiteProviderAttemptCoordinator(db)
         first = self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=250)
-        with DailyTokenUsageLedger(self.path) as ledger:
-            ledger.mark_dispatch_intent(first.token_reservation_id, self.now)
-            ledger.settle(first.token_reservation_id, None, None, self.now)
+        coordinator.mark_dispatch_intent(first.attempt_id, self.now)
+        coordinator.finalize_attempt(first.attempt_id, "unknown", now=self.now)
         replay = self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=250)
         self.assertEqual(replay.token_reservation_id, first.token_reservation_id)
         self.assertEqual(
@@ -309,9 +309,10 @@ class SQLiteProviderAttemptCoordinatorTests(unittest.TestCase):
         db = sqlite3.connect(self.path)
         coordinator = SQLiteProviderAttemptCoordinator(db)
         first = self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=250)
-        with DailyTokenUsageLedger(self.path) as ledger:
-            ledger.mark_dispatch_intent(first.token_reservation_id, self.now)
-            ledger.settle(first.token_reservation_id, 120, 80, self.now)
+        coordinator.mark_dispatch_intent(first.attempt_id, self.now)
+        coordinator.finalize_attempt(
+            first.attempt_id, "success", input_tokens=120, output_tokens=80, now=self.now
+        )
         # Simulate external/corrupt storage damage while bypassing the ledger's
         # normal immutability guard; replay must still detect missing evidence.
         db.execute("DROP TRIGGER provider_daily_token_no_delete")
