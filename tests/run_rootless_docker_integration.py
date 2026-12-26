@@ -199,10 +199,41 @@ def main() -> int:
                     if journal.get(concurrent_id).container_id != concurrent_container_id:
                         raise RuntimeError("Concurrent intent was bound to another worker's container.")
 
-            # Verify PID-limit enforcement only when the rootless daemon actually
-            # exposes a delegated cgroup pids controller. HostConfig alone is not
-            # treated as proof: the workload must observe and hit pids.max.
+            # Verify actual cgroup PID enforcement, not merely Docker's stored
+            # HostConfig value. Python can catch fork(EAGAIN) without the shell
+            # itself terminating when the cgroup reaches its process limit.
+            pids_image = "python:3.12-alpine"
+            _docker("pull", pids_image, timeout=180)
             pids_execution_id = "ci-" + uuid.uuid4().hex
+            pids_probe = "\n".join((
+                "import errno, os, signal, time",
+                "limit_path = '/sys/fs/cgroup/pids.max'",
+                "current_path = '/sys/fs/cgroup/pids.current'",
+                "if not os.path.isfile(limit_path) or not os.access(limit_path, os.R_OK):",
+                " print('ROOTLESS_DOCKER_PIDS_LIMIT_UNSUPPORTED reason=no-readable-pids-controller'); raise SystemExit(0)",
+                "with open(limit_path, encoding='ascii') as stream: raw_limit = stream.read().strip()",
+                "try: limit = int(raw_limit)",
+                "except ValueError:",
+                " print('ROOTLESS_DOCKER_PIDS_LIMIT_UNSUPPORTED reason=unlimited-or-invalid-controller'); raise SystemExit(0)",
+                "if not 1 <= limit <= 16:",
+                " print(f'ROOTLESS_DOCKER_PIDS_LIMIT_UNSUPPORTED reason=effective-limit-outside-request limit={limit}'); raise SystemExit(0)",
+                "children = []",
+                "while len(children) < 40:",
+                " try: child = os.fork()",
+                " except OSError as exc:",
+                "  if exc.errno == errno.EAGAIN: break",
+                "  raise",
+                " if child == 0:",
+                "  while True: time.sleep(60)",
+                " children.append(child)",
+                "with open(current_path, encoding='ascii') as stream: current = int(stream.read().strip())",
+                "print(f'ROOTLESS_DOCKER_PIDS_LIMIT_OBSERVED requested=16 effective={limit} spawned={len(children)} current={current}', flush=True)",
+                "for child in children:",
+                " try: os.kill(child, signal.SIGKILL)",
+                " except ProcessLookupError: pass",
+                "for child in children: os.waitpid(child, 0)",
+                "if len(children) >= 40 or current != limit: raise SystemExit(3)",
+            ))
             pids_container_id = _docker(
                 "create",
                 "--network=none",
@@ -211,22 +242,8 @@ def main() -> int:
                 "--label", f"{APP_LABEL}=true",
                 "--label", f"{NAMESPACE_LABEL}={APP_NAMESPACE}",
                 "--label", f"{EXECUTION_LABEL}={pids_execution_id}",
-                image,
-                "sh", "-c",
-                "if [ ! -r /sys/fs/cgroup/pids.max ]; then "
-                "echo ROOTLESS_DOCKER_PIDS_LIMIT_UNSUPPORTED reason=no-readable-pids-controller; exit 0; fi; "
-                "read limit < /sys/fs/cgroup/pids.max; "
-                "if [ \"$limit\" != 16 ]; then "
-                "echo ROOTLESS_DOCKER_PIDS_LIMIT_UNSUPPORTED reason=controller-limit-not-applied; exit 0; fi; "
-                "i=0; pids=''; "
-                "while [ \"$i\" -lt 40 ]; do "
-                "sleep 30 & child=$!; "
-                "if kill -0 \"$child\" 2>/dev/null; then pids=\"$pids $child\"; i=$((i + 1)); fi; "
-                "done; "
-                "read current < /sys/fs/cgroup/pids.current; "
-                "echo ROOTLESS_DOCKER_PIDS_LIMIT_OBSERVED limit=$limit spawned=$i current=$current; "
-                "for child in $pids; do kill \"$child\" 2>/dev/null || true; done; wait 2>/dev/null || true; "
-                "[ \"$i\" -lt 40 ] && [ \"$current\" -eq 16 ]",
+                pids_image,
+                "python3", "-c", pids_probe,
             )
             if len(pids_container_id) != 64 or any(
                 ch not in "0123456789abcdef" for ch in pids_container_id
@@ -237,11 +254,20 @@ def main() -> int:
             pids_host_config = pids_inspect.get("HostConfig")
             if not isinstance(pids_host_config, dict) or pids_host_config.get("PidsLimit") != 16:
                 raise RuntimeError("Docker did not preserve the requested PID limit in HostConfig.")
-            pids_output = _docker("start", "--attach", pids_container_id, timeout=90)
-            if "ROOTLESS_DOCKER_PIDS_LIMIT_OBSERVED" in pids_output:
-                print(pids_output)
-            elif "ROOTLESS_DOCKER_PIDS_LIMIT_UNSUPPORTED" in pids_output:
-                print(pids_output)
+            pids_run = subprocess.run(
+                ["docker", "start", "--attach", pids_container_id],
+                capture_output=True, text=True, timeout=90, check=False,
+            )
+            pids_output = pids_run.stdout + pids_run.stderr
+            if pids_run.returncode != 0:
+                raise RuntimeError(
+                    f"PID-limit workload exited {pids_run.returncode}: {pids_output[-2000:]!r}"
+                )
+            if (
+                "ROOTLESS_DOCKER_PIDS_LIMIT_OBSERVED" in pids_output
+                or "ROOTLESS_DOCKER_PIDS_LIMIT_UNSUPPORTED" in pids_output
+            ):
+                print(pids_output.strip())
             else:
                 raise RuntimeError(
                     "PID-limit workload neither demonstrated enforcement nor reported an unsupported controller: "
