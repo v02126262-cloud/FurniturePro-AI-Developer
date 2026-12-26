@@ -97,20 +97,40 @@ class RootlessDaemon:
         try:
             process.wait(timeout=20)
         except subprocess.TimeoutExpired:
+            pass
+
+        def api_is_down() -> bool:
+            try:
+                probe.ping()
+                return False
+            except Exception:
+                return True
+
+        for _ in range(20):
+            if api_is_down():
+                break
+            time.sleep(0.25)
+        else:
+            # The rootless wrapper may exit before a child in the same process
+            # group. Escalate against the exact session/process group we own.
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            process.wait(timeout=10)
-        self.process = None
-        for _ in range(20):
             try:
-                probe.ping()
-            except Exception:
-                break
-            time.sleep(0.25)
-        else:
-            raise RuntimeError("Rootless daemon API remained available after its process group stopped.")
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+            for _ in range(20):
+                if api_is_down():
+                    break
+                time.sleep(0.25)
+            else:
+                raise RuntimeError(
+                    "Rootless daemon API remained available after exact process-group escalation."
+                )
+
+        self.process = None
         if self.log_handle is not None:
             self.log_handle.close()
             self.log_handle = None
