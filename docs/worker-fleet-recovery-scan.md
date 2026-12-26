@@ -77,8 +77,15 @@ as corruption because the journals represent different stages of the workflow.
 
 ## Remaining validation
 
-The current CI rootless Docker job is a daemon identity/read-only API probe. It
-does not yet exercise real container create/start, abrupt supervisor death,
-daemon-surviving crash recovery, concurrent child creation, or post-restart
-reconciliation. Those Linux integration tests remain required before claiming
-crash-recovery containment or enabling automatic recovery.
+The CI rootless Docker job uses a disposable real rootless daemon. It exercises
+container create-before-journal-bind recovery, start-before-supervisor-exit,
+and three concurrent create-intent workers sharing one SQLite journal. A
+separate PID-limit probe checks both Docker's stored `HostConfig.PidsLimit`
+and actual in-container cgroup enforcement by observing `fork()` fail with
+`EAGAIN` at the effective `pids.max`. If no applicable delegated controller
+is exposed, the test reports `UNSUPPORTED`; that is not evidence that PID
+limits are enforced.
+
+Daemon restart recovery, rootful-vs-rootless parity, host-side cgroup placement,
+and strict host process containment remain outstanding. These tests do not
+authorize automatic recovery or cleanup.
