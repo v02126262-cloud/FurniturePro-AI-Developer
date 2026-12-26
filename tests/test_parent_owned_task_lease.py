@@ -49,9 +49,12 @@ class _FakeHeartbeat:
         self.stopped = True
 
 
+_MISSING = object()
+
+
 class _FakeQueue:
-    def __init__(self, claim=None):
-        self.claim = claim or _claim()
+    def __init__(self, claim=_MISSING):
+        self.claim = _claim() if claim is _MISSING else claim
         self.events = []
         self.fail_renew = False
         self.fail_assert = False
