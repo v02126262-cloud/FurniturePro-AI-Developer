@@ -1,0 +1,217 @@
+"""Parent-owned SQLite provider-attempt preparation primitives.
+
+This module deliberately prepares durable accounting state only. It never performs
+provider I/O, launches a child, or changes queue state.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import re
+import sqlite3
+
+
+_ATTEMPT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+_DIGEST = re.compile(r"^[a-f0-9]{64}$")
+
+
+class ProviderAttemptError(RuntimeError):
+    """A provider attempt cannot be prepared safely."""
+
+
+@dataclass(frozen=True)
+class PreparedProviderAttempt:
+    attempt_id: str
+    task_id: str
+    worker_id: str
+    lease_generation: int
+    provider_id: str
+    model_id: str
+    utc_date: str
+    daily_request_count: int
+    state: str
+
+
+class SQLiteProviderAttemptCoordinator:
+    """Prepare a fenced attempt and request-quota reservation in one SQLite tx.
+
+    The caller supplies one connection to the same database that owns queued_tasks,
+    provider_daily_usage, and provider_request_events. This class does not own it.
+    """
+
+    def __init__(self, connection: sqlite3.Connection):
+        if not callable(getattr(connection, "execute", None)):
+            raise ValueError("A SQLite connection is required.")
+        self.connection = connection
+        self.connection.row_factory = sqlite3.Row
+        required = {"queued_tasks", "provider_daily_usage", "provider_request_events"}
+        present = {
+            row["name"] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        missing = required - present
+        if missing:
+            raise ProviderAttemptError(
+                "The shared database is missing required worker tables: "
+                + ", ".join(sorted(missing))
+            )
+        try:
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS provider_attempts (
+                    attempt_id TEXT PRIMARY KEY,
+                    task_id TEXT NOT NULL,
+                    worker_id TEXT NOT NULL,
+                    lease_generation INTEGER NOT NULL CHECK (lease_generation > 0),
+                    provider_id TEXT NOT NULL,
+                    model_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    phase TEXT,
+                    request_digest TEXT NOT NULL CHECK (length(request_digest) = 64),
+                    state TEXT NOT NULL CHECK (state IN
+                        ('prepared','dispatch_intent','success','failure','unknown','not_sent')),
+                    utc_date TEXT NOT NULL,
+                    daily_request_count INTEGER NOT NULL CHECK (daily_request_count > 0),
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            """)
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS provider_attempt_request_reservations (
+                    attempt_id TEXT PRIMARY KEY REFERENCES provider_attempts(attempt_id),
+                    provider_id TEXT NOT NULL,
+                    utc_date TEXT NOT NULL,
+                    daily_limit INTEGER NOT NULL CHECK (daily_limit > 0),
+                    reserved_at TEXT NOT NULL,
+                    daily_request_count INTEGER NOT NULL CHECK (daily_request_count > 0)
+                )
+            """)
+            connection.commit()
+        except sqlite3.Error as exc:
+            connection.rollback()
+            raise ProviderAttemptError(
+                f"Could not initialize provider-attempt coordinator: {type(exc).__name__}"
+            ) from exc
+
+    @staticmethod
+    def _utc(now: datetime | None) -> datetime:
+        moment = now or datetime.now(timezone.utc)
+        if not isinstance(moment, datetime) or moment.tzinfo is None:
+            raise ValueError("now must be a timezone-aware datetime.")
+        return moment.astimezone(timezone.utc)
+
+    def prepare_attempt(
+        self, *, attempt_id: str, task_id: str, worker_id: str,
+        lease_generation: int, provider_id: str, model_id: str, role: str,
+        request_digest: str, daily_limit: int, phase: str | None = None,
+        now: datetime | None = None,
+    ) -> PreparedProviderAttempt:
+        if not isinstance(attempt_id, str) or not _ATTEMPT_ID.fullmatch(attempt_id):
+            raise ValueError("attempt_id must be 1-128 safe ASCII characters.")
+        for name, value in (("task_id", task_id), ("worker_id", worker_id),
+                            ("provider_id", provider_id), ("model_id", model_id),
+                            ("role", role)):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be non-empty text.")
+        if phase is not None and (not isinstance(phase, str) or not phase.strip()):
+            raise ValueError("phase must be non-empty text when supplied.")
+        if not isinstance(lease_generation, int) or isinstance(lease_generation, bool) or lease_generation < 1:
+            raise ValueError("lease_generation must be a positive integer.")
+        if not isinstance(request_digest, str) or not _DIGEST.fullmatch(request_digest):
+            raise ValueError("request_digest must be a lowercase SHA-256 hex digest.")
+        if not isinstance(daily_limit, int) or isinstance(daily_limit, bool) or daily_limit < 1:
+            raise ValueError("daily_limit must be a positive integer.")
+
+        moment = self._utc(now)
+        stamp = moment.isoformat()
+        utc_date = moment.date().isoformat()
+        identity = (task_id, worker_id, lease_generation, provider_id, model_id,
+                    role, phase, request_digest, utc_date, daily_limit)
+        db = self.connection
+        if db.in_transaction:
+            raise ProviderAttemptError("Coordinator requires an idle connection; nested transactions are refused.")
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            claim = db.execute(
+                """SELECT status, worker_id, lease_generation, lease_until
+                   FROM queued_tasks WHERE task_id=?""", (task_id,)
+            ).fetchone()
+            if claim is None or claim["status"] != "claimed":
+                raise ProviderAttemptError("The task is not currently claimed.")
+            if claim["worker_id"] != worker_id or claim["lease_generation"] != lease_generation:
+                raise ProviderAttemptError("The task lease identity does not match the supplied fencing claim.")
+            try:
+                expiry = datetime.fromisoformat(claim["lease_until"])
+            except (TypeError, ValueError):
+                raise ProviderAttemptError("The task lease expiry is invalid.") from None
+            if expiry.tzinfo is None or expiry.astimezone(timezone.utc) <= moment:
+                raise ProviderAttemptError("The task lease has expired.")
+
+            existing = db.execute(
+                """SELECT * FROM provider_attempts WHERE attempt_id=?""", (attempt_id,)
+            ).fetchone()
+            if existing is not None:
+                existing_identity = (
+                    existing["task_id"], existing["worker_id"], existing["lease_generation"],
+                    existing["provider_id"], existing["model_id"], existing["role"],
+                    existing["phase"], existing["request_digest"], existing["utc_date"],
+                    db.execute(
+                        "SELECT daily_limit FROM provider_attempt_request_reservations WHERE attempt_id=?",
+                        (attempt_id,),
+                    ).fetchone()["daily_limit"],
+                )
+                if existing_identity != identity:
+                    raise ProviderAttemptError("attempt_id is already bound to a different request identity.")
+                db.commit()
+                return PreparedProviderAttempt(
+                    attempt_id, task_id, worker_id, lease_generation, provider_id,
+                    model_id, utc_date, existing["daily_request_count"], existing["state"],
+                )
+
+            quota = db.execute(
+                "SELECT requests FROM provider_daily_usage WHERE provider_id=? AND utc_date=?",
+                (provider_id, utc_date),
+            ).fetchone()
+            current = int(quota["requests"]) if quota else 0
+            if current >= daily_limit:
+                raise ProviderAttemptError("Daily provider request limit reached.")
+            count = current + 1
+            db.execute(
+                """INSERT INTO provider_daily_usage(provider_id,utc_date,requests)
+                   VALUES(?,?,?) ON CONFLICT(provider_id,utc_date)
+                   DO UPDATE SET requests=excluded.requests""",
+                (provider_id, utc_date, count),
+            )
+            db.execute(
+                """INSERT INTO provider_attempts(
+                    attempt_id,task_id,worker_id,lease_generation,provider_id,model_id,
+                    role,phase,request_digest,state,utc_date,daily_request_count,created_at,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,'prepared',?,?,?,?)""",
+                (attempt_id, task_id, worker_id, lease_generation, provider_id, model_id,
+                 role, phase, request_digest, utc_date, count, stamp, stamp),
+            )
+            db.execute(
+                """INSERT INTO provider_attempt_request_reservations(
+                    attempt_id,provider_id,utc_date,daily_limit,reserved_at,daily_request_count
+                ) VALUES(?,?,?,?,?,?)""",
+                (attempt_id, provider_id, utc_date, daily_limit, stamp, count),
+            )
+            db.execute(
+                """INSERT INTO provider_request_events(
+                    attempt_id,occurred_at,provider_id,model_id,role,task_id,phase,event_type
+                ) VALUES(?,?,?,?,?,?,?,'started')""",
+                (attempt_id, stamp, provider_id, model_id, role, task_id, phase),
+            )
+            db.commit()
+            return PreparedProviderAttempt(
+                attempt_id, task_id, worker_id, lease_generation, provider_id,
+                model_id, utc_date, count, "prepared",
+            )
+        except ProviderAttemptError:
+            db.rollback()
+            raise
+        except sqlite3.Error as exc:
+            db.rollback()
+            raise ProviderAttemptError(
+                f"Could not prepare provider attempt: {type(exc).__name__}"
+            ) from exc
