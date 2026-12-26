@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -110,7 +111,7 @@ def main() -> int:
     image = "busybox:1.36"
     _docker("pull", image, timeout=180)
     execution_id = "ci-" + uuid.uuid4().hex
-    container_id: str | None = None
+    owned_containers: list[tuple[str, str]] = []
 
     with tempfile.TemporaryDirectory(prefix="worker-fleet-rootless-") as temp_dir:
         db_path = str(Path(temp_dir) / "create-intents.sqlite")
@@ -123,6 +124,7 @@ def main() -> int:
             if len(candidate) != 64 or any(ch not in "0123456789abcdef" for ch in candidate):
                 raise RuntimeError("Crash worker did not return a canonical full container ID.")
             container_id = candidate
+            owned_containers.append((container_id, execution_id))
 
             with SQLiteDockerCreateIntentJournal(db_path) as journal:
                 pending = journal.get(execution_id)
@@ -150,32 +152,82 @@ def main() -> int:
             if any(labels.get(key) != value for key, value in expected_labels.items()):
                 raise RuntimeError("Post-crash container ownership labels changed.")
 
+            # Exercise simultaneous independent supervisors sharing one durable
+            # SQLite journal and one daemon. Each process writes its own intent,
+            # creates one uniquely labelled container, then exits before binding.
+            concurrent_execution_ids = ["ci-" + uuid.uuid4().hex for _ in range(3)]
+            concurrent_results: list[tuple[str, str]] = []
+            failures: list[str] = []
+            with ThreadPoolExecutor(max_workers=3) as executor:
+                futures = [
+                    executor.submit(
+                        _run_crash_worker, "create", db_path, daemon_id, concurrent_id, image,
+                        expected_exit=_CRASH_AFTER_CREATE,
+                    )
+                    for concurrent_id in concurrent_execution_ids
+                ]
+                for concurrent_id, future in zip(concurrent_execution_ids, futures):
+                    try:
+                        output = future.result()
+                        candidate = output.splitlines()[-1] if output else ""
+                        if len(candidate) != 64 or any(ch not in "0123456789abcdef" for ch in candidate):
+                            raise RuntimeError("Concurrent crash worker returned a non-canonical full ID.")
+                        concurrent_results.append((concurrent_id, candidate))
+                        owned_containers.append((candidate, concurrent_id))
+                    except Exception as exc:
+                        failures.append(f"{concurrent_id}: {type(exc).__name__}: {exc}")
+            if failures:
+                raise RuntimeError("Concurrent create workers failed: " + "; ".join(failures))
+            if len({item[1] for item in concurrent_results}) != len(concurrent_results):
+                raise RuntimeError("Concurrent create workers returned duplicate container IDs.")
+
+            for concurrent_id, concurrent_container_id in concurrent_results:
+                with SQLiteDockerCreateIntentJournal(db_path) as journal:
+                    pending = journal.get(concurrent_id)
+                    if pending.state != "pending" or pending.container_id is not None:
+                        raise RuntimeError("Concurrent create crash did not leave a pending intent.")
+                    result = reconcile_docker_create_intent(
+                        probe, journal, concurrent_id, now_epoch=int(time.time()),
+                    )
+                    if (
+                        result.status != "bound"
+                        or result.bound_container_id != concurrent_container_id
+                    ):
+                        raise RuntimeError(
+                            f"Concurrent exact-label reconciliation failed for {concurrent_id}: {result!r}"
+                        )
+                    if journal.get(concurrent_id).container_id != concurrent_container_id:
+                        raise RuntimeError("Concurrent intent was bound to another worker's container.")
+
             print(
                 "ROOTLESS_DOCKER_CRASH_RECOVERY_PASS "
                 f"engine={probe.daemon_version().get('Version')} "
-                "scenarios=create-before-bind,start-before-supervisor-exit "
+                "scenarios=create-before-bind,start-before-supervisor-exit,concurrent-create-3 "
                 "network=none daemon=rootless"
             )
         finally:
-            # Never enumerate or clean generic orphans. Only remove the exact
-            # full ID created by this invocation, after daemon and all labels
-            # independently prove ownership. If proof fails, leave it untouched.
-            if container_id is not None:
+            # Never enumerate or clean generic orphans. Only remove exact full
+            # IDs created by this invocation, after daemon and all three labels
+            # independently prove ownership. If proof fails, leave them untouched.
+            for owned_id, owned_execution_id in reversed(owned_containers):
                 current_daemon = probe.daemon_info().get("ID")
                 if current_daemon != daemon_id:
                     raise RuntimeError("Refusing test cleanup: Docker daemon identity changed.")
-                current = probe.inspect_container_if_present(container_id)
+                current = probe.inspect_container_if_present(owned_id)
                 if current is not None:
                     labels = current.get("Config", {}).get("Labels", {})
                     expected_labels = {
                         APP_LABEL: "true",
                         NAMESPACE_LABEL: APP_NAMESPACE,
-                        EXECUTION_LABEL: execution_id,
+                        EXECUTION_LABEL: owned_execution_id,
                     }
-                    if any(labels.get(key) != value for key, value in expected_labels.items()):
+                    if (
+                        current.get("Id") != owned_id
+                        or any(labels.get(key) != value for key, value in expected_labels.items())
+                    ):
                         raise RuntimeError("Refusing test cleanup: exact container ownership was not proven.")
-                    _docker("rm", "--force", container_id)
-                    if probe.inspect_container_if_present(container_id) is not None:
+                    _docker("rm", "--force", owned_id)
+                    if probe.inspect_container_if_present(owned_id) is not None:
                         raise RuntimeError("Test-owned container remained after exact-ID cleanup.")
 
     return 0
