@@ -26,18 +26,34 @@ The repository already has append-only provider request events, immutable reconc
 The primitives are not yet a parent-owned idempotent dispatch protocol:
 
 - SQLiteProviderUsageLedger.begin_request() generates a new UUID internally; it has no caller-supplied stable attempt ID and no queue-claim-fenced start operation.
-- PostgreSQLProviderUsageLedger.begin_request_fenced() checks the exact live queue generation in the same transaction as the journal start, but also generates its own attempt ID. The SQLite implementation does not currently provide the equivalent fenced method.
-- DailyUsageLedger.reserve() increments the daily request count for each call; it has no attempt-idempotency key.
-- SQLite and PostgreSQL token quota reserve() generate a new reservation ID on each call. The optional attempt_id is recorded, but the inspected schema does not enforce it as a unique reservation key.
+- PostgreSQLProviderUsageLedger.begin_request_fenced() checks the exact live queue generation in the same transaction as the journal start, but also generates its own attempt ID. SQLite has no equivalent fenced start method.
+- DailyUsageLedger.reserve() increments the daily request count for each call; it has no attempt-idempotency key. The PostgreSQL daily request ledger has the same semantic limitation.
+- SQLite and PostgreSQL token quota reserve() generate a new reservation ID on each call. Both schemas have a partial unique index that prevents more than one `reserved` event for a non-null attempt_id. However, the API does not look up and return the existing reservation for a repeated attempt: a retry can fail on the uniqueness constraint instead of being an idempotent replay. The reservation row itself is keyed by a generated reservation_id.
 - Token settle() consumes a live reservation and appends a usage event. A repeated settlement cannot safely be treated as an idempotent replay after the reservation has been deleted.
 - Provider telemetry record_attempt() appends a new row and is not keyed by the invocation attempt ID.
 
-Consequently, a retry around the current gateway can double-reserve daily request quota or create duplicate token reservations/usage records. Do not reuse these methods from a new parent dispatcher and assume retries are safe.
+Consequently, a retry around the current gateway can double-reserve daily request quota, or encounter a duplicate token reservation rather than safely recovering the original reservation. Do not reuse these methods from a new parent dispatcher and assume retries are safe.
+
+## Transaction-boundary findings
+
+A common database file or connection factory does not mean the current operations share one transaction:
+
+- The SQLite trusted runtime creates queue, request-quota, provider-journal, approval, run-store, and free-tier adapters separately. Each adapter opens and commits its own SQLite connection. They share a database file, but there is no single transaction spanning queue-claim fencing, journal start, daily request quota, and token quota.
+- The PostgreSQL trusted runtime passes one connection factory to its adapters, but each operation obtains its own connection and commits independently. PostgreSQLProviderUsageLedger.begin_request_fenced() does check the exact queue row and append the journal start in one transaction; the daily request quota and token quota are separate transactions.
+- Therefore, the current PostgreSQL fenced journal primitive is useful but does not make the overall provider attempt atomic. Likewise, SQLite BEGIN IMMEDIATE on an individual ledger connection cannot atomically fence the queue claim and update separate ledgers unless those operations are deliberately moved onto one shared transaction/connection boundary.
+
+The existing supervised child runtime also still invokes the worker loop with queue and ledger adapters in the child. This is not parent-owned provider accounting. Do not describe the parent-owned boundary as implemented until the child contract is narrowed to the bounded provider invocation and parent-side persistence is wired end-to-end.
 
 ## Required next implementation
 
-Before Worker Fleet integration, add a durable attempt coordinator with a caller-supplied stable attempt ID and atomic idempotency guarantees. It must coordinate request-journal creation, request quota reservation, token reservation, dispatch-intent commit, terminal result, and token settlement. For PostgreSQL, use one transaction and appropriate row/advisory locks. For SQLite, use BEGIN IMMEDIATE and equivalent generation fencing against the queue database; do not claim parity until the queue and journal transaction boundaries are proven.
+Before Worker Fleet integration, add a durable attempt coordinator with a caller-supplied stable attempt ID and atomic idempotency guarantees. It must coordinate queue-claim fencing, attempt/journal creation, daily request quota reservation, token reservation, dispatch-intent commit, terminal result, and token settlement.
 
-Add crash-injection tests for every boundary: before and after each reservation; before and after dispatch-intent commit; provider response received but parent dies before journal/settlement; repeated parent preparation with the same attempt ID; duplicate child result delivery; stale generation attempting to start or settle; lease loss while the provider child is still running.
+- PostgreSQL: provide a transaction-scoped repository/session used by queue fencing and every provider-accounting write in the attempt transition. Use row locks and/or a stable advisory lock keyed by attempt ID. Do not call existing adapters that open independent connections inside that transaction.
+- SQLite: provide a transaction-scoped repository on one connection to the same database file as the queue. Use BEGIN IMMEDIATE and validate task status, worker ID, generation, and unexpired lease within that transaction before the attempt transition. Separate adapter connections are not sufficient.
+- In both backends, make repeated prepare return the same attempt and reservation identities; make terminal result and settlement replay-safe by comparing exact persisted payload/digest; reject conflicting replay; preserve ambiguous post-dispatch attempts without automatic retry.
+- Keep provider network I/O outside the database transaction. Commit dispatch_intent before launching the child; after the response, start a new transaction, revalidate the live fenced claim, and persist the exact terminal outcome once. If lease is lost, preserve the provider outcome as recoverable evidence but do not continue sandbox or terminal queue operations under a stale claim.
+- Migrate existing data without weakening current append-only, unique-event, budget, or fail-closed constraints. Maintain backward compatibility for existing ProviderGateway callers until the new coordinator is fully tested and explicitly adopted.
+
+Add crash-injection and concurrency tests for every boundary: before and after each reservation; before and after dispatch-intent commit; provider response received but parent dies before journal/settlement; repeated parent preparation with the same attempt ID; duplicate child result delivery; conflicting duplicate result; stale generation attempting to start or settle; lease loss while the provider child is still running; and simultaneous prepare calls from separate connections.
 
 A stale or ambiguous attempt must fail closed. No Docker mutation or terminal queue transition may occur unless the parent still owns the live fenced claim and has confirmed heartbeat shutdown.
