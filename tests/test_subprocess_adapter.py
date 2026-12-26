@@ -75,6 +75,27 @@ class PosixSubprocessAdapterTests(unittest.TestCase):
         with open(marker, encoding="ascii") as stream:
             self.assertEqual(stream.read(), "1,1")
 
+    @unittest.skipUnless(sys.platform == "linux" and __import__("platform").machine().lower() in ("x86_64", "amd64"), "x86-64 Linux x32 ABI guard only")
+    def test_seccomp_rejects_x32_process_group_syscall_numbers(self):
+        # x32 uses AUDIT_ARCH_X86_64 but sets __X32_SYSCALL_BIT in nr.
+        # An exact 64-bit syscall-number comparison would otherwise miss these.
+        code = chr(10).join((
+            "import ctypes, errno",
+            "libc = ctypes.CDLL(None, use_errno=True)",
+            "outcomes = []",
+            "for number in (0x40000000 + 109, 0x40000000 + 112):",
+            "    ctypes.set_errno(0)",
+            "    result = libc.syscall(ctypes.c_long(number), ctypes.c_long(0), ctypes.c_long(0))",
+            "    outcomes.append((result, ctypes.get_errno()))",
+            "print(outcomes)",
+            "assert all(result == -1 and error == errno.EPERM for result, error in outcomes), outcomes",
+        ))
+        result = supervise_process(
+            (self.executable, "-c", code), self.launcher,
+            timeout_seconds=5, output_limit_bytes=1024,
+        )
+        self.assertEqual(result.exit_code, 0, result.stderr.decode("utf-8", errors="replace"))
+
     def test_close_kills_descendant_that_closed_both_output_pipes(self):
         marker = os.path.join(self.temp.name, "descendant-survived")
         code = chr(10).join((
