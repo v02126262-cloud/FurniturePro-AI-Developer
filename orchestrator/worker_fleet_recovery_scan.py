@@ -211,7 +211,7 @@ def inspect_worker_fleet_recovery(
             "generation": intent.generation,
             "create_intent_state": intent.state,
             "journal_container_id": intent.container_id,
-            "live_matching_container_ids": matching_ids,
+            "matching_container_ids": matching_ids,
             "present_bound_container_state": live_bound.get("state") if live_bound else None,
             "classification": classification,
             "recovery_journal_record": (
