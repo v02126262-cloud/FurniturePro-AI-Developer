@@ -4783,10 +4783,15 @@ COMMIT;
             "orchestrator", now_epoch=int(self.now.timestamp()) + 4,
         )
         self.assertEqual(executing.state, "executing")
+        completed = store.transition(
+            request.request_id, 1, "executing", "completed",
+            "orchestrator", now_epoch=int(self.now.timestamp()) + 5,
+        )
+        self.assertEqual(completed.state, "completed")
         event_types = [event.event_type for event in store.events(request.request_id, 1)]
         self.assertEqual(
             event_types,
-            ["request_created", "state_changed", "approval_linked", "state_changed"],
+            ["request_created", "state_changed", "approval_linked", "state_changed", "state_changed"],
         )
 
     def test_postgresql_sandbox_execution_request_rejects_revoked_approval(self):
