@@ -119,7 +119,10 @@ class ParentOwnedTaskLease:
                 lease_seconds=self.lease_seconds,
                 interval_seconds=self.heartbeat_interval_seconds,
             )
-            self._heartbeat = heartbeat.start()
+            # Retain the handle before start(): if initialization fails after
+            # the thread is created, the failure path must still attempt join.
+            self._heartbeat = heartbeat
+            heartbeat.start()
             self.require_live()
             return self.current_claim
         except Exception as exc:
