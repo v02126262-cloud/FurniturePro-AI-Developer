@@ -76,11 +76,17 @@ class WorkerFleetRecoveryScanTests(unittest.TestCase):
         self.assertFalse(report["automatic_resume"])
         self.assertFalse(report["cleanup_authorized"])
         self.assertEqual(report["intents"][0]["classification"], "container_present_unbound")
-        self.assertEqual(report["intents"][0]["live_matching_container_ids"], (container_id,))
+        self.assertEqual(report["intents"][0]["matching_container_ids"], (container_id,))
         self.assertEqual(probe.daemon_reads, 2)
         with SQLiteDockerCreateIntentJournal(self.create_path) as journal:
             self.assertEqual(journal.get("exec-a").state, "pending")
             self.assertIsNone(journal.get("exec-a").container_id)
+
+    def test_exited_owned_container_is_reported_as_present_not_running(self):
+        container_id = "d" * 64
+        report = self.scan(FakeProbe(((container_id, "exec-a", True, "exited"),)))
+        self.assertEqual(report["intents"][0]["classification"], "container_present_unbound")
+        self.assertEqual(report["intents"][0]["matching_container_ids"], (container_id,))
 
     def test_multiple_owned_containers_are_reported_as_ambiguous(self):
         probe = FakeProbe((
@@ -120,7 +126,7 @@ class WorkerFleetRecoveryScanTests(unittest.TestCase):
             claim = journal.claim("exec-a", "b" * 64, "scanner-test", now_epoch=200)
             journal.finish(claim, outcome="completed", now_epoch=201)
         report = self.scan(FakeProbe())
-        self.assertEqual(report["intents"][0]["classification"], "no_live_match")
+        self.assertEqual(report["intents"][0]["classification"], "no_container_match")
         self.assertIn(
             "recovery_journal_container_mismatch",
             report["intents"][0]["flags"],
@@ -155,7 +161,7 @@ class WorkerFleetRecoveryScanTests(unittest.TestCase):
         report = self.scan(FakeProbe(((container_id, "exec-a", True, "running"),)))
         self.assertEqual(report["intents"][0]["classification"], "intent_daemon_mismatch")
         self.assertIn("create_intent_daemon_mismatch", report["intents"][0]["flags"])
-        self.assertEqual(report["intents"][0]["live_matching_container_ids"], ())
+        self.assertEqual(report["intents"][0]["matching_container_ids"], ())
 
     def test_daemon_mismatch_aborts_scan(self):
         class WrongDaemonProbe(FakeProbe):
