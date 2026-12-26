@@ -73,6 +73,11 @@ class LinuxCgroupV2PreflightTests(unittest.TestCase):
     def test_rejects_membership_outside_visible_mount_root(self):
         with tempfile.TemporaryDirectory() as temp:
             mountinfo, cgroup, _ = self._fixture(Path(temp), membership="/outside")
+            mountinfo_file = Path(mountinfo)
+            mountinfo_file.write_text(
+                mountinfo_file.read_text(encoding="utf-8").replace(" 0:26 / ", " 0:26 /delegated "),
+                encoding="utf-8",
+            )
             with self.assertRaisesRegex(CgroupV2InspectionError, "outside"):
                 inspect_delegated_cgroup_v2(
                     mountinfo_path=mountinfo, cgroup_path=cgroup,
