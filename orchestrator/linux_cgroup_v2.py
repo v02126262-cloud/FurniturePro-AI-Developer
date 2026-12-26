@@ -31,8 +31,8 @@ def _unescape_mount_field(value: str) -> str:
     return output.decode("utf-8", errors="strict")
 
 
-def _find_cgroup2_mount(mountinfo: str) -> tuple[str, str]:
-    matches: list[tuple[str, str]] = []
+def _find_cgroup2_mount(mountinfo: str) -> tuple[str, str, bool]:
+    matches: list[tuple[str, str, bool]] = []
     for line in mountinfo.splitlines():
         fields = line.split(" - ", 1)
         if len(fields) != 2:
@@ -42,7 +42,14 @@ def _find_cgroup2_mount(mountinfo: str) -> tuple[str, str]:
         pre = before.split()
         if len(post) < 3 or len(pre) < 5 or post[0] != "cgroup2":
             continue
-        matches.append((_unescape_mount_field(pre[3]), _unescape_mount_field(pre[4])))
+        mount_options = set(pre[5].split(","))
+        super_options = set(post[2].split(","))
+        read_only = "ro" in mount_options or "ro" in super_options
+        matches.append((
+            _unescape_mount_field(pre[3]),
+            _unescape_mount_field(pre[4]),
+            read_only,
+        ))
     if len(matches) != 1:
         raise CgroupV2InspectionError("Expected exactly one visible cgroup v2 mount.")
     return matches[0]
@@ -62,7 +69,7 @@ def inspect_delegated_cgroup_v2(
     try:
         mountinfo = Path(mountinfo_path).read_text(encoding="utf-8")
         memberships = Path(cgroup_path).read_text(encoding="utf-8")
-        mount_root, mount_point = _find_cgroup2_mount(mountinfo)
+        mount_root, mount_point, mount_read_only = _find_cgroup2_mount(mountinfo)
         unified = [
             line[3:] for line in memberships.splitlines()
             if line.startswith("0::")
@@ -99,11 +106,13 @@ def inspect_delegated_cgroup_v2(
             pids_available
             and all(writable.values())
             and kill_file.is_file()
+            and not mount_read_only
         )
         return {
             "supported": True,
             "read_only": True,
             "mount_point": str(mount),
+            "mount_read_only": mount_read_only,
             "process_cgroup": str(candidate),
             "controllers": sorted(controllers),
             "enabled_controllers": sorted(enabled),
