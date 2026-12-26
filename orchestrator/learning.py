@@ -326,10 +326,19 @@ class SQLiteLearningLedger:
                 params = (scope,)
             query += " ORDER BY l.created_at, l.lesson_id"
             rows = self._connection.execute(query, params).fetchall()
-            return tuple(CandidateLesson(
+            lessons = tuple(CandidateLesson(
                 row["lesson_id"], row["lesson_digest"], row["scope"], row["lesson"],
                 row["confidence"], tuple(json.loads(row["evidence_ids_json"])), row["created_at"]
             ) for row in rows)
+            # Human approval is necessary but not sufficient for prompt retrieval:
+            # never expose lessons containing detected secrets/PII or injection patterns.
+            unsafe_flags = {"possible_sensitive_data", "instruction_injection_pattern"}
+            safe_lessons = []
+            for lesson in lessons:
+                review = self.review_candidate(lesson.lesson_id)
+                if not unsafe_flags.intersection(review.flags):
+                    safe_lessons.append(lesson)
+            return tuple(safe_lessons)
         except (sqlite3.Error, ValueError, TypeError) as exc:
             raise LearningError(f"Could not read approved lessons: {type(exc).__name__}") from exc
 
@@ -368,6 +377,7 @@ class SQLiteLearningLedger:
             tasks = {row["task_id"] for row in rows}
             kinds = {row["kind"] for row in rows}
             flags: list[str] = []
+            reviewed_text = (candidate["scope"], candidate["lesson"])
             if len(rows) < 2:
                 flags.append("single_evidence_item")
             if len(sources) < 2:
@@ -378,9 +388,13 @@ class SQLiteLearningLedger:
                 flags.append("model_only_evidence")
             if len({row["source_digest"] for row in rows}) < 2:
                 flags.append("duplicate_source_content")
-            if any(pattern.search(candidate["lesson"]) for pattern in _SENSITIVE_TEXT):
+            if any(
+                pattern.search(text)
+                for text in reviewed_text
+                for pattern in _SENSITIVE_TEXT
+            ):
                 flags.append("possible_sensitive_data")
-            if _INJECTION_TEXT.search(candidate["lesson"]):
+            if any(_INJECTION_TEXT.search(text) for text in reviewed_text):
                 flags.append("instruction_injection_pattern")
             accepted = self._connection.execute(
                 """

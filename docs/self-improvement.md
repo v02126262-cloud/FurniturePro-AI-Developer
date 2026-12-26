@@ -31,7 +31,7 @@ Use three separate stores:
 - **Candidate lessons:** quarantined suggestions that have not been accepted.
 - **Approved playbook:** human-approved, versioned lessons and evaluation cases.
 
-The model may read approved lessons within the task's scope. It may propose changes to the playbook, but cannot approve or publish them.
+The model may read approved lessons within the task's scope. Retrieval also fails closed for lessons whose deterministic review flags possible sensitive data or instruction-injection patterns, even if a human decision was mistakenly recorded as ACCEPT. This filter is a defense-in-depth safeguard, not a substitute for trusted evidence ingestion or human review. It may propose changes to the playbook, but cannot approve or publish them.
 
 ## Autonomy levels
 
@@ -167,3 +167,8 @@ The per-request maximum is an operator-declared bound, not a universal API guara
 `orchestrator.free_tier_registry.SQLiteFreeTierRegistry` stores append-only operator-entered verification records for exact provider/model IDs. Each record requires a source name, credential-free HTTPS source URL, verification timestamp, and mandatory recheck deadline. A newer `not_free` or `unknown` record supersedes an older free record; expired records fail closed. No network probe or pricing inference is performed.
 
 `ProviderConfig.free_tier_only` defaults to `True`; in this mode the gateway requires an explicit registry and blocks calls without current free-tier evidence. Setting `free_tier_only=False` is an explicit operator choice that permits a non-free-tier configuration. The stricter `require_verified_free_tier=True` flag can also require evidence when the broader policy is otherwise disabled. It does not guarantee that the provider will continue honoring the free tier after verification, so rechecks and provider-side controls remain necessary. Provider switching remains manual; the system never retries a failed request on another provider.
+
+
+## Paired behavioral learning evaluation
+
+The data-only `orchestrator.learning_effectiveness` evaluator compares human rubric scores for the same benchmark task, exact task digest, provider/model identity, and identical reviewer panel before and after a candidate lesson is introduced. It requires at least two distinct reviewers by default, one review per reviewer in each group, different output digests, and a configurable minimum score improvement. The result is a measurable comparison signal, not proof of causation or statistical significance. It does not approve lessons, change prompts, or promote candidates automatically; a human still decides whether the evidence is sufficient.
