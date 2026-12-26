@@ -133,6 +133,9 @@ class SQLiteProviderAttemptCoordinatorTests(unittest.TestCase):
         with DailyTokenUsageLedger(self.path) as ledger:
             ledger.mark_dispatch_intent(first.token_reservation_id, self.now)
             ledger.settle(first.token_reservation_id, 120, 80, self.now)
+        # Simulate external/corrupt storage damage while bypassing the ledger's
+        # normal immutability guard; replay must still detect missing evidence.
+        db.execute("DROP TRIGGER provider_daily_token_no_delete")
         db.execute(
             "DELETE FROM provider_daily_token_events WHERE event_id=("
             "SELECT usage_event_id FROM provider_token_reservation_events "
