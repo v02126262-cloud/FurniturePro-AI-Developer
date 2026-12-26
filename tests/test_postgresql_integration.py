@@ -39,6 +39,9 @@ from orchestrator.free_tier_registry import FreeTierVerificationError
 from orchestrator.github_issue_source import IssueBatch, IssueTask
 from orchestrator.postgresql_issue_intake import PostgreSQLIssueIntake
 from orchestrator.postgresql_approvals import PostgreSQLApprovalLedger
+from orchestrator.postgresql_sandbox_execution_requests import (
+    PostgreSQLSandboxExecutionRequestStore,
+)
 from orchestrator.postgresql_migrations import MigrationError, PostgreSQLMigrationRunner
 from orchestrator.postgresql_worker_process_slots import (
     PostgreSQLWorkerProcessSlotRegistry,
@@ -4729,6 +4732,115 @@ COMMIT;
             reservation, 20, 10, now=self.now + timedelta(seconds=3),
         )
         self.assertEqual(usage["total_tokens"], 30)
+
+
+    def _create_postgresql_sandbox_request(self):
+        task_id = "pg-sandbox-" + uuid.uuid4().hex[:12]
+        request_id = "sandbox-" + uuid.uuid4().hex[:12]
+        PostgreSQLTaskQueue(self.connect).enqueue(task_id, {
+            "task": "Run an isolated, bounded validation",
+            "project": "PostgreSQL sandbox integration",
+            "allowed_paths": ["reports/"],
+        }, now=self.now)
+        scope_digest = "a" * 64
+        request_json = {
+            "task_spec_digest": scope_digest,
+            "plan": {"steps": ["validate", "report"]},
+            "source_revision": "git:" + "b" * 40,
+            "image_digest": "sha256:" + "c" * 64,
+            "command": ["python", "-m", "pytest"],
+            "resource_limits": {"cpu": 1, "memory_mb": 512},
+            "writable_paths": ["reports/"],
+        }
+        store = PostgreSQLSandboxExecutionRequestStore(self.connect)
+        request = store.create_revision(
+            request_id, 1, task_id, scope_digest, request_json,
+            "operator", now_epoch=int(self.now.timestamp()),
+        )
+        return store, request, scope_digest
+
+    def test_postgresql_sandbox_execution_request_lifecycle_requires_latest_human_approval(self):
+        store, request, scope_digest = self._create_postgresql_sandbox_request()
+        self.assertEqual(request.state, "proposed")
+        store.transition(
+            request.request_id, 1, "proposed", "awaiting_human_approval",
+            "operator", now_epoch=int(self.now.timestamp()) + 1,
+        )
+        approvals = PostgreSQLApprovalLedger(self.connect)
+        approval = approvals.record_decision(
+            request.task_id, ApprovalStage.SANDBOX_EXECUTION,
+            "reviewer", scope_digest, True, now=self.now + timedelta(seconds=2),
+        )
+        linked = store.link_human_approval(
+            request.request_id, 1, approval.approval_id,
+            "reviewer", scope_digest, now_epoch=int(self.now.timestamp()) + 3,
+        )
+        self.assertEqual(linked.state, "approved")
+        self.assertEqual(linked.approval_event_id, approval.approval_id)
+        executing = store.transition(
+            request.request_id, 1, "approved", "executing",
+            "orchestrator", now_epoch=int(self.now.timestamp()) + 4,
+        )
+        self.assertEqual(executing.state, "executing")
+        event_types = [event.event_type for event in store.events(request.request_id, 1)]
+        self.assertEqual(
+            event_types,
+            ["request_created", "state_changed", "approval_linked", "state_changed"],
+        )
+
+    def test_postgresql_sandbox_execution_request_rejects_revoked_approval(self):
+        store, request, scope_digest = self._create_postgresql_sandbox_request()
+        store.transition(
+            request.request_id, 1, "proposed", "awaiting_human_approval",
+            "operator", now_epoch=int(self.now.timestamp()) + 1,
+        )
+        approvals = PostgreSQLApprovalLedger(self.connect)
+        approval = approvals.record_decision(
+            request.task_id, ApprovalStage.SANDBOX_EXECUTION,
+            "reviewer", scope_digest, True, now=self.now + timedelta(seconds=2),
+        )
+        store.link_human_approval(
+            request.request_id, 1, approval.approval_id,
+            "reviewer", scope_digest, now_epoch=int(self.now.timestamp()) + 3,
+        )
+        approvals.record_decision(
+            request.task_id, ApprovalStage.SANDBOX_EXECUTION,
+            "reviewer", scope_digest, False, now=self.now + timedelta(seconds=4),
+        )
+        with self.assertRaises(Exception):
+            store.transition(
+                request.request_id, 1, "approved", "executing",
+                "orchestrator", now_epoch=int(self.now.timestamp()) + 5,
+            )
+        self.assertEqual(store.get(request.request_id, 1).state, "approved")
+
+    def test_postgresql_sandbox_execution_request_history_is_append_only(self):
+        store, request, _ = self._create_postgresql_sandbox_request()
+        with self.assertRaises(Exception):
+            with self.connect() as connection:
+                connection.execute(
+                    "UPDATE sandbox_execution_requests SET request_digest=%s "
+                    "WHERE request_id=%s AND revision=1",
+                    ("f" * 64, request.request_id),
+                )
+        with self.assertRaises(Exception):
+            with self.connect() as connection:
+                connection.execute(
+                    "DELETE FROM sandbox_execution_requests WHERE request_id=%s",
+                    (request.request_id,),
+                )
+        with self.assertRaises(Exception):
+            with self.connect() as connection:
+                connection.execute(
+                    "UPDATE sandbox_execution_request_events SET actor_id='tampered' "
+                    "WHERE request_id=%s",
+                    (request.request_id,),
+                )
+        self.assertEqual(store.get(request.request_id, 1).state, "proposed")
+        self.assertEqual(
+            [event.event_type for event in store.events(request.request_id, 1)],
+            ["request_created"],
+        )
 
 
 if __name__ == "__main__":
