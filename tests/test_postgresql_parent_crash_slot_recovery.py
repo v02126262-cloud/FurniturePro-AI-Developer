@@ -112,7 +112,7 @@ class PostgreSQLParentCrashSlotRecoveryTests(unittest.TestCase):
                 " conn.execute(sql.SQL('SET search_path TO {}').format(sql.Identifier(schema)))\n"
                 " conn.commit()\n"
                 " return conn\n"
-                "reservation=PostgreSQLWorkerProcessSlotRegistry(connect).reserve(scope_id,worker_id,capacity=1,lease_seconds=5)\n"
+                "registry=PostgreSQLWorkerProcessSlotRegistry(connect)\nreservation=registry.reserve(scope_id,worker_id,capacity=1,lease_seconds=10)\n"
                 "if reservation is None: os._exit(90)\n"
                 "with open(reservation_file,'w',encoding='utf-8') as marker:\n"
                 " json.dump({'reservation_id':str(reservation.reservation_id),'generation':reservation.generation},marker); marker.flush(); os.fsync(marker.fileno())\n"
@@ -123,6 +123,7 @@ class PostgreSQLParentCrashSlotRecoveryTests(unittest.TestCase):
                 "deadline=time.monotonic()+8\n"
                 "while time.monotonic()<deadline and not os.path.exists(ready): time.sleep(0.01)\n"
                 "if not os.path.exists(ready): os._exit(91)\n"
+                "if not registry.renew(reservation.reservation_id,reservation.generation,lease_seconds=10): os._exit(92)\n"
                 "os._exit(0)\n"
             )
             helper_env = dict(os.environ)
@@ -165,7 +166,7 @@ class PostgreSQLParentCrashSlotRecoveryTests(unittest.TestCase):
 
                 registry = PostgreSQLWorkerProcessSlotRegistry(self.connect)
                 replacement = None
-                deadline = time.monotonic() + 12
+                deadline = time.monotonic() + 18
                 while time.monotonic() < deadline and replacement is None:
                     replacement = registry.reserve(
                         scope_id, worker_id, capacity=1, lease_seconds=30,
@@ -190,6 +191,11 @@ class PostgreSQLParentCrashSlotRecoveryTests(unittest.TestCase):
                 if helper.poll() is None:
                     helper.kill()
                     helper.wait(timeout=5)
+                if child_pid is None and pid_file.exists():
+                    try:
+                        child_pid = int(pid_file.read_text(encoding="ascii"))
+                    except (OSError, ValueError):
+                        child_pid = None
                 if child_pid is not None:
                     try:
                         os.killpg(child_pid, signal.SIGKILL)
