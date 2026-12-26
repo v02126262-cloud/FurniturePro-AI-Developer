@@ -10,7 +10,7 @@ def install_linux_process_group_guard():
     details = _ARCH.get(platform.machine().lower())
     if details is None: raise LinuxProcessGroupGuardError("Unsupported Linux architecture for process-group seccomp guard.")
     arch, setpgid_nr, setsid_nr = details
-    ins = (_Filter * 11)(_Filter(0x20,0,0,4),_Filter(0x15,1,0,arch),_Filter(0x06,0,0,0x80000000),_Filter(0x20,0,0,0),_Filter(0x35,0,1,0x40000000),_Filter(0x06,0,0,0x80000000),_Filter(0x15,0,1,setpgid_nr),_Filter(0x06,0,0,0x00050000|errno.EPERM),_Filter(0x15,0,1,setsid_nr),_Filter(0x06,0,0,0x00050000|errno.EPERM),_Filter(0x06,0,0,0x7FFF0000))
+    ins = (_Filter * 9)(_Filter(0x20,0,0,4),_Filter(0x15,1,0,arch),_Filter(0x06,0,0,0x80000000),_Filter(0x20,0,0,0),_Filter(0x15,0,1,setpgid_nr),_Filter(0x06,0,0,0x00050000|errno.EPERM),_Filter(0x15,0,1,setsid_nr),_Filter(0x06,0,0,0x00050000|errno.EPERM),_Filter(0x06,0,0,0x7FFF0000))
     prog = _Program(len(ins),ctypes.cast(ins,ctypes.POINTER(_Filter)))
     libc=ctypes.CDLL(None,use_errno=True); prctl=libc.prctl
     prctl.argtypes=(ctypes.c_int,ctypes.c_ulong,ctypes.c_void_p,ctypes.c_ulong,ctypes.c_ulong); prctl.restype=ctypes.c_int

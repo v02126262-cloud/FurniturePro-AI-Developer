@@ -1,0 +1,42 @@
+name: AI task intake
+description: Submit a bounded task for the standalone AI Developer. Submission does not execute code or access any application repository.
+title: "AI task: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This form records a task request only. It does not start an AI run automatically.
+        Do not include passwords, API keys, personal data, or private repository credentials.
+  - type: input
+    id: project
+    attributes:
+      label: Project label
+      description: A short, non-sensitive project name.
+      placeholder: Furniture PRO (standalone planning only)
+    validations:
+      required: true
+  - type: textarea
+    id: task
+    attributes:
+      label: Task
+      description: Describe the desired result, constraints, and acceptance criteria. Maximum 4000 characters.
+      placeholder: What should the AI team plan or implement?
+    validations:
+      required: true
+  - type: textarea
+    id: allowed_paths
+    attributes:
+      label: Allowed paths
+      description: One explicit repository-relative path per line. No wildcards, absolute paths, or '..'. Use paths in this AI Developer repository only.
+      placeholder: |
+        orchestrator/example.py
+        tests/test_example.py
+    validations:
+      required: true
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Safety acknowledgement
+      options:
+        - label: I understand that submitting this issue does not execute code, connect to private repositories, or authorize automatic merges.
+          required: true

@@ -1,0 +1,406 @@
+"""One-shot and bounded polling workers for the human-supervised queue.
+
+The loop is intentionally bounded per invocation. A process supervisor may
+restart it, but this module does not daemonize, install services, or auto-approve.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+import sqlite3
+from urllib.parse import quote
+from typing import Callable
+
+from .approvals import SQLiteApprovalLedger
+from .controller import LeaseLostError, PhaseExecution, resume_claimed_task
+from .learning import SQLiteLearningLedger
+from .providers import ProviderFailure, ProviderGateway
+from .storage import SQLiteRunStore
+from .task_queue import QueueError, QueueStatus, SQLiteTaskQueue
+from .worker_capabilities import WorkerCapabilityProfile
+from .handoff_journal import HandoffJournalError, verify_handoff_journal
+
+
+def _handoff_recovery_check(store) -> None:
+    """Verify the durable handoff chain before a worker can claim provider work."""
+    path = Path(store.db_path).expanduser().resolve()
+    uri = f"file:{quote(str(path), safe='/')}?mode=ro"
+    try:
+        connection = sqlite3.connect(uri, uri=True, timeout=5)
+        connection.row_factory = sqlite3.Row
+        try:
+            connection.execute("PRAGMA query_only=ON")
+            tables = {row["name"] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )}
+            if "agent_handoff_events" not in tables:
+                # A brand-new store has no role outputs to reconcile. Existing
+                # artifacts without their journal are ambiguous and fail closed.
+                artifact_count = (
+                    connection.execute("SELECT COUNT(*) FROM artifacts").fetchone()[0]
+                    if "artifacts" in tables else 0
+                )
+                if artifact_count:
+                    raise WorkerError(
+                        "Saved agent artifacts exist but the handoff journal is missing; manual recovery is required."
+                    )
+                return
+        finally:
+            connection.close()
+        report = verify_handoff_journal(path)
+        if not report.get("ok"):
+            raise WorkerError(
+                "Handoff journal integrity check failed; no task was claimed."
+            )
+    except WorkerError:
+        raise
+    except (OSError, sqlite3.Error, HandoffJournalError) as exc:
+        raise WorkerError(
+            "Handoff journal could not be verified; no task was claimed."
+        ) from exc
+
+
+def _provider_recovery_report(gateway, queue, store):
+    """Inspect persisted provider attempts before any task can call a model."""
+    ledger = getattr(gateway, "telemetry_ledger", None)
+    if ledger is None:
+        return None
+    provider_db = getattr(ledger, "db_path", None)
+    if not isinstance(provider_db, (str, Path)) or not str(provider_db).strip():
+        raise WorkerError("Provider request journal has no inspectable durable database path.")
+    from .task_resume_coordinator import inspect_task_resume_state
+    if Path(queue.db_path).expanduser().resolve() != Path(store.db_path).expanduser().resolve():
+        raise WorkerError("Queue and run store must share one SQLite database for recovery inspection.")
+    report = inspect_task_resume_state(queue.db_path, store.db_path, provider_db)
+    if not report.get("ok"):
+        raise WorkerError("Provider recovery inspection failed closed; no task was claimed.")
+    return report
+
+
+def _recovery_item(report, task_id):
+    if report is None:
+        return None
+    return next((item for item in report.get("items", ()) if item.get("task_id") == task_id), None)
+
+
+class WorkerError(RuntimeError):
+    """Raised when a worker iteration or loop configuration is unsafe."""
+
+
+@dataclass(frozen=True)
+class WorkerIteration:
+    task_id: str | None
+    worker_id: str
+    outcome: str
+    phase_execution: PhaseExecution | None = None
+    reason_code: str | None = None
+
+
+@dataclass(frozen=True)
+class WorkerLoopReport:
+    worker_id: str
+    iterations: int
+    executed: int
+    idle: int
+    blocked: int
+    stop_reason: str
+    retry_scheduled: int = 0
+
+
+def run_one_iteration(
+    worker_id: str,
+    gateway: ProviderGateway,
+    queue: SQLiteTaskQueue,
+    store: SQLiteRunStore,
+    approvals: SQLiteApprovalLedger,
+    *,
+    learning_ledger: SQLiteLearningLedger | None = None,
+    learning_scope: str | None = None,
+    lease_seconds: int = 900,
+    now: datetime | None = None,
+    capability_profile: WorkerCapabilityProfile | None = None,
+) -> WorkerIteration:
+    """Claim and execute at most one eligible task phase; never auto-approve."""
+    if not isinstance(worker_id, str) or not worker_id.strip() or len(worker_id) > 100:
+        raise WorkerError("worker_id must be non-empty text within 100 characters.")
+    if not isinstance(queue, SQLiteTaskQueue):
+        raise WorkerError("An explicit SQLiteTaskQueue is required.")
+    if not isinstance(store, SQLiteRunStore):
+        raise WorkerError("An explicit SQLiteRunStore is required.")
+    if not isinstance(approvals, SQLiteApprovalLedger):
+        raise WorkerError("An explicit SQLiteApprovalLedger is required.")
+    _handoff_recovery_check(store)
+    recovery_report = _provider_recovery_report(gateway, queue, store)
+    try:
+        if capability_profile is not None and (not isinstance(capability_profile, WorkerCapabilityProfile) or capability_profile.worker_id != worker_id):
+            raise WorkerError("capability_profile must belong to this worker.")
+        claim = queue.claim_next_fenced(worker_id, lease_seconds=lease_seconds, now=now,
+            capabilities=capability_profile.capabilities if capability_profile else (),
+            roles=capability_profile.roles if capability_profile else ())
+    except QueueError as exc:
+        raise WorkerError("Could not claim the next task.") from exc
+    if claim is None:
+        return WorkerIteration(None, worker_id, "IDLE")
+
+    # Re-read after the atomic claim to close the pre-claim inspection race.
+    try:
+        _handoff_recovery_check(store)
+    except WorkerError:
+        try:
+            queue.block_claim(claim, reason="Handoff journal verification failed after claim.")
+        except QueueError:
+            pass
+        return WorkerIteration(
+            claim.task_id, worker_id, "BLOCKED",
+            reason_code="HandoffJournalIntegrityFailure",
+        )
+    if recovery_report is not None:
+        try:
+            _handoff_recovery_check(store)
+            recovery_report = _provider_recovery_report(gateway, queue, store)
+        except WorkerError:
+            # The post-claim recovery snapshot is authoritative for this attempt.
+            # If it cannot be verified, release the exact claim into a terminal
+            # blocked state instead of leaving it leased until expiry.
+            try:
+                queue.block_claim(
+                    claim, reason="Provider recovery inspection failed after claim; manual review is required."
+                )
+            except QueueError:
+                pass
+            return WorkerIteration(
+                claim.task_id, worker_id, "BLOCKED",
+                reason_code="RecoveryInspectionFailure",
+            )
+        item = _recovery_item(recovery_report, claim.task_id)
+        if item is None:
+            try:
+                queue.block_claim(claim, reason="Recovery inspection did not find the claimed task.")
+            except QueueError:
+                pass
+            return WorkerIteration(
+                claim.task_id, worker_id, "BLOCKED",
+                reason_code="RecoveryTaskMissing",
+            )
+        if item.get("provider_safety") == "manual_reconciliation_required":
+            try:
+                queue.block_claim(
+                    claim,
+                    reason="Provider request outcome requires manual reconciliation; no duplicate request was sent.",
+                )
+            except QueueError:
+                pass
+            return WorkerIteration(
+                claim.task_id, worker_id, "BLOCKED",
+                reason_code="ProviderReconciliationRequired",
+            )
+
+    try:
+        execution = resume_claimed_task(
+            claim.task_id, worker_id, gateway, queue, store, approvals,
+            learning_ledger, learning_scope, lease_seconds=lease_seconds,
+            now=now, lease_claim=claim,
+        )
+        return WorkerIteration(
+            claim.task_id, worker_id, "PHASE_EXECUTED", phase_execution=execution
+        )
+    except LeaseLostError:
+        # A stale worker must terminate this process invocation immediately.
+        # It must not continue polling and claim unrelated work after lease loss.
+        raise
+    except ProviderFailure as exc:
+        # Only a typed, confirmed provider rejection can enter bounded retry.
+        try:
+            decision = queue.schedule_provider_failure(claim, exc)
+        except QueueError:
+            try:
+                queue.block_claim(claim, reason="Provider failure scheduling failed.")
+            except QueueError:
+                pass
+            return WorkerIteration(
+                claim.task_id, worker_id, "BLOCKED",
+                reason_code="ProviderFailureSchedulingError",
+            )
+        if decision.action == "retry_recommended":
+            return WorkerIteration(
+                claim.task_id, worker_id, "RETRY_SCHEDULED",
+                reason_code=decision.reason,
+            )
+        return WorkerIteration(
+            claim.task_id, worker_id, "BLOCKED",
+            reason_code=decision.reason,
+        )
+    except Exception as exc:
+        # Exact claim fencing prevents a stale worker from blocking a reclaimed task.
+        try:
+            queue.block_claim(claim, reason="Worker iteration failed: " + type(exc).__name__)
+        except QueueError:
+            pass
+        return WorkerIteration(
+            claim.task_id, worker_id, "BLOCKED", reason_code=type(exc).__name__
+        )
+
+
+def run_worker_loop(
+    worker_id: str,
+    gateway: ProviderGateway,
+    queue: SQLiteTaskQueue,
+    store: SQLiteRunStore,
+    approvals: SQLiteApprovalLedger,
+    *,
+    max_iterations: int,
+    should_stop: Callable[[], bool] | None = None,
+    idle_sleep_seconds: float = 2.0,
+    max_idle_sleep_seconds: float = 30.0,
+    idle_jitter_ratio: float = 0.1,
+    jitter_source: Callable[[], float] | None = None,
+    sleeper: Callable[[float], None] | None = None,
+    iteration_runner: Callable[..., WorkerIteration] = run_one_iteration,
+    learning_ledger: SQLiteLearningLedger | None = None,
+    learning_scope: str | None = None,
+    lease_seconds: int = 900,
+    capability_profile: WorkerCapabilityProfile | None = None,
+) -> WorkerLoopReport:
+    """Poll a shared SQLite queue for a bounded number of iterations.
+
+    Idle polling uses capped exponential backoff. Stop is checked between
+    iterations; an in-flight provider call is governed by its lease heartbeat.
+    The loop never advances phases, completes tasks, or changes approvals.
+    """
+    import time
+
+    if not isinstance(max_iterations, int) or isinstance(max_iterations, bool) or not 1 <= max_iterations <= 100_000:
+        raise WorkerError("max_iterations must be an integer between 1 and 100000.")
+    if (not isinstance(idle_sleep_seconds, (int, float)) or isinstance(idle_sleep_seconds, bool)
+            or idle_sleep_seconds <= 0 or idle_sleep_seconds > 300):
+        raise WorkerError("idle_sleep_seconds must be greater than zero and at most 300.")
+    if (not isinstance(max_idle_sleep_seconds, (int, float)) or isinstance(max_idle_sleep_seconds, bool)
+            or max_idle_sleep_seconds < idle_sleep_seconds or max_idle_sleep_seconds > 900):
+        raise WorkerError("max_idle_sleep_seconds must be >= idle_sleep_seconds and <= 900.")
+    if (not isinstance(idle_jitter_ratio, (int, float)) or isinstance(idle_jitter_ratio, bool)
+            or not 0 <= idle_jitter_ratio <= 0.5):
+        raise WorkerError("idle_jitter_ratio must be between 0 and 0.5.")
+    if should_stop is not None and not callable(should_stop):
+        raise WorkerError("should_stop must be callable.")
+    if sleeper is None:
+        sleeper = time.sleep
+    if jitter_source is None:
+        import random
+        jitter_source = random.random
+    if not callable(sleeper) or not callable(iteration_runner) or not callable(jitter_source):
+        raise WorkerError("sleeper and iteration_runner must be callable.")
+
+    executed = idle = blocked = iterations = retry_scheduled = 0
+    delay = float(idle_sleep_seconds)
+    stop_reason = "iteration_limit"
+    for _ in range(max_iterations):
+        if should_stop is not None:
+            stop_requested = should_stop()
+            if not isinstance(stop_requested, bool):
+                raise WorkerError("should_stop must return a boolean.")
+            if stop_requested:
+                stop_reason = "stop_requested"
+                break
+        iteration_kwargs = {"learning_ledger": learning_ledger, "learning_scope": learning_scope, "lease_seconds": lease_seconds}
+        if capability_profile is not None:
+            iteration_kwargs["capability_profile"] = capability_profile
+        result = iteration_runner(worker_id, gateway, queue, store, approvals, **iteration_kwargs)
+        iterations += 1
+        if result.outcome == "IDLE":
+            idle += 1
+            sample = jitter_source()
+            if (not isinstance(sample, (int, float)) or isinstance(sample, bool)
+                    or not 0 <= sample <= 1):
+                raise WorkerError("jitter_source must return a number between 0 and 1.")
+            multiplier = 1 + ((float(sample) * 2) - 1) * float(idle_jitter_ratio)
+            sleeper(delay * multiplier)
+            delay = min(float(max_idle_sleep_seconds), delay * 2)
+        elif result.outcome == "PHASE_EXECUTED":
+            executed += 1
+            delay = float(idle_sleep_seconds)
+        elif result.outcome == "BLOCKED":
+            blocked += 1
+            delay = float(idle_sleep_seconds)
+        elif result.outcome == "RETRY_SCHEDULED":
+            retry_scheduled += 1
+            delay = float(idle_sleep_seconds)
+        else:
+            raise WorkerError("Iteration runner returned an unknown outcome.")
+    return WorkerLoopReport(
+        worker_id, iterations, executed, idle, blocked, stop_reason,
+        retry_scheduled,
+    )
+
+
+def run_registered_worker_loop(
+    worker_id: str,
+    gateway: ProviderGateway,
+    queue: SQLiteTaskQueue,
+    store: SQLiteRunStore,
+    approvals: SQLiteApprovalLedger,
+    fleet,
+    *,
+    max_iterations: int,
+    heartbeat_interval_seconds: float = 10.0,
+    should_stop: Callable[[], bool] | None = None,
+    idle_sleep_seconds: float = 2.0,
+    max_idle_sleep_seconds: float = 30.0,
+    sleeper: Callable[[float], None] | None = None,
+    iteration_runner: Callable[..., WorkerIteration] = run_one_iteration,
+    learning_ledger: SQLiteLearningLedger | None = None,
+    learning_scope: str | None = None,
+    lease_seconds: int = 900,
+    max_active_workers: int | None = None,
+    capability_profile: WorkerCapabilityProfile | None = None,
+) -> WorkerLoopReport:
+    """Run a bounded worker loop with durable process presence heartbeats.
+
+    The heartbeat uses a separate SQLite connection/thread so long provider
+    calls do not make a healthy process appear stale. Queue leases remain
+    independent and authoritative for task ownership.
+    """
+    from .worker_fleet import (
+        SQLiteWorkerFleet, WorkerFleetError, _FleetHeartbeatThread,
+    )
+
+    if not isinstance(fleet, SQLiteWorkerFleet):
+        raise WorkerError("An explicit SQLiteWorkerFleet is required.")
+    if should_stop is not None and not callable(should_stop):
+        raise WorkerError("should_stop must be callable.")
+    registration = None
+    heartbeat = None
+    try:
+        registration = fleet.register(worker_id, max_active_workers=max_active_workers)
+        heartbeat = _FleetHeartbeatThread(
+            fleet.db_path, registration, fleet.stale_after_seconds,
+            heartbeat_interval_seconds,
+        ).start()
+        def combined_should_stop() -> bool:
+            heartbeat.require_live()
+            if should_stop is None:
+                return False
+            value = should_stop()
+            if not isinstance(value, bool):
+                raise WorkerError("should_stop must return a boolean.")
+            return value
+
+        report = run_worker_loop(
+            worker_id, gateway, queue, store, approvals,
+            max_iterations=max_iterations, should_stop=combined_should_stop,
+            idle_sleep_seconds=idle_sleep_seconds,
+            max_idle_sleep_seconds=max_idle_sleep_seconds,
+            sleeper=sleeper, iteration_runner=iteration_runner,
+            learning_ledger=learning_ledger, learning_scope=learning_scope,
+            lease_seconds=lease_seconds, capability_profile=capability_profile,
+        )
+        return report
+    except WorkerFleetError as exc:
+        raise WorkerError("Worker fleet registration or heartbeat failed.") from exc
+    finally:
+        try:
+            if heartbeat is not None:
+                heartbeat.stop()
+        finally:
+            if registration is not None:
+                fleet.stop(registration)
