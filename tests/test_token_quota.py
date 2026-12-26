@@ -53,6 +53,34 @@ class DailyTokenUsageLedgerTests(unittest.TestCase):
                 ).fetchone()[0], 1
             )
 
+
+    def test_transaction_scoped_reservation_supports_default_sqlite_row_factory(self):
+        import sqlite3
+        from orchestrator.token_quota import reserve_token_budget_in_transaction
+
+        # Initialize the ledger schema, then use an ordinary sqlite3 connection
+        # with its default tuple rows, as a caller-owned coordinator may do.
+        with DailyTokenUsageLedger(self.path):
+            pass
+        db = sqlite3.connect(self.path)
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            reservation = reserve_token_budget_in_transaction(
+                db, "p-default-row", "m", 100, 40, self.now,
+                attempt_id="attempt-default-row",
+            )
+            self.assertTrue(db.in_transaction)
+            db.rollback()
+            self.assertEqual(
+                db.execute(
+                    "SELECT COUNT(*) FROM provider_token_reservations WHERE reservation_id=?",
+                    (reservation,),
+                ).fetchone()[0],
+                0,
+            )
+        finally:
+            db.close()
+
     def test_exact_usage_and_remaining_budget(self):
         with DailyTokenUsageLedger(self.path) as ledger:
             ledger.record("p", "m", 100, 50, self.now)
