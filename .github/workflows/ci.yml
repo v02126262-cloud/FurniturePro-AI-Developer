@@ -27,6 +27,7 @@ on:
       - feature/bounded-provider-response-reading
       - feature/typed-worker-process-spec
       - feature/worker-child-bootstrap
+      - fix/linux-worker-pgid-containment-boundary
   workflow_dispatch:
 
 permissions:
