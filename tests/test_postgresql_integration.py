@@ -4473,6 +4473,39 @@ COMMIT;
             len(journal.events("pg-inspector-terminal")), 2,
         )
 
+    def test_postgresql_recovery_inspector_rejects_misconfigured_guard_trigger(self):
+        with self.connect() as connection:
+            connection.execute(
+                "DROP TRIGGER docker_recovery_events_no_truncate "
+                "ON docker_recovery_events"
+            )
+            connection.execute(
+                "CREATE TRIGGER docker_recovery_events_no_truncate "
+                "BEFORE DELETE ON docker_recovery_events "
+                "FOR EACH ROW EXECUTE FUNCTION reject_append_only_mutation()"
+            )
+        try:
+            report = verify_postgresql_recovery_journal(self.connect)
+        finally:
+            with self.connect() as connection:
+                connection.execute(
+                    "DROP TRIGGER docker_recovery_events_no_truncate "
+                    "ON docker_recovery_events"
+                )
+                connection.execute(
+                    "CREATE TRIGGER docker_recovery_events_no_truncate "
+                    "BEFORE TRUNCATE ON docker_recovery_events "
+                    "FOR EACH STATEMENT EXECUTE FUNCTION reject_append_only_mutation()"
+                )
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            {
+                "code": "invalid_required_trigger_definition",
+                "detail": "docker_recovery_events.docker_recovery_events_no_truncate",
+            },
+            report["issues"],
+        )
+
     def test_postgresql_recovery_inspector_rejects_same_count_snapshot_changes(self):
         journal = PostgreSQLDockerRecoveryJournal(self.connect)
         journal.claim(
