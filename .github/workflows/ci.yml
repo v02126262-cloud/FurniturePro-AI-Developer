@@ -1,29 +1,11 @@
 name: AI Developer Foundation CI
 
 on:
+  # Feature branches are validated by pull_request, avoiding duplicate full
+  # matrix runs for the same commit. Keep push CI for the protected main line.
   push:
     branches:
-      - feature/approved-orphan-cleanup
-      - feature/docker-cli-container-id-guard
-      - feature/durable-remediation-dispatch
       - main
-      - feature/ai-developer-3-foundation
-      - feature/ai-developer-autonomous-core
-      - feature/docker-daemon-preflight
-      - feature/remediation-scope-invariant
-      - feature/remote-anchor-reference-service
-      - feature/postgres-persistence-contract
-      - feature/docker-endpoint-binding
-      - feature/supervisor-cancellation
-      - feature/supervisor-worker-cancellation
-      - feature/docker-socket-peer-identity
-      - feature/strict-worker-cancellation-contract
-      - feature/provider-execution-deadline-contract
-      - feature/lease-loss-provider-cancellation
-      - feature/openrouter-cooperative-cancellation
-      - feature/bounded-provider-response-reading
-      - feature/typed-worker-process-spec
-      - feature/worker-child-bootstrap
   pull_request:
     branches:
       - main
@@ -51,7 +33,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: foundation-ci-${{ github.workflow }}-${{ github.ref }}
+  group: foundation-ci-${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
@@ -60,14 +42,17 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Check out source
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
+
+      - name: Compile Python modules
+        run: python -m compileall -q orchestrator tests
 
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
@@ -98,19 +83,59 @@ jobs:
       TEST_POSTGRES_VERSION: ${{ matrix.postgres-version }}
     steps:
       - name: Check out source
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
+
+      - name: Configure PostgreSQL TLS for verify-full worker integration
+        shell: bash
+        env:
+          POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
+          TEST_POSTGRES_SSLROOTCERT: ${{ runner.temp }}/postgres-test-root.crt
+        run: |
+          set -euo pipefail
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 \
+            -keyout "$RUNNER_TEMP/postgres-server.key" \
+            -out "$TEST_POSTGRES_SSLROOTCERT" \
+            -subj "/CN=localhost" \
+            -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
+            -addext "basicConstraints=critical,CA:TRUE" \
+            -addext "keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign" \
+            -addext "extendedKeyUsage=serverAuth"
+          chmod 600 "$RUNNER_TEMP/postgres-server.key"
+          docker cp "$TEST_POSTGRES_SSLROOTCERT" "$POSTGRES_CONTAINER_ID:/tmp/postgres-server.crt"
+          docker cp "$RUNNER_TEMP/postgres-server.key" "$POSTGRES_CONTAINER_ID:/tmp/postgres-server.key"
+          docker exec --user root "$POSTGRES_CONTAINER_ID" sh -c '
+            install -o postgres -g postgres -m 0644 /tmp/postgres-server.crt "$PGDATA/server.crt"
+            install -o postgres -g postgres -m 0600 /tmp/postgres-server.key "$PGDATA/server.key"
+          '
+          docker exec "$POSTGRES_CONTAINER_ID" psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+            -c "ALTER SYSTEM SET ssl = 'on'" \
+            -c "ALTER SYSTEM SET ssl_cert_file = 'server.crt'" \
+            -c "ALTER SYSTEM SET ssl_key_file = 'server.key'"
+          docker exec --user postgres "$POSTGRES_CONTAINER_ID" sh -c 'pg_ctl reload -D "$PGDATA"'
+          for attempt in $(seq 1 20); do
+            output="$(openssl s_client -connect localhost:5432 -servername localhost \
+              -CAfile "$TEST_POSTGRES_SSLROOTCERT" -verify_return_error </dev/null 2>&1 || true)"
+            if printf '%s' "$output" | grep -q "Verify return code: 0 (ok)"; then
+              exit 0
+            fi
+            sleep 1
+          done
+          printf '%s\\n' "PostgreSQL TLS verify-full certificate check did not succeed."
+          exit 1
 
       - name: Install hash-locked PostgreSQL test driver
         run: 'python -m pip install --require-hashes --only-binary=:all: -r requirements-postgresql-py312-linux-x86_64.lock'
 
       - name: Run real PostgreSQL integration tests
+        env:
+          TEST_POSTGRES_SSLROOTCERT: ${{ runner.temp }}/postgres-test-root.crt
         timeout-minutes: 27
         run: timeout --signal=TERM --kill-after=15s 25m python tests/run_postgresql_integration.py
 
@@ -123,12 +148,12 @@ jobs:
       contents: read
     steps:
       - name: Check out source
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
 
@@ -209,12 +234,12 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Check out source
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
 
@@ -227,4 +252,8 @@ jobs:
           python -m unittest discover -s tests -p "test_windows_process_*.py" -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p "test_windows_subprocess_launcher.py" -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p "test_windows_worker_process_client.py" -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p "test_trusted_windows_worker_process.py" -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -79,7 +79,7 @@ class DockerEngineOrphanCleanupBackendTests(unittest.TestCase):
                 NAMESPACE_LABEL: APP_NAMESPACE,
                 EXECUTION_LABEL: "task-1",
             }},
-            "State": {"Status": "exited"},
+            "State": {"Status": "exited", "FinishedAt": "2026-12-25T18:00:00Z"},
             "Created": "2026-12-22T17:00:00Z",
         }
         self.launcher = FakeDockerLauncher()
@@ -93,6 +93,7 @@ class DockerEngineOrphanCleanupBackendTests(unittest.TestCase):
         self.assertEqual(item.state, "exited")
         self.assertEqual(item.labels[EXECUTION_LABEL], "task-1")
         self.assertIsInstance(item.created_at, int)
+        self.assertIsInstance(item.finished_at, int)
 
     def test_backend_returns_none_only_for_missing_container(self):
         self.probe.payload = None
@@ -149,6 +150,7 @@ class DockerOrphanCleanupTests(unittest.TestCase):
             "exited",
             self.now - 7200,
             "daemon-A",
+            self.now - 7200,
         )
         self.plan = plan_orphan_reconciliation(
             [self.item], expected_daemon_id="daemon-A", now_epoch=self.now,
@@ -244,7 +246,7 @@ class DockerOrphanCleanupTests(unittest.TestCase):
     def test_mapping_proxy_labels_are_supported(self):
         self.backend.items[self.container_id] = ContainerInventoryItem(
             self.container_id, MappingProxyType(dict(self.item.labels)),
-            self.item.state, self.item.created_at, self.item.daemon_id,
+            self.item.state, self.item.created_at, self.item.daemon_id, self.item.finished_at,
         )
         report = self.execute()
         self.assertEqual(report.removed_ids, (self.container_id,))
@@ -306,7 +308,7 @@ class DockerOrphanCleanupTests(unittest.TestCase):
     def test_recent_container_is_not_removed(self):
         self.backend.items[self.container_id] = ContainerInventoryItem(
             self.container_id, dict(self.item.labels), "exited",
-            self.now - 30, self.item.daemon_id,
+            self.now - 30, self.item.daemon_id, self.now - 30,
         )
         report = self.execute()
         self.assertEqual(report.removed_ids, ())

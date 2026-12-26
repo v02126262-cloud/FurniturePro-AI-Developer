@@ -172,6 +172,42 @@ class WorkerIterationTests(unittest.TestCase):
         self.assertEqual(self.queue.get(task_id).status, QueueStatus.BLOCKED)
         self.assertEqual(self.queue.events_for(task_id)[-1].event_type, "blocked")
 
+    def test_worker_blocks_claim_when_post_claim_recovery_inspection_fails(self):
+        from unittest.mock import patch
+        from orchestrator.worker import WorkerError
+
+        task_id = "worker-recovery-inspection-failure"
+        spec = TaskSpec("Fail closed when recovery inspection changes.", "AI Developer", ("orchestrator/worker.py",))
+        run = create_run(spec, task_id)
+        self.store.save(run)
+        self.queue.enqueue(task_id, {
+            "task": spec.task, "project": spec.project,
+            "allowed_paths": list(spec.allowed_paths),
+        })
+        safe_snapshot = {
+            "ok": True,
+            "items": [{
+                "task_id": task_id,
+                "provider_safety": "no_prior_provider_request",
+            }],
+        }
+        with patch(
+            "orchestrator.worker._provider_recovery_report",
+            side_effect=[safe_snapshot, WorkerError("recovery snapshot unavailable")],
+        ):
+            result = run_one_iteration(
+                "worker-recovery-inspection-failure",
+                NeverCalledGateway(), self.queue, self.store, self.approvals,
+            )
+
+        self.assertEqual(result.outcome, "BLOCKED")
+        self.assertEqual(result.reason_code, "RecoveryInspectionFailure")
+        queued = self.queue.get(task_id)
+        self.assertEqual(queued.status, QueueStatus.BLOCKED)
+        self.assertIsNone(queued.worker_id)
+        self.assertIsNone(queued.lease_until)
+        self.assertEqual(self.queue.events_for(task_id)[-1].event_type, "blocked")
+
     def test_worker_blocks_unresolved_provider_request_before_duplicate_call(self):
         task_id = "worker-recovery-unknown"
         spec = TaskSpec("Implement a bounded worker.", "AI Developer", ("orchestrator/worker.py",))

@@ -6,7 +6,7 @@ from orchestrator.docker_orphan_reconciliation import (
     APP_LABEL, APP_NAMESPACE, EXECUTION_LABEL, NAMESPACE_LABEL,
     ContainerInventoryItem, plan_orphan_reconciliation,
 )
-from orchestrator.execution_recovery_journal import SQLiteDockerRecoveryJournal
+from orchestrator.execution_recovery_journal import RecoveryJournalError, SQLiteDockerRecoveryJournal
 from orchestrator.reconciliation_journal_sync import journal_reconciliation_plan
 
 
@@ -24,7 +24,7 @@ class ReconciliationJournalSyncTests(unittest.TestCase):
         candidate = ContainerInventoryItem(
             "a" * 64,
             {APP_LABEL: "true", NAMESPACE_LABEL: APP_NAMESPACE, EXECUTION_LABEL: "exec-candidate"},
-            "exited", self.now - 7200, "daemon-test",
+            "exited", self.now - 7200, "daemon-test", self.now - 7200,
         )
         rejected = ContainerInventoryItem(
             "b" * 64, {}, "exited", self.now - 7200, "daemon-test",
@@ -33,6 +33,24 @@ class ReconciliationJournalSyncTests(unittest.TestCase):
             [candidate, rejected], expected_daemon_id="daemon-test",
             now_epoch=self.now,
         )
+
+    def test_empty_plan_still_validates_worker_time_and_lease_metadata(self):
+        empty = plan_orphan_reconciliation(
+            [], expected_daemon_id="daemon-test", now_epoch=self.now,
+        )
+        invalid_calls = (
+            {"worker_id": "bad worker", "now_epoch": self.now, "lease_seconds": 300},
+            {"worker_id": "planner-1", "now_epoch": -1, "lease_seconds": 300},
+            {"worker_id": "planner-1", "now_epoch": self.now, "lease_seconds": 5},
+            {"worker_id": "planner-1", "now_epoch": True, "lease_seconds": 300},
+            {"worker_id": "planner-1", "now_epoch": 2**63, "lease_seconds": 300},
+        )
+        for kwargs in invalid_calls:
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(RecoveryJournalError):
+                    journal_reconciliation_plan(
+                        self.journal, empty, **kwargs,
+                    )
 
     def test_candidate_and_rejection_are_recorded_in_one_audit_pass(self):
         result = journal_reconciliation_plan(

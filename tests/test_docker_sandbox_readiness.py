@@ -22,6 +22,7 @@ class DockerSandboxReadinessTests(unittest.TestCase):
         )
         invocation = build_docker_invocation(
             spec, plan, "/workspace/job", report.image_digest,
+            execution_id="readiness-attempt-4",
         )
         with patch(
             "orchestrator.docker_sandbox_readiness.verify_docker_host",
@@ -33,7 +34,7 @@ class DockerSandboxReadinessTests(unittest.TestCase):
             result = prepare_docker_sandbox(
                 object(), expected_daemon_id="PINNED", spec=object(),
                 plan=object(), workspace_root="/workspace/job",
-                image_digest=report.image_digest,
+                image_digest=report.image_digest, execution_id="readiness-attempt-4",
             )
         preflight.assert_called_once()
         build.assert_called_once()

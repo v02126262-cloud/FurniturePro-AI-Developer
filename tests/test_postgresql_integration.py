@@ -12,11 +12,14 @@ from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 from threading import Barrier, Event
+from time import monotonic
 import shutil
 import subprocess
 import tempfile
 import uuid
 import unittest
+from unittest.mock import patch
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 try:
     import psycopg
@@ -36,11 +39,20 @@ from orchestrator.free_tier_registry import FreeTierVerificationError
 from orchestrator.github_issue_source import IssueBatch, IssueTask
 from orchestrator.postgresql_issue_intake import PostgreSQLIssueIntake
 from orchestrator.postgresql_approvals import PostgreSQLApprovalLedger
+from orchestrator.postgresql_sandbox_execution_requests import (
+    PostgreSQLSandboxExecutionRequestStore,
+)
+from orchestrator.sandbox_execution_requests import SandboxRequestError
 from orchestrator.postgresql_migrations import MigrationError, PostgreSQLMigrationRunner
+from orchestrator.postgresql_worker_process_slots import (
+    PostgreSQLWorkerProcessSlotRegistry,
+    PostgreSQLWorkerSlotError,
+)
 from orchestrator.postgresql_fenced_run_store import PostgreSQLFencedRunStore
 from orchestrator.postgresql_execution_store import PostgreSQLFencedExecutionStore
 from orchestrator.storage_interfaces import FencedExecutionStore
 from orchestrator.postgresql_handoff_journal import PostgreSQLHandoffJournal
+from orchestrator.postgresql_task_resume import inspect_postgresql_task_resume_state
 from orchestrator.handoff_journal import HandoffJournalError
 from orchestrator.postgresql_free_tier_registry import PostgreSQLFreeTierRegistry
 from orchestrator.postgresql_provider_usage import PostgreSQLProviderUsageLedger
@@ -52,6 +64,7 @@ from orchestrator.postgresql_worker import run_one_postgresql_iteration
 from orchestrator.worker_process_spec import WorkerProcessSpec
 from orchestrator.worker_runtime import run_trusted_worker_runtime
 from orchestrator.worker_child import run_worker_child
+from orchestrator.worker_process_client import run_trusted_postgresql_openrouter_child
 from orchestrator.providers import ProviderConfig, ProviderGateway
 from orchestrator.quota_ledger import DailyQuotaExceeded
 from orchestrator.storage import RunStoreError, SQLiteRunStore
@@ -348,7 +361,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             cls.connect, cls.migration_dir,
         )
         applied = self.migration_runner.apply_all()
-        if tuple(item.version for item in applied) != (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13):
+        if tuple(item.version for item in applied) != tuple(range(1, 16)):
             raise AssertionError("Fresh PostgreSQL schema did not apply all migrations.")
         self.now = datetime.now(timezone.utc)
 
@@ -359,7 +372,247 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         )
         cls.admin.commit()
 
-    def test_trusted_postgresql_child_runtime_runs_idle_iteration_without_provider_call(self):
+    def test_process_slot_registry_bounds_advisory_lock_wait(self):
+        blocker = self.connect()
+        try:
+            blocker.execute(
+                "SELECT pg_advisory_xact_lock(%s,%s)", (731904221, 1),
+            )
+            registry = PostgreSQLWorkerProcessSlotRegistry(
+                self.connect, lock_timeout_ms=150, statement_timeout_ms=1000,
+            )
+            started = monotonic()
+            with self.assertRaises(PostgreSQLWorkerSlotError):
+                registry.reserve(
+                    "integration-lock-timeout", "worker-lock-timeout",
+                    capacity=1, lease_seconds=30,
+                )
+            elapsed = monotonic() - started
+            self.assertLess(elapsed, 2.0)
+        finally:
+            blocker.rollback()
+            blocker.close()
+
+    def test_global_process_slot_capacity_serializes_independent_dispatchers(self):
+        barrier = Barrier(2)
+        registries = (
+            PostgreSQLWorkerProcessSlotRegistry(self.connect),
+            PostgreSQLWorkerProcessSlotRegistry(self.connect),
+        )
+
+        def reserve(index):
+            barrier.wait(timeout=10)
+            return registries[index].reserve(
+                "integration-global-fleet", f"worker-{index}",
+                capacity=1, lease_seconds=30,
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(reserve, (0, 1)))
+
+        winners = [item for item in outcomes if item is not None]
+        self.assertEqual(len(winners), 1)
+        self.assertTrue(registries[0].release(
+            winners[0].reservation_id, winners[0].generation,
+        ))
+        self.assertFalse(registries[0].release(
+            winners[0].reservation_id, winners[0].generation,
+        ))
+
+    def test_supervised_dispatcher_holds_real_postgresql_slot_until_child_exit(self):
+        import orchestrator.supervised_worker_dispatcher as supervised_dispatcher
+
+        worker_id = "integration-dispatcher-" + uuid.uuid4().hex[:8]
+        registry = PostgreSQLWorkerProcessSlotRegistry(self.connect)
+        spec = WorkerProcessSpec(
+            worker_id=worker_id,
+            backend="sqlite",
+            provider_id="openrouter",
+            model_id="openai/gpt-oss-120b:free",
+            api_key_env="OPENROUTER_API_KEY",
+            sqlite_database_path=str(Path(tempfile.gettempdir()) / (worker_id + ".sqlite")),
+            max_iterations=1,
+            execution_timeout_seconds=10,
+            output_limit_bytes=4096,
+        )
+        observed = []
+
+        def fake_child(*args, **kwargs):
+            with self.connect() as connection:
+                row = connection.execute(
+                    """SELECT status,expires_at > clock_timestamp()
+                       FROM worker_process_slot_reservations
+                       WHERE scope_id=%s AND worker_id=%s""",
+                    ("integration-dispatcher-fleet", worker_id),
+                ).fetchone()
+            observed.append(row)
+            self.assertEqual(row, ("active", True))
+            return object()
+
+        launcher_name = (
+            "run_trusted_sqlite_openrouter_windows_child"
+            if os.name == "nt" else "run_trusted_sqlite_openrouter_child"
+        )
+        with patch.object(
+            supervised_dispatcher, launcher_name, side_effect=fake_child,
+        ) as launcher:
+            report = supervised_dispatcher.run_supervised_worker_fleet(
+                [worker_id],
+                lambda _worker_id: spec,
+                lambda _worker_id: ("test-api-key", None),
+                max_parallel_workers=1,
+                slot_registry=registry,
+                slot_scope_id="integration-dispatcher-fleet",
+                global_capacity=1,
+                slot_lease_seconds=30,
+            )
+
+        self.assertEqual(report.workers_succeeded, 1)
+        self.assertEqual(launcher.call_count, 1)
+        self.assertEqual(observed, [("active", True)])
+        with self.connect() as connection:
+            row = connection.execute(
+                """SELECT status,expires_at <= clock_timestamp()
+                   FROM worker_process_slot_reservations
+                   WHERE scope_id=%s AND worker_id=%s""",
+                ("integration-dispatcher-fleet", worker_id),
+            ).fetchone()
+        self.assertEqual(row, ("released", True))
+
+    def test_process_slot_scope_rejects_capacity_changes(self):
+        registry = PostgreSQLWorkerProcessSlotRegistry(self.connect)
+        first = registry.reserve(
+            "integration-fixed-capacity", "worker-fixed-capacity",
+            capacity=2, lease_seconds=30,
+        )
+        self.assertIsNotNone(first)
+        with self.assertRaisesRegex(RuntimeError, "cannot change its configured global capacity"):
+            registry.reserve(
+                "integration-fixed-capacity", "worker-other-capacity",
+                capacity=3, lease_seconds=30,
+            )
+        self.assertTrue(registry.release(first.reservation_id, first.generation))
+
+    def test_process_slot_generation_fences_stale_renewal_and_release(self):
+        registry = PostgreSQLWorkerProcessSlotRegistry(self.connect)
+        first = registry.reserve(
+            "integration-generation-fleet", "worker-generation",
+            capacity=1, lease_seconds=30,
+        )
+        self.assertIsNotNone(first)
+        self.assertTrue(registry.release(first.reservation_id, first.generation))
+
+        second = registry.reserve(
+            "integration-generation-fleet", "worker-generation",
+            capacity=1, lease_seconds=30,
+        )
+        self.assertIsNotNone(second)
+        self.assertEqual(second.generation, first.generation + 1)
+        self.assertFalse(registry.renew(
+            first.reservation_id, first.generation, lease_seconds=30,
+        ))
+        self.assertFalse(registry.release(first.reservation_id, first.generation))
+        self.assertTrue(registry.renew(
+            second.reservation_id, second.generation, lease_seconds=30,
+        ))
+        self.assertTrue(registry.release(
+            second.reservation_id, second.generation,
+        ))
+
+    def test_process_slot_expired_lease_is_reclaimed_with_new_generation(self):
+        registry = PostgreSQLWorkerProcessSlotRegistry(self.connect)
+        first = registry.reserve(
+            "integration-expiry-fleet", "worker-expiry",
+            capacity=1, lease_seconds=30,
+        )
+        self.assertIsNotNone(first)
+        with self.connect() as connection:
+            connection.execute(
+                """UPDATE worker_process_slot_reservations
+                   SET expires_at=clock_timestamp() - interval '1 second'
+                   WHERE reservation_id=%s""",
+                (first.reservation_id,),
+            )
+        second = registry.reserve(
+            "integration-expiry-fleet", "worker-expiry",
+            capacity=1, lease_seconds=30,
+        )
+        self.assertIsNotNone(second)
+        self.assertEqual(second.generation, first.generation + 1)
+        self.assertNotEqual(second.reservation_id, first.reservation_id)
+        self.assertFalse(registry.release(first.reservation_id, first.generation))
+        self.assertTrue(registry.release(second.reservation_id, second.generation))
+
+    def test_process_slot_stale_release_racing_reclaim_cannot_release_new_generation(self):
+        registry = PostgreSQLWorkerProcessSlotRegistry(self.connect)
+        first = registry.reserve(
+            "integration-reclaim-race-fleet", "worker-reclaim-race",
+            capacity=1, lease_seconds=30,
+        )
+        self.assertIsNotNone(first)
+        with self.connect() as connection:
+            connection.execute(
+                """UPDATE worker_process_slot_reservations
+                   SET expires_at=clock_timestamp() - interval '1 second'
+                   WHERE reservation_id=%s""",
+                (first.reservation_id,),
+            )
+
+        barrier = Barrier(2)
+
+        def reclaim():
+            barrier.wait(timeout=10)
+            return registry.reserve(
+                "integration-reclaim-race-fleet", "worker-reclaim-race",
+                capacity=1, lease_seconds=30,
+            )
+
+        def stale_release():
+            barrier.wait(timeout=10)
+            return registry.release(first.reservation_id, first.generation)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            reclaim_future = pool.submit(reclaim)
+            release_future = pool.submit(stale_release)
+            second = reclaim_future.result(timeout=15)
+            stale_release_result = release_future.result(timeout=15)
+
+        self.assertIsNotNone(second)
+        self.assertEqual(second.generation, first.generation + 1)
+        self.assertNotEqual(second.reservation_id, first.reservation_id)
+        # The stale release may win before reclaim, but it must never release
+        # the newly issued generation. The reclaimed reservation stays active.
+        self.assertIn(stale_release_result, (True, False))
+        with self.connect() as connection:
+            row = connection.execute(
+                """SELECT reservation_id,generation,status,
+                          expires_at > clock_timestamp()
+                   FROM worker_process_slot_reservations
+                   WHERE scope_id=%s AND worker_id=%s""",
+                ("integration-reclaim-race-fleet", "worker-reclaim-race"),
+            ).fetchone()
+        self.assertEqual(row, (second.reservation_id, second.generation, "active", True))
+        self.assertTrue(registry.release(second.reservation_id, second.generation))
+
+    def test_process_slot_active_worker_cannot_reserve_twice(self):
+        registry = PostgreSQLWorkerProcessSlotRegistry(self.connect)
+        first = registry.reserve(
+            "integration-duplicate-fleet", "worker-duplicate",
+            capacity=2, lease_seconds=30,
+        )
+        self.assertIsNotNone(first)
+        duplicate = registry.reserve(
+            "integration-duplicate-fleet", "worker-duplicate",
+            capacity=2, lease_seconds=30,
+        )
+        self.assertIsNone(duplicate)
+        self.assertTrue(registry.release(first.reservation_id, first.generation))
+
+    def test_trusted_postgresql_child_process_runs_idle_iteration_with_verify_full(self):
+        ssl_root_cert = os.environ.get("TEST_POSTGRES_SSLROOTCERT")
+        if not ssl_root_cert:
+            self.skipTest("CI TLS root certificate is required for the real PostgreSQL child-process test.")
+
         model_id = "openai/gpt-oss-120b:free"
         registry = PostgreSQLFreeTierRegistry(self.connect)
         registry.record_verification(
@@ -372,46 +625,98 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             source_url="https://example.com/operator-free-tier-evidence",
         )
 
-        spec = WorkerProcessSpec(
-            worker_id="trusted-pg-runtime",
-            backend="postgresql",
-            provider_id="openrouter",
-            model_id=model_id,
-            api_key_env="OPENROUTER_API_KEY",
-            database_url_env="WORKER_DATABASE_URL",
-            max_iterations=1,
-            lease_seconds=60,
-            execution_timeout_seconds=10,
-            output_limit_bytes=4096,
+        # Give the child a dedicated least-privilege login whose default
+        # search_path is this test's isolated schema. The admin DSN is never
+        # passed to the child process.
+        role = "fp_worker_" + uuid.uuid4().hex[:20]
+        password = uuid.uuid4().hex + uuid.uuid4().hex
+        self.admin.execute(
+            sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
+                sql.Identifier(role), sql.Literal(password)
+            )
         )
-        # The child boundary requires verify-full even in tests. This injected
-        # connector deliberately reuses the schema-scoped CI connection rather
-        # than opening a TLS socket; _connect_postgresql TLS behavior is tested
-        # separately at the real libpq connection boundary.
-        worker_dsn = os.environ["TEST_POSTGRES_DSN"]
-        worker_dsn += "&" if "?" in worker_dsn else "?"
-        worker_dsn += "sslmode=verify-full"
-        outcome = run_worker_child(
-            spec.to_json(),
-            environment={
-                "OPENROUTER_API_KEY": "integration-test-placeholder-key",
-                "WORKER_DATABASE_URL": worker_dsn,
-            },
-            allowed_environment_names=("OPENROUTER_API_KEY", "WORKER_DATABASE_URL"),
-            runtime_factory=run_trusted_worker_runtime,
-            postgresql_connect=lambda received_dsn: (
-                self.connect() if received_dsn == worker_dsn
-                else (_ for _ in ()).throw(AssertionError("Unexpected DSN passed to connector."))
-            ),
+        self.admin.execute(
+            sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
+                sql.Identifier("postgres"), sql.Identifier(role)
+            )
         )
-        self.assertEqual(outcome.status, "ok")
-        result = json.loads(outcome.payload)["result"]
-        self.assertEqual(result["worker_id"], "trusted-pg-runtime")
-        self.assertEqual(result["iterations"], 1)
-        self.assertEqual(result["idle"], 1)
-        self.assertEqual(result["executed"], 0)
-        self.assertEqual(result["stop_reason"], "iteration_limit")
-        self.assertNotIn(DSN.encode("utf-8"), outcome.payload)
+        self.admin.execute(
+            sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(
+                sql.Identifier(type(self).schema), sql.Identifier(role)
+            )
+        )
+        self.admin.execute(
+            sql.SQL("GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA {} TO {}").format(
+                sql.Identifier(type(self).schema), sql.Identifier(role)
+            )
+        )
+        self.admin.execute(
+            sql.SQL("GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA {} TO {}").format(
+                sql.Identifier(type(self).schema), sql.Identifier(role)
+            )
+        )
+        self.admin.execute(
+            sql.SQL("ALTER ROLE {} IN DATABASE {} SET search_path = {}").format(
+                sql.Identifier(role),
+                sql.Identifier("postgres"),
+                sql.Literal(type(self).schema),
+            )
+        )
+        self.admin.commit()
+
+        try:
+            admin_url = urlsplit(os.environ["TEST_POSTGRES_DSN"])
+            if not admin_url.hostname or not admin_url.port:
+                raise AssertionError("The PostgreSQL integration DSN must include a host and port.")
+            child_query = dict(parse_qsl(admin_url.query, keep_blank_values=True))
+            child_query.update({
+                "sslmode": "verify-full",
+                "sslrootcert": ssl_root_cert,
+            })
+            child_dsn = urlunsplit((
+                admin_url.scheme,
+                f"{quote(role, safe='')}:{quote(password, safe='')}@{admin_url.hostname}:{admin_url.port}",
+                admin_url.path,
+                urlencode(child_query),
+                "",
+            ))
+
+            spec = WorkerProcessSpec(
+                worker_id="trusted-pg-child-" + uuid.uuid4().hex[:12],
+                backend="postgresql",
+                provider_id="openrouter",
+                model_id=model_id,
+                api_key_env="OPENROUTER_API_KEY",
+                database_url_env="WORKER_DATABASE_URL",
+                max_iterations=1,
+                lease_seconds=60,
+                execution_timeout_seconds=20,
+                output_limit_bytes=4096,
+            )
+            outcome = run_trusted_postgresql_openrouter_child(
+                spec,
+                "integration-test-placeholder-key",
+                child_dsn,
+                cwd=str(Path(__file__).resolve().parents[1]),
+            )
+            self.assertEqual(outcome.response.status, "ok")
+            self.assertEqual(outcome.response.worker_id, spec.worker_id)
+            self.assertEqual(outcome.response.result["worker_id"], spec.worker_id)
+            self.assertEqual(outcome.response.result["iterations"], 1)
+            self.assertEqual(outcome.response.result["idle"], 1)
+            self.assertEqual(outcome.response.result["executed"], 0)
+            self.assertEqual(outcome.response.result["stop_reason"], "iteration_limit")
+            self.assertEqual(outcome.process.exit_code, 0)
+            self.assertFalse(outcome.process.timed_out)
+            self.assertFalse(outcome.process.output_limited)
+        finally:
+            self.admin.execute(
+                sql.SQL("DROP OWNED BY {}").format(sql.Identifier(role))
+            )
+            self.admin.execute(
+                sql.SQL("DROP ROLE {}").format(sql.Identifier(role))
+            )
+            self.admin.commit()
 
     def test_postgresql_handoff_journal_is_idempotent_append_only_and_concurrency_safe(self):
         journal = PostgreSQLHandoffJournal(self.connect)
@@ -471,6 +776,65 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         self.assertTrue(final_report["ok"], final_report["issues"])
         self.assertEqual(final_report["event_count"], 3)
         self.assertEqual(len(final_report["last_hash"]), 64)
+
+    def test_postgresql_handoff_verifier_rejects_disabled_append_only_trigger(self):
+        journal = PostgreSQLHandoffJournal(self.connect)
+        base = {
+            "task_id": "handoff-disabled-trigger",
+            "from_agent": "orchestrator",
+            "to_agent": "technical-lead",
+            "phase": "planning",
+            "artifact_digests": ("d" * 64,),
+            "idempotency_key": "handoff-disabled-trigger-1",
+            "occurred_at": 1_800_000_100,
+        }
+        journal.record_handoff(**base)
+        with self.connect() as connection:
+            connection.execute(
+                "ALTER TABLE agent_handoff_events "
+                "DISABLE TRIGGER agent_handoff_events_no_update_or_delete"
+            )
+        try:
+            report = journal.verify()
+        finally:
+            with self.connect() as connection:
+                connection.execute(
+                    "ALTER TABLE agent_handoff_events "
+                    "ENABLE TRIGGER agent_handoff_events_no_update_or_delete"
+                )
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            {
+                "code": "disabled_append_only_trigger",
+                "detail": "agent_handoff_events_no_update_or_delete",
+            },
+            report["issues"],
+        )
+
+    def test_postgresql_provider_recovery_inspector_rejects_disabled_journal_trigger(self):
+        with self.connect() as connection:
+            connection.execute(
+                "ALTER TABLE provider_request_events "
+                "DISABLE TRIGGER provider_request_no_update_or_delete"
+            )
+        try:
+            report = inspect_postgresql_task_resume_state(self.connect)
+        finally:
+            with self.connect() as connection:
+                connection.execute(
+                    "ALTER TABLE provider_request_events "
+                    "ENABLE TRIGGER provider_request_no_update_or_delete"
+                )
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["provider_safety"], "manual_reconciliation_required")
+        self.assertFalse(report["automatic_provider_retry"])
+        self.assertIn(
+            {
+                "code": "disabled_append_only_trigger",
+                "detail": "provider_request_events.provider_request_no_update_or_delete",
+            },
+            report["issues"],
+        )
 
     def test_postgresql_composite_execution_store_implements_portable_fenced_boundary(self):
         store = PostgreSQLFencedExecutionStore(self.connect)
@@ -1366,7 +1730,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 "SELECT version,migration_name,checksum_sha256 FROM schema_migrations ORDER BY version"
             ).fetchall()
         tables = {row[0] for row in rows}
-        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
+        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
         self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
         self.assertTrue({
             "schema_migrations", "queued_tasks", "queue_events",
@@ -1380,7 +1744,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
     def test_migration_runner_upgrades_every_valid_applied_prefix(self):
         migration_files = sorted(self.migration_dir.glob("*.sql"))
         expected_names = [path.stem for path in migration_files]
-        self.assertEqual(len(migration_files), 13)
+        self.assertEqual(len(migration_files), 15)
 
         for prefix_length in range(1, len(migration_files)):
             with self.subTest(applied_prefix=prefix_length):
@@ -1717,12 +2081,12 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             applied_versions = sorted(
                 record.version for batch in results for record in batch
             )
-            self.assertEqual(applied_versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
+            self.assertEqual(applied_versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
             with connect_isolated() as connection:
                 rows = connection.execute(
                     "SELECT version FROM schema_migrations ORDER BY version"
                 ).fetchall()
-            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
+            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
         finally:
             with psycopg.connect(DSN) as admin:
                 admin.execute(
@@ -1769,7 +2133,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect_source, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15))
 
             with connect_source() as connection:
                 connection.execute(
@@ -1893,7 +2257,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ("backup-restore-task",),
                 ).fetchone()[0]
                 expected_table_rows = {
-                    "schema_migrations": 13,
+                    "schema_migrations": 15,
                     "agent_handoff_events": 0,
                     "queued_tasks": 1,
                     "queue_events": 1,
@@ -1921,7 +2285,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ).fetchone()[0]
                     restored_table_rows[table_name] = count
             self.assertEqual(restored_table_rows, expected_table_rows)
-            self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
+            self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
             self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
             self.assertEqual(run, ('{"task":"backup probe"}', '{"phase":"complete"}', '{"lead":"test"}'))
             self.assertEqual(artifact, ("durable evidence",))
@@ -3396,7 +3760,7 @@ COMMIT;
         try:
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15))
 
             task_id = "postgres-process-race-" + uuid.uuid4().hex[:12]
             run = make_run(task_id)
@@ -4369,6 +4733,120 @@ COMMIT;
             reservation, 20, 10, now=self.now + timedelta(seconds=3),
         )
         self.assertEqual(usage["total_tokens"], 30)
+
+
+    def _create_postgresql_sandbox_request(self):
+        task_id = "pg-sandbox-" + uuid.uuid4().hex[:12]
+        request_id = "sandbox-" + uuid.uuid4().hex[:12]
+        PostgreSQLTaskQueue(self.connect).enqueue(task_id, {
+            "task": "Run an isolated, bounded validation",
+            "project": "PostgreSQL sandbox integration",
+            "allowed_paths": ["reports"],
+        }, now=self.now)
+        scope_digest = "a" * 64
+        request_json = {
+            "task_spec_digest": scope_digest,
+            "plan": {"steps": ["validate", "report"]},
+            "source_revision": "git:" + "b" * 40,
+            "image_digest": "sha256:" + "c" * 64,
+            "command": ["python", "-m", "pytest"],
+            "resource_limits": {"cpu": 1, "memory_mb": 512},
+            "writable_paths": ["reports/"],
+        }
+        store = PostgreSQLSandboxExecutionRequestStore(self.connect)
+        request = store.create_revision(
+            request_id, 1, task_id, scope_digest, request_json,
+            "operator", now_epoch=int(self.now.timestamp()),
+        )
+        return store, request, scope_digest
+
+    def test_postgresql_sandbox_execution_request_lifecycle_requires_latest_human_approval(self):
+        store, request, scope_digest = self._create_postgresql_sandbox_request()
+        self.assertEqual(request.state, "proposed")
+        store.transition(
+            request.request_id, 1, "proposed", "awaiting_human_approval",
+            "operator", now_epoch=int(self.now.timestamp()) + 1,
+        )
+        approvals = PostgreSQLApprovalLedger(self.connect)
+        approval = approvals.record_decision(
+            request.task_id, ApprovalStage.SANDBOX_EXECUTION,
+            "reviewer", scope_digest, True, now=self.now + timedelta(seconds=2),
+        )
+        linked = store.link_human_approval(
+            request.request_id, 1, approval.approval_id,
+            "reviewer", scope_digest, now_epoch=int(self.now.timestamp()) + 3,
+        )
+        self.assertEqual(linked.state, "approved")
+        self.assertEqual(linked.approval_event_id, approval.approval_id)
+        executing = store.transition(
+            request.request_id, 1, "approved", "executing",
+            "orchestrator", now_epoch=int(self.now.timestamp()) + 4,
+        )
+        self.assertEqual(executing.state, "executing")
+        completed = store.transition(
+            request.request_id, 1, "executing", "completed",
+            "orchestrator", now_epoch=int(self.now.timestamp()) + 5,
+        )
+        self.assertEqual(completed.state, "completed")
+        event_types = [event.event_type for event in store.events(request.request_id, 1)]
+        self.assertEqual(
+            event_types,
+            ["request_created", "state_changed", "approval_linked", "state_changed", "state_changed"],
+        )
+
+    def test_postgresql_sandbox_execution_request_rejects_revoked_approval(self):
+        store, request, scope_digest = self._create_postgresql_sandbox_request()
+        store.transition(
+            request.request_id, 1, "proposed", "awaiting_human_approval",
+            "operator", now_epoch=int(self.now.timestamp()) + 1,
+        )
+        approvals = PostgreSQLApprovalLedger(self.connect)
+        approval = approvals.record_decision(
+            request.task_id, ApprovalStage.SANDBOX_EXECUTION,
+            "reviewer", scope_digest, True, now=self.now + timedelta(seconds=2),
+        )
+        store.link_human_approval(
+            request.request_id, 1, approval.approval_id,
+            "reviewer", scope_digest, now_epoch=int(self.now.timestamp()) + 3,
+        )
+        approvals.record_decision(
+            request.task_id, ApprovalStage.SANDBOX_EXECUTION,
+            "reviewer", scope_digest, False, now=self.now + timedelta(seconds=4),
+        )
+        with self.assertRaises(SandboxRequestError):
+            store.transition(
+                request.request_id, 1, "approved", "executing",
+                "orchestrator", now_epoch=int(self.now.timestamp()) + 5,
+            )
+        self.assertEqual(store.get(request.request_id, 1).state, "approved")
+
+    def test_postgresql_sandbox_execution_request_history_is_append_only(self):
+        store, request, _ = self._create_postgresql_sandbox_request()
+        with self.assertRaises(psycopg.Error):
+            with self.connect() as connection:
+                connection.execute(
+                    "UPDATE sandbox_execution_requests SET request_digest=%s "
+                    "WHERE request_id=%s AND revision=1",
+                    ("f" * 64, request.request_id),
+                )
+        with self.assertRaises(psycopg.Error):
+            with self.connect() as connection:
+                connection.execute(
+                    "DELETE FROM sandbox_execution_requests WHERE request_id=%s",
+                    (request.request_id,),
+                )
+        with self.assertRaises(psycopg.Error):
+            with self.connect() as connection:
+                connection.execute(
+                    "UPDATE sandbox_execution_request_events SET actor_id='tampered' "
+                    "WHERE request_id=%s",
+                    (request.request_id,),
+                )
+        self.assertEqual(store.get(request.request_id, 1).state, "proposed")
+        self.assertEqual(
+            [event.event_type for event in store.events(request.request_id, 1)],
+            ["request_created"],
+        )
 
 
 if __name__ == "__main__":

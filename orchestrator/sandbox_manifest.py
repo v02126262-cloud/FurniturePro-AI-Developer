@@ -12,6 +12,7 @@ from .task_contract import TaskSpec
 @dataclass(frozen=True)
 class SandboxManifest:
     task_id: str
+    execution_id: str
     image_digest: str
     workspace_root: str
     workspace_content_digest: str
@@ -23,6 +24,7 @@ class SandboxManifest:
     def to_dict(self) -> dict[str, object]:
         return {
             "task_id": self.task_id,
+            "execution_id": self.execution_id,
             "image_digest": self.image_digest,
             "workspace_root": self.workspace_root,
             "workspace_content_sha256": self.workspace_content_digest,
@@ -52,17 +54,19 @@ def build_sandbox_manifest(
     *,
     cpu_count: int = 1,
     pids_limit: int = 64,
+    execution_id: str | None = None,
 ) -> SandboxManifest:
     """Validate the exact runtime and return its reviewable approval fingerprint."""
     invocation = build_docker_invocation(
         spec, plan, workspace_root, image_digest,
-        cpu_count=cpu_count, pids_limit=pids_limit,
+        cpu_count=cpu_count, pids_limit=pids_limit, execution_id=execution_id,
     )
     workspace = verify_workspace_mounts(spec, plan, workspace_root)
     content_digest = workspace_content_fingerprint(spec, plan, workspace_root)
     fingerprint = docker_sandbox_fingerprint(spec, plan, invocation, content_digest)
     return SandboxManifest(
-        task_id=plan.task_id, image_digest=image_digest, workspace_root=invocation.workspace_root,
+        task_id=plan.task_id, execution_id=invocation.execution_id,
+        image_digest=image_digest, workspace_root=invocation.workspace_root,
         workspace_content_digest=content_digest, approval_fingerprint=fingerprint,
         invocation=invocation, workspace=workspace, plan=plan,
     )

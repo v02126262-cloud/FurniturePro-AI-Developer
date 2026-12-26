@@ -41,6 +41,9 @@ class WorkerChildEntryTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][0], (dsn,))
         self.assertEqual(calls[0][1]["connect_timeout"], 10)
+        self.assertIn("-c statement_timeout=90000", calls[0][1]["options"])
+        self.assertIn("-c lock_timeout=30000", calls[0][1]["options"])
+        self.assertIn("-c idle_in_transaction_session_timeout=120000", calls[0][1]["options"])
         self.assertEqual(calls[0][1]["application_name"], "furniturepro-worker-child")
 
     def test_fixed_entrypoint_allowlists_postgresql_dsn_for_trusted_runtime_only(self):

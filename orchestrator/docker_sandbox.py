@@ -14,11 +14,31 @@ from pathlib import PurePosixPath
 
 from .sandbox import SandboxPlan, SandboxPolicyError, build_sandbox_plan
 from .task_contract import TaskSpec
+from .task_queue import LeaseClaim
 
 _IMAGE_DIGEST = re.compile(r"^[A-Za-z0-9._/-]+@sha256:[0-9a-f]{64}$")
 _SAFE_HOST_PATH = re.compile(r"^/[A-Za-z0-9_./ -]+$")
 _SAFE_RELATIVE_PATH = re.compile(r"^[A-Za-z0-9_./ -]+$")
+_EXECUTION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _BUILDER_SEAL = object()
+
+
+def build_worker_execution_id(task_id: str, lease_generation: int) -> str:
+    """Return a bounded, collision-resistant identity for one fenced worker attempt."""
+    if not isinstance(task_id, str) or not task_id.strip():
+        raise DockerSandboxError("A non-empty task ID is required for worker execution identity.")
+    if isinstance(lease_generation, bool) or not isinstance(lease_generation, int) or lease_generation < 1:
+        raise DockerSandboxError("Worker lease generation must be a positive integer.")
+    task_digest = hashlib.sha256(task_id.encode("utf-8")).hexdigest()[:32]
+    return f"exec-{task_digest}-g{lease_generation}"
+
+
+
+def build_worker_execution_id_from_claim(claim: LeaseClaim) -> str:
+    """Derive sandbox identity only from the original generation-bearing queue claim."""
+    if not isinstance(claim, LeaseClaim):
+        raise DockerSandboxError("The original generation-bearing LeaseClaim is required.")
+    return build_worker_execution_id(claim.task_id, claim.lease_generation)
 
 
 class DockerSandboxError(ValueError):
@@ -29,6 +49,7 @@ class DockerSandboxError(ValueError):
 class DockerSandboxInvocation:
     argv: tuple[str, ...]
     image: str
+    execution_id: str
     workspace_mount: str
     writable_mounts: tuple[str, ...]
     workspace_root: str
@@ -93,6 +114,7 @@ def build_docker_invocation(
     *,
     cpu_count: int = 1,
     pids_limit: int = 64,
+    execution_id: str | None = None,
 ) -> DockerSandboxInvocation:
     """Create a hardened docker run argv tuple; never starts Docker."""
     if not isinstance(spec, TaskSpec) or not isinstance(plan, SandboxPlan):
@@ -108,6 +130,10 @@ def build_docker_invocation(
         raise DockerSandboxError("SandboxPlan differs from the canonical sandbox policy result.")
     if not _IMAGE_DIGEST.fullmatch(image_digest):
         raise DockerSandboxError("The sandbox image must be pinned by an immutable sha256 digest.")
+    if execution_id is None:
+        execution_id = plan.task_id
+    if not isinstance(execution_id, str) or not _EXECUTION_ID.fullmatch(execution_id):
+        raise DockerSandboxError("A canonical per-attempt execution ID is required.")
     if (
         not isinstance(workspace_root, str)
         or not workspace_root.startswith("/")
@@ -147,7 +173,7 @@ def build_docker_invocation(
         "--ulimit", "nofile=256:256",
         "--ulimit", f"fsize={plan.file_size_limit_bytes}:{plan.file_size_limit_bytes}",
         "--label", "com.furniturepro.ai-developer.managed=true",
-        "--label", "com.furniturepro.ai-developer.execution-id=" + plan.task_id,
+        "--label", "com.furniturepro.ai-developer.execution-id=" + execution_id,
         "--label", "com.furniturepro.ai-developer.namespace=worker-sandbox-v1",
         "--workdir", "/workspace",
         "--entrypoint", plan.argv[0],
@@ -159,7 +185,8 @@ def build_docker_invocation(
     args.append(image_digest)
     args.extend(plan.argv[1:])
     invocation = DockerSandboxInvocation(
-        argv=tuple(args), image=image_digest, workspace_mount=workspace_mount,
+        argv=tuple(args), image=image_digest, execution_id=execution_id,
+        workspace_mount=workspace_mount,
         writable_mounts=tuple(writable_mounts), workspace_root=root,
         cpu_count=cpu_count, pids_limit=pids_limit,
     )
@@ -182,6 +209,7 @@ def docker_sandbox_fingerprint(
     expected = build_docker_invocation(
         spec, plan, invocation.workspace_root, invocation.image,
         cpu_count=invocation.cpu_count, pids_limit=invocation.pids_limit,
+        execution_id=invocation.execution_id,
     )
     if expected != invocation:
         raise DockerSandboxError("Docker invocation differs from the canonical hardened command.")
@@ -199,6 +227,7 @@ def docker_sandbox_fingerprint(
         "network_enabled": plan.network_enabled,
         "shell_enabled": plan.shell_enabled,
         "image_digest": invocation.image,
+        "execution_id": invocation.execution_id,
         "workspace_root": invocation.workspace_root,
         "workspace_content_digest": workspace_content_digest,
         "docker_argv": list(invocation.argv),
