@@ -17,16 +17,20 @@ configuration. Do not discover the expected ID from the same untrusted socket
 and then treat it as the operator's pin.
 
 ```python
+import time
+
 from orchestrator.docker_engine_probe import DockerEngineAPIProbe
 from orchestrator.worker_fleet_recovery_scan import inspect_worker_fleet_recovery
 
+# Load this exact ID from trusted operator/deployment configuration.
+EXPECTED_DAEMON_ID = "replace-with-operator-pinned-daemon-id"
 probe = DockerEngineAPIProbe("/run/user/1000/docker.sock")
 report = inspect_worker_fleet_recovery(
     probe,
     create_intent_journal_path="/var/lib/furniturepro/create-intents.sqlite",
     recovery_journal_path="/var/lib/furniturepro/recovery.sqlite",
-    expected_daemon_id="<operator-pinned-daemon-id>",
-    now_epoch=<current-unix-time>,
+    expected_daemon_id=EXPECTED_DAEMON_ID,
+    now_epoch=int(time.time()),
 )
 if report["ok"] is not True:
     raise RuntimeError(f"Recovery inspection failed: {report['reason']}")
