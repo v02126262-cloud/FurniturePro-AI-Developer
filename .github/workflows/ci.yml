@@ -28,7 +28,6 @@ on:
       - feature/typed-worker-process-spec
       - feature/worker-child-bootstrap
       - feature/supervised-worker-fleet-refresh-3
-      - fix/linux-worker-pgid-containment-boundary
   workflow_dispatch:
 
 permissions:
