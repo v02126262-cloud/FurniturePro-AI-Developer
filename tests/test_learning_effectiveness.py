@@ -68,6 +68,22 @@ class LearningEffectivenessTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             evaluate_learning_effectiveness((baseline[0],), candidate)
 
+    def test_rejects_malformed_identifiers_before_comparison(self):
+        baseline, candidate = self.pair()
+        for field, value in (
+            ("task_id", []),
+            ("provider_id", ""),
+            ("reviewer_id", []),
+            ("output_digest", []),
+        ):
+            with self.subTest(field=field):
+                changed = list(baseline)
+                changed[0] = HumanBenchmarkReview(
+                    **{**changed[0].__dict__, field: value}
+                )
+                with self.assertRaises(ValueError):
+                    evaluate_learning_effectiveness(changed, candidate)
+
     def test_rejects_same_output_digest(self):
         baseline, candidate = self.pair()
         same = tuple(self.review(item.reviewer_id, item.weighted_score, "b" * 64)
