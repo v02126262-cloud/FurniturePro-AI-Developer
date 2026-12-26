@@ -5,6 +5,7 @@ from pathlib import Path
 
 from orchestrator.docker_create_intent_journal import (
     DockerCreateIntentError, SQLiteDockerCreateIntentJournal,
+    read_docker_create_intents,
 )
 
 
@@ -168,6 +169,16 @@ class SQLiteDockerCreateIntentJournalTests(unittest.TestCase):
                 with self.subTest(limit=limit):
                     with self.assertRaises(DockerCreateIntentError):
                         journal.list_intents(limit=limit)
+
+    def test_read_only_inventory_does_not_initialize_missing_schema(self):
+        self.path.touch()
+        with self.assertRaisesRegex(DockerCreateIntentError, "projection table is missing"):
+            read_docker_create_intents(self.path)
+        with sqlite3.connect(self.path) as connection:
+            tables = connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        self.assertEqual(tables, [])
 
     def test_append_only_event_log(self):
         with SQLiteDockerCreateIntentJournal(self.path) as journal:
