@@ -1,9 +1,10 @@
 """Linux parent-death and isolated-process-group cleanup for the fixed worker.
 
 PR_SET_PDEATHSIG is installed before importing the worker runtime. The parent
-death signal invokes a handler that kills the worker's isolated process group,
-including ordinary descendants that do not inherit PDEATHSIG. This is not a
-cgroup boundary: a descendant that deliberately creates a new session can escape.
+death signal invokes a handler that kills the original worker process group and
+the worker PID, including ordinary descendants that do not inherit PDEATHSIG.
+This is not a cgroup boundary: a descendant can escape by calling setpgid() or
+setsid() to leave the original process group. Treat group cleanup as best-effort.
 """
 from __future__ import annotations
 
@@ -82,11 +83,22 @@ def install_linux_parent_death_signal(
     if os.getpgrp() != os.getpid():
         raise ParentDeathProtectionError("Worker must own an isolated process group.")
 
+    # Capture the original PGID once. Never derive the cleanup target from
+    # getpgrp() inside the signal handler: worker code can change its own PGID.
+    worker_pgid = os.getpgrp()
+
     def terminate_worker_process_group(_signum, _frame) -> None:
         try:
-            os.killpg(os.getpgrp(), signal.SIGKILL)
+            os.killpg(worker_pgid, signal.SIGKILL)
         except OSError:
+            pass
+        # Also kill the worker itself if it moved out of the original group.
+        # Descendants that independently changed PGID/session remain outside
+        # this best-effort boundary and require cgroup-level containment.
+        try:
             os.kill(os.getpid(), signal.SIGKILL)
+        except OSError:
+            pass
 
     try:
         signal.signal(signal.SIGUSR1, terminate_worker_process_group)
