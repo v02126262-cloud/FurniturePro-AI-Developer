@@ -100,6 +100,39 @@ class DockerCreateIntentJournalVerifierTests(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertIn("orphan_event", {item["code"] for item in report["issues"]})
 
+    def test_event_timestamp_regression_is_reported(self):
+        with SQLiteDockerCreateIntentJournal(self.path) as journal:
+            journal.begin_create("exec-a", "daemon-A", 1, now_epoch=100)
+            journal.mark_ambiguous(
+                "exec-a", "daemon-A", 1, now_epoch=110, reason="lost response",
+            )
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER docker_create_intent_events_no_update")
+            connection.execute(
+                "UPDATE docker_create_intent_events SET occurred_at=90 "
+                "WHERE event_type='create_ambiguous'"
+            )
+        report = verify_docker_create_intent_journal(self.path)
+        self.assertFalse(report["ok"])
+        self.assertIn("event_timestamp_regression", {item["code"] for item in report["issues"]})
+
+    def test_unknown_ambiguity_payload_fields_are_rejected(self):
+        with SQLiteDockerCreateIntentJournal(self.path) as journal:
+            journal.begin_create("exec-a", "daemon-A", 1, now_epoch=100)
+            journal.mark_ambiguous(
+                "exec-a", "daemon-A", 1, now_epoch=110, reason="lost response",
+            )
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER docker_create_intent_events_no_update")
+            connection.execute(
+                "UPDATE docker_create_intent_events SET payload_json=? "
+                "WHERE event_type='create_ambiguous'",
+                ('{"reason":"lost response","unreviewed":"extra"}',),
+            )
+        report = verify_docker_create_intent_journal(self.path)
+        self.assertFalse(report["ok"])
+        self.assertIn("invalid_ambiguity_payload", {item["code"] for item in report["issues"]})
+
     def test_row_limit_fails_closed(self):
         with SQLiteDockerCreateIntentJournal(self.path) as journal:
             journal.begin_create("exec-a", "daemon-A", 1, now_epoch=100)
