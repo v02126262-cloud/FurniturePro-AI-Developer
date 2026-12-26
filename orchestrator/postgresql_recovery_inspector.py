@@ -88,22 +88,37 @@ def verify_postgresql_recovery_journal(
             }
 
         required_triggers = {
-            "docker_recovery_executions": (
-                "docker_recovery_executions_insert_guard",
-                "docker_recovery_executions_transition_guard",
-                "docker_recovery_executions_no_delete",
-                "docker_recovery_executions_no_truncate",
-            ),
-            "docker_recovery_events": (
-                "docker_recovery_events_claim_guard",
-                "docker_recovery_events_no_update_or_delete",
-                "docker_recovery_events_no_truncate",
-            ),
+            "docker_recovery_executions": {
+                "docker_recovery_executions_insert_guard": (
+                    7, "guard_docker_recovery_execution_insert",
+                ),
+                "docker_recovery_executions_transition_guard": (
+                    19, "guard_docker_recovery_execution_transition",
+                ),
+                "docker_recovery_executions_no_delete": (
+                    11, "reject_append_only_mutation",
+                ),
+                "docker_recovery_executions_no_truncate": (
+                    34, "reject_append_only_mutation",
+                ),
+            },
+            "docker_recovery_events": {
+                "docker_recovery_events_claim_guard": (
+                    7, "guard_docker_recovery_event_claim",
+                ),
+                "docker_recovery_events_no_update_or_delete": (
+                    27, "reject_append_only_mutation",
+                ),
+                "docker_recovery_events_no_truncate": (
+                    34, "reject_append_only_mutation",
+                ),
+            },
         }
         cursor.execute(
-            """SELECT c.relname,t.tgname,t.tgenabled
+            """SELECT c.relname,t.tgname,t.tgenabled,t.tgtype,p.proname
                FROM pg_trigger t
                JOIN pg_class c ON c.oid=t.tgrelid
+               JOIN pg_proc p ON p.oid=t.tgfoid
                WHERE t.tgrelid IN (
                    to_regclass('docker_recovery_executions'),
                    to_regclass('docker_recovery_events')
@@ -111,19 +126,27 @@ def verify_postgresql_recovery_journal(
                  AND NOT t.tgisinternal"""
         )
         trigger_states = {
-            (table, name): enabled for table, name, enabled in cursor.fetchall()
+            (table, name): (enabled, int(trigger_type), function_name)
+            for table, name, enabled, trigger_type, function_name in cursor.fetchall()
         }
-        for table, names in required_triggers.items():
-            for name in names:
-                enabled = trigger_states.get((table, name))
-                if enabled is None:
+        for table, required in required_triggers.items():
+            for name, (expected_type, expected_function) in required.items():
+                state = trigger_states.get((table, name))
+                if state is None:
                     issues.append({
                         "code": "missing_required_trigger",
                         "detail": f"{table}.{name}",
                     })
-                elif enabled not in ("O", "A"):
+                    continue
+                enabled, trigger_type, function_name = state
+                if enabled not in ("O", "A"):
                     issues.append({
                         "code": "disabled_required_trigger",
+                        "detail": f"{table}.{name}",
+                    })
+                if trigger_type != expected_type or function_name != expected_function:
+                    issues.append({
+                        "code": "invalid_required_trigger_definition",
                         "detail": f"{table}.{name}",
                     })
 
