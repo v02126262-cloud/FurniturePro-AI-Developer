@@ -128,6 +128,24 @@ class WorkerFleetRecoveryScanTests(unittest.TestCase):
         self.assertEqual(probe.daemon_reads, 0)
         self.assertEqual(probe.inspect_calls, 0)
 
+    def test_create_intent_pinned_to_another_daemon_is_not_correlated(self):
+        import sqlite3
+        with sqlite3.connect(self.create_path) as connection:
+            connection.execute("DROP TRIGGER docker_create_intent_events_no_update")
+            connection.execute(
+                "UPDATE docker_create_intent_events SET daemon_id='daemon-B' "
+                "WHERE execution_id='exec-a'"
+            )
+            connection.execute(
+                "UPDATE docker_create_intents SET daemon_id='daemon-B' "
+                "WHERE execution_id='exec-a'"
+            )
+        container_id = "a" * 64
+        report = self.scan(FakeProbe(((container_id, "exec-a", True, "running"),)))
+        self.assertEqual(report["intents"][0]["classification"], "intent_daemon_mismatch")
+        self.assertIn("create_intent_daemon_mismatch", report["intents"][0]["flags"])
+        self.assertEqual(report["intents"][0]["live_matching_container_ids"], ())
+
     def test_daemon_mismatch_aborts_scan(self):
         class WrongDaemonProbe(FakeProbe):
             def daemon_info(self):
