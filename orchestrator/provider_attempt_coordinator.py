@@ -249,6 +249,97 @@ class SQLiteProviderAttemptCoordinator:
         if not exact_identity or not valid_usage:
             raise ProviderAttemptError("The terminal token event does not match exact immutable usage evidence.")
 
+    def mark_dispatch_intent(
+        self, attempt_id: str, now: datetime | None = None,
+    ) -> PreparedProviderAttempt:
+        """Atomically mark provider dispatch in both coordinator and token journals."""
+        if not isinstance(attempt_id, str) or not _ATTEMPT_ID.fullmatch(attempt_id):
+            raise ValueError("attempt_id must be 1-128 safe ASCII characters.")
+        moment = self._utc(now)
+        db = self.connection
+        if db.in_transaction:
+            raise ProviderAttemptError("Coordinator requires an idle connection; nested transactions are refused.")
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            attempt = db.execute(
+                "SELECT * FROM provider_attempts WHERE attempt_id=?", (attempt_id,)
+            ).fetchone()
+            if attempt is None:
+                raise ProviderAttemptError("The provider attempt does not exist.")
+            if attempt["state"] == "dispatch_intent":
+                if attempt["token_reservation_id"]:
+                    self._validate_token_reservation_replay(
+                        db, attempt["token_reservation_id"], attempt_id,
+                        attempt["provider_id"], attempt["model_id"], attempt["utc_date"],
+                        attempt["reserved_max_tokens"],
+                    )
+                db.commit()
+                return PreparedProviderAttempt(
+                    attempt_id, attempt["task_id"], attempt["worker_id"],
+                    attempt["lease_generation"], attempt["provider_id"], attempt["model_id"],
+                    attempt["utc_date"], attempt["daily_request_count"], attempt["state"],
+                    attempt["token_reservation_id"], attempt["reserved_max_tokens"],
+                )
+            if attempt["state"] != "prepared":
+                raise ProviderAttemptError("Only a prepared provider attempt can enter dispatch.")
+            reservation_id = attempt["token_reservation_id"]
+            if reservation_id:
+                if not self._token_schema_columns(db):
+                    raise ProviderAttemptError("The token reservation ledger schema is incompatible.")
+                reservation = db.execute(
+                    """SELECT provider_id,model_id,utc_date,reserved_tokens,attempt_id
+                       FROM provider_token_reservations WHERE reservation_id=?""",
+                    (reservation_id,),
+                ).fetchone()
+                if reservation is None or (
+                    reservation["provider_id"] != attempt["provider_id"]
+                    or reservation["model_id"] != attempt["model_id"]
+                    or reservation["utc_date"] != attempt["utc_date"]
+                    or reservation["reserved_tokens"] != attempt["reserved_max_tokens"]
+                    or reservation["attempt_id"] != attempt_id
+                ):
+                    raise ProviderAttemptError("The active token reservation does not match the provider attempt.")
+                prior = db.execute(
+                    """SELECT COUNT(*) FROM provider_token_reservation_events
+                       WHERE reservation_id=? AND event_type='dispatch_intent'""",
+                    (reservation_id,),
+                ).fetchone()[0]
+                if prior:
+                    raise ProviderAttemptError("The token journal already has dispatch intent while the attempt is prepared.")
+                db.execute(
+                    """INSERT INTO provider_token_reservation_events
+                       (reservation_id,provider_id,model_id,utc_date,event_type,token_count,
+                        recorded_at,attempt_id)
+                       VALUES (?,?,?,?, 'dispatch_intent',0,?,?)""",
+                    (reservation_id, attempt["provider_id"], attempt["model_id"],
+                     attempt["utc_date"], moment.isoformat(), attempt_id),
+                )
+            db.execute(
+                """UPDATE provider_attempts SET state='dispatch_intent',updated_at=?
+                   WHERE attempt_id=? AND state='prepared'""",
+                (moment.isoformat(), attempt_id),
+            )
+            if db.execute("SELECT changes()").fetchone()[0] != 1:
+                raise ProviderAttemptError("The provider attempt changed during dispatch preparation.")
+            db.commit()
+            return PreparedProviderAttempt(
+                attempt_id, attempt["task_id"], attempt["worker_id"],
+                attempt["lease_generation"], attempt["provider_id"], attempt["model_id"],
+                attempt["utc_date"], attempt["daily_request_count"], "dispatch_intent",
+                reservation_id, attempt["reserved_max_tokens"],
+            )
+        except ProviderAttemptError:
+            db.rollback()
+            raise
+        except sqlite3.Error as exc:
+            db.rollback()
+            raise ProviderAttemptError(
+                f"Could not persist provider dispatch intent: {type(exc).__name__}"
+            ) from exc
+        except Exception:
+            db.rollback()
+            raise
+
     @staticmethod
     def _utc(now: datetime | None) -> datetime:
         moment = now or datetime.now(timezone.utc)
