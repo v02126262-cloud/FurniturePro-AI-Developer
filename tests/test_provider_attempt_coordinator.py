@@ -87,6 +87,70 @@ class SQLiteProviderAttemptCoordinatorTests(unittest.TestCase):
         self.assertEqual(db.execute("SELECT COUNT(*) FROM provider_token_reservations").fetchone()[0], 1)
         db.close()
 
+    def test_dispatch_intent_is_atomic_and_idempotent(self):
+        self._configure_token_budget()
+        db = sqlite3.connect(self.path)
+        coordinator = SQLiteProviderAttemptCoordinator(db)
+        prepared = self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=250)
+        dispatched = coordinator.mark_dispatch_intent(prepared.attempt_id, self.now)
+        replay = coordinator.mark_dispatch_intent(prepared.attempt_id, self.now)
+        self.assertEqual(dispatched.state, "dispatch_intent")
+        self.assertEqual(replay, dispatched)
+        self.assertEqual(
+            db.execute(
+                "SELECT COUNT(*) FROM provider_token_reservation_events "
+                "WHERE reservation_id=? AND event_type='dispatch_intent'",
+                (prepared.token_reservation_id,),
+            ).fetchone()[0],
+            1,
+        )
+        self.assertEqual(
+            db.execute("SELECT state FROM provider_attempts WHERE attempt_id=?",
+                       (prepared.attempt_id,)).fetchone()[0],
+            "dispatch_intent",
+        )
+        db.close()
+
+    def test_dispatch_intent_rolls_back_both_journals_on_trigger_rejection(self):
+        self._configure_token_budget()
+        db = sqlite3.connect(self.path)
+        coordinator = SQLiteProviderAttemptCoordinator(db)
+        prepared = self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=250)
+        db.execute("""CREATE TRIGGER reject_dispatch BEFORE INSERT ON provider_token_reservation_events
+                      WHEN NEW.event_type='dispatch_intent'
+                      BEGIN SELECT RAISE(ABORT, 'injected dispatch failure'); END""")
+        db.commit()
+        with self.assertRaisesRegex(ProviderAttemptError, "persist provider dispatch intent"):
+            coordinator.mark_dispatch_intent(prepared.attempt_id, self.now)
+        self.assertEqual(
+            db.execute("SELECT state FROM provider_attempts WHERE attempt_id=?",
+                       (prepared.attempt_id,)).fetchone()[0],
+            "prepared",
+        )
+        self.assertEqual(
+            db.execute("SELECT COUNT(*) FROM provider_token_reservation_events WHERE event_type='dispatch_intent'").fetchone()[0],
+            0,
+        )
+        db.close()
+
+    def test_dispatch_intent_rejects_terminal_or_missing_reservation(self):
+        self._configure_token_budget()
+        db = sqlite3.connect(self.path)
+        coordinator = SQLiteProviderAttemptCoordinator(db)
+        prepared = self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=250)
+        db.execute("DELETE FROM provider_token_reservations WHERE reservation_id=?",
+                   (prepared.token_reservation_id,))
+        db.execute("DROP TRIGGER provider_token_reservation_delete_requires_terminal")
+        db.commit()
+        with self.assertRaisesRegex(ProviderAttemptError, "active token reservation"):
+            coordinator.mark_dispatch_intent(prepared.attempt_id, self.now)
+        self.assertEqual(
+            db.execute("SELECT state FROM provider_attempts WHERE attempt_id=?",
+                       (prepared.attempt_id,)).fetchone()[0],
+            "prepared",
+        )
+        db.close()
+
     def test_token_reservation_replay_after_settlement_keeps_original_identity(self):
         self._configure_token_budget()
         db = sqlite3.connect(self.path)
