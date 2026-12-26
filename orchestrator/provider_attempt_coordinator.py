@@ -32,7 +32,6 @@ class PreparedProviderAttempt:
     state: str
     token_reservation_id: str | None = None
     reserved_max_tokens: int | None = None
-    dispatch_replayed: bool = False
 
 
 class SQLiteProviderAttemptCoordinator:
