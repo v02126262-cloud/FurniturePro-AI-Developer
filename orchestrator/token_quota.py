@@ -55,7 +55,7 @@ def reserve_token_budget_in_transaction(
            ORDER BY configured_at DESC, limit_id DESC LIMIT 1""",
         (provider_id, model_id),
     ).fetchone()
-    effective_limit = min(daily_limit, int(latest["daily_limit"])) if latest else daily_limit
+    effective_limit = min(daily_limit, int(latest[0])) if latest else daily_limit
     if max_tokens_per_request > effective_limit:
         raise DailyTokenBudgetExceeded(
             "The reservation exceeds the latest persisted daily token policy."
@@ -73,11 +73,11 @@ def reserve_token_budget_in_transaction(
            WHERE provider_id=? AND model_id=? AND utc_date=?""",
         (provider_id, model_id, utc_day),
     ).fetchone()["total"]
-    if int(usage["unmetered"] or 0):
+    if int(usage[1] or 0):
         raise TokenUsageUnavailable(
             "A previous provider attempt had no exact token counts; token-budget enforcement is paused."
         )
-    if int(usage["used"] or 0) + int(reserved or 0) + max_tokens_per_request > effective_limit:
+    if int(usage[0] or 0) + int(reserved or 0) + max_tokens_per_request > effective_limit:
         raise DailyTokenBudgetExceeded(
             "Daily token budget cannot safely reserve the maximum for another request."
         )
