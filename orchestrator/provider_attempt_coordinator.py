@@ -282,6 +282,23 @@ class SQLiteProviderAttemptCoordinator:
                 )
             if attempt["state"] != "prepared":
                 raise ProviderAttemptError("Only a prepared provider attempt can enter dispatch.")
+            claim = db.execute(
+                """SELECT status,worker_id,lease_generation,lease_until
+                   FROM queued_tasks WHERE task_id=?""",
+                (attempt["task_id"],),
+            ).fetchone()
+            if (
+                claim is None or claim["status"] != "claimed"
+                or claim["worker_id"] != attempt["worker_id"]
+                or claim["lease_generation"] != attempt["lease_generation"]
+            ):
+                raise ProviderAttemptError("The task lease no longer matches the provider attempt.")
+            try:
+                lease_until = datetime.fromisoformat(claim["lease_until"])
+            except (TypeError, ValueError):
+                raise ProviderAttemptError("The task lease expiry is invalid.") from None
+            if lease_until.tzinfo is None or lease_until.astimezone(timezone.utc) <= moment:
+                raise ProviderAttemptError("The task lease has expired before provider dispatch.")
             reservation_id = attempt["token_reservation_id"]
             if reservation_id:
                 if not self._token_schema_columns(db):
