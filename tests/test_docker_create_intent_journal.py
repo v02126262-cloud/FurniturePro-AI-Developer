@@ -5,6 +5,7 @@ from pathlib import Path
 
 from orchestrator.docker_create_intent_journal import (
     DockerCreateIntentError, SQLiteDockerCreateIntentJournal,
+    read_docker_create_intents,
 )
 
 
@@ -139,6 +140,45 @@ class SQLiteDockerCreateIntentJournalTests(unittest.TestCase):
                 journal.mark_ambiguous(
                     "exec-001", "daemon-A", 1, now_epoch=102, reason="late error",
                 )
+
+    def test_list_intents_returns_complete_stable_bounded_snapshot(self):
+        with SQLiteDockerCreateIntentJournal(self.path) as journal:
+            journal.begin_create("exec-b", "daemon-A", 1, now_epoch=200)
+            journal.begin_create("exec-a", "daemon-A", 1, now_epoch=100)
+            journal.mark_ambiguous(
+                "exec-a", "daemon-A", 1, now_epoch=150, reason="lost response",
+            )
+            rows = journal.list_intents(limit=2)
+            self.assertEqual([row.execution_id for row in rows], ["exec-a", "exec-b"])
+            self.assertEqual([row.state for row in rows], ["ambiguous", "pending"])
+            self.assertIsNone(rows[0].container_id)
+            self.assertFalse(journal._db.in_transaction)
+
+    def test_list_intents_fails_closed_when_inventory_exceeds_limit(self):
+        with SQLiteDockerCreateIntentJournal(self.path) as journal:
+            journal.begin_create("exec-a", "daemon-A", 1, now_epoch=100)
+            journal.begin_create("exec-b", "daemon-A", 1, now_epoch=200)
+            with self.assertRaisesRegex(DockerCreateIntentError, "exceeded its bound"):
+                journal.list_intents(limit=1)
+            self.assertFalse(journal._db.in_transaction)
+            self.assertEqual(journal.get("exec-a").state, "pending")
+
+    def test_list_intents_rejects_invalid_limits(self):
+        with SQLiteDockerCreateIntentJournal(self.path) as journal:
+            for limit in (0, -1, 1001, True, 1.5):
+                with self.subTest(limit=limit):
+                    with self.assertRaises(DockerCreateIntentError):
+                        journal.list_intents(limit=limit)
+
+    def test_read_only_inventory_does_not_initialize_missing_schema(self):
+        self.path.touch()
+        with self.assertRaisesRegex(DockerCreateIntentError, "projection table is missing"):
+            read_docker_create_intents(self.path)
+        with sqlite3.connect(self.path) as connection:
+            tables = connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        self.assertEqual(tables, [])
 
     def test_append_only_event_log(self):
         with SQLiteDockerCreateIntentJournal(self.path) as journal:
