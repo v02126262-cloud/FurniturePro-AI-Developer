@@ -257,3 +257,28 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p "test_trusted_windows_worker_process.py" -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  linux-arm64-process-containment:
+    # Exercise the native aarch64 seccomp syscall table on real ARM64 hardware.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      - name: Verify native ARM64 runner
+        run: |
+          test "$(uname -m)" = "aarch64"
+          python -c "import platform; assert platform.machine().lower() in ('aarch64', 'arm64')"
+
+      - name: Run Linux process containment regressions
+        run: |
+          python -m unittest discover -s tests -p "test_subprocess_adapter.py" -v
+          python -m unittest discover -s tests -p "test_worker_parent_death.py" -v
