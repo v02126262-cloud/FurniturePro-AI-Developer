@@ -76,9 +76,8 @@ Object assignment ordering, rollback after launch failures, cancellation-driven
 process-tree termination, and descendant-held-pipe cleanup. The branch now also
 adds `test_owner_process_crash_closes_job_and_terminates_descendants`: it
 abruptly terminates the launcher-owning helper and waits on retained process
-handles for both the worker and its grandchild. The Windows CI result for this
-new owner-crash regression is pending; do not treat it as validated until that
-job passes.
+handles for both the worker and its grandchild. The Windows owner-crash regression passed in CI run `51998666310` on commit
+`7972f61975a8e2c9d7adae3df0a87db29723d554` (Windows platform baseline job).
 
 Lease expiry is recovery from parent loss, not the primary child termination
 mechanism. The coordinator's TTL must not be treated as proof that an orphaned
@@ -117,3 +116,10 @@ execution, and dispatcher-to-registry lifecycle coverage.
 The feature remains opt-in and PR #51 remains a draft pending independent
 review. Passing CI does not establish live provider or production database
 operation, and does not authorize merge or deployment.
+
+
+## Current-head validation — 2026-12-26
+
+CI run `51998666310` on commit `7972f61975a8e2c9d7adae3df0a87db29723d554` completed successfully with all eight jobs: unit tests, Windows platform baseline, Linux ARM64 process containment, rootless Docker integration, and PostgreSQL integration on versions 15, 16, 17, and 18. The Windows platform baseline includes the owner-crash regression described above.
+
+This validates the tested CI paths only. The global process-slot feature remains opt-in; PostgreSQL runtime activation, production migration, and deployment remain blocked by the documented operational prerequisites.
