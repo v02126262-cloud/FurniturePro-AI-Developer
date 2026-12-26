@@ -142,6 +142,11 @@ class SQLiteProviderAttemptCoordinatorTests(unittest.TestCase):
             "WHERE reservation_id=? AND event_type='settled')",
             (first.token_reservation_id,),
         )
+        db.execute(
+            """CREATE TRIGGER provider_daily_token_no_delete
+               BEFORE DELETE ON provider_daily_token_events
+               BEGIN SELECT RAISE(ABORT, 'token usage events are immutable'); END"""
+        )
         db.commit()
         with self.assertRaisesRegex(ProviderAttemptError, "no exact usage evidence"):
             self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=250)
