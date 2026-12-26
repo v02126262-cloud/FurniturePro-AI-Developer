@@ -350,25 +350,26 @@ def run_supervised_worker_fleet(
                                     safe_to_release = True
                                     error_code = "ProcessCancelled"
 
-                    if error_code is None and spec.backend == "sqlite":
-                        launcher = (
-                            run_trusted_sqlite_openrouter_windows_child
-                            if os.name == "nt" else run_trusted_sqlite_openrouter_child
+                    if error_code is None:
+                        if spec.backend == "sqlite":
+                            launcher = (
+                                run_trusted_sqlite_openrouter_windows_child
+                                if os.name == "nt" else run_trusted_sqlite_openrouter_child
+                            )
+                            launcher_args = (spec, api_key)
+                        else:
+                            launcher = (
+                                run_trusted_postgresql_openrouter_windows_child
+                                if os.name == "nt" else run_trusted_postgresql_openrouter_child
+                            )
+                            launcher_args = (spec, api_key, database_url)
+                        launcher_invoked = True
+                        outcome = launcher(
+                            *launcher_args, cwd=code_root,
+                            cancel_check=worker_cancelled,
                         )
-                        launcher_args = (spec, api_key)
-                    else:
-                        launcher = (
-                            run_trusted_postgresql_openrouter_windows_child
-                            if os.name == "nt" else run_trusted_postgresql_openrouter_child
-                        )
-                        launcher_args = (spec, api_key, database_url)
-                    launcher_invoked = True
-                    outcome = launcher(
-                        *launcher_args, cwd=code_root,
-                        cancel_check=worker_cancelled,
-                    )
-                    # A normal launcher return proves the complete process group/job stopped.
-                    safe_to_release = reservation is not None
+                        # A normal launcher return proves the complete process group/job stopped.
+                        safe_to_release = reservation is not None
         except ProcessCancelled:
             # The trusted supervisor raises this only after cancellation cleanup
             # confirms that the complete process group/job has stopped.

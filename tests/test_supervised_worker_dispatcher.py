@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 import unittest
 from contextlib import contextmanager
-from threading import Event, Lock
+from threading import Event, Lock, Thread
 from time import monotonic, sleep
 from unittest.mock import patch
 
