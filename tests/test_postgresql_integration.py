@@ -4807,7 +4807,7 @@ COMMIT;
             request.task_id, ApprovalStage.SANDBOX_EXECUTION,
             "reviewer", scope_digest, False, now=self.now + timedelta(seconds=4),
         )
-        with self.assertRaises(Exception):
+        with self.assertRaises(psycopg.Error):
             store.transition(
                 request.request_id, 1, "approved", "executing",
                 "orchestrator", now_epoch=int(self.now.timestamp()) + 5,
@@ -4816,20 +4816,20 @@ COMMIT;
 
     def test_postgresql_sandbox_execution_request_history_is_append_only(self):
         store, request, _ = self._create_postgresql_sandbox_request()
-        with self.assertRaises(Exception):
+        with self.assertRaises(psycopg.Error):
             with self.connect() as connection:
                 connection.execute(
                     "UPDATE sandbox_execution_requests SET request_digest=%s "
                     "WHERE request_id=%s AND revision=1",
                     ("f" * 64, request.request_id),
                 )
-        with self.assertRaises(Exception):
+        with self.assertRaises(psycopg.Error):
             with self.connect() as connection:
                 connection.execute(
                     "DELETE FROM sandbox_execution_requests WHERE request_id=%s",
                     (request.request_id,),
                 )
-        with self.assertRaises(Exception):
+        with self.assertRaises(psycopg.Error):
             with self.connect() as connection:
                 connection.execute(
                     "UPDATE sandbox_execution_request_events SET actor_id='tampered' "
