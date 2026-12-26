@@ -195,6 +195,47 @@ class SQLiteFencedExecutionStoreTests(unittest.TestCase):
             with self.assertRaises(SQLiteExecutionStoreError):
                 verify.persist_run(run, original, now=now + timedelta(seconds=32))
 
+    def test_heartbeat_cannot_extend_reclaimed_generation_with_reused_worker_id(self):
+        import time
+
+        run = make_run()
+        now = datetime.now(timezone.utc)
+        with SQLiteFencedExecutionStore(self.path) as store:
+            store.enqueue(run.task_id, {
+                "task": run.spec.task,
+                "project": run.spec.project,
+                "allowed_paths": list(run.spec.allowed_paths),
+            }, now=now)
+            stale = store.claim_next_fenced(
+                "reused-worker", lease_seconds=30, now=now,
+            )
+            store.claim_next_fenced(
+                "other-worker", lease_seconds=30, now=now + timedelta(seconds=31),
+            )
+            current = store.claim_next_fenced(
+                "reused-worker", lease_seconds=120, now=now + timedelta(seconds=62),
+            )
+            self.assertGreater(current.lease_generation, stale.lease_generation)
+
+            heartbeat = store.heartbeat(
+                stale, lease_seconds=120, interval_seconds=0.01,
+            )
+            self.assertEqual(heartbeat.claim, stale)
+            heartbeat.start()
+            try:
+                time.sleep(0.05)
+                with self.assertRaises(QueueError):
+                    heartbeat.require_live()
+                current_after = store.get(run.task_id)
+                self.assertEqual(current_after.lease_generation, current.lease_generation)
+                self.assertEqual(current_after.worker_id, "reused-worker")
+                self.assertEqual(current_after.lease_until, current.lease_until)
+            finally:
+                try:
+                    heartbeat.stop()
+                except QueueError:
+                    pass
+
     def test_backend_exposes_all_fenced_terminal_and_retry_operations(self):
         run = make_run()
         now = datetime.now(timezone.utc)
