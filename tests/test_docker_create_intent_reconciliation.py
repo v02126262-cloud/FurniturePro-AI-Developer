@@ -31,15 +31,19 @@ class FakeProbe(DockerEngineAPIProbe):
     def inspect_container(self, container_id):
         if container_id in self.inspect_override:
             return self.inspect_override[container_id]
-        labels = (
-            {
-                APP_LABEL: "true",
-                NAMESPACE_LABEL: APP_NAMESPACE,
-                EXECUTION_LABEL: "exec-001",
-            }
-            if container_id in self.matching else {}
-        )
-        labels.update(self.labels_override.get(container_id, {}))
+        if container_id in self.labels_override:
+            # An override represents the complete Docker label map, including
+            # intentionally absent ownership labels.
+            labels = dict(self.labels_override[container_id])
+        else:
+            labels = (
+                {
+                    APP_LABEL: "true",
+                    NAMESPACE_LABEL: APP_NAMESPACE,
+                    EXECUTION_LABEL: "exec-001",
+                }
+                if container_id in self.matching else {}
+            )
         return {"Id": container_id, "Config": {"Labels": labels}}
 
 
