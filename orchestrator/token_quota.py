@@ -18,6 +18,88 @@ class TokenUsageUnavailable(RuntimeError):
     """Exact provider token counts are required but were not supplied."""
 
 
+
+
+def reserve_token_budget_in_transaction(
+    connection: sqlite3.Connection, provider_id: str, model_id: str,
+    daily_limit: int, max_tokens_per_request: int,
+    now: datetime | None = None, *, attempt_id: str | None = None,
+) -> str:
+    """Reserve token capacity in the caller's active transaction; never commit it."""
+    import uuid
+
+    if not callable(getattr(connection, "execute", None)) or not connection.in_transaction:
+        raise RuntimeError("An active caller-owned SQLite transaction is required.")
+    for name, value in (("provider_id", provider_id), ("model_id", model_id)):
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{name} must be non-empty text.")
+    moment = now or datetime.now(timezone.utc)
+    if not isinstance(moment, datetime) or moment.tzinfo is None:
+        raise ValueError("now must be a timezone-aware datetime.")
+    utc_moment = moment.astimezone(timezone.utc)
+    utc_day, recorded_at = utc_moment.date().isoformat(), utc_moment.isoformat()
+    if attempt_id is not None and (
+        not isinstance(attempt_id, str) or not attempt_id.strip() or len(attempt_id) > 64
+    ):
+        raise ValueError("attempt_id must be short non-empty text when supplied.")
+    for name, value in (("daily_limit", daily_limit),
+                        ("max_tokens_per_request", max_tokens_per_request)):
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            raise ValueError(f"{name} must be a positive integer.")
+    if max_tokens_per_request > daily_limit:
+        raise ValueError("max_tokens_per_request cannot exceed daily_limit.")
+
+    latest = connection.execute(
+        """SELECT daily_limit FROM provider_token_budget_limits
+           WHERE provider_id=? AND model_id=?
+           ORDER BY configured_at DESC, limit_id DESC LIMIT 1""",
+        (provider_id, model_id),
+    ).fetchone()
+    effective_limit = min(daily_limit, int(latest["daily_limit"])) if latest else daily_limit
+    if max_tokens_per_request > effective_limit:
+        raise DailyTokenBudgetExceeded(
+            "The reservation exceeds the latest persisted daily token policy."
+        )
+    usage = connection.execute(
+        """SELECT COALESCE(SUM(input_tokens + output_tokens),0) AS used,
+                  COALESCE(SUM(CASE WHEN metered=0 THEN 1 ELSE 0 END),0) AS unmetered
+           FROM provider_daily_token_events
+           WHERE provider_id=? AND model_id=? AND utc_date=?""",
+        (provider_id, model_id, utc_day),
+    ).fetchone()
+    reserved = connection.execute(
+        """SELECT COALESCE(SUM(reserved_tokens),0) AS total
+           FROM provider_token_reservations
+           WHERE provider_id=? AND model_id=? AND utc_date=?""",
+        (provider_id, model_id, utc_day),
+    ).fetchone()["total"]
+    if int(usage["unmetered"] or 0):
+        raise TokenUsageUnavailable(
+            "A previous provider attempt had no exact token counts; token-budget enforcement is paused."
+        )
+    if int(usage["used"] or 0) + int(reserved or 0) + max_tokens_per_request > effective_limit:
+        raise DailyTokenBudgetExceeded(
+            "Daily token budget cannot safely reserve the maximum for another request."
+        )
+
+    reservation_id = uuid.uuid4().hex
+    connection.execute(
+        """INSERT INTO provider_token_reservations
+           (reservation_id,provider_id,model_id,utc_date,reserved_tokens,created_at,attempt_id)
+           VALUES (?,?,?,?,?,?,?)""",
+        (reservation_id, provider_id, model_id, utc_day, max_tokens_per_request,
+         recorded_at, attempt_id),
+    )
+    connection.execute(
+        """INSERT INTO provider_token_reservation_events
+           (reservation_id,provider_id,model_id,utc_date,event_type,token_count,recorded_at,attempt_id)
+           VALUES (?,?,?,?, 'reserved',?,?,?)""",
+        (reservation_id, provider_id, model_id, utc_day, max_tokens_per_request,
+         recorded_at, attempt_id),
+    )
+    return reservation_id
+
+
 class DailyTokenUsageLedger:
     """Atomic daily token ledger keyed by exact provider and model identifiers."""
 
