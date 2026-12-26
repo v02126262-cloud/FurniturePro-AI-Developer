@@ -259,37 +259,11 @@ def run_supervised_worker_fleet(
                     error_code = "GlobalProcessCapacityReached"
 
             if error_code is None and reservation is not None:
-                # Anchor the local deadline before the network call so reserve
-                # latency cannot extend the database lease in the watchdog.
+                # Credential resolution is caller-controlled and may stall. Do
+                # not renew a process slot until credentials are ready and a
+                # child is about to launch; otherwise a stuck resolver can hold
+                # global capacity indefinitely without owning an OS process.
                 lease_deadline = [reserve_started_at + slot_lease_seconds]
-
-                def renew_while_running() -> None:
-                    interval = max(1.0, slot_lease_seconds / 3.0)
-                    while not heartbeat_stop.wait(interval):
-                        try:
-                            renew_started_at = monotonic()
-                            renewed = slot_registry.renew(
-                                reservation.reservation_id,
-                                reservation.generation,
-                                lease_seconds=slot_lease_seconds,
-                            )
-                        except Exception:
-                            lease_lost.set()
-                            return
-                        if not renewed:
-                            lease_lost.set()
-                            return
-                        # Anchor renewal to call start, not response time: a slow
-                        # successful response must not extend the DB lease by its RTT.
-                        lease_deadline[0] = renew_started_at + slot_lease_seconds
-
-                heartbeat_thread = Thread(
-                    target=renew_while_running,
-                    name=f"worker-slot-heartbeat-{worker_id}",
-                    daemon=True,
-                )
-                heartbeat_thread.start()
-                heartbeat_started = True
 
             if error_code is None and worker_cancelled():
                 safe_to_release = reservation is not None
@@ -325,7 +299,58 @@ def run_supervised_worker_fleet(
                     safe_to_release = reservation is not None
                     error_code = "SupervisedFleetDispatchError"
                 else:
-                    if spec.backend == "sqlite":
+                    if reservation is not None:
+                        # Revalidate and extend the reservation after credential
+                        # resolution. A slot that expired while resolving secrets
+                        # must never be used to launch a child.
+                        renew_started_at = monotonic()
+                        try:
+                            renewed = slot_registry.renew(
+                                reservation.reservation_id,
+                                reservation.generation,
+                                lease_seconds=slot_lease_seconds,
+                            )
+                        except Exception as exc:
+                            lease_lost.set()
+                            error_code = type(exc).__name__
+                        else:
+                            if not renewed:
+                                lease_lost.set()
+                                error_code = "ProcessSlotLeaseLost"
+                            else:
+                                lease_deadline[0] = renew_started_at + slot_lease_seconds
+
+                                def renew_while_running() -> None:
+                                    interval = max(1.0, slot_lease_seconds / 3.0)
+                                    while not heartbeat_stop.wait(interval):
+                                        try:
+                                            heartbeat_started_at = monotonic()
+                                            renewed_heartbeat = slot_registry.renew(
+                                                reservation.reservation_id,
+                                                reservation.generation,
+                                                lease_seconds=slot_lease_seconds,
+                                            )
+                                        except Exception:
+                                            lease_lost.set()
+                                            return
+                                        if not renewed_heartbeat:
+                                            lease_lost.set()
+                                            return
+                                        # Anchor to call start, not response time.
+                                        lease_deadline[0] = heartbeat_started_at + slot_lease_seconds
+
+                                heartbeat_thread = Thread(
+                                    target=renew_while_running,
+                                    name=f"worker-slot-heartbeat-{worker_id}",
+                                    daemon=True,
+                                )
+                                heartbeat_thread.start()
+                                heartbeat_started = True
+                                if worker_cancelled():
+                                    safe_to_release = True
+                                    error_code = "ProcessCancelled"
+
+                    if error_code is None and spec.backend == "sqlite":
                         launcher = (
                             run_trusted_sqlite_openrouter_windows_child
                             if os.name == "nt" else run_trusted_sqlite_openrouter_child

@@ -204,10 +204,80 @@ class SupervisedWorkerFleetDispatcherTests(unittest.TestCase):
         self.assertEqual(report.workers_succeeded, 1)
         self.assertEqual(
             [event[0] for event in events],
-            ["reserve", "credentials", "launch", "release"],
+            ["reserve", "credentials", "renew", "launch", "release"],
         )
         self.assertEqual(events[0], ("reserve", "worker-slot", 2, 30))
         self.assertEqual(len(registry.released), 1)
+
+
+    def test_slot_heartbeat_does_not_renew_while_credentials_are_resolving(self):
+        resolver_started = Event()
+        finish_resolver = Event()
+        dispatch_finished = Event()
+        events = []
+
+        class TrackingRegistry(PostgreSQLWorkerProcessSlotRegistry):
+            def __init__(self):
+                self.renew_calls = 0
+
+            def reserve(self, scope_id, worker_id, *, capacity, lease_seconds):
+                events.append("reserve")
+                return WorkerProcessSlotReservation(
+                    scope_id, worker_id, uuid4(), 1, datetime.now(timezone.utc),
+                )
+
+            def renew(self, reservation_id, generation, *, lease_seconds):
+                self.renew_calls += 1
+                events.append("renew")
+                return True
+
+            def release(self, reservation_id, generation):
+                events.append("release")
+                return True
+
+        registry = TrackingRegistry()
+        result = []
+
+        def resolve(worker_id):
+            events.append("credentials-start")
+            resolver_started.set()
+            finish_resolver.wait(timeout=3)
+            events.append("credentials-finish")
+            return ("test-api-key", None)
+
+        def dispatch():
+            try:
+                def launch(*args, **kwargs):
+                    events.append("launch")
+                    return object()
+                with patch_sqlite_launcher(side_effect=launch):
+                    result.append(run_supervised_worker_fleet(
+                        ["worker-resolver-stall"], lambda worker_id: self.spec(worker_id),
+                        resolve, max_parallel_workers=1, slot_registry=registry,
+                        slot_scope_id="shared-fleet", global_capacity=1,
+                        slot_lease_seconds=5,
+                    ))
+            finally:
+                dispatch_finished.set()
+
+        thread = Thread(target=dispatch)
+        thread.start()
+        try:
+            self.assertTrue(resolver_started.wait(timeout=2))
+            sleep(0.2)
+            self.assertEqual(registry.renew_calls, 0)
+            self.assertNotIn("launch", events)
+        finally:
+            finish_resolver.set()
+            thread.join(timeout=3)
+
+        self.assertTrue(dispatch_finished.is_set())
+        self.assertEqual(registry.renew_calls, 1)
+        self.assertEqual(events, [
+            "reserve", "credentials-start", "credentials-finish",
+            "renew", "launch", "release",
+        ])
+        self.assertEqual(result[0].workers_succeeded, 1)
 
     def test_global_capacity_rejection_prevents_credentials_and_child_launch(self):
         class FullRegistry(PostgreSQLWorkerProcessSlotRegistry):
