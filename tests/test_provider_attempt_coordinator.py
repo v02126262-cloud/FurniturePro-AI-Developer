@@ -57,6 +57,25 @@ class SQLiteProviderAttemptCoordinatorTests(unittest.TestCase):
         args.update(overrides)
         return coordinator.prepare_attempt(**args)
 
+    def test_foreign_keys_are_enabled_and_prevent_orphan_reservations(self):
+        db = sqlite3.connect(self.path)
+        coordinator = SQLiteProviderAttemptCoordinator(db)
+        self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+        self._prepare(coordinator)
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute(
+                "DELETE FROM provider_attempts WHERE attempt_id='attempt-1'"
+            )
+        db.rollback()
+        self.assertEqual(
+            db.execute(
+                "SELECT COUNT(*) FROM provider_attempt_request_reservations "
+                "WHERE attempt_id='attempt-1'"
+            ).fetchone()[0],
+            1,
+        )
+        db.close()
+
     def test_same_attempt_replay_is_idempotent(self):
         db = sqlite3.connect(self.path)
         coordinator = SQLiteProviderAttemptCoordinator(db)
