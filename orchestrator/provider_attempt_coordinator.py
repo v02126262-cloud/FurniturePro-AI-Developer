@@ -151,14 +151,19 @@ class SQLiteProviderAttemptCoordinator:
                 """SELECT * FROM provider_attempts WHERE attempt_id=?""", (attempt_id,)
             ).fetchone()
             if existing is not None:
+                reservation = db.execute(
+                    "SELECT daily_limit FROM provider_attempt_request_reservations WHERE attempt_id=?",
+                    (attempt_id,),
+                ).fetchone()
+                if reservation is None:
+                    raise ProviderAttemptError(
+                        "The existing provider attempt has no matching durable quota reservation."
+                    )
                 existing_identity = (
                     existing["task_id"], existing["worker_id"], existing["lease_generation"],
                     existing["provider_id"], existing["model_id"], existing["role"],
                     existing["phase"], existing["request_digest"], existing["utc_date"],
-                    db.execute(
-                        "SELECT daily_limit FROM provider_attempt_request_reservations WHERE attempt_id=?",
-                        (attempt_id,),
-                    ).fetchone()["daily_limit"],
+                    reservation["daily_limit"],
                 )
                 if existing_identity != identity:
                     raise ProviderAttemptError("attempt_id is already bound to a different request identity.")
