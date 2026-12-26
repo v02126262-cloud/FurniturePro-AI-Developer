@@ -67,7 +67,7 @@ class WorkerFleetRecoveryScanTests(unittest.TestCase):
             **kwargs,
         )
 
-    def test_pending_intent_with_one_owned_live_match_is_reported_without_binding(self):
+    def test_pending_intent_with_one_owned_container_is_reported_without_binding(self):
         container_id = "a" * 64
         probe = FakeProbe(((container_id, "exec-a", True, "running"),))
         report = self.scan(probe)
@@ -75,24 +75,24 @@ class WorkerFleetRecoveryScanTests(unittest.TestCase):
         self.assertTrue(report["read_only"])
         self.assertFalse(report["automatic_resume"])
         self.assertFalse(report["cleanup_authorized"])
-        self.assertEqual(report["intents"][0]["classification"], "live_match_unbound")
+        self.assertEqual(report["intents"][0]["classification"], "container_present_unbound")
         self.assertEqual(report["intents"][0]["live_matching_container_ids"], (container_id,))
         self.assertEqual(probe.daemon_reads, 2)
         with SQLiteDockerCreateIntentJournal(self.create_path) as journal:
             self.assertEqual(journal.get("exec-a").state, "pending")
             self.assertIsNone(journal.get("exec-a").container_id)
 
-    def test_multiple_owned_matches_are_reported_as_ambiguous(self):
+    def test_multiple_owned_containers_are_reported_as_ambiguous(self):
         probe = FakeProbe((
             ("a" * 64, "exec-a", True, "running"),
             ("b" * 64, "exec-a", True, "exited"),
         ))
         report = self.scan(probe)
-        self.assertEqual(report["intents"][0]["classification"], "multiple_live_matches")
+        self.assertEqual(report["intents"][0]["classification"], "multiple_containers_present")
 
     def test_no_live_match_is_reported(self):
         report = self.scan(FakeProbe())
-        self.assertEqual(report["intents"][0]["classification"], "no_live_match")
+        self.assertEqual(report["intents"][0]["classification"], "no_container_match")
 
     def test_bound_intent_with_missing_container_is_reported(self):
         container_id = "c" * 64
