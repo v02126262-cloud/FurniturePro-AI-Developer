@@ -59,10 +59,10 @@ current UTC Unix timestamp.
 
 ## Classifications
 
-- `no_live_match`: pending/ambiguous intent has no matching owned container.
-- `live_match_unbound`: exactly one owned container matches, but journal state
+- `no_container_match`: pending/ambiguous intent has no matching owned container object in the daemon inventory.
+- `container_present_unbound`: exactly one owned container object is present in the daemon inventory, but journal state
   remains pending/ambiguous; operator review is required.
-- `multiple_live_matches`: more than one owned container matches the execution.
+- `multiple_containers_present`: more than one owned container object is present in the daemon inventory for the execution.
 - `bound_container_present`: the recorded full ID exists and its ownership
   labels still match.
 - `bound_container_missing`: the recorded full ID is absent from the inventory.
