@@ -203,7 +203,7 @@ def inspect_worker_fleet_recovery(
                 {intent.container_id} if intent.state == "bound" and intent.container_id
                 else set(matching_ids)
             )
-            if expected_ids and recovery.get("container_id") not in expected_ids:
+            if recovery.get("container_id") not in expected_ids:
                 flags.append("recovery_journal_container_mismatch")
         intent_reports.append({
             "execution_id": intent.execution_id,
