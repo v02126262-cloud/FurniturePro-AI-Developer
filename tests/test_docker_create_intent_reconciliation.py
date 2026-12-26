@@ -65,7 +65,7 @@ class DockerCreateIntentReconciliationTests(unittest.TestCase):
         )
         self.assertEqual(result.status, "bound")
         self.assertEqual(result.bound_container_id, container_id)
-        self.assertEqual(result.matching_container_ids, ())
+        self.assertEqual(result.matching_container_ids, (container_id,))
         self.assertEqual(self.journal.get("exec-001").state, "bound")
 
     def test_ambiguous_intent_can_be_bound_after_unique_inventory_match(self):
@@ -203,6 +203,7 @@ class DockerCreateIntentReconciliationTests(unittest.TestCase):
         )
         self.assertEqual(result.status, "journal_already_bound")
         self.assertEqual(result.bound_container_id, container_id)
+        self.assertEqual(result.matching_container_ids, ())
 
 
 if __name__ == "__main__":
