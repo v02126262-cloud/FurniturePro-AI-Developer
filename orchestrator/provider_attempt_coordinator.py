@@ -331,3 +331,8 @@ class SQLiteProviderAttemptCoordinator:
             raise ProviderAttemptError(
                 f"Could not prepare provider attempt: {type(exc).__name__}"
             ) from exc
+        except Exception:
+            # Token-budget policy failures and validation errors must also roll
+            # back the request attempt and request-quota reservation.
+            db.rollback()
+            raise
