@@ -40,8 +40,13 @@ def _find_cgroup2_mount(mountinfo: str) -> tuple[str, str, bool]:
         before, after = fields
         post = after.split()
         pre = before.split()
-        if len(post) < 3 or len(pre) < 5 or post[0] != "cgroup2":
+        # mountinfo requires six pre-separator fields; in particular, field 6
+        # contains mount options. Reject truncated cgroup2 records before
+        # indexing it so malformed proc metadata fails closed.
+        if not post or post[0] != "cgroup2":
             continue
+        if len(post) < 3 or len(pre) < 6:
+            raise CgroupV2InspectionError("Malformed cgroup v2 mountinfo record.")
         mount_options = set(pre[5].split(","))
         super_options = set(post[2].split(","))
         read_only = "ro" in mount_options or "ro" in super_options
