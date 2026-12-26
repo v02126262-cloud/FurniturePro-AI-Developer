@@ -8,6 +8,7 @@ from pathlib import Path
 from orchestrator.provider_attempt_coordinator import (
     ProviderAttemptError, SQLiteProviderAttemptCoordinator,
 )
+from orchestrator.token_quota import DailyTokenUsageLedger
 
 
 class SQLiteProviderAttemptCoordinatorTests(unittest.TestCase):
@@ -56,6 +57,46 @@ class SQLiteProviderAttemptCoordinatorTests(unittest.TestCase):
         )
         args.update(overrides)
         return coordinator.prepare_attempt(**args)
+
+    def _configure_token_budget(self, provider_id="openrouter", model_id="model:free", daily_limit=1000):
+        with DailyTokenUsageLedger(self.path) as ledger:
+            ledger.configure_limit(provider_id, model_id, daily_limit, self.now)
+
+    def test_token_reservation_is_atomic_and_replay_returns_same_identity(self):
+        self._configure_token_budget()
+        db = sqlite3.connect(self.path)
+        coordinator = SQLiteProviderAttemptCoordinator(db)
+        first = self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=250)
+        replay = self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=250)
+        self.assertEqual(first.token_reservation_id, replay.token_reservation_id)
+        self.assertEqual(first.reserved_max_tokens, 250)
+        self.assertEqual(
+            db.execute("SELECT COUNT(*) FROM provider_token_reservation_events WHERE event_type='reserved'").fetchone()[0],
+            1,
+        )
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM provider_token_reservations").fetchone()[0], 1)
+        db.close()
+
+    def test_token_reservation_replay_rejects_changed_ceiling(self):
+        self._configure_token_budget()
+        db = sqlite3.connect(self.path)
+        coordinator = SQLiteProviderAttemptCoordinator(db)
+        self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=250)
+        with self.assertRaisesRegex(ProviderAttemptError, "token reservation policy"):
+            self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=300)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM provider_token_reservations").fetchone()[0], 1)
+        db.close()
+
+    def test_token_reservation_failure_rolls_back_request_attempt_and_quota(self):
+        self._configure_token_budget(daily_limit=100)
+        db = sqlite3.connect(self.path)
+        coordinator = SQLiteProviderAttemptCoordinator(db)
+        with self.assertRaises(ProviderAttemptError):
+            self._prepare(coordinator, token_daily_limit=100, max_tokens_per_request=150)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM provider_attempts").fetchone()[0], 0)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM provider_daily_usage").fetchone()[0], 0)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM provider_request_events").fetchone()[0], 0)
+        db.close()
 
     def test_foreign_keys_are_enabled_and_prevent_orphan_reservations(self):
         db = sqlite3.connect(self.path)
