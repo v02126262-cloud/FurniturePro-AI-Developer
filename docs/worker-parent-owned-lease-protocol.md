@@ -1,8 +1,10 @@
 # Parent-owned task lease protocol
 
-Status: design contract; not implemented. This document describes the required
-boundary between the supervised process dispatcher, task queue, provider
-execution, and approved sandbox executor. It does not enable sandbox dispatch.
+Status: design contract; staged implementation in progress. The first parent-side
+lease primitive is implemented in `orchestrator/parent_owned_task_lease.py` with
+focused fake-based and SQLite tests. It is not yet wired into Worker Fleet,
+controller provider execution, or sandbox dispatch. This does not enable sandbox
+dispatch.
 
 ## Verified current boundary
 
@@ -22,6 +24,11 @@ execution, and approved sandbox executor. It does not enable sandbox dispatch.
 - The approved sandbox executor accepts an original `LeaseClaim` plus a
   SQLite create-intent journal, but those inputs identify an attempt; they do
   not independently prove that the queue still grants live ownership.
+- `ParentOwnedTaskLease` now provides a parent-side single-claim coordinator:
+  synchronous initial renewal, generation-preserving heartbeat, live-claim
+  assertions, confirmed heartbeat shutdown, and fenced complete/block methods.
+  No production dispatcher calls it yet; current child runtime behavior is
+  unchanged.
 
 ## Invariants
 
@@ -130,11 +137,12 @@ that the child is unable to mutate queue tables while it can write that file.
 
 ## Staged implementation and rollout
 
-1. Add queue/heartbeat coordinator interfaces and deterministic fake-based tests;
-   no behavior change to the current child runtime.
-2. Split the controller into explicit claim preparation, one-phase execution,
-   and parent-side fenced persistence primitives. Preserve the existing
-   synchronous API as a compatibility wrapper until parity tests pass.
+1. **Implemented as a standalone primitive:** add the parent-side queue/heartbeat
+   coordinator and deterministic fake-based plus SQLite lifecycle tests. It is
+   not connected to dispatch, and current child runtime behavior is unchanged.
+2. Next: split the controller into explicit claim preparation, one-phase
+   execution, and parent-side fenced persistence primitives. Preserve the
+   existing synchronous API as a compatibility wrapper until parity tests pass.
 3. Add a child one-phase protocol and prove that its request/response cannot
    mutate queue state or carry Docker authority. Test malformed, oversized,
    replayed, and mismatched frames.
