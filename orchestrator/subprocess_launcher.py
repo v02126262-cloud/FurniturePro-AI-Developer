@@ -16,7 +16,7 @@ import time
 from collections.abc import Mapping, Sequence
 
 
-class SubprocessLauncherError(RuntimeError):
+MAX_STDIN_PAYLOAD_BYTES = 1_048_580  # 1 MiB IPC envelope plus its 4-byte frame header.\n\n\nclass SubprocessLauncherError(RuntimeError):
     """Raised when a safe POSIX subprocess cannot be created."""
 
 
@@ -73,14 +73,14 @@ class PosixSubprocessHandle:
         finally:
             self._emit((name, self._EOF))
 
-    def write_stdin(self, payload: bytes, *, max_bytes: int = 16_384) -> None:
+    def write_stdin(self, payload: bytes, *, max_bytes: int = MAX_STDIN_PAYLOAD_BYTES) -> None:
         """Write exactly one bounded request payload to the child's stdin pipe."""
         if self._stdin_closed or self._process.stdin is None:
             raise SubprocessLauncherError("Child stdin is already closed.")
         if self._stdin_written:
             raise SubprocessLauncherError("The one-shot child request was already delivered.")
         if (isinstance(max_bytes, bool) or not isinstance(max_bytes, int)
-                or not 1 <= max_bytes <= 16_384):
+                or not 1 <= max_bytes <= MAX_STDIN_PAYLOAD_BYTES):
             raise ValueError("max_bytes must be an integer from 1 to 16384.")
         if not isinstance(payload, bytes) or not payload or len(payload) > max_bytes:
             raise ValueError("stdin payload is empty or exceeds its configured limit.")
