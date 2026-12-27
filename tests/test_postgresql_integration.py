@@ -1183,6 +1183,8 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         stale_claim = queue.claim_next_fenced(
             "pg-attempt-old-worker", lease_seconds=60, now=actual_now,
         )
+        provider_id = "integration-provider-" + uuid.uuid4().hex[:8]
+        model_id = "integration-model-" + uuid.uuid4().hex[:8]
         attempt_id = "attempt-" + uuid.uuid4().hex[:12]
         request_digest = hashlib.sha256(
             b"postgresql-attempt-finalization-success"
@@ -1191,7 +1193,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             attempt_id=attempt_id, task_id=task_id,
             worker_id=stale_claim.worker_id,
             lease_generation=stale_claim.lease_generation,
-            provider_id="integration-provider", model_id="integration-model",
+            provider_id=provider_id, model_id=model_id,
             role="technical_lead", phase="implementation",
             request_digest=request_digest, daily_limit=20,
             token_daily_limit=1000, max_tokens_per_request=100,
@@ -1246,9 +1248,9 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             usage = connection.execute(
                 """SELECT input_tokens,output_tokens,metered
                    FROM provider_daily_token_events
-                   WHERE provider_id='integration-provider'
-                     AND model_id='integration-model' AND utc_date=%s""",
-                (actual_now.date(),),
+                   WHERE provider_id=%s
+                     AND model_id=%s AND utc_date=%s""",
+                (provider_id,model_id,actual_now.date()),
             ).fetchall()
             self.assertEqual(usage, [(13, 7, True)])
             reservation = connection.execute(
