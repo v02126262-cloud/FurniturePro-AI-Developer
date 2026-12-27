@@ -35,7 +35,7 @@ class ProviderInvocationEnvelopeTests(unittest.TestCase):
     def test_request_rejects_boolean_generation(self) -> None:
         with self.assertRaises(ProviderEnvelopeError):
             ProviderInvocationRequest(
-                task_id="t", worker_id="w", lease_generation=True, attempt_id="a",
+                task_id="t", worker_id="w", lease_generation=True, attempt_id="a", phase="implementation", request_revision="rev-3", execution_id="exec-9",
                 provider_id="p", model_id="m", role="r", prompt="p", max_output_chars=1,
             )
 
@@ -74,7 +74,8 @@ class ProviderInvocationEnvelopeTests(unittest.TestCase):
         result = ProviderInvocationResult(
             task_id=req.task_id, worker_id=req.worker_id, lease_generation=req.lease_generation,
             phase=req.phase, request_revision="rev-4", execution_id=req.execution_id,
-            attempt_id=req.attempt_id, request_digest=req.request_digest, outcome="unknown",
+            attempt_id=req.attempt_id, phase=req.phase, request_revision=req.request_revision,
+            execution_id=req.execution_id, request_digest=req.request_digest, outcome="unknown",
         )
         with self.assertRaises(ProviderEnvelopeError):
             result.validate_for(req)
@@ -83,7 +84,8 @@ class ProviderInvocationEnvelopeTests(unittest.TestCase):
         req = request()
         result = ProviderInvocationResult(
             task_id=req.task_id, worker_id=req.worker_id, lease_generation=req.lease_generation,
-            attempt_id="other-attempt", request_digest=req.request_digest, outcome="unknown",
+            attempt_id="other-attempt", phase=req.phase, request_revision=req.request_revision,
+            execution_id=req.execution_id, request_digest=req.request_digest, outcome="unknown",
         )
         with self.assertRaises(ProviderEnvelopeError):
             result.validate_for(req)
@@ -93,7 +95,8 @@ class ProviderInvocationEnvelopeTests(unittest.TestCase):
         with self.assertRaises(ProviderEnvelopeError):
             ProviderInvocationResult(
                 task_id=req.task_id, worker_id=req.worker_id, lease_generation=req.lease_generation,
-                attempt_id=req.attempt_id, request_digest=req.request_digest,
+                attempt_id=req.attempt_id, phase=req.phase, request_revision=req.request_revision,
+                execution_id=req.execution_id, request_digest=req.request_digest,
                 outcome="unknown", text="maybe sent",
             )
 
