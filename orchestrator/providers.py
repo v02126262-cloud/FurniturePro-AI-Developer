@@ -145,9 +145,10 @@ class GenerationRequest:
             current_claim = getattr(self.lease_context, "current_claim", None)
             if not callable(require_live):
                 raise ValueError("lease_context must expose require_live().")
-            if (
-                getattr(current_claim, "task_id", None) != self.task_id
-                or getattr(current_claim, "worker_id", None) != getattr(self.lease_claim, "worker_id", None)
+            if getattr(current_claim, "task_id", None) != self.task_id:
+                raise ValueError("lease_context must own the exact task_id.")
+            if self.lease_claim is not None and (
+                getattr(current_claim, "worker_id", None) != getattr(self.lease_claim, "worker_id", None)
                 or getattr(current_claim, "lease_generation", None) != getattr(self.lease_claim, "lease_generation", None)
             ):
                 raise ValueError("lease_context must own the exact lease_claim generation.")
