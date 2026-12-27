@@ -89,7 +89,7 @@ class ProviderInvocationClientTests(unittest.TestCase):
         self.assertNotIn("WORKER_DATABASE_URL", environment)
         self.assertNotIn("DATABASE_URL", environment)
         self.assertTrue(handle.closed)
-        self.assertEqual(handle.max_bytes, len(handle.payload))
+        self.assertEqual(handle.max_bytes, MAX_ENVELOPE_BYTES + 4)
         self.assertEqual(int.from_bytes(handle.payload[:4], "big"), len(handle.payload) - 4)
 
     def test_rejects_non_allowlisted_provider_before_process_creation(self):
