@@ -199,13 +199,15 @@ class PostgreSQLParentOwnedProviderInvocationTests(unittest.TestCase):
 
             with self.connect() as connection:
                 attempt = connection.execute(
-                    """SELECT state,input_tokens,output_tokens,usage_event_id
+                    """SELECT state,input_tokens,output_tokens,usage_event_id,
+                              require_verified_free_tier
                        FROM provider_attempt_states WHERE attempt_id=%s""",
                     (attempt_id,),
                 ).fetchone()
                 self.assertEqual(attempt[0:3], ("success", 17, 9))
                 self.assertIsInstance(attempt[3], int)
                 self.assertGreater(attempt[3], 0)
+                self.assertIs(attempt[4], True)
 
                 state_events = connection.execute(
                     """SELECT event_type FROM provider_attempt_state_events
