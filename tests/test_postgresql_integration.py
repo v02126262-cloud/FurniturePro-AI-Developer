@@ -1306,6 +1306,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         )
         coordinator.mark_dispatch_intent(unknown_id)
         coordinator.finalize_attempt(unknown_id, "unknown", now=unknown_now)
+        coordinator.finalize_attempt(unknown_id, "unknown", now=unknown_now)
         with self.connect() as connection:
             unknown_usage = connection.execute(
                 """SELECT input_tokens,output_tokens,metered
@@ -1346,7 +1347,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             attempt_id=not_sent_id, task_id=not_sent_task,
             worker_id=not_sent_claim.worker_id,
             lease_generation=not_sent_claim.lease_generation,
-            provider_id="integration-provider", model_id="integration-model",
+            provider_id="integration-provider-not-sent", model_id="integration-model-not-sent",
             role="technical_lead", request_digest=hashlib.sha256(
                 b"postgresql-attempt-not-sent"
             ).hexdigest(),
@@ -1374,8 +1375,8 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             self.assertEqual(
                 connection.execute(
                     """SELECT COUNT(*) FROM provider_daily_token_events
-                       WHERE provider_id='integration-provider'
-                         AND model_id='integration-model' AND utc_date=%s""",
+                       WHERE provider_id='integration-provider-not-sent'
+                         AND model_id='integration-model-not-sent' AND utc_date=%s""",
                     (not_sent_now.date(),),
                 ).fetchone()[0],
                 1,
