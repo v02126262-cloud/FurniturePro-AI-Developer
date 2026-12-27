@@ -6,7 +6,7 @@ Status: design contract; Worker Fleet integration is not complete.
 
 The parent dispatcher owns the task's generation-fenced queue claim and ParentOwnedTaskLease heartbeat for the complete operation. The child receives one immutable ProviderInvocationRequest and performs only the bounded provider operation. It receives no queue, quota-ledger, telemetry-ledger, approval, sandbox, Docker, or shared-database authority.
 
-The parent validates the returned ProviderInvocationResult against the exact request identity and digest, verifies that its lease is still live, then records provider accounting and continues with approval/request loading, staging, sandbox execution, output audit, durable result persistence, and fenced queue transition.
+The request/result envelope binds task ID, worker ID, lease generation, stable attempt ID, phase, exact request revision, execution ID, provider/model, and a canonical request digest. The parent validates the returned ProviderInvocationResult against every identity field and digest, verifies that its lease is still live, then records provider accounting and continues with approval/request loading, staging, sandbox execution, output audit, durable result persistence, and fenced queue transition.
 
 ## Provider attempt state machine
 
