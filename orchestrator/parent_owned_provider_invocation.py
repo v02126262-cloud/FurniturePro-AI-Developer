@@ -186,6 +186,7 @@ class ParentOwnedProviderInvocationService:
                 daily_limit=daily_limit,
                 token_daily_limit=token_daily_limit,
                 max_tokens_per_request=max_tokens_per_request,
+                require_verified_free_tier=True,
             )
         except Exception as exc:
             raise ParentOwnedProviderInvocationError(
