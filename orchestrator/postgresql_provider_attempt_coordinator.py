@@ -216,7 +216,8 @@ class PostgreSQLProviderAttemptCoordinator:
             cursor.execute(
                 """SELECT task_id,worker_id,lease_generation,provider_id,model_id,
                           utc_date,daily_request_count,state,token_reservation_id,
-                          reserved_tokens,role,phase,request_digest
+                          reserved_tokens,role,phase,request_digest,
+                          require_verified_free_tier
                    FROM provider_attempt_states WHERE attempt_id=%s FOR UPDATE""",
                 (attempt_id,),
             )
@@ -225,7 +226,7 @@ class PostgreSQLProviderAttemptCoordinator:
                 raise PostgreSQLProviderAttemptError("Unknown provider attempt.")
             (task_id,worker_id,lease_generation,provider_id,model_id,utc_day,
              daily_count,state,token_reservation_id,reserved_tokens,role,phase,
-             request_digest) = row
+             request_digest,require_verified_free_tier) = row
             if state == "dispatch_intent":
                 cursor.execute(
                     """SELECT 1 FROM provider_attempt_state_events
@@ -282,6 +283,9 @@ class PostgreSQLProviderAttemptCoordinator:
                 raise PostgreSQLProviderAttemptError(
                     "The exact queue lease is no longer live; provider dispatch is forbidden."
                 )
+
+            if require_verified_free_tier:
+                self._require_current_free_tier(cursor, provider_id, model_id, moment)
 
             if token_reservation_id is not None:
                 cursor.execute(
