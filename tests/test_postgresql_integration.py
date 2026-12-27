@@ -366,7 +366,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             cls.connect, cls.migration_dir,
         )
         applied = self.migration_runner.apply_all()
-        if tuple(item.version for item in applied) != tuple(range(1, 18)):
+        if tuple(item.version for item in applied) != tuple(range(1, 19)):
             raise AssertionError("Fresh PostgreSQL schema did not apply all migrations.")
         self.now = datetime.now(timezone.utc)
 
@@ -2158,7 +2158,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 "SELECT version,migration_name,checksum_sha256 FROM schema_migrations ORDER BY version"
             ).fetchall()
         tables = {row[0] for row in rows}
-        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17])
+        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18])
         self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
         self.assertTrue({
             "schema_migrations", "queued_tasks", "queue_events",
@@ -2685,7 +2685,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ("backup-restore-task",),
                 ).fetchone()[0]
                 expected_table_rows = {
-                    "schema_migrations": 17,
+                    "schema_migrations": 18,
                     "agent_handoff_events": 0,
                     "queued_tasks": 1,
                     "queue_events": 1,
