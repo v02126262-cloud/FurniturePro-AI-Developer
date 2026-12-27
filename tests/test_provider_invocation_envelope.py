@@ -43,6 +43,7 @@ class ProviderInvocationEnvelopeTests(unittest.TestCase):
         with self.assertRaises(ProviderEnvelopeError):
             ProviderInvocationRequest(
                 task_id="t", worker_id="w", lease_generation=1, attempt_id="a",
+                phase="implementation", request_revision="rev-3", execution_id="exec-9",
                 provider_id="p", model_id="m", role="r", prompt="p", max_output_chars=262145,
             )
 
@@ -105,7 +106,8 @@ class ProviderInvocationEnvelopeTests(unittest.TestCase):
         with self.assertRaises(ProviderEnvelopeError):
             ProviderInvocationResult(
                 task_id=req.task_id, worker_id=req.worker_id, lease_generation=req.lease_generation,
-                attempt_id=req.attempt_id, request_digest=req.request_digest,
+                attempt_id=req.attempt_id, phase=req.phase, request_revision=req.request_revision,
+                execution_id=req.execution_id, request_digest=req.request_digest,
                 outcome="failure", error_code="provider timeout with secret",
             )
 
@@ -113,7 +115,8 @@ class ProviderInvocationEnvelopeTests(unittest.TestCase):
         req = request()
         result = ProviderInvocationResult(
             task_id=req.task_id, worker_id=req.worker_id, lease_generation=req.lease_generation,
-            attempt_id=req.attempt_id, request_digest=req.request_digest,
+            attempt_id=req.attempt_id, phase=req.phase, request_revision=req.request_revision,
+            execution_id=req.execution_id, request_digest=req.request_digest,
             outcome="success", text="x" * 129,
         )
         with self.assertRaises(ProviderEnvelopeError):
