@@ -74,6 +74,34 @@ class ProviderInvocationChildTests(unittest.TestCase):
         self.assertEqual(result.outcome, "unknown")
         self.assertEqual(result.error_code, "PROVIDER_RESULT_INVALID")
 
+    def test_oversized_provider_output_returns_terminal_failure_envelope(self) -> None:
+        request = make_request()
+        calls = []
+        raw = execute_provider_invocation(
+            request.to_json(),
+            adapter=lambda received: calls.append(received) or "x" * 65,
+        )
+        result = ProviderInvocationResult.from_json(raw)
+        result.validate_for(request)
+        self.assertEqual(calls, [request])
+        self.assertEqual(result.outcome, "failure")
+        self.assertEqual(result.error_code, "OUTPUT_LIMIT_EXCEEDED")
+        self.assertIsNone(result.text)
+
+    def test_invalid_usage_metadata_returns_unknown_without_retry(self) -> None:
+        request = make_request()
+        calls = []
+        raw = execute_provider_invocation(
+            request.to_json(),
+            adapter=lambda received: calls.append(received)
+            or ProviderAdapterResponse("valid", True, 2),
+        )
+        result = ProviderInvocationResult.from_json(raw)
+        result.validate_for(request)
+        self.assertEqual(calls, [request])
+        self.assertEqual(result.outcome, "unknown")
+        self.assertEqual(result.error_code, "PROVIDER_RESULT_INVALID")
+
     def test_malformed_request_is_rejected_before_adapter_invocation(self) -> None:
         called = []
         with self.assertRaises(ProviderEnvelopeError):
