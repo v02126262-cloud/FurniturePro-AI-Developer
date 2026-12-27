@@ -1346,12 +1346,14 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         not_sent_claim = queue.claim_next_fenced(
             "pg-attempt-not-sent-worker", lease_seconds=180, now=not_sent_now,
         )
+        not_sent_provider = "integration-provider-not-sent-" + uuid.uuid4().hex[:8]
+        not_sent_model = "integration-model-not-sent-" + uuid.uuid4().hex[:8]
         not_sent_id = "attempt-" + uuid.uuid4().hex[:12]
         coordinator.prepare_attempt(
             attempt_id=not_sent_id, task_id=not_sent_task,
             worker_id=not_sent_claim.worker_id,
             lease_generation=not_sent_claim.lease_generation,
-            provider_id="integration-provider-not-sent", model_id="integration-model-not-sent",
+            provider_id=not_sent_provider, model_id=not_sent_model,
             role="technical_lead", request_digest=hashlib.sha256(
                 b"postgresql-attempt-not-sent"
             ).hexdigest(),
@@ -1381,7 +1383,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     """SELECT COUNT(*) FROM provider_daily_token_events
                        WHERE provider_id='integration-provider-not-sent'
                          AND model_id='integration-model-not-sent' AND utc_date=%s""",
-                    (not_sent_now.date(),),
+                    (not_sent_provider,not_sent_model,not_sent_now.date()),
                 ).fetchone()[0],
                 1,
             )
@@ -1399,12 +1401,14 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         claim = queue.claim_next_fenced(
             "pg-attempt-no-budget-worker", lease_seconds=180, now=actual_now,
         )
+        provider_id = "integration-provider-no-budget-" + uuid.uuid4().hex[:8]
+        model_id = "integration-model-no-budget-" + uuid.uuid4().hex[:8]
         attempt_id = "attempt-" + uuid.uuid4().hex[:12]
         coordinator.prepare_attempt(
             attempt_id=attempt_id, task_id=task_id,
             worker_id=claim.worker_id, lease_generation=claim.lease_generation,
-            provider_id="integration-provider-no-budget",
-            model_id="integration-model-no-budget", role="technical_lead",
+            provider_id=provider_id,
+            model_id=model_id, role="technical_lead",
             request_digest=hashlib.sha256(
                 b"postgresql-attempt-without-token-reservation"
             ).hexdigest(),
@@ -1435,7 +1439,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             ).fetchone()
             self.assertEqual(
                 usage,
-                ("integration-provider-no-budget","integration-model-no-budget",
+                (provider_id,model_id,
                  actual_now.date(),5,6,True),
             )
             self.assertEqual(
@@ -1443,7 +1447,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     """SELECT COUNT(*) FROM provider_daily_token_events
                        WHERE provider_id='integration-provider-no-budget'
                          AND model_id='integration-model-no-budget' AND utc_date=%s""",
-                    (actual_now.date(),),
+                    (provider_id,model_id,actual_now.date()),
                 ).fetchone()[0],
                 1,
             )
