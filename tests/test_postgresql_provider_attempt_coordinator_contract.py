@@ -67,6 +67,14 @@ class PostgreSQLProviderAttemptCoordinatorContractTests(unittest.TestCase):
         self.assertIn('state == "dispatch_intent"', method)
         self.assertIn("missing its immutable transition evidence", method)
 
+    def test_recovery_only_closes_pre_dispatch_attempt_and_never_retries(self):
+        method = self.normalized.split("def recover_pre_dispatch_attempt", 1)[1].split(
+            "def prepare_attempt", 1
+        )[0]
+        self.assertIn('return self.finalize_attempt(attempt_id, "not_sent")', method)
+        self.assertIn("dispatch_intent attempt is deliberately left ambiguous", method)
+        self.assertIn("never releases its reservation or retries the provider call", method)
+
     def test_terminal_finalization_is_atomic_and_does_not_mutate_queue(self):
         method = self.normalized.split("def finalize_attempt", 1)[1].split(
             "def prepare_attempt", 1
