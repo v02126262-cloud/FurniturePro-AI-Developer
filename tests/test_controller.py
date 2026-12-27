@@ -371,7 +371,10 @@ class ResumableControllerTests(unittest.TestCase):
 
 
     def test_resume_claimed_task_reuses_parent_heartbeat_without_second_heartbeat(self):
+        from unittest.mock import patch
+
         queue = SQLiteTaskQueue(Path(self.store.db_path))
+        parent_lease = None
         try:
             self.store.save(self.run)
             queue.enqueue(self.run.task_id, {
@@ -391,20 +394,24 @@ class ResumableControllerTests(unittest.TestCase):
                     self.run.task_id, ApprovalStage.INTAKE, "human-reviewer",
                     scope_fingerprint(self.run.spec), True,
                 )
-                result = resume_claimed_task(
-                    self.run.task_id, "parent-worker", gateway, queue, self.store,
-                    approval_ledger=approvals, lease_claim=claim,
-                    parent_lease=parent_lease,
-                )
+                with patch(
+                    "orchestrator.controller.FencedLeaseHeartbeat",
+                    side_effect=AssertionError("controller created a second heartbeat"),
+                ):
+                    result = resume_claimed_task(
+                        self.run.task_id, "parent-worker", gateway, queue, self.store,
+                        approval_ledger=approvals, lease_claim=claim,
+                        parent_lease=parent_lease,
+                    )
             self.assertEqual(result.completed_roles, (Role.COORDINATOR.value,))
             self.assertEqual(adapter.calls, 1)
             self.assertEqual(queue.get(self.run.task_id).status, QueueStatus.CLAIMED)
             self.assertTrue(parent_lease.require_live())
             self.assertEqual(parent_lease.current_claim.lease_generation, claim.lease_generation)
-            parent_lease.close()
         finally:
+            if parent_lease is not None:
+                parent_lease.close()
             queue.close()
-
 
     def test_resume_claimed_execution_uses_unified_fenced_store(self):
         from orchestrator.sqlite_execution_store import SQLiteFencedExecutionStore
