@@ -157,3 +157,12 @@ A closer adapter/schema review established two compatibility requirements for th
 The migration was tightened accordingly: it stores `daily_request_count`, makes token reservation identity optional as an all-or-nothing pair, and validates each transition-event insert against the current attempt state and expected request/terminal digest. Contract tests were extended for these invariants.
 
 Implementation remains intentionally pending until the coordinator can use one caller-owned DB-API connection for queue fencing, request quota, token budget guard/reservation, provider journals, and attempt state. Calling existing adapters from inside that flow is not atomic because they each open and commit their own connection.
+
+
+### PostgreSQL coordinator: atomic preparation implemented — 2026-12-27
+
+Added `orchestrator/postgresql_provider_attempt_coordinator.py` with the first executable PostgreSQL coordinator operation, `prepare_attempt`. It owns one DB-API connection and one transaction, and intentionally does not call the existing request/token ledger adapters.
+
+Preparation takes an attempt-scoped advisory transaction lock, locks and validates the exact claimed queue row and live lease generation, reserves the daily request slot through the existing conditional upsert, optionally locks the provider/model token-budget guard and reserves token capacity, then writes the attempt projection, its `prepared` transition evidence, and the immutable `started` provider-request event before one commit. A failed stage rolls the entire transaction back. Token quota remains optional, matching SQLite behavior. The configured token daily limit is now part of the immutable PostgreSQL attempt identity.
+
+A source-contract test specifies the one-connection transaction, lock order, quota upsert, optional token guard/reservation, and replay identity checks. This is not yet a full parity implementation: dispatch-intent, terminal outcome recording, lease-loss evidence handling, recovery, and live PostgreSQL integration/concurrency tests remain outstanding. The new Python source and contract test have not yet been executed in CI.
