@@ -67,6 +67,37 @@ class PostgreSQLProviderAttemptCoordinatorContractTests(unittest.TestCase):
         self.assertIn('state == "dispatch_intent"', method)
         self.assertIn("missing its immutable transition evidence", method)
 
+    def test_terminal_finalization_is_atomic_and_does_not_mutate_queue(self):
+        method = self.normalized.split("def finalize_attempt", 1)[1].split(
+            "def prepare_attempt", 1
+        )[0]
+        self.assertIn("for update", method)
+        self.assertIn("update provider_attempt_states", method)
+        self.assertIn("terminal_digest", method)
+        self.assertIn("insert into provider_attempt_state_events", method)
+        self.assertIn("insert into provider_request_events", method)
+        self.assertIn("insert into provider_daily_token_events", method)
+        self.assertIn("insert into provider_token_reservation_events", method)
+        self.assertIn("delete from provider_token_reservations", method)
+        self.assertIn("connection.commit()", method)
+        self.assertIn("connection.rollback()", method)
+        self.assertNotIn("update queued_tasks", method)
+        self.assertNotIn("from queued_tasks", method)
+
+    def test_terminal_replay_checks_exact_state_request_and_token_evidence(self):
+        method = self.normalized.split("def finalize_attempt", 1)[1].split(
+            "def prepare_attempt", 1
+        )[0]
+        self.assertIn("stored_digest != terminal_digest", method)
+        self.assertIn("stored_input != input_tokens", method)
+        self.assertIn("stored_output != output_tokens", method)
+        self.assertIn("response_received", method)
+        self.assertIn("provider_rejected", method)
+        self.assertIn("transport_error_unknown", method)
+        self.assertIn("not_sent", method)
+        self.assertIn("missing or conflicts with immutable state evidence", method)
+        self.assertIn("missing its unique token-reservation terminal event", method)
+
     def test_attempt_replay_rejects_identity_and_policy_changes(self):
         self.assertIn("from provider_attempt_states where attempt_id=%s", self.normalized)
         self.assertIn("attempt_id is already bound to a different request identity", self.normalized)
