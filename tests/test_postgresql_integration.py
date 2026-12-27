@@ -2172,7 +2172,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
     def test_migration_runner_upgrades_every_valid_applied_prefix(self):
         migration_files = sorted(self.migration_dir.glob("*.sql"))
         expected_names = [path.stem for path in migration_files]
-        self.assertEqual(len(migration_files), 17)
+        self.assertEqual(len(migration_files), 18)
 
         for prefix_length in range(1, len(migration_files)):
             with self.subTest(applied_prefix=prefix_length):
@@ -2514,7 +2514,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 rows = connection.execute(
                     "SELECT version FROM schema_migrations ORDER BY version"
                 ).fetchall()
-            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17])
+            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18])
         finally:
             with psycopg.connect(DSN) as admin:
                 admin.execute(
