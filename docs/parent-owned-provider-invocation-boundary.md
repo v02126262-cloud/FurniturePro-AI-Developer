@@ -228,3 +228,30 @@ Focused tests were added for one-call success, ambiguous exception handling,
 invalid adapter output, malformed request rejection, and missing adapter
 rejection. CI must validate the exact feature-branch head before this
 prototype is treated as a verified milestone.
+
+
+## Fixed provider child IPC prototype — 2026-12-27
+
+A separate one-request process entry point now exists:
+
+- `orchestrator.provider_invocation_child_entry` is a fixed OpenRouter-only
+  entry point. It accepts only `provider_id=openrouter` and model IDs ending
+  in `:free`; it reads only `OPENROUTER_API_KEY` from its explicit child
+  environment and does not receive a database URL.
+- `orchestrator.provider_invocation_process` implements a single bounded,
+  length-prefixed request frame and exactly one bounded identity-bound result
+  frame. Truncated frames, zero/oversized frames, and trailing data are rejected.
+- The process entry point installs the existing Linux parent-death/process-group
+  guard before importing the provider adapter. It emits no diagnostic text to
+  stdout or stderr and returns a non-zero exit code on bootstrap/protocol errors.
+- The adapter performs one OpenRouter request with a 90-second cooperative
+  deadline, no retry, no redirect, and no provider fallback.
+
+This is still a prototype, not a production dispatch path. The parent-side
+launcher for this provider-only entry point is not yet integrated with
+`PostgreSQLProviderAttemptCoordinator`; no production task should use it yet.
+The next required work is a parent launcher with an explicit one-key environment,
+a hard wall-clock timeout/output cap, dispatch-intent persistence before process
+creation, and terminal result validation/finalization against the exact task,
+worker, lease generation, attempt and request digest. A process crash after
+dispatch intent remains ambiguous and must never trigger automatic replay.
