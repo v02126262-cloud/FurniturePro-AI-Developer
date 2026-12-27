@@ -686,7 +686,7 @@ class PostgreSQLProviderAttemptCoordinator:
                 raise PostgreSQLProviderAttemptError("The task lease has expired.")
             utc_day = moment.date()
             identity = (task_id,worker_id,lease_generation,provider_id,model_id,
-                        role,phase,request_digest,utc_day,daily_limit)
+                        role,phase,request_digest,daily_limit)
             cursor.execute(
                 """SELECT task_id,worker_id,lease_generation,provider_id,model_id,
                           role,phase,request_digest,utc_date,request_limit,
@@ -697,7 +697,10 @@ class PostgreSQLProviderAttemptCoordinator:
             )
             existing = cursor.fetchone()
             if existing is not None:
-                stored_identity = tuple(existing[:10])
+                # The UTC date belongs to the original durable reservation.
+                # A retry after midnight must replay that attempt, not rebind it
+                # to a new day's quota bucket.
+                stored_identity = tuple(existing[:8]) + (existing[9],)
                 if stored_identity != identity:
                     raise PostgreSQLProviderAttemptError(
                         "attempt_id is already bound to a different request identity."
@@ -722,7 +725,7 @@ class PostgreSQLProviderAttemptCoordinator:
                 connection.commit()
                 return PreparedPostgreSQLProviderAttempt(
                     attempt_id,task_id,worker_id,lease_generation,provider_id,
-                    model_id,utc_day.isoformat(),int(existing[10]),existing[11],
+                    model_id,existing[8].isoformat(),int(existing[10]),existing[11],
                     existing[12],existing[13],
                 )
 
