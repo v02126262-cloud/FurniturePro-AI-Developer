@@ -98,6 +98,20 @@ class PostgreSQLProviderAttemptCoordinatorContractTests(unittest.TestCase):
         self.assertIn("missing or conflicts with immutable state evidence", method)
         self.assertIn("missing its unique token-reservation terminal event", method)
 
+    def test_token_usage_is_recorded_and_linked_even_without_a_reservation(self):
+        method = self.normalized.split("def finalize_attempt", 1)[1].split(
+            "def prepare_attempt", 1
+        )[0]
+        self.assertLess(
+            method.index('if outcome != "not_sent"'),
+            method.index("if reservation_id is not none"),
+        )
+        self.assertIn("usage_event_id=%s", method)
+        self.assertIn("request_digest,usage_event_id", method)
+        self.assertIn("stored_usage_event_id", method)
+        self.assertIn("terminal attempt is missing its immutable token-usage link", method)
+        self.assertIn("the terminal attempt does not match exact immutable token-usage evidence", method)
+
     def test_attempt_replay_rejects_identity_and_policy_changes(self):
         self.assertIn("from provider_attempt_states where attempt_id=%s", self.normalized)
         self.assertIn("attempt_id is already bound to a different request identity", self.normalized)
