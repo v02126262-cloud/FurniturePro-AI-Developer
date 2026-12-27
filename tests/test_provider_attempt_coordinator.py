@@ -200,6 +200,67 @@ class SQLiteProviderAttemptCoordinatorTests(unittest.TestCase):
             )
         db.close()
 
+    def test_two_connections_racing_same_terminal_result_record_usage_once(self):
+        self._configure_token_budget()
+        db = sqlite3.connect(self.path)
+        coordinator = SQLiteProviderAttemptCoordinator(db)
+        prepared = self._prepare(coordinator, token_daily_limit=1000, max_tokens_per_request=250)
+        coordinator.mark_dispatch_intent(prepared.attempt_id, self.now)
+        db.close()
+
+        barrier = threading.Barrier(2)
+        results = []
+        errors = []
+
+        def finalize():
+            connection = sqlite3.connect(self.path, timeout=5)
+            try:
+                worker = SQLiteProviderAttemptCoordinator(connection)
+                barrier.wait(timeout=5)
+                results.append(worker.finalize_attempt(
+                    prepared.attempt_id, "success",
+                    input_tokens=120, output_tokens=80, now=self.now,
+                ))
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                connection.close()
+
+        threads = [threading.Thread(target=finalize) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+
+        self.assertFalse(any(thread.is_alive() for thread in threads))
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0], results[1])
+
+        verify = sqlite3.connect(self.path)
+        self.assertEqual(
+            verify.execute(
+                "SELECT COUNT(*) FROM provider_daily_token_events WHERE metered=1"
+            ).fetchone()[0],
+            1,
+        )
+        self.assertEqual(
+            verify.execute(
+                "SELECT COUNT(*) FROM provider_token_reservation_events "
+                "WHERE reservation_id=? AND event_type='settled'",
+                (prepared.token_reservation_id,),
+            ).fetchone()[0],
+            1,
+        )
+        self.assertEqual(
+            verify.execute(
+                "SELECT state FROM provider_attempts WHERE attempt_id=?",
+                (prepared.attempt_id,),
+            ).fetchone()[0],
+            "success",
+        )
+        verify.close()
+
     def test_finalize_unknown_records_unmetered_evidence_and_pauses_future_reserve(self):
         self._configure_token_budget()
         db = sqlite3.connect(self.path)
