@@ -32,6 +32,7 @@ from orchestrator.postgresql_migrations import PostgreSQLMigrationRunner
 from orchestrator.postgresql_free_tier_registry import PostgreSQLFreeTierRegistry
 from orchestrator.postgresql_provider_attempt_coordinator import (
     PostgreSQLProviderAttemptCoordinator,
+    PostgreSQLProviderAttemptError,
 )
 from orchestrator.postgresql_task_queue import PostgreSQLTaskQueue
 from orchestrator.provider_invocation_envelope import (
@@ -257,6 +258,84 @@ class PostgreSQLParentOwnedProviderInvocationTests(unittest.TestCase):
         finally:
             lease.close()
 
+
+
+    def test_parent_owned_prepare_rejects_missing_non_free_and_expired_verification_without_quota(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        lease = None
+        coordinator = PostgreSQLProviderAttemptCoordinator(self.connect)
+        registry = PostgreSQLFreeTierRegistry(self.connect)
+        model_id = "openai/gpt-oss-120b:free"
+        worker_id = "free-tier-worker-" + uuid.uuid4().hex[:8]
+        now = datetime.now(timezone.utc)
+
+        def prepare(status_suffix):
+            task_id = "free-tier-" + status_suffix + "-" + uuid.uuid4().hex[:8]
+            queue.enqueue(task_id, {
+                "task": "Verify free-tier enforcement before quota reservation.",
+                "project": "FurniturePro-AI-Developer",
+                "allowed_paths": ["orchestrator/postgresql_provider_attempt_coordinator.py"],
+            })
+            current_lease = ParentOwnedTaskLease(queue, worker_id + "-" + status_suffix, lease_seconds=120)
+            claim = current_lease.acquire()
+            self.assertIsNotNone(claim)
+            attempt_id = "free-tier-" + status_suffix + "-" + uuid.uuid4().hex[:12]
+            arguments = {
+                "attempt_id": attempt_id,
+                "task_id": task_id,
+                "worker_id": claim.worker_id,
+                "lease_generation": claim.lease_generation,
+                "provider_id": "openrouter",
+                "model_id": model_id,
+                "role": "engineer",
+                "phase": "implementation",
+                "request_digest": "b" * 64,
+                "daily_limit": 20,
+                "require_verified_free_tier": True,
+            }
+            return current_lease, arguments
+
+        leases = []
+        try:
+            lease_missing, missing = prepare("missing")
+            leases.append(lease_missing)
+            with self.assertRaisesRegex(PostgreSQLProviderAttemptError, "No operator-verified free-tier"):
+                coordinator.prepare_attempt(**missing)
+
+            registry.record_verification(
+                provider_id="openrouter", model_id=model_id, status="not_free",
+                verified_at=now, recheck_after=now + timedelta(days=1),
+                source_name="Integration fixture", source_url="https://openrouter.ai/models",
+            )
+            lease_non_free, non_free = prepare("not-free")
+            leases.append(lease_non_free)
+            with self.assertRaisesRegex(PostgreSQLProviderAttemptError, "non-free"):
+                coordinator.prepare_attempt(**non_free)
+
+            registry.record_verification(
+                provider_id="openrouter", model_id=model_id, status="free",
+                verified_at=now - timedelta(days=2), recheck_after=now - timedelta(days=1),
+                source_name="Expired integration fixture", source_url="https://openrouter.ai/models",
+            )
+            lease_expired, expired = prepare("expired")
+            leases.append(lease_expired)
+            with self.assertRaisesRegex(PostgreSQLProviderAttemptError, "expired"):
+                coordinator.prepare_attempt(**expired)
+
+            with self.connect() as connection:
+                usage = connection.execute(
+                    "SELECT COALESCE(SUM(requests),0) FROM provider_daily_usage WHERE provider_id=%s",
+                    ("openrouter",),
+                ).fetchone()[0]
+                attempts = connection.execute(
+                    "SELECT COUNT(*) FROM provider_attempt_states WHERE provider_id=%s",
+                    ("openrouter",),
+                ).fetchone()[0]
+                self.assertEqual(usage, 0)
+                self.assertEqual(attempts, 0)
+        finally:
+            for current_lease in leases:
+                current_lease.close()
 
     def test_prepare_attempt_replay_keeps_original_utc_quota_day_after_midnight(self):
         queue = PostgreSQLTaskQueue(self.connect)
