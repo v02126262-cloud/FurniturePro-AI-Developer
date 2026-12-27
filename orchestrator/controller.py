@@ -22,6 +22,7 @@ from .providers import ProviderGateway
 from .storage import SQLiteRunStore, RunStoreError
 from .task_queue import LeaseClaim, QueueError, QueueStatus, SQLiteTaskQueue
 from .fenced_lease_heartbeat import FencedLeaseHeartbeat
+from .parent_owned_task_lease import ParentOwnedTaskLease
 from .fenced_run_store import SQLiteFencedRunStoreAdapter
 from .learning import SQLiteLearningLedger
 from .learning_regression import build_approved_lesson_dataset
@@ -596,10 +597,11 @@ def resume_claimed_task(
         except (QueueError, ValueError) as exc:
             raise ControllerError("The exact queue claim could not be renewed; provider work was not started.") from exc
     else:
-        current_claim = getattr(parent_lease, "current_claim", None)
+        if not isinstance(parent_lease, ParentOwnedTaskLease):
+            raise ControllerError("parent_lease must be an active ParentOwnedTaskLease.")
+        current_claim = parent_lease.current_claim
         if (
-            not callable(getattr(parent_lease, "require_live", None))
-            or not isinstance(current_claim, LeaseClaim)
+            not isinstance(current_claim, LeaseClaim)
             or current_claim.task_id != task_id
             or current_claim.worker_id != worker_id
             or current_claim.lease_generation != lease_claim.lease_generation
