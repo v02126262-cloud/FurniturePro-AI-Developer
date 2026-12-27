@@ -145,3 +145,15 @@ Migration `0016_durable_provider_attempt_state.sql` introduces a lockable mutabl
 Allowed transitions are deliberately narrow: `prepared -> dispatch_intent` or `prepared -> not_sent`; after dispatch, `dispatch_intent -> success|failure|unknown`. Terminal state and request/reservation identity are immutable. An append-only per-attempt transition event table records one digest per transition type. Migration preflight rejects duplicate active reservation attempt IDs before adding a unique partial index.
 
 This is schema groundwork only. It does not yet implement the PostgreSQL coordinator, atomically reserve request/token quotas, write the transition events, validate a live lease, or reconcile ambiguous dispatched attempts. The migration contract test is added, but migration application and PostgreSQL 15–18 execution still require CI confirmation.
+
+
+### PostgreSQL coordinator transaction constraints — 2026-12-27
+
+A closer adapter/schema review established two compatibility requirements for the forthcoming coordinator:
+
+- Token-budget reservation is optional in the existing SQLite coordinator. Migration 0016 therefore permits both `token_reservation_id` and `reserved_tokens` to be NULL together, or present together; a token reservation must not be fabricated when token budgeting is disabled. The optional request `phase` is likewise nullable.
+- PostgreSQL request quota is represented by `provider_daily_usage(provider_id, utc_date, requests)`. The existing adapter consumes one request slot with a conditional upsert and does not refund it on a later `not_sent` outcome. The coordinator must perform that same upsert inside its own preparation transaction and persist the returned daily count on the attempt. It must not attempt to decrement the counter during release/finalization.
+
+The migration was tightened accordingly: it stores `daily_request_count`, makes token reservation identity optional as an all-or-nothing pair, and validates each transition-event insert against the current attempt state and expected request/terminal digest. Contract tests were extended for these invariants.
+
+Implementation remains intentionally pending until the coordinator can use one caller-owned DB-API connection for queue fencing, request quota, token budget guard/reservation, provider journals, and attempt state. Calling existing adapters from inside that flow is not atomic because they each open and commit their own connection.
