@@ -40,9 +40,14 @@ class LeaseLostError(ControllerError):
 
 
 def _require_queued_gateway_controls(gateway: ProviderGateway, run: TaskRun) -> None:
-    """Require durable shared controls only when the resumed phase will call a provider."""
+    """Require one explicit durable accounting owner before queued provider work."""
     pending_roles = [role for role in current_assignments(run) if not artifacts_for_role(run, role)]
     if not pending_roles:
+        return
+    if (
+        getattr(gateway, "accounting_mode", None) == "parent_owned"
+        and callable(getattr(getattr(gateway, "invocation_service", None), "invoke", None))
+    ):
         return
     if not isinstance(getattr(gateway, "usage_ledger", None), RequestQuotaStore):
         raise ControllerError(
@@ -345,10 +350,13 @@ def execute_current_phase(
                 lease_guard()
             provider_claim = (
                 lease_claim
-                if callable(getattr(
-                    getattr(gateway, "telemetry_ledger", None),
-                    "begin_request_fenced", None,
-                )) else None
+                if (
+                    getattr(gateway, "accounting_mode", None) == "parent_owned"
+                    or callable(getattr(
+                        getattr(gateway, "telemetry_ledger", None),
+                        "begin_request_fenced", None,
+                    ))
+                ) else None
             )
             try:
                 execution: AgentExecution = execute_current_role(
