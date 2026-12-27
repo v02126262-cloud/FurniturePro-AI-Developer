@@ -197,3 +197,34 @@ The coordinator now records token usage for every provider outcome except `not_s
 ## PostgreSQL pre-dispatch recovery boundary
 
 The PostgreSQL coordinator exposes `recover_pre_dispatch_attempt(attempt_id)` as a narrow recovery operation. It delegates to the row-locked terminal finalizer with `not_sent`; that transaction accepts only a `prepared` attempt with intact preparation evidence and no dispatch-intent evidence in either the attempt journal or optional token-reservation journal. A durable dispatch marker is never converted to `not_sent`: the attempt remains ambiguous, its reservation is retained, and provider I/O is not repeated automatically. This operation records only provider-attempt accounting evidence; it does not change queue state or revive an expired lease. This is a recovery primitive, not yet a scheduled recovery worker or Worker Fleet runtime integration.
+
+
+## Provider-only invocation core prototype — 2026-12-27
+
+A first capability-minimal execution core now exists in
+`orchestrator/provider_invocation_child.py`. It accepts one schema-v2
+identity-bound request and a single injected provider callable, invokes that
+callable at most once, and returns a schema-v2 result bound to the exact request.
+
+- A normal text/usage response is validated against the request's output cap
+  and identity digest.
+- An adapter exception is reported as `unknown`, with a fixed sanitized error
+  code and no exception text. The adapter is never retried.
+- An unsupported adapter return is also reported as `unknown`.
+- Malformed request JSON is rejected before the adapter is invoked.
+- The module imports no worker runtime, queue, database, ledger, or sandbox
+  implementation.
+
+This is an isolated execution-core prototype, **not yet an OS child entrypoint
+or a complete security boundary**. The callable is supplied by trusted code;
+Python-level injection cannot prove that an arbitrary callable lacks ambient
+capabilities. Still outstanding: fixed provider adapter construction from
+trusted configuration, bounded process/IPC launcher integration, secret
+provisioning without database credentials, cancellation/deadline propagation,
+and parent-side lease/attempt finalization. Do not route production tasks
+through this prototype yet.
+
+Focused tests were added for one-call success, ambiguous exception handling,
+invalid adapter output, malformed request rejection, and missing adapter
+rejection. CI must validate the exact feature-branch head before this
+prototype is treated as a verified milestone.
