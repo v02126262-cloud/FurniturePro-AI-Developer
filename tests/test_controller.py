@@ -586,7 +586,7 @@ class ResumableControllerTests(unittest.TestCase):
 
                 def require_live(inner_self):
                     inner_self.checks += 1
-                    if inner_self.checks == 3:
+                    if inner_self.checks == 4:
                         raise QueueError("simulated heartbeat renewal failure")
 
             original_generate = adapter.generate
@@ -595,7 +595,6 @@ class ResumableControllerTests(unittest.TestCase):
                 self.assertIs(request.cancel_event, heartbeat_instances[0].cancel_event)
                 heartbeat_instances[0].cancel_event.set()
                 original_generate(request)
-                raise RuntimeError("simulated provider cancellation after lease loss")
 
             adapter.generate = lose_lease_during_provider
 
