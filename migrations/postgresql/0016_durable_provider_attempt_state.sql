@@ -164,6 +164,25 @@ CREATE TRIGGER provider_attempt_state_events_validate_insert
     BEFORE INSERT ON provider_attempt_state_events
     FOR EACH ROW EXECUTE FUNCTION validate_provider_attempt_state_event();
 
+CREATE FUNCTION validate_provider_attempt_state_insert() RETURNS trigger
+LANGUAGE plpgsql AS $function$
+BEGIN
+    IF NEW.state <> 'prepared'
+       OR NEW.terminal_digest IS NOT NULL
+       OR NEW.input_tokens IS NOT NULL
+       OR NEW.output_tokens IS NOT NULL THEN
+        RAISE EXCEPTION
+            'A provider attempt must be created in prepared state without terminal evidence'
+            USING ERRCODE = '55000';
+    END IF;
+    RETURN NEW;
+END
+$function$;
+
+CREATE TRIGGER provider_attempt_states_validate_insert
+    BEFORE INSERT ON provider_attempt_states
+    FOR EACH ROW EXECUTE FUNCTION validate_provider_attempt_state_insert();
+
 CREATE FUNCTION protect_provider_attempt_state() RETURNS trigger
 LANGUAGE plpgsql AS $function$
 BEGIN
