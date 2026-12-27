@@ -163,3 +163,13 @@ This protocol does not make provider calls exactly-once, does not auto-approve
 sandbox execution, does not make Docker cleanup automatic, and does not permit
 the child process to own the task lease. It does not convert process-slot
 reservations into task leases.
+
+
+## Parent-owned provider gateway adapter — 2026-12-27
+
+- Added `orchestrator/parent_owned_provider_gateway.py` as a GenerationRequest-compatible adapter over `ParentOwnedProviderInvocationService`.
+- The adapter binds each invocation to the exact task, worker, lease generation, phase, prompt revision, and fresh execution ID; the existing attempt ID and request digest bind the durable dispatch identity.
+- It delegates request quota, token reservation, free-tier verification, dispatch-intent persistence, terminal usage, and ambiguous-outcome handling exclusively to the PostgreSQL coordinator/service. It intentionally exposes no legacy `usage_ledger` or `telemetry_ledger`.
+- The controller now recognizes the explicit `accounting_mode = "parent_owned"` capability only when an invocation service is present, and forwards the exact lease claim to the adapter. Legacy gateway behavior remains unchanged.
+- Added focused adapter tests for successful mapping, ambiguous outcomes, lease loss, missing claims, and single-owner accounting.
+- This is an adapter/controller integration milestone only. The existing PostgreSQL worker runtime still claims tasks and runs the engine in its child process; the adapter must not be presented as a completed parent-owned Worker Fleet runtime. Parent-side queue ownership, heartbeat orchestration, runtime composition, task-level resume inspection, and full PostgreSQL failure-injection tests remain outstanding.
