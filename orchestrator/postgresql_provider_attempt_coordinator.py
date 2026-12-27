@@ -202,8 +202,10 @@ class PostgreSQLProviderAttemptCoordinator:
     def mark_dispatch_intent(self, attempt_id: str) -> PreparedPostgreSQLProviderAttempt:
         """Commit durable dispatch intent before the caller performs provider I/O.
 
-        Replays are idempotent. A prepared attempt whose exact queue lease is
-        no longer live is rejected; callers must not dispatch it.
+        Only the first transition authorizes provider I/O. A replay verifies
+        the durable marker but raises because the original call may already have
+        happened; callers must never interpret a replay as permission to resend.
+        A prepared attempt whose exact queue lease is no longer live is rejected.
         """
         if not isinstance(attempt_id, str) or not _ATTEMPT_ID.fullmatch(attempt_id):
             raise ValueError("attempt_id must be 1-64 safe ASCII characters.")
