@@ -24,11 +24,12 @@ class PostgreSQLProviderAttemptCoordinatorContractTests(unittest.TestCase):
         self.assertNotIn("postgresqldailytokenusageledger(", self.normalized)
 
     def test_prepare_serializes_attempt_before_fenced_queue_lock(self):
-        lock = self.normalized.index("pg_advisory_xact_lock(hashtextextended")
-        queue = self.normalized.index("from queued_tasks where task_id=%s for update")
+        prepare = self.normalized.split("def prepare_attempt", 1)[1]
+        lock = prepare.index("pg_advisory_xact_lock(hashtextextended")
+        queue = prepare.index("from queued_tasks where task_id=%s for update")
         self.assertLess(lock, queue)
-        self.assertIn("lease_generation", self.normalized)
-        self.assertIn("lease_until", self.normalized)
+        self.assertIn("lease_generation", prepare)
+        self.assertIn("lease_until", prepare)
 
     def test_request_quota_is_reserved_with_conditional_upsert(self):
         self.assertIn("insert into provider_daily_usage(provider_id,utc_date,requests)", self.normalized)
@@ -50,7 +51,6 @@ class PostgreSQLProviderAttemptCoordinatorContractTests(unittest.TestCase):
         self.assertIn("values (%s,'prepared',%s)", self.normalized)
         self.assertIn("values (%s,%s,%s,%s,%s,%s,%s,'started')", self.normalized)
 
-
     def test_dispatch_intent_is_fenced_and_committed_before_provider_io(self):
         method = self.normalized.split("def mark_dispatch_intent", 1)[1].split(
             "def prepare_attempt", 1
@@ -64,7 +64,7 @@ class PostgreSQLProviderAttemptCoordinatorContractTests(unittest.TestCase):
         self.assertIn("insert into provider_token_reservation_events", method)
         self.assertIn("event_type='dispatch_intent'", method)
         self.assertIn("connection.commit()", method)
-        self.assertIn("state == \"dispatch_intent\"", method)
+        self.assertIn('state == "dispatch_intent"', method)
         self.assertIn("missing its immutable transition evidence", method)
 
     def test_attempt_replay_rejects_identity_and_policy_changes(self):
