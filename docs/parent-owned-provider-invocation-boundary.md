@@ -255,3 +255,36 @@ a hard wall-clock timeout/output cap, dispatch-intent persistence before process
 creation, and terminal result validation/finalization against the exact task,
 worker, lease generation, attempt and request digest. A process crash after
 dispatch intent remains ambiguous and must never trigger automatic replay.
+
+
+
+## Provider-only parent launcher prototype — 2026-12-27
+
+A dedicated parent-side launcher now exists in
+`orchestrator/provider_invocation_client.py`. It is intentionally separate
+from the legacy `worker_process_client`, whose response decoder and worker
+spec belong to the full worker-child protocol.
+
+The new launcher:
+- accepts only the schema-v2 provider request and the fixed OpenRouter
+  `:free` profile;
+- starts the fixed `orchestrator.provider_invocation_child_entry` module,
+  never a caller-selected executable or adapter path;
+- passes an explicit minimal environment containing the provider key and,
+  on Linux, the parent-death identity tokens; it does not pass a database DSN;
+- sends one length-prefixed request and closes stdin;
+- supervises the complete process group with a 90-second wall-clock deadline
+  and a bounded aggregate output cap;
+- accepts only one bounded response frame, validates its schema and every
+  request identity field, and never retries a failed or ambiguous invocation.
+
+The launcher is deliberately accounting-agnostic. Its caller must first
+commit the coordinator's durable `dispatch_intent`; after any timeout, child
+crash, cancellation, or malformed response, the caller must preserve the
+attempt as ambiguous/unknown and must not automatically relaunch it. The
+launcher does not prepare/finalize PostgreSQL attempts, heartbeat leases, or
+perform queue transitions. The new focused tests cover the minimal environment,
+fixed entry point, request framing, identity-bound response validation, and
+rejection of a non-allowlisted provider. These tests and the existing
+PostgreSQL 15–18 matrix must pass on the exact feature-branch head before this
+prototype is treated as verified. It is not yet a production dispatch path.
