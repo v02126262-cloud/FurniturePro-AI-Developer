@@ -244,3 +244,78 @@ class PostgreSQLParentOwnedProviderInvocationTests(unittest.TestCase):
                 self.assertEqual(count, 1)
         finally:
             lease.close()
+
+
+    def test_prepare_attempt_replay_keeps_original_utc_quota_day_after_midnight(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        task_id = "midnight-provider-" + uuid.uuid4().hex[:12]
+        worker_id = "midnight-worker-" + uuid.uuid4().hex[:8]
+        queue.enqueue(
+            task_id,
+            {
+                "task": "Verify provider-attempt idempotency across UTC midnight.",
+                "project": "FurniturePro-AI-Developer",
+                "allowed_paths": ["orchestrator/postgresql_provider_attempt_coordinator.py"],
+            },
+        )
+        lease = ParentOwnedTaskLease(queue, worker_id, lease_seconds=3600)
+        claim = lease.acquire()
+        self.assertIsNotNone(claim)
+
+        first_moment = datetime(2035, 1, 1, 23, 59, tzinfo=timezone.utc)
+        retry_moment = datetime(2035, 1, 2, 0, 1, tzinfo=timezone.utc)
+        with self.connect() as connection:
+            connection.execute(
+                "UPDATE queued_tasks SET lease_until=%s WHERE task_id=%s",
+                (datetime(2035, 1, 3, 0, 0, tzinfo=timezone.utc), task_id),
+            )
+
+        attempt_id = provider_attempt_id_for(
+            task_id=task_id,
+            worker_id=worker_id,
+            lease_generation=claim.lease_generation,
+            phase="implementation",
+            request_revision="midnight-revision",
+            execution_id="midnight-execution",
+        )
+        coordinator = PostgreSQLProviderAttemptCoordinator(self.connect)
+        arguments = {
+            "attempt_id": attempt_id,
+            "task_id": task_id,
+            "worker_id": worker_id,
+            "lease_generation": claim.lease_generation,
+            "provider_id": "openrouter",
+            "model_id": "openai/gpt-oss-120b:free",
+            "role": "engineer",
+            "phase": "implementation",
+            "request_digest": "a" * 64,
+            "daily_limit": 20,
+            "token_daily_limit": 1000,
+            "max_tokens_per_request": 200,
+        }
+        try:
+            first = coordinator.prepare_attempt(**arguments, now=first_moment)
+            replay = coordinator.prepare_attempt(**arguments, now=retry_moment)
+
+            self.assertEqual(first.state, "prepared")
+            self.assertEqual(replay.state, "prepared")
+            self.assertEqual(first.utc_date, "2035-01-01")
+            self.assertEqual(replay.utc_date, first.utc_date)
+            self.assertEqual(replay.daily_request_count, first.daily_request_count)
+            self.assertEqual(replay.token_reservation_id, first.token_reservation_id)
+
+            with self.connect() as connection:
+                request_rows = connection.execute(
+                    """SELECT utc_date,requests FROM provider_daily_usage
+                       WHERE provider_id=%s ORDER BY utc_date""",
+                    ("openrouter",),
+                ).fetchall()
+                self.assertEqual(request_rows, [(datetime(2035, 1, 1).date(), 1)])
+                reservation_count = connection.execute(
+                    """SELECT COUNT(*) FROM provider_token_reservations
+                       WHERE attempt_id=%s""",
+                    (attempt_id,),
+                ).fetchone()[0]
+                self.assertEqual(reservation_count, 1)
+        finally:
+            lease.close()
