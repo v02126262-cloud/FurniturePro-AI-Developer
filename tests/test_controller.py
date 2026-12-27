@@ -586,7 +586,7 @@ class ResumableControllerTests(unittest.TestCase):
 
                 def require_live(inner_self):
                     inner_self.checks += 1
-                    if inner_self.checks == 4:
+                    if inner_self.checks == 5:
                         raise QueueError("simulated heartbeat renewal failure")
 
             original_generate = adapter.generate
