@@ -1387,6 +1387,119 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 1,
             )
 
+    def test_postgresql_pre_dispatch_recovery_is_idempotent_and_dispatch_intent_stays_ambiguous(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        coordinator = PostgreSQLProviderAttemptCoordinator(self.connect)
+        now = datetime.now(timezone.utc)
+
+        def prepare(label, dispatch):
+            task_id = f"pg-recovery-{label}-" + uuid.uuid4().hex[:10]
+            queue.enqueue(task_id, {
+                "task": "Verify durable provider-attempt recovery",
+                "project": "Integration Demo",
+                "allowed_paths": ["orchestrator/postgresql_provider_attempt_coordinator.py"],
+            }, now=now)
+            claim = queue.claim_next_fenced(
+                f"pg-recovery-{label}-worker", lease_seconds=180, now=now,
+            )
+            provider_id = f"recovery-provider-{label}-" + uuid.uuid4().hex[:8]
+            model_id = f"recovery-model-{label}-" + uuid.uuid4().hex[:8]
+            attempt_id = "attempt-" + uuid.uuid4().hex[:12]
+            coordinator.prepare_attempt(
+                attempt_id=attempt_id, task_id=task_id,
+                worker_id=claim.worker_id, lease_generation=claim.lease_generation,
+                provider_id=provider_id, model_id=model_id, role="technical_lead",
+                request_digest=hashlib.sha256(
+                    f"postgresql-recovery-{label}".encode()
+                ).hexdigest(),
+                daily_limit=20, token_daily_limit=1000,
+                max_tokens_per_request=100, now=now,
+            )
+            if dispatch:
+                coordinator.mark_dispatch_intent(attempt_id)
+            return task_id, provider_id, model_id, attempt_id
+
+        task_id, provider_id, model_id, prepared_id = prepare("prepared", False)
+        first = coordinator.recover_pre_dispatch_attempt(prepared_id)
+        replay = coordinator.recover_pre_dispatch_attempt(prepared_id)
+        self.assertEqual(first.state, "not_sent")
+        self.assertEqual(replay.state, "not_sent")
+        with self.connect() as connection:
+            self.assertEqual(
+                connection.execute(
+                    "SELECT COUNT(*) FROM provider_token_reservations WHERE attempt_id=%s",
+                    (prepared_id,),
+                ).fetchone()[0],
+                0,
+            )
+            self.assertEqual(
+                connection.execute(
+                    """SELECT event_type FROM provider_token_reservation_events
+                       WHERE attempt_id=%s AND event_type IN ('not_sent','settled','unknown')""",
+                    (prepared_id,),
+                ).fetchall(),
+                [("not_sent",)],
+            )
+            self.assertEqual(
+                connection.execute(
+                    """SELECT COUNT(*) FROM provider_daily_token_events
+                       WHERE provider_id=%s AND model_id=%s AND utc_date=%s""",
+                    (provider_id,model_id,now.date()),
+                ).fetchone()[0],
+                0,
+            )
+            self.assertEqual(
+                connection.execute(
+                    "SELECT status FROM queued_tasks WHERE task_id=%s",
+                    (task_id,),
+                ).fetchone()[0],
+                "claimed",
+            )
+
+        ambiguous_task, ambiguous_provider, ambiguous_model, dispatched_id = prepare(
+            "dispatched", True
+        )
+        with self.assertRaises(PostgreSQLProviderAttemptError):
+            coordinator.recover_pre_dispatch_attempt(dispatched_id)
+        with self.connect() as connection:
+            self.assertEqual(
+                connection.execute(
+                    "SELECT state FROM provider_attempt_states WHERE attempt_id=%s",
+                    (dispatched_id,),
+                ).fetchone()[0],
+                "dispatch_intent",
+            )
+            self.assertEqual(
+                connection.execute(
+                    "SELECT COUNT(*) FROM provider_token_reservations WHERE attempt_id=%s",
+                    (dispatched_id,),
+                ).fetchone()[0],
+                1,
+            )
+            self.assertEqual(
+                connection.execute(
+                    """SELECT COUNT(*) FROM provider_token_reservation_events
+                       WHERE attempt_id=%s AND event_type='dispatch_intent'""",
+                    (dispatched_id,),
+                ).fetchone()[0],
+                1,
+            )
+            self.assertEqual(
+                connection.execute(
+                    """SELECT COUNT(*) FROM provider_daily_token_events
+                       WHERE provider_id=%s AND model_id=%s AND utc_date=%s""",
+                    (ambiguous_provider,ambiguous_model,now.date()),
+                ).fetchone()[0],
+                0,
+            )
+            self.assertEqual(
+                connection.execute(
+                    "SELECT status FROM queued_tasks WHERE task_id=%s",
+                    (ambiguous_task,),
+                ).fetchone()[0],
+                "claimed",
+            )
+
     def test_postgresql_provider_attempt_records_usage_without_token_reservation(self):
         queue = PostgreSQLTaskQueue(self.connect)
         coordinator = PostgreSQLProviderAttemptCoordinator(self.connect)
