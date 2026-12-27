@@ -243,7 +243,8 @@ class PostgreSQLProviderAttemptCoordinator:
             cursor.execute(
                 """SELECT task_id,worker_id,lease_generation,provider_id,model_id,
                           role,phase,request_digest,utc_date,request_limit,
-                          daily_request_count,state,token_reservation_id,reserved_tokens
+                          daily_request_count,state,token_reservation_id,reserved_tokens,
+                          token_daily_limit
                    FROM provider_attempt_states WHERE attempt_id=%s""",
                 (attempt_id,),
             )
@@ -255,10 +256,12 @@ class PostgreSQLProviderAttemptCoordinator:
                         "attempt_id is already bound to a different request identity."
                     )
                 stored_token_policy = (
-                    existing[13], existing[12] is not None
+                    existing[13], existing[12], existing[14]
                 )
                 requested_token_policy = (
-                    max_tokens_per_request, token_daily_limit is not None
+                    max_tokens_per_request,
+                    existing[12] if token_daily_limit is not None else None,
+                    token_daily_limit
                 )
                 if stored_token_policy != requested_token_policy:
                     raise PostgreSQLProviderAttemptError(
@@ -306,11 +309,12 @@ class PostgreSQLProviderAttemptCoordinator:
                 """INSERT INTO provider_attempt_states(
                        attempt_id,task_id,worker_id,lease_generation,provider_id,
                        model_id,role,phase,request_digest,utc_date,request_limit,
-                       daily_request_count,token_reservation_id,reserved_tokens,state
-                   ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'prepared')""",
+                       daily_request_count,token_daily_limit,token_reservation_id,
+                       reserved_tokens,state
+                   ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'prepared')""",
                 (attempt_id,task_id,worker_id,lease_generation,provider_id,
                  model_id,role,phase,request_digest,utc_day,daily_limit,daily_count,
-                 token_reservation_id,max_tokens_per_request),
+                 token_daily_limit,token_reservation_id,max_tokens_per_request),
             )
             cursor.execute(
                 """INSERT INTO provider_attempt_state_events(
