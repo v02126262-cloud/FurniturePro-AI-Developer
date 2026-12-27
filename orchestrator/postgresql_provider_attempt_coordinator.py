@@ -235,7 +235,16 @@ class PostgreSQLProviderAttemptCoordinator:
                     "The task lease identity does not match the supplied fencing claim."
                 )
             moment = self._database_time(cursor, now)
-            if claim[4] is None or claim[4].astimezone(timezone.utc) <= moment:
+            lease_until = claim[4]
+            if isinstance(lease_until, str):
+                try:
+                    lease_until = datetime.fromisoformat(lease_until)
+                except ValueError:
+                    raise PostgreSQLProviderAttemptError(
+                        "The task lease expiry is invalid."
+                    ) from None
+            if (not isinstance(lease_until, datetime) or lease_until.tzinfo is None
+                    or lease_until.astimezone(timezone.utc) <= moment):
                 raise PostgreSQLProviderAttemptError("The task lease has expired.")
             utc_day = moment.date()
             identity = (task_id,worker_id,lease_generation,provider_id,model_id,
@@ -255,15 +264,10 @@ class PostgreSQLProviderAttemptCoordinator:
                     raise PostgreSQLProviderAttemptError(
                         "attempt_id is already bound to a different request identity."
                     )
-                stored_token_policy = (
-                    existing[13], existing[12], existing[14]
-                )
-                requested_token_policy = (
-                    max_tokens_per_request,
-                    existing[12] if token_daily_limit is not None else None,
-                    token_daily_limit
-                )
-                if stored_token_policy != requested_token_policy:
+                stored_token_policy = (existing[13], existing[14])
+                requested_token_policy = (max_tokens_per_request, token_daily_limit)
+                if (stored_token_policy != requested_token_policy
+                        or (existing[12] is not None) != (token_daily_limit is not None)):
                     raise PostgreSQLProviderAttemptError(
                         "attempt_id is already bound to a different token reservation policy."
                     )
