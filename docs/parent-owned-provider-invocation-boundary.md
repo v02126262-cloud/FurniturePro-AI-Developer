@@ -172,7 +172,7 @@ A source-contract test specifies the one-connection transaction, lock order, quo
 
 Added `mark_dispatch_intent(attempt_id)`. It locks the durable attempt, checks the exact queue worker/generation and live lease under a queue-row lock, verifies the active optional token reservation identity, and in one transaction writes the token-reservation `dispatch_intent` event (when enabled), advances the attempt projection, and appends the matching immutable attempt-state event. The caller must wait for this method to commit successfully before starting provider I/O.
 
-The method is replay-safe: an already-marked attempt returns only after verifying its immutable state event and, when applicable, token-reservation marker. A stale/expired lease is rejected and no dispatch marker is committed. This deliberately does not write a second `provider_request_events` row: that journal's established contract records request start and terminal provider outcomes, while the new attempt-state journal records the dispatch boundary.
+The method fails closed on replay: an already-marked attempt verifies its immutable state event and, when applicable, token-reservation marker, then raises an ambiguity error. It never returns a success-shaped value that could be mistaken for permission to repeat provider I/O. A stale/expired lease is rejected and no dispatch marker is committed. This deliberately does not write a second `provider_request_events` row: that journal's established contract records request start and terminal provider outcomes, while the new attempt-state journal records the dispatch boundary.
 
 The source-contract suite now covers the fencing check, both durable markers, transaction commit, and replay evidence. No live PostgreSQL test or successful CI result is claimed yet. Terminal outcome finalization and recovery remain outstanding.
 
@@ -288,3 +288,29 @@ fixed entry point, request framing, identity-bound response validation, and
 rejection of a non-allowlisted provider. These tests and the existing
 PostgreSQL 15–18 matrix must pass on the exact feature-branch head before this
 prototype is treated as verified. It is not yet a production dispatch path.
+
+
+## Provider-only parent launcher hardening — 2026-12-27
+
+A source review found that the generic POSIX launcher originally capped stdin writes at 16 KiB while the provider IPC envelope allows 1 MiB plus its four-byte frame header. That mismatch would reject valid larger prompts before the child could parse them. The launcher now has a shared bounded stdin ceiling of 1,048,580 bytes, validates caller-supplied limits against that ceiling, and the focused test sends a full-size 1 MiB payload through the supervised pipe.
+
+The one-shot stdin writer now loops over partial writes until the entire frame has been accepted by the pipe. A failed or zero-length write remains an ambiguous delivery failure; the one-shot capability is consumed before writing, so the caller cannot send a second frame as a recovery attempt. A focused fake-stream test covers partial writes. A client test also asserts that supervisor cancellation propagates without relaunching the child.
+
+These are source and test additions; no local test execution is claimed. The latest observed GitHub Actions run at the time of this note was still pending with no jobs published, and earlier runs for intermediate heads were cancelled. CI must validate the exact final feature-branch HEAD.
+
+## Current integration boundary after launcher hardening
+
+The PostgreSQL coordinator now exposes preparation, durable dispatch intent, terminal finalization, and pre-dispatch recovery primitives. The provider-only parent launcher exposes one bounded child invocation. They are still separate components: no parent orchestration service currently composes these calls into a single task-phase lifecycle.
+
+The live PostgreSQL worker iteration still invokes the legacy `resume_claimed_task(..., gateway, ...)` path. That path continues to use `ProviderGateway` for provider execution and its existing request/quota ledgers. The provider-only child is not called by the live runtime, and the PostgreSQL coordinator is not yet called by that runtime. Do not mark the parent-owned provider boundary as integrated or production-ready.
+
+The next safe integration unit is a dedicated parent-owned invocation service with injected dependencies and no implicit global state. Its contract must be:
+
+1. Build one immutable schema-v2 request from the current phase and exact `LeaseClaim`; derive and persist a stable attempt ID before preparation. Bind the request digest to task, worker, lease generation, phase, request revision and execution ID.
+2. Call `prepare_attempt` with that exact identity and quota policy. A repeated preparation may return the same prepared attempt, but must reject changed identity or token policy.
+3. Call `mark_dispatch_intent` and wait for its transaction commit. Only that fresh transition authorizes a single child launch.
+4. Invoke `launch_provider_invocation` exactly once. On normal response, validate the full envelope identity and call `finalize_attempt` with exact outcome and token counts. On timeout, cancellation, child crash, output overflow or malformed response after dispatch intent, record `unknown` when the parent can establish the terminal failure evidence; otherwise leave the durable dispatch state ambiguous. Never retry automatically.
+5. Revalidate the live queue claim and heartbeat before any subsequent sandbox, persistence or queue transition. A stale lease may still allow immutable provider-outcome evidence to be recorded, but never stale queue mutation or sandbox continuation.
+6. Keep the existing `ProviderGateway` path available until the new invocation service passes unit, crash-injection, and real PostgreSQL 15–18 integration tests. Switch the live runtime only in a separate reviewed change after the acceptance matrix is green.
+
+Before implementation, add tests for deterministic attempt-ID derivation, exact request construction from a phase, dispatch authorization exactly once, child cancellation and malformed frames, finalize success/failure/unknown, duplicate result replay, lease loss during child execution, and proof that no sandbox or queue operation occurs after lease loss.
