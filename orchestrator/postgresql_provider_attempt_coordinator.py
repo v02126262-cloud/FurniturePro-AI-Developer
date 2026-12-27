@@ -618,6 +618,19 @@ class PostgreSQLProviderAttemptCoordinator:
             except Exception:
                 pass
 
+    def recover_pre_dispatch_attempt(
+        self, attempt_id: str
+    ) -> PreparedPostgreSQLProviderAttempt:
+        """Close a provably undispatched attempt without repeating provider I/O.
+
+        finalize_attempt performs the authoritative row-locked state and journal
+        checks in one transaction. It accepts not_sent only from prepared state,
+        and rejects any durable dispatch marker (including a token-reservation
+        marker). A dispatch_intent attempt is deliberately left ambiguous: this
+        method never releases its reservation or retries the provider call.
+        """
+        return self.finalize_attempt(attempt_id, "not_sent")
+
     def prepare_attempt(
         self, *, attempt_id: str, task_id: str, worker_id: str,
         lease_generation: int, provider_id: str, model_id: str, role: str,
