@@ -16,7 +16,10 @@ import time
 from collections.abc import Mapping, Sequence
 
 
-MAX_STDIN_PAYLOAD_BYTES = 1_048_580  # 1 MiB IPC envelope plus its 4-byte frame header.\n\n\nclass SubprocessLauncherError(RuntimeError):
+MAX_STDIN_PAYLOAD_BYTES = 1_048_580  # 1 MiB IPC envelope plus its 4-byte frame header.
+
+
+class SubprocessLauncherError(RuntimeError):
     """Raised when a safe POSIX subprocess cannot be created."""
 
 
