@@ -10,6 +10,7 @@ import multiprocessing
 import hashlib
 import json
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 import os
 from pathlib import Path
 from threading import Barrier, Event
@@ -65,11 +66,17 @@ from orchestrator.provider_usage import ProviderUsageLedgerError
 from orchestrator.postgresql_quota_ledger import PostgreSQLDailyUsageLedger
 from orchestrator.postgresql_task_queue import PostgreSQLTaskQueue
 from orchestrator.postgresql_token_quota import PostgreSQLDailyTokenUsageLedger
-from orchestrator.postgresql_worker import run_one_postgresql_iteration
+from orchestrator.postgresql_worker import (
+    run_one_parent_owned_postgresql_iteration,
+    run_one_postgresql_iteration,
+)
 from orchestrator.worker_process_spec import WorkerProcessSpec
 from orchestrator.worker_runtime import run_trusted_worker_runtime
 from orchestrator.worker_child import run_worker_child
 from orchestrator.worker_process_client import run_trusted_postgresql_openrouter_child
+from orchestrator.parent_owned_provider_gateway import ParentOwnedProviderGateway
+from orchestrator.parent_owned_provider_invocation import ParentOwnedProviderInvocationService
+from orchestrator.provider_invocation_envelope import ProviderInvocationResult
 from orchestrator.providers import ProviderConfig, ProviderGateway
 from orchestrator.quota_ledger import DailyQuotaExceeded
 from orchestrator.storage import RunStoreError, SQLiteRunStore
@@ -5275,6 +5282,134 @@ COMMIT;
             [event.event_type for event in store.events(request.request_id, 1)],
             ["request_created"],
         )
+
+
+    def test_parent_owned_postgresql_iteration_executes_phase_under_parent_lease(self):
+        task_id = "parent-owned-iteration-" + uuid.uuid4().hex[:12]
+        worker_id = "parent-owned-worker-" + uuid.uuid4().hex[:8]
+        queue = PostgreSQLTaskQueue(self.connect)
+        store = PostgreSQLFencedRunStore(self.connect)
+        approvals = PostgreSQLApprovalLedger(self.connect)
+        run = create_run(
+            TaskSpec(
+                "Execute one parent-owned PostgreSQL phase.",
+                "FurniturePro-AI-Developer",
+                ("orchestrator/postgresql_worker.py",),
+            ),
+            task_id,
+        )
+        queue.enqueue(task_id, {
+            "task": run.spec.task,
+            "project": run.spec.project,
+            "allowed_paths": list(run.spec.allowed_paths),
+        })
+
+        # Seed the durable run under a real fenced claim, then return the task
+        # to pending so the function under test must claim it from the parent.
+        seed_claim = queue.claim_next_fenced(
+            "parent-owned-fixture", lease_seconds=120,
+        )
+        self.assertIsNotNone(seed_claim)
+        store.save_if_claim_owned(run, seed_claim)
+        queue.block_claim(seed_claim, reason="Integration fixture reseed.")
+        queue.requeue(task_id, "parent-owned-fixture")
+        approvals.record_decision(
+            task_id, ApprovalStage.INTAKE, "integration-fixture",
+            scope_fingerprint(run.spec), True,
+        )
+        PostgreSQLFreeTierRegistry(self.connect).record_verification(
+            provider_id="openrouter",
+            model_id="openai/gpt-oss-120b:free",
+            status="free",
+            verified_at=datetime.now(timezone.utc),
+            recheck_after=datetime.now(timezone.utc) + timedelta(days=1),
+            source_name="Parent-owned worker integration fixture",
+            source_url="https://openrouter.ai/models",
+        )
+
+        launches = []
+
+        def fake_launcher(request, api_key, **kwargs):
+            launches.append((request, api_key, kwargs))
+            result = ProviderInvocationResult(
+                task_id=request.task_id,
+                worker_id=request.worker_id,
+                lease_generation=request.lease_generation,
+                attempt_id=request.attempt_id,
+                phase=request.phase,
+                request_revision=request.request_revision,
+                execution_id=request.execution_id,
+                request_digest=request.request_digest,
+                outcome="success",
+                text="parent-owned-postgresql-phase-ok",
+                input_tokens=13,
+                output_tokens=7,
+            )
+            return SimpleNamespace(result=result)
+
+        service = ParentOwnedProviderInvocationService(
+            PostgreSQLProviderAttemptCoordinator(self.connect),
+            launcher=fake_launcher,
+        )
+        gateway = ParentOwnedProviderGateway(
+            ProviderConfig(
+                provider_id="openrouter",
+                model_id="openai/gpt-oss-120b:free",
+                max_requests_per_day=20,
+                max_tokens_per_day=1000,
+                max_tokens_per_request=200,
+                require_verified_free_tier=True,
+            ),
+            service,
+            api_key="integration-only-secret",
+            cwd=str(Path(__file__).resolve().parents[1]),
+        )
+
+        result = run_one_parent_owned_postgresql_iteration(
+            worker_id,
+            gateway,
+            queue,
+            store,
+            approvals,
+            connection_factory=self.connect,
+            lease_seconds=120,
+        )
+
+        self.assertEqual(result.outcome, "PHASE_EXECUTED")
+        self.assertEqual(result.task_id, task_id)
+        self.assertIsNotNone(result.phase_execution)
+        self.assertEqual(len(launches), 1)
+        request, supplied_key, launch_kwargs = launches[0]
+        self.assertEqual(supplied_key, "integration-only-secret")
+        self.assertEqual(request.task_id, task_id)
+        self.assertIsInstance(
+            launch_kwargs["lease"],
+            __import__("orchestrator.parent_owned_task_lease", fromlist=["ParentOwnedTaskLease"]).ParentOwnedTaskLease,
+        )
+        self.assertEqual(queue.get(task_id).status.value, "claimed")
+        saved = store.load(task_id)
+        self.assertTrue(saved.artifacts)
+        self.assertIn(
+            "parent-owned-postgresql-phase-ok",
+            "\n".join(item.content for item in saved.artifacts),
+        )
+
+        with self.connect() as connection:
+            attempt = connection.execute(
+                """SELECT state,worker_id,lease_generation,input_tokens,output_tokens
+                   FROM provider_attempt_states WHERE task_id=%s""",
+                (task_id,),
+            ).fetchone()
+            self.assertEqual(attempt[0], "success")
+            self.assertEqual(attempt[1], worker_id)
+            self.assertEqual(attempt[3:5], (13, 7))
+            self.assertEqual(
+                connection.execute(
+                    "SELECT COUNT(*) FROM provider_request_events WHERE task_id=%s AND event_type='response_received'",
+                    (task_id,),
+                ).fetchone()[0],
+                1,
+            )
 
 
 if __name__ == "__main__":
