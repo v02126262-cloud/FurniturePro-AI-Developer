@@ -103,6 +103,10 @@ class ParentOwnedTaskLease:
                 return None
             if not isinstance(claim, LeaseClaim):
                 raise ParentOwnedLeaseError("Queue returned an invalid generation-bearing claim.")
+            if claim.worker_id != self.worker_id:
+                raise ParentOwnedLeaseError(
+                    "Queue returned a task claim owned by a different worker."
+                )
             self._claim = claim
 
             # Establish a fresh, confirmed lease before any child dispatch.
