@@ -76,11 +76,15 @@ class ProviderInvocationEnvelopeTests(unittest.TestCase):
         with self.assertRaises(ProviderEnvelopeError):
             result.validate_for(req)
 
-    def test_result_rejects_wrong_execution_or_request_revision(self) -> None:
+    def test_result_rejects_wrong_phase_revision_or_execution(self) -> None:
         req = request()
-        result = result_for(req, request_revision="rev-4")
-        with self.assertRaises(ProviderEnvelopeError):
-            result.validate_for(req)
+        for field, value in (
+            ("phase", "qa"), ("request_revision", "rev-4"), ("execution_id", "exec-10"),
+        ):
+            with self.subTest(field=field):
+                result = result_for(req, **{field: value})
+                with self.assertRaises(ProviderEnvelopeError):
+                    result.validate_for(req)
 
     def test_result_rejects_wrong_attempt(self) -> None:
         req = request()
