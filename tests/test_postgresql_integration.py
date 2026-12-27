@@ -1500,6 +1500,29 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 "claimed",
             )
 
+        # A second dispatch-intent call must not look like a fresh authorization
+        # to invoke the provider again. The original network outcome is ambiguous.
+        with self.assertRaisesRegex(
+            PostgreSQLProviderAttemptError, "provider call must not be repeated"
+        ):
+            coordinator.mark_dispatch_intent(dispatched_id)
+        with self.connect() as connection:
+            self.assertEqual(
+                connection.execute(
+                    "SELECT state FROM provider_attempt_states WHERE attempt_id=%s",
+                    (dispatched_id,),
+                ).fetchone()[0],
+                "dispatch_intent",
+            )
+            self.assertEqual(
+                connection.execute(
+                    """SELECT COUNT(*) FROM provider_token_reservation_events
+                       WHERE attempt_id=%s AND event_type='dispatch_intent'""",
+                    (dispatched_id,),
+                ).fetchone()[0],
+                1,
+            )
+
     def test_postgresql_provider_attempt_records_usage_without_token_reservation(self):
         queue = PostgreSQLTaskQueue(self.connect)
         coordinator = PostgreSQLProviderAttemptCoordinator(self.connect)
