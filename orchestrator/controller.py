@@ -45,11 +45,13 @@ def _require_queued_gateway_controls(gateway: ProviderGateway, run: TaskRun) -> 
     pending_roles = [role for role in current_assignments(run) if not artifacts_for_role(run, role)]
     if not pending_roles:
         return
-    if (
-        getattr(gateway, "accounting_mode", None) == "parent_owned"
-        and callable(getattr(getattr(gateway, "invocation_service", None), "invoke", None))
-    ):
-        return
+    if getattr(gateway, "accounting_mode", None) == "parent_owned":
+        if not callable(getattr(gateway, "generate", None)):
+            raise ControllerError(
+                "A callable provider gateway generate method is required before queued provider work."
+            )
+        if callable(getattr(getattr(gateway, "invocation_service", None), "invoke", None)):
+            return
     if not isinstance(getattr(gateway, "usage_ledger", None), RequestQuotaStore):
         raise ControllerError(
             "A shared daily request-quota store is required before queued provider work."
