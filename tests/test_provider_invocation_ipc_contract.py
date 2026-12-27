@@ -76,7 +76,7 @@ class ProviderInvocationIpcContractTests(unittest.TestCase):
         payload = request.to_json().encode("utf-8")
         stream = BytesIO()
         write_ipc_frame(stream, payload, max_bytes=16_384)
-        frame_with_trailing_data = stream.getvalue() + b"\\x00"
+        frame_with_trailing_data = stream.getvalue() + bytes([0])
 
         with self.assertRaises(WorkerChildError):
             read_ipc_frame(BytesIO(frame_with_trailing_data), max_bytes=16_384)
