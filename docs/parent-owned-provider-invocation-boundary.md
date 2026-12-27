@@ -81,6 +81,10 @@ The coordinator's durable attempt record must also retain the token reservation 
 
 Before implementation, add schema-compatibility checks against the existing token ledger tables, indexes, and triggers. Tests must cover same-attempt replay before dispatch, after dispatch intent, after settlement, and after an unknown outcome; a conflicting token ceiling for the same attempt; policy changes racing reservation; daily budget contention across independent connections; and rollback when any token-event trigger rejects the transaction. Existing non-coordinator gateway callers must remain compatible.
 
+## Invocation envelope version 2
+
+The standalone `ProviderInvocationRequest` and `ProviderInvocationResult` use schema version 2. Both bind phase, request revision, and execution ID in addition to task, worker, lease generation, attempt, and request digest. A result with any mismatched phase/revision/execution identity is rejected before parent-side acceptance. Schema version 1 is intentionally rejected rather than silently defaulting missing identity fields. This is still a protocol primitive only; it is not wired into the trusted child runtime.
+
 ## Required next implementation
 
 Before Worker Fleet integration, add a durable attempt coordinator with a caller-supplied stable attempt ID and atomic idempotency guarantees. It must coordinate queue-claim fencing, attempt/journal creation, daily request quota reservation, token reservation, dispatch-intent commit, terminal result, and token settlement.
