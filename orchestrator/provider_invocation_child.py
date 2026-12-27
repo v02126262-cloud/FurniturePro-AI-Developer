@@ -83,19 +83,57 @@ def execute_provider_invocation(
         )
         return result.to_json()
 
-    result = ProviderInvocationResult(
-        task_id=request.task_id,
-        worker_id=request.worker_id,
-        lease_generation=request.lease_generation,
-        attempt_id=request.attempt_id,
-        phase=request.phase,
-        request_revision=request.request_revision,
-        execution_id=request.execution_id,
-        request_digest=request.request_digest,
-        outcome="success",
-        text=response.text,
-        input_tokens=response.input_tokens,
-        output_tokens=response.output_tokens,
-    )
-    result.validate_for(request)
+    # The provider has returned; invalid or oversized output must become a
+    # bounded terminal envelope, not an exception that a caller might retry.
+    if not isinstance(response.text, str) or len(response.text) > request.max_output_chars:
+        result = ProviderInvocationResult(
+            task_id=request.task_id,
+            worker_id=request.worker_id,
+            lease_generation=request.lease_generation,
+            attempt_id=request.attempt_id,
+            phase=request.phase,
+            request_revision=request.request_revision,
+            execution_id=request.execution_id,
+            request_digest=request.request_digest,
+            outcome="failure",
+            input_tokens=response.input_tokens if _valid_usage(response.input_tokens) else None,
+            output_tokens=response.output_tokens if _valid_usage(response.output_tokens) else None,
+            error_code="OUTPUT_LIMIT_EXCEEDED",
+        )
+        return result.to_json()
+    try:
+        result = ProviderInvocationResult(
+            task_id=request.task_id,
+            worker_id=request.worker_id,
+            lease_generation=request.lease_generation,
+            attempt_id=request.attempt_id,
+            phase=request.phase,
+            request_revision=request.request_revision,
+            execution_id=request.execution_id,
+            request_digest=request.request_digest,
+            outcome="success",
+            text=response.text,
+            input_tokens=response.input_tokens,
+            output_tokens=response.output_tokens,
+        )
+        result.validate_for(request)
+    except (TypeError, ValueError):
+        result = ProviderInvocationResult(
+            task_id=request.task_id,
+            worker_id=request.worker_id,
+            lease_generation=request.lease_generation,
+            attempt_id=request.attempt_id,
+            phase=request.phase,
+            request_revision=request.request_revision,
+            execution_id=request.execution_id,
+            request_digest=request.request_digest,
+            outcome="unknown",
+            error_code="PROVIDER_RESULT_INVALID",
+        )
     return result.to_json()
+
+
+def _valid_usage(value: object) -> bool:
+    return value is None or (
+        isinstance(value, int) and not isinstance(value, bool) and value >= 0
+    )
