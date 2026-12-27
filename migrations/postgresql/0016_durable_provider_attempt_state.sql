@@ -125,6 +125,43 @@ CREATE TABLE provider_attempt_state_events (
 CREATE INDEX provider_attempt_state_events_attempt_idx
     ON provider_attempt_state_events(attempt_id, event_id);
 
+CREATE FUNCTION validate_provider_attempt_state_event() RETURNS trigger
+LANGUAGE plpgsql AS $function$
+DECLARE
+    current_attempt provider_attempt_states%ROWTYPE;
+    expected_digest char(64);
+BEGIN
+    SELECT * INTO current_attempt
+    FROM provider_attempt_states
+    WHERE attempt_id = NEW.attempt_id
+    FOR UPDATE;
+
+    IF NOT FOUND OR current_attempt.state IS DISTINCT FROM NEW.event_type THEN
+        RAISE EXCEPTION
+            'Provider attempt event does not match the durable attempt state'
+            USING ERRCODE = '55000';
+    END IF;
+
+    expected_digest := CASE
+        WHEN NEW.event_type IN ('prepared','dispatch_intent')
+            THEN current_attempt.request_digest
+        ELSE current_attempt.terminal_digest
+    END;
+
+    IF expected_digest IS NULL OR NEW.event_digest IS DISTINCT FROM expected_digest THEN
+        RAISE EXCEPTION
+            'Provider attempt event digest does not match its durable state'
+            USING ERRCODE = '55000';
+    END IF;
+
+    RETURN NEW;
+END
+$function$;
+
+CREATE TRIGGER provider_attempt_state_events_validate_insert
+    BEFORE INSERT ON provider_attempt_state_events
+    FOR EACH ROW EXECUTE FUNCTION validate_provider_attempt_state_event();
+
 CREATE FUNCTION protect_provider_attempt_state() RETURNS trigger
 LANGUAGE plpgsql AS $function$
 BEGIN
