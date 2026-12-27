@@ -2662,7 +2662,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ("backup-restore-task",),
                 ).fetchone()[0]
                 expected_table_rows = {
-                    "schema_migrations": 16,
+                    "schema_migrations": 17,
                     "agent_handoff_events": 0,
                     "queued_tasks": 1,
                     "queue_events": 1,
