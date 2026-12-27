@@ -1381,8 +1381,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             self.assertEqual(
                 connection.execute(
                     """SELECT COUNT(*) FROM provider_daily_token_events
-                       WHERE provider_id='integration-provider-not-sent'
-                         AND model_id='integration-model-not-sent' AND utc_date=%s""",
+                       WHERE provider_id=%s AND model_id=%s AND utc_date=%s""",
                     (not_sent_provider,not_sent_model,not_sent_now.date()),
                 ).fetchone()[0],
                 1,
@@ -1445,8 +1444,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             self.assertEqual(
                 connection.execute(
                     """SELECT COUNT(*) FROM provider_daily_token_events
-                       WHERE provider_id='integration-provider-no-budget'
-                         AND model_id='integration-model-no-budget' AND utc_date=%s""",
+                       WHERE provider_id=%s AND model_id=%s AND utc_date=%s""",
                     (provider_id,model_id,actual_now.date()),
                 ).fetchone()[0],
                 1,
