@@ -35,19 +35,28 @@ class FakeCoordinator:
         self.calls = []
         self.dispatch_error = dispatch_error
 
+    @staticmethod
+    def record(kwargs, state):
+        return SimpleNamespace(
+            state=state, attempt_id=kwargs["attempt_id"],
+            task_id=kwargs["task_id"], worker_id=kwargs["worker_id"],
+            lease_generation=kwargs["lease_generation"],
+            provider_id=kwargs["provider_id"], model_id=kwargs["model_id"],
+        )
+
     def prepare_attempt(self, **kwargs):
         self.calls.append(("prepare", kwargs))
-        return SimpleNamespace(state="prepared")
+        return self.record(kwargs, "prepared")
 
     def mark_dispatch_intent(self, attempt_id):
         self.calls.append(("dispatch", attempt_id))
         if self.dispatch_error:
             raise self.dispatch_error
-        return SimpleNamespace(state="dispatch_intent")
+        return self.record(self.calls[0][1], "dispatch_intent")
 
     def finalize_attempt(self, attempt_id, outcome, **kwargs):
         self.calls.append(("finalize", attempt_id, outcome, kwargs))
-        return SimpleNamespace(state=outcome)
+        return self.record(self.calls[0][1], outcome)
 
     def recover_pre_dispatch_attempt(self, attempt_id):
         self.calls.append(("recover", attempt_id))
@@ -193,6 +202,54 @@ class ParentOwnedProviderInvocationTests(unittest.TestCase):
                 FakeLease(fail_on_call=3),
             )
         self.assertEqual(coordinator.calls[-1][2], "success")
+
+
+    def test_invalid_provider_profile_is_rejected_before_quota_reservation(self):
+        request = self.make_request()
+        altered = ProviderInvocationRequest(
+            task_id=request.task_id, worker_id=request.worker_id,
+            lease_generation=request.lease_generation, attempt_id=request.attempt_id,
+            phase=request.phase, request_revision=request.request_revision,
+            execution_id=request.execution_id, provider_id="other",
+            model_id=request.model_id, role=request.role, prompt=request.prompt,
+            max_output_chars=request.max_output_chars,
+        )
+        coordinator = FakeCoordinator()
+        service = self.service(coordinator, lambda *args, **kwargs: None)
+        with self.assertRaises(ParentOwnedProviderInvocationError):
+            self.invoke(service, altered, FakeLease())
+        self.assertEqual(coordinator.calls, [])
+
+    def test_invalid_credential_is_rejected_before_quota_reservation(self):
+        request = self.make_request()
+        coordinator = FakeCoordinator()
+        service = self.service(coordinator, lambda *args, **kwargs: None)
+        with self.assertRaises(ParentOwnedProviderInvocationError):
+            service.invoke(
+                request, "bad\\ncredential", cwd="/trusted/project",
+                lease=FakeLease(), daily_limit=20,
+            )
+        self.assertEqual(coordinator.calls, [])
+
+    def test_coordinator_record_identity_mismatch_fails_closed(self):
+        request = self.make_request()
+        coordinator = FakeCoordinator()
+        original = coordinator.prepare_attempt
+        def mismatched(**kwargs):
+            record = original(**kwargs)
+            return SimpleNamespace(
+                state=record.state, attempt_id=record.attempt_id,
+                task_id=record.task_id, worker_id="other-worker",
+                lease_generation=record.lease_generation,
+                provider_id=record.provider_id, model_id=record.model_id,
+            )
+        coordinator.prepare_attempt = mismatched
+        launches = []
+        service = self.service(coordinator, lambda *args, **kwargs: launches.append(args))
+        with self.assertRaises(ProviderInvocationAmbiguousError):
+            self.invoke(service, request, FakeLease())
+        self.assertEqual(launches, [])
+        self.assertEqual([call[0] for call in coordinator.calls], ["prepare"])
 
     def test_attempt_id_is_bound_to_all_execution_identity_dimensions(self):
         request = self.make_request()
