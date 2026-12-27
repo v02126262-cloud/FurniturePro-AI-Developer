@@ -32,6 +32,9 @@ class PostgreSQLVerifiedFreeTierMigrationTests(unittest.TestCase):
             self.normalized,
         )
         self.assertIn("provider_attempt_verified_free_tier_bool_chk", self.normalized)
+        self.assertIn("create function protect_provider_attempt_free_tier_policy()", self.normalized)
+        self.assertIn("old.require_verified_free_tier is distinct from new.require_verified_free_tier", self.normalized)
+        self.assertIn("provider_attempt_free_tier_policy_immutable", self.normalized)
 
 
 if __name__ == "__main__":
