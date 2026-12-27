@@ -66,6 +66,8 @@ class PostgreSQLProviderAttemptCoordinatorContractTests(unittest.TestCase):
         self.assertIn("connection.commit()", method)
         self.assertIn('state == "dispatch_intent"', method)
         self.assertIn("missing its immutable transition evidence", method)
+        self.assertIn("the provider call must not be repeated", method)
+        self.assertIn("fail closed on replay", method)
 
     def test_recovery_only_closes_pre_dispatch_attempt_and_never_retries(self):
         method = self.normalized.split("def recover_pre_dispatch_attempt", 1)[1].split(
