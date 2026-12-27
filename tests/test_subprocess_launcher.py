@@ -223,6 +223,39 @@ class PosixSubprocessLauncherTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 0)
         self.assertEqual(result.stdout.strip(), str(len(payload)).encode("ascii"))
 
+    def test_stdin_completes_partial_writes(self):
+        class PartialStream:
+            def __init__(self):
+                self.data = bytearray()
+                self.closed = False
+            def write(self, payload):
+                piece = bytes(payload[:3])
+                self.data.extend(piece)
+                return len(piece)
+            def flush(self):
+                pass
+            def close(self):
+                self.closed = True
+        class EmptyStream:
+            def read(self, size):
+                return b""
+            def close(self):
+                pass
+        class FakeProcess:
+            pid = 12345
+            def __init__(self):
+                self.stdin = PartialStream()
+                self.stdout = EmptyStream()
+                self.stderr = EmptyStream()
+        from orchestrator.subprocess_launcher import PosixSubprocessHandle
+        process = FakeProcess()
+        handle = PosixSubprocessHandle(process)
+        payload = b"one complete bounded frame"
+        handle.write_stdin(payload, max_bytes=1024)
+        self.assertEqual(bytes(process.stdin.data), payload)
+        handle.close_stdin()
+        handle.close()
+
     def test_rejects_non_absolute_executable(self):
         with tempfile.TemporaryDirectory() as directory:
             launcher = self.make_launcher(directory)
