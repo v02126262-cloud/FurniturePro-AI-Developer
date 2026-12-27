@@ -226,7 +226,7 @@ class ParentOwnedProviderInvocationTests(unittest.TestCase):
         service = self.service(coordinator, lambda *args, **kwargs: None)
         with self.assertRaises(ParentOwnedProviderInvocationError):
             service.invoke(
-                request, "bad\\ncredential", cwd="/trusted/project",
+                request, "bad\ncredential", cwd="/trusted/project",
                 lease=FakeLease(), daily_limit=20,
             )
         self.assertEqual(coordinator.calls, [])
