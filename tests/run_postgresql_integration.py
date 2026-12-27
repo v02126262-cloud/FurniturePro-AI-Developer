@@ -23,6 +23,7 @@ def main() -> int:
         for pattern in (
             "test_postgresql_integration.py",
             "test_postgresql_parent_crash_slot_recovery.py",
+            "test_postgresql_parent_owned_provider_invocation.py",
         ):
             suite.addTests(unittest.defaultTestLoader.discover(
                 str(tests_directory),
