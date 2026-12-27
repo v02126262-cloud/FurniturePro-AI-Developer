@@ -124,7 +124,7 @@ The append-only journals remain authoritative evidence, not mutable state: `prov
 
 ### Lock ordering and failure policy
 
-Use one documented lock order across prepare, dispatch, finalize, and recovery: attempt advisory lock, queue row lock (when claim validation is required), provider/model budget guard, attempt row, then reservation row. Review this ordering against existing token-ledger trigger row locks before implementation; avoid taking locks in the reverse order. Database network I/O to the provider is always outside the transaction. Connections must have finite driver connect/statement/lock timeouts. Any schema mismatch, stale claim, missing journal evidence, conflicting replay, or uncertain dispatch state fails closed.
+The implemented operations currently use distinct, explicit lock paths rather than one universal order: prepare takes the attempt advisory lock, then the queue row, then the provider/model budget guard before creating the attempt; dispatch locks the attempt row, then the queue row and optional reservation; terminal finalization locks the attempt row, then the provider/model budget guard and optional reservation. Preserve these operation-specific orders and review any future recovery path against token-ledger trigger row locks before implementation; do not introduce a cycle by acquiring a later lock before an earlier lock in the same path. Database network I/O to the provider is always outside the transaction. Connections must have finite driver connect/statement/lock timeouts. Any schema mismatch, stale claim at dispatch, missing journal evidence, conflicting replay, or uncertain dispatch state fails closed.
 
 ### Required PostgreSQL acceptance tests
 
