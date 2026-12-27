@@ -50,6 +50,23 @@ class PostgreSQLProviderAttemptCoordinatorContractTests(unittest.TestCase):
         self.assertIn("values (%s,'prepared',%s)", self.normalized)
         self.assertIn("values (%s,%s,%s,%s,%s,%s,%s,'started')", self.normalized)
 
+
+    def test_dispatch_intent_is_fenced_and_committed_before_provider_io(self):
+        method = self.normalized.split("def mark_dispatch_intent", 1)[1].split(
+            "def prepare_attempt", 1
+        )[0]
+        self.assertIn("for update", method)
+        self.assertIn("from queued_tasks where task_id=%s for update", method)
+        self.assertIn("the exact queue lease is no longer live", method)
+        self.assertIn("update provider_attempt_states", method)
+        self.assertIn("set state='dispatch_intent'", method)
+        self.assertIn("insert into provider_attempt_state_events", method)
+        self.assertIn("insert into provider_token_reservation_events", method)
+        self.assertIn("event_type='dispatch_intent'", method)
+        self.assertIn("connection.commit()", method)
+        self.assertIn("state == \"dispatch_intent\"", method)
+        self.assertIn("missing its immutable transition evidence", method)
+
     def test_attempt_replay_rejects_identity_and_policy_changes(self):
         self.assertIn("from provider_attempt_states where attempt_id=%s", self.normalized)
         self.assertIn("attempt_id is already bound to a different request identity", self.normalized)
