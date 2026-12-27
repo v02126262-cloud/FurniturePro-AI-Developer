@@ -81,7 +81,7 @@ class PosixSubprocessHandle:
             raise SubprocessLauncherError("The one-shot child request was already delivered.")
         if (isinstance(max_bytes, bool) or not isinstance(max_bytes, int)
                 or not 1 <= max_bytes <= MAX_STDIN_PAYLOAD_BYTES):
-            raise ValueError("max_bytes must be an integer from 1 to 16384.")
+            raise ValueError("max_bytes must be an integer within the configured bounded stdin limit.")
         if not isinstance(payload, bytes) or not payload or len(payload) > max_bytes:
             raise ValueError("stdin payload is empty or exceeds its configured limit.")
         # Consume the one-shot capability before writing. A partial/failed pipe
