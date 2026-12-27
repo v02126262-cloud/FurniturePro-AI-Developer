@@ -136,10 +136,10 @@ class PostgreSQLProviderAttemptCoordinatorContractTests(unittest.TestCase):
         )[0]
         self.assertIn("require_verified_free_tier: bool = false", self.normalized)
         self.assertIn("if require_verified_free_tier:", prepare)
-        self.assertIn("self._require_current_free_tier(cursor, provider_id, model_id, moment)", prepare)
+        self.assertIn("self._require_current_free_tier(cursor, provider_id, model_id)", prepare)
         self.assertIn("require_verified_free_tier", prepare)
         self.assertIn("require_verified_free_tier", dispatch)
-        self.assertIn("self._require_current_free_tier(cursor, provider_id, model_id, moment)", dispatch)
+        self.assertIn("self._require_current_free_tier(cursor, provider_id, model_id)", dispatch)
         self.assertIn("free_tier_verifications", self.normalized)
         self.assertIn("pg_advisory_xact_lock(%s, hashtext(%s))", self.normalized)
         self.assertIn("latest provider/model free-tier verification is absent, non-free, or expired", self.normalized)
