@@ -193,6 +193,7 @@ def execute_current_phase(
     lease_owner: tuple[str, str] | None = None,
     lease_claim=None,
     cancel_event=None,
+    lease_context=None,
     fenced_persist: Callable[[TaskRun], None] | None = None,
     fenced_store: FencedRunStore | None = None,
     handoff_journal=None,
@@ -353,6 +354,7 @@ def execute_current_phase(
                 execution: AgentExecution = execute_current_role(
                     current, role, gateway, approved_lessons,
                     lease_claim=provider_claim, cancel_event=cancel_event,
+                    lease_context=lease_context,
                 )
             except Exception as exc:
                 if (
@@ -610,6 +612,7 @@ def resume_claimed_task(
             saved, gateway, store, approval_ledger, learning_ledger, learning_scope,
             lease_guard=require_live_claim, lease_claim=claim,
             cancel_event=heartbeat.cancel_event,
+            lease_context=heartbeat,
             fenced_store=fenced_store,
             handoff_anchor=handoff_anchor, anchor_journal_id=anchor_journal_id,
             handoff_journal=handoff_journal,
