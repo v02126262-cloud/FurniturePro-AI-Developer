@@ -89,6 +89,19 @@ class ParentOwnedProviderGatewayTests(unittest.TestCase):
         self.assertEqual(raised.exception.request_outcome, "ambiguous")
         self.assertFalse(raised.exception.safe_to_retry)
 
+    def test_current_lease_for_different_task_fails_before_invocation(self):
+        service = FakeService(SimpleNamespace(outcome="success", text="x"))
+        gateway = self.gateway(service)
+        lease = FakeLease()
+        request = self.make_request(lease)
+        lease.current_claim = LeaseClaim(
+            "different-task", "worker-1", 4,
+            "2030-01-01T00:15:00+00:00",
+        )
+        with self.assertRaises(ProviderFailure):
+            gateway.generate(request)
+        self.assertEqual(service.calls, [])
+
     def test_missing_claim_fails_before_invocation(self):
         service = FakeService(SimpleNamespace(outcome="success", text="x"))
         gateway = self.gateway(service)

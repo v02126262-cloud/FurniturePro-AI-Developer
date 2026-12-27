@@ -64,6 +64,8 @@ class ParentOwnedProviderGateway:
             or claim is None or lease is None
             or getattr(claim, "task_id", None) != request.task_id
             or getattr(lease, "current_claim", None) is None
+            or getattr(lease.current_claim, "task_id", None) != request.task_id
+            or getattr(lease.current_claim, "task_id", None) != getattr(claim, "task_id", None)
             or getattr(lease.current_claim, "worker_id", None) != getattr(claim, "worker_id", None)
             or getattr(lease.current_claim, "lease_generation", None) != getattr(claim, "lease_generation", None)
         ):
