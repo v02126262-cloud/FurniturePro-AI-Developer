@@ -1382,6 +1382,75 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 1,
             )
 
+    def test_postgresql_provider_attempt_records_usage_without_token_reservation(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        coordinator = PostgreSQLProviderAttemptCoordinator(self.connect)
+        task_id = "pg-attempt-no-budget-" + uuid.uuid4().hex[:10]
+        actual_now = datetime.now(timezone.utc)
+        queue.enqueue(task_id, {
+            "task": "Verify usage accounting without token reservations",
+            "project": "Integration Demo",
+            "allowed_paths": ["orchestrator/postgresql_provider_attempt_coordinator.py"],
+        }, now=actual_now)
+        claim = queue.claim_next_fenced(
+            "pg-attempt-no-budget-worker", lease_seconds=180, now=actual_now,
+        )
+        attempt_id = "attempt-" + uuid.uuid4().hex[:12]
+        coordinator.prepare_attempt(
+            attempt_id=attempt_id, task_id=task_id,
+            worker_id=claim.worker_id, lease_generation=claim.lease_generation,
+            provider_id="integration-provider-no-budget",
+            model_id="integration-model-no-budget", role="technical_lead",
+            request_digest=hashlib.sha256(
+                b"postgresql-attempt-without-token-reservation"
+            ).hexdigest(),
+            daily_limit=20, now=actual_now,
+        )
+        coordinator.mark_dispatch_intent(attempt_id)
+        coordinator.finalize_attempt(
+            attempt_id, "success", input_tokens=5, output_tokens=6,
+            now=actual_now,
+        )
+        coordinator.finalize_attempt(
+            attempt_id, "success", input_tokens=5, output_tokens=6,
+            now=actual_now,
+        )
+
+        with self.connect() as connection:
+            state = connection.execute(
+                """SELECT state,input_tokens,output_tokens,usage_event_id
+                   FROM provider_attempt_states WHERE attempt_id=%s""",
+                (attempt_id,),
+            ).fetchone()
+            self.assertEqual(state[:3], ("success", 5, 6))
+            self.assertIsInstance(state[3], int)
+            usage = connection.execute(
+                """SELECT provider_id,model_id,utc_date,input_tokens,output_tokens,metered
+                   FROM provider_daily_token_events WHERE event_id=%s""",
+                (state[3],),
+            ).fetchone()
+            self.assertEqual(
+                usage,
+                ("integration-provider-no-budget","integration-model-no-budget",
+                 actual_now.date(),5,6,True),
+            )
+            self.assertEqual(
+                connection.execute(
+                    """SELECT COUNT(*) FROM provider_daily_token_events
+                       WHERE provider_id='integration-provider-no-budget'
+                         AND model_id='integration-model-no-budget' AND utc_date=%s""",
+                    (actual_now.date(),),
+                ).fetchone()[0],
+                1,
+            )
+            self.assertEqual(
+                connection.execute(
+                    "SELECT COUNT(*) FROM provider_token_reservations WHERE attempt_id=%s",
+                    (attempt_id,),
+                ).fetchone()[0],
+                0,
+            )
+
     def test_postgresql_provider_start_is_fenced_to_live_queue_generation(self):
         queue = PostgreSQLTaskQueue(self.connect)
         ledger = PostgreSQLProviderUsageLedger(self.connect)
