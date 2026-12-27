@@ -68,7 +68,6 @@ class ProviderInvocationClientTests(unittest.TestCase):
             )
 
         with (
-            patch("orchestrator.provider_invocation_client.os.name", "posix"),
             patch("orchestrator.provider_invocation_client.sys.platform", "linux"),
             patch("orchestrator.provider_invocation_client.current_linux_parent_thread_identity", return_value=(44, 99)),
             patch("orchestrator.provider_invocation_client.PosixSubprocessLauncher") as launcher_cls,
@@ -112,7 +111,6 @@ class ProviderInvocationClientTests(unittest.TestCase):
     def test_nonzero_child_exit_is_not_decoded_or_retried(self):
         req = request()
         with (
-            patch("orchestrator.provider_invocation_client.os.name", "posix"),
             patch("orchestrator.provider_invocation_client.sys.platform", "darwin"),
             patch("orchestrator.provider_invocation_client.PosixSubprocessLauncher"),
             patch(
