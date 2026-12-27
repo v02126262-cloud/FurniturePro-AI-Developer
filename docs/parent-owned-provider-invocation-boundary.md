@@ -166,3 +166,12 @@ Added `orchestrator/postgresql_provider_attempt_coordinator.py` with the first e
 Preparation takes an attempt-scoped advisory transaction lock, locks and validates the exact claimed queue row and live lease generation, reserves the daily request slot through the existing conditional upsert, optionally locks the provider/model token-budget guard and reserves token capacity, then writes the attempt projection, its `prepared` transition evidence, and the immutable `started` provider-request event before one commit. A failed stage rolls the entire transaction back. Token quota remains optional, matching SQLite behavior. The configured token daily limit is now part of the immutable PostgreSQL attempt identity.
 
 A source-contract test specifies the one-connection transaction, lock order, quota upsert, optional token guard/reservation, and replay identity checks. This is not yet a full parity implementation: dispatch-intent, terminal outcome recording, lease-loss evidence handling, recovery, and live PostgreSQL integration/concurrency tests remain outstanding. The new Python source and contract test have not yet been executed in CI.
+
+
+### PostgreSQL coordinator: durable dispatch marker — 2026-12-27
+
+Added `mark_dispatch_intent(attempt_id)`. It locks the durable attempt, checks the exact queue worker/generation and live lease under a queue-row lock, verifies the active optional token reservation identity, and in one transaction writes the token-reservation `dispatch_intent` event (when enabled), advances the attempt projection, and appends the matching immutable attempt-state event. The caller must wait for this method to commit successfully before starting provider I/O.
+
+The method is replay-safe: an already-marked attempt returns only after verifying its immutable state event and, when applicable, token-reservation marker. A stale/expired lease is rejected and no dispatch marker is committed. This deliberately does not write a second `provider_request_events` row: that journal's established contract records request start and terminal provider outcomes, while the new attempt-state journal records the dispatch boundary.
+
+The source-contract suite now covers the fencing check, both durable markers, transaction commit, and replay evidence. No live PostgreSQL test or successful CI result is claimed yet. Terminal outcome finalization and recovery remain outstanding.
