@@ -698,9 +698,9 @@ class PostgreSQLProviderAttemptCoordinator:
         cursor = None
         try:
             cursor = connection.cursor()
-            # Stable per-attempt lock first, followed by queue row, then the
-            # provider/model token guard. All competing coordinator paths use
-            # this order to avoid duplicate reservations and lock inversion.
+            # Stable per-attempt lock first, followed by queue row, free-tier
+            # policy lock, then the optional token guard. Registry writers acquire
+            # only the free-tier lock, preserving one consistent lock order.
             cursor.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s, 731904221))",
                 (attempt_id,),
