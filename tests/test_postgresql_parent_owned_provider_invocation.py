@@ -6,7 +6,7 @@ terminal journal evidence all use the real PostgreSQL schema.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 import os
@@ -29,6 +29,7 @@ from orchestrator.parent_owned_provider_invocation import (
 )
 from orchestrator.parent_owned_task_lease import ParentOwnedTaskLease
 from orchestrator.postgresql_migrations import PostgreSQLMigrationRunner
+from orchestrator.postgresql_free_tier_registry import PostgreSQLFreeTierRegistry
 from orchestrator.postgresql_provider_attempt_coordinator import (
     PostgreSQLProviderAttemptCoordinator,
 )
@@ -89,8 +90,8 @@ class PostgreSQLParentOwnedProviderInvocationTests(unittest.TestCase):
         applied = PostgreSQLMigrationRunner(
             cls.connect, cls.migration_dir,
         ).apply_all()
-        if tuple(item.version for item in applied) != tuple(range(1, 18)):
-            raise AssertionError("Fresh PostgreSQL schema did not apply all 17 migrations.")
+        if tuple(item.version for item in applied) != tuple(range(1, 19)):
+            raise AssertionError("Fresh PostgreSQL schema did not apply all 18 migrations.")
 
     def tearDown(self):
         cls = type(self)
@@ -116,6 +117,17 @@ class PostgreSQLParentOwnedProviderInvocationTests(unittest.TestCase):
         claim = lease.acquire()
         self.assertIsNotNone(claim)
         self.assertEqual(claim.task_id, task_id)
+
+        verified_at = datetime.now(timezone.utc)
+        PostgreSQLFreeTierRegistry(self.connect).record_verification(
+            provider_id="openrouter",
+            model_id="openai/gpt-oss-120b:free",
+            status="free",
+            verified_at=verified_at,
+            recheck_after=verified_at + timedelta(days=1),
+            source_name="Integration fixture",
+            source_url="https://openrouter.ai/models",
+        )
 
         phase = "implementation"
         revision = "integration-revision-1"
