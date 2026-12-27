@@ -91,7 +91,12 @@ class PosixSubprocessHandle:
         # write is ambiguous and must never be retried with a second payload.
         self._stdin_written = True
         try:
-            self._process.stdin.write(payload)
+            view = memoryview(payload)
+            while view:
+                written = self._process.stdin.write(view)
+                if not isinstance(written, int) or written <= 0:
+                    raise SubprocessLauncherError("Child request write was incomplete.")
+                view = view[written:]
             self._process.stdin.flush()
         except (BrokenPipeError, OSError, ValueError) as exc:
             raise SubprocessLauncherError("Child request could not be delivered.") from exc
