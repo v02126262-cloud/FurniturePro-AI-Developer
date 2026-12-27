@@ -17,6 +17,7 @@ from orchestrator.task_contract import TaskSpec
 from orchestrator.task_queue import QueueStatus, SQLiteTaskQueue
 from orchestrator.handoff_anchor import SignedHandoffAnchor, VersionedAnchor
 from orchestrator.handoff_anchor_runtime import initialize_handoff_anchor
+from orchestrator.parent_owned_task_lease import ParentOwnedTaskLease
 
 
 
@@ -365,6 +366,42 @@ class ResumableControllerTests(unittest.TestCase):
             self.assertEqual(adapter.calls, 1)
             self.assertEqual(queue.get(self.run.task_id).status, QueueStatus.CLAIMED)
             self.assertEqual(queue.events_for(self.run.task_id)[-1].event_type, "lease_renewed")
+        finally:
+            queue.close()
+
+
+    def test_resume_claimed_task_reuses_parent_heartbeat_without_second_heartbeat(self):
+        queue = SQLiteTaskQueue(Path(self.store.db_path))
+        try:
+            self.store.save(self.run)
+            queue.enqueue(self.run.task_id, {
+                "task": self.run.spec.task,
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            parent_lease = ParentOwnedTaskLease(
+                queue, "parent-worker", lease_seconds=60,
+                heartbeat_interval_seconds=0.02,
+            )
+            claim = parent_lease.acquire()
+            self.assertIsNotNone(claim)
+            gateway, adapter = make_gateway([coordinator_output()])
+            with SQLiteApprovalLedger(Path(self.temp.name) / "parent-lease-approval.sqlite") as approvals:
+                approvals.record_decision(
+                    self.run.task_id, ApprovalStage.INTAKE, "human-reviewer",
+                    scope_fingerprint(self.run.spec), True,
+                )
+                result = resume_claimed_task(
+                    self.run.task_id, "parent-worker", gateway, queue, self.store,
+                    approval_ledger=approvals, lease_claim=claim,
+                    parent_lease=parent_lease,
+                )
+            self.assertEqual(result.completed_roles, (Role.COORDINATOR.value,))
+            self.assertEqual(adapter.calls, 1)
+            self.assertEqual(queue.get(self.run.task_id).status, QueueStatus.CLAIMED)
+            self.assertTrue(parent_lease.require_live())
+            self.assertEqual(parent_lease.current_claim.lease_generation, claim.lease_generation)
+            parent_lease.close()
         finally:
             queue.close()
 
