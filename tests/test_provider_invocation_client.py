@@ -11,6 +11,7 @@ from orchestrator.provider_invocation_client import (
     launch_provider_invocation,
 )
 from orchestrator.provider_invocation_envelope import (
+    MAX_ENVELOPE_BYTES,
     ProviderInvocationRequest,
     ProviderInvocationResult,
 )
