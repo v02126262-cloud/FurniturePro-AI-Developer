@@ -55,7 +55,7 @@ class PostgreSQLParentCrashSlotRecoveryTests(unittest.TestCase):
         self.admin.commit()
         self.migrations = PostgreSQLMigrationRunner(self.connect, self.migration_dir)
         applied = self.migrations.apply_all()
-        self.assertEqual(tuple(item.version for item in applied), tuple(range(1, 18)))
+        self.assertEqual(tuple(item.version for item in applied), tuple(range(1, 19)))
 
     def tearDown(self):
         self.admin.execute(
