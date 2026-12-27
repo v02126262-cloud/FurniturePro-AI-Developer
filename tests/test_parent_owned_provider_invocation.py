@@ -128,6 +128,7 @@ class ParentOwnedProviderInvocationTests(unittest.TestCase):
             "prepare", "dispatch", "finalize",
         ])
         self.assertEqual(coordinator.calls[-1][2], "success")
+        self.assertIs(coordinator.calls[0][1]["require_verified_free_tier"], True)
         self.assertEqual(len(launch_calls), 1)
         self.assertEqual(launch_calls[0][1], "test-secret")
         self.assertEqual(lease.calls, 3)
