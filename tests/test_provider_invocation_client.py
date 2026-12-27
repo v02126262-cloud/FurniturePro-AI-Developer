@@ -5,7 +5,7 @@ import struct
 import unittest
 from unittest.mock import patch
 
-from orchestrator.process_supervisor import ProcessResult
+from orchestrator.process_supervisor import ProcessCancelled, ProcessResult
 from orchestrator.provider_invocation_client import (
     ProviderInvocationLaunchError,
     launch_provider_invocation,
@@ -155,6 +155,22 @@ class ProviderInvocationClientTests(unittest.TestCase):
                 launch_provider_invocation(
                     req, "test-secret", cwd=str(Path(__file__).resolve().parents[1])
                 )
+
+    def test_cancellation_is_propagated_without_relaunch(self):
+        req = request()
+        with (
+            patch("orchestrator.provider_invocation_client.sys.platform", "darwin"),
+            patch("orchestrator.provider_invocation_client.PosixSubprocessLauncher"),
+            patch(
+                "orchestrator.provider_invocation_client.supervise_process",
+                side_effect=ProcessCancelled("cancelled"),
+            ) as run_process,
+        ):
+            with self.assertRaises(ProcessCancelled):
+                launch_provider_invocation(
+                    req, "test-secret", cwd=str(Path(__file__).resolve().parents[1])
+                )
+        run_process.assert_called_once()
 
     def test_timeout_is_reported_as_ambiguous_without_relaunch(self):
         req = request()
