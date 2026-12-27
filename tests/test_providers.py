@@ -594,5 +594,117 @@ class ProviderGatewayTests(unittest.TestCase):
         config = ProviderConfig("offline-test", "deterministic-v1")
         with self.assertRaises(ProviderError):
             ProviderGateway(config, FakeAdapter())
+
+    def test_expired_lease_context_blocks_provider_before_quota_reservation(self):
+        class LostLease:
+            current_claim = type("Claim", (), {
+                "task_id": "task-1", "worker_id": "worker-1", "lease_generation": 3,
+            })()
+
+            def require_live(self):
+                raise RuntimeError("lease expired")
+
+        adapter = FakeAdapter()
+        quota = FakeRequestQuotaStore()
+        telemetry = FakeProviderUsageStore()
+        gateway = ProviderGateway(
+            self.config(), adapter, usage_ledger=quota,
+            telemetry_ledger=telemetry,
+        )
+        request = GenerationRequest(
+            "qa", "prompt", task_id="task-1", phase="qa",
+            lease_context=LostLease(),
+        )
+
+        with self.assertRaisesRegex(ProviderError, "lease is no longer live"):
+            gateway.generate(request)
+
+        self.assertEqual(adapter.calls, 0)
+        self.assertEqual(quota.reservations, 0)
+        self.assertEqual(telemetry.requests, [])
+
+    def test_lease_lost_during_provider_call_suppresses_late_output(self):
+        class MutableLease:
+            def __init__(self):
+                self.live = True
+                self.current_claim = type("Claim", (), {
+                    "task_id": "task-1", "worker_id": "worker-1",
+                    "lease_generation": 3,
+                })()
+
+            def require_live(self):
+                if not self.live:
+                    raise RuntimeError("lease expired")
+
+        class LeaseLosingAdapter(FakeAdapter):
+            def generate(self, request):
+                self.calls += 1
+                request.lease_context.live = False
+                return "must not reach engine"
+
+        lease = MutableLease()
+        adapter = LeaseLosingAdapter()
+        telemetry = FakeProviderUsageStore()
+        gateway = ProviderGateway(
+            self.config(), adapter, telemetry_ledger=telemetry,
+        )
+        request = GenerationRequest(
+            "qa", "prompt", task_id="task-1", phase="qa",
+            lease_context=lease,
+        )
+
+        with self.assertRaises(ProviderError):
+            gateway.generate(request)
+
+        self.assertEqual(adapter.calls, 1)
+        self.assertEqual([event[0] for event in telemetry.requests],
+                         ["started", "transport_error_unknown"])
+        self.assertEqual(telemetry.attempts[-1]["outcome"], "provider_error")
+
+    def test_lease_lost_after_metered_response_records_unknown_once(self):
+        class MutableLease:
+            def __init__(self):
+                self.live = True
+                self.current_claim = type("Claim", (), {
+                    "task_id": "task-1", "worker_id": "worker-1",
+                    "lease_generation": 3,
+                })()
+
+            def require_live(self):
+                if not self.live:
+                    raise RuntimeError("lease expired")
+
+        class LeaseLosingMeteredAdapter(FakeAdapter):
+            def generate(self, request):
+                self.calls += 1
+                request.lease_context.live = False
+                return AdapterResponse("late answer", 12, 7)
+
+        lease = MutableLease()
+        adapter = LeaseLosingMeteredAdapter()
+        quota = FakeRequestQuotaStore()
+        telemetry = FakeProviderUsageStore()
+        tokens = FakeTokenBudgetStore()
+        gateway = ProviderGateway(
+            self.config(max_tokens_per_day=100, max_tokens_per_request=50),
+            adapter, usage_ledger=quota, telemetry_ledger=telemetry,
+            token_usage_ledger=tokens,
+        )
+        request = GenerationRequest(
+            "qa", "prompt", task_id="task-1", phase="qa",
+            lease_context=lease,
+        )
+
+        with self.assertRaises(ProviderError):
+            gateway.generate(request)
+
+        self.assertEqual(adapter.calls, 1)
+        self.assertEqual(quota.reservations, 1)
+        self.assertEqual(tokens.reservations, 1)
+        self.assertEqual(tokens.settlements, [("reservation-1", None, None)])
+        self.assertEqual([event[0] for event in telemetry.requests],
+                         ["started", "transport_error_unknown"])
+        self.assertEqual(telemetry.attempts[-1]["outcome"], "provider_error")
+
 if __name__ == "__main__":
     unittest.main()
