@@ -10,15 +10,14 @@ import hashlib
 import json
 from typing import Any, Callable
 
-from .postgresql_provider_attempt_coordinator import (
-    PostgreSQLProviderAttemptCoordinator,
-    PostgreSQLProviderAttemptError,
-)
 from .provider_invocation_client import (
     ProviderInvocationLaunchError,
     launch_provider_invocation,
 )
-from .provider_invocation_envelope import ProviderInvocationRequest
+from .provider_invocation_envelope import (
+    ProviderInvocationRequest,
+    ProviderInvocationResult,
+)
 from .process_supervisor import ProcessCancelled
 
 
@@ -81,12 +80,16 @@ class ParentOwnedProviderInvocationService:
 
     def __init__(
         self,
-        coordinator: PostgreSQLProviderAttemptCoordinator,
+        coordinator: Any,
         *,
         launcher: Callable[..., Any] = launch_provider_invocation,
     ) -> None:
-        if not isinstance(coordinator, PostgreSQLProviderAttemptCoordinator):
-            raise TypeError("An explicit PostgreSQL provider-attempt coordinator is required.")
+        required = (
+            "prepare_attempt", "mark_dispatch_intent",
+            "finalize_attempt", "recover_pre_dispatch_attempt",
+        )
+        if any(not callable(getattr(coordinator, name, None)) for name in required):
+            raise TypeError("A trusted PostgreSQL provider-attempt coordinator is required.")
         if not callable(launcher):
             raise TypeError("A trusted provider child launcher is required.")
         self.coordinator = coordinator
@@ -205,7 +208,10 @@ class ParentOwnedProviderInvocationService:
             launched = self.launcher(
                 request, api_key, cwd=cwd, cancel_check=cancel_if_lease_lost,
             )
-            result = launched.result
+            result = getattr(launched, "result", None)
+            if not isinstance(result, ProviderInvocationResult):
+                raise ValueError("Provider child returned an invalid result object.")
+            result.validate_for(request)
         except (ProcessCancelled, ProviderInvocationLaunchError, Exception) as exc:
             try:
                 self.coordinator.finalize_attempt(request.attempt_id, "unknown")
@@ -219,9 +225,7 @@ class ParentOwnedProviderInvocationService:
 
         if result.outcome == "unknown":
             terminal_outcome = "unknown"
-        elif (
-            result.input_tokens is None or result.output_tokens is None
-        ):
+        elif result.input_tokens is None or result.output_tokens is None:
             # A result without exact metering cannot be recorded as a metered
             # success/failure, and its text must not be passed downstream.
             terminal_outcome = "unknown"
