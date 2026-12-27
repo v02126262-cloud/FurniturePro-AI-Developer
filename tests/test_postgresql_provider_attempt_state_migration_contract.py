@@ -37,6 +37,8 @@ class PostgreSQLProviderAttemptStateMigrationTests(unittest.TestCase):
         self.assertIn("reserved_tokens bigint not null check (reserved_tokens > 0)", self.normalized)
         self.assertIn("where state in ('prepared','dispatch_intent')", self.normalized)
         self.assertIn("provider_token_reservation_active_attempt_once_idx", self.normalized)
+        self.assertIn("provider_token_reservations.attempt_id is missing", self.normalized)
+        self.assertIn("information_schema.columns", self.normalized)
 
     def test_terminal_state_is_immutable_and_transitions_are_fenced(self):
         self.assertIn("create function protect_provider_attempt_state()", self.normalized)
