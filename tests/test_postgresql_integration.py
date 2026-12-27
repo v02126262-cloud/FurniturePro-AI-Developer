@@ -56,6 +56,10 @@ from orchestrator.postgresql_task_resume import inspect_postgresql_task_resume_s
 from orchestrator.handoff_journal import HandoffJournalError
 from orchestrator.postgresql_free_tier_registry import PostgreSQLFreeTierRegistry
 from orchestrator.postgresql_provider_usage import PostgreSQLProviderUsageLedger
+from orchestrator.postgresql_provider_attempt_coordinator import (
+    PostgreSQLProviderAttemptCoordinator,
+    PostgreSQLProviderAttemptError,
+)
 from orchestrator.provider_usage import ProviderUsageLedgerError
 from orchestrator.postgresql_quota_ledger import PostgreSQLDailyUsageLedger
 from orchestrator.postgresql_task_queue import PostgreSQLTaskQueue
@@ -1164,6 +1168,217 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         self.assertEqual(result.reason_code, "ProviderReconciliationRequired")
         self.assertEqual(adapter.calls, 0)
         self.assertEqual(queue.get(run.task_id).status.value, "blocked")
+
+    def test_postgresql_provider_attempt_terminal_success_is_atomic_replay_safe_and_lease_independent(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        coordinator = PostgreSQLProviderAttemptCoordinator(self.connect)
+        task_id = "pg-attempt-finalize-" + uuid.uuid4().hex[:10]
+        actual_now = datetime.now(timezone.utc)
+        queue.enqueue(task_id, {
+            "task": "Verify durable provider attempt finalization",
+            "project": "Integration Demo",
+            "allowed_paths": ["orchestrator/postgresql_provider_attempt_coordinator.py"],
+        }, now=actual_now)
+        stale_claim = queue.claim_next_fenced(
+            "pg-attempt-old-worker", lease_seconds=60, now=actual_now,
+        )
+        attempt_id = "attempt-" + uuid.uuid4().hex[:12]
+        request_digest = __import__("hashlib").sha256(
+            b"postgresql-attempt-finalization-success"
+        ).hexdigest()
+        prepared = coordinator.prepare_attempt(
+            attempt_id=attempt_id, task_id=task_id,
+            worker_id=stale_claim.worker_id,
+            lease_generation=stale_claim.lease_generation,
+            provider_id="integration-provider", model_id="integration-model",
+            role="technical_lead", phase="implementation",
+            request_digest=request_digest, daily_limit=20,
+            token_daily_limit=1000, max_tokens_per_request=100,
+            now=actual_now,
+        )
+        self.assertEqual(prepared.state, "prepared")
+        coordinator.mark_dispatch_intent(attempt_id)
+
+        current_claim = queue.claim_next_fenced(
+            "pg-attempt-new-worker", lease_seconds=120,
+            now=actual_now + timedelta(seconds=61),
+        )
+        self.assertGreater(current_claim.lease_generation, stale_claim.lease_generation)
+
+        barrier = Barrier(2)
+
+        def finalize_once():
+            local = PostgreSQLProviderAttemptCoordinator(self.connect)
+            barrier.wait(timeout=10)
+            return local.finalize_attempt(
+                attempt_id, "success", input_tokens=13, output_tokens=7,
+                now=actual_now + timedelta(seconds=62),
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: finalize_once(), range(2)))
+        self.assertEqual([item.state for item in results], ["success", "success"])
+
+        with self.connect() as connection:
+            state = connection.execute(
+                """SELECT state,input_tokens,output_tokens
+                   FROM provider_attempt_states WHERE attempt_id=%s""",
+                (attempt_id,),
+            ).fetchone()
+            self.assertEqual(state, ("success", 13, 7))
+            self.assertEqual(
+                connection.execute(
+                    """SELECT COUNT(*) FROM provider_attempt_state_events
+                       WHERE attempt_id=%s AND event_type='success'""",
+                    (attempt_id,),
+                ).fetchone()[0],
+                1,
+            )
+            self.assertEqual(
+                connection.execute(
+                    """SELECT COUNT(*) FROM provider_request_events
+                       WHERE attempt_id=%s AND event_type='response_received'""",
+                    (attempt_id,),
+                ).fetchone()[0],
+                1,
+            )
+            usage = connection.execute(
+                """SELECT input_tokens,output_tokens,metered
+                   FROM provider_daily_token_events
+                   WHERE provider_id='integration-provider'
+                     AND model_id='integration-model' AND utc_date=%s""",
+                (actual_now.date(),),
+            ).fetchall()
+            self.assertEqual(usage, [(13, 7, True)])
+            reservation = connection.execute(
+                "SELECT COUNT(*) FROM provider_token_reservations WHERE attempt_id=%s",
+                (attempt_id,),
+            ).fetchone()[0]
+            self.assertEqual(reservation, 0)
+            terminals = connection.execute(
+                """SELECT event_type,token_count,usage_event_id
+                   FROM provider_token_reservation_events
+                   WHERE attempt_id=%s AND event_type IN ('settled','unknown','not_sent')""",
+                (attempt_id,),
+            ).fetchall()
+            self.assertEqual(len(terminals), 1)
+            self.assertEqual(terminals[0][0:2], ("settled", 20))
+
+            queue_row = connection.execute(
+                "SELECT status,worker_id,lease_generation FROM queued_tasks WHERE task_id=%s",
+                (task_id,),
+            ).fetchone()
+            self.assertEqual(
+                queue_row, ("claimed", "pg-attempt-new-worker", current_claim.lease_generation)
+            )
+
+        with self.assertRaises(PostgreSQLProviderAttemptError):
+            coordinator.finalize_attempt(
+                attempt_id, "success", input_tokens=13, output_tokens=8,
+            )
+
+    def test_postgresql_provider_attempt_unknown_and_not_sent_release_reservations_safely(self):
+        queue = PostgreSQLTaskQueue(self.connect)
+        coordinator = PostgreSQLProviderAttemptCoordinator(self.connect)
+
+        unknown_task = "pg-attempt-unknown-" + uuid.uuid4().hex[:10]
+        unknown_now = datetime.now(timezone.utc)
+        queue.enqueue(unknown_task, {
+            "task": "Verify ambiguous provider result accounting",
+            "project": "Integration Demo",
+            "allowed_paths": ["orchestrator/postgresql_provider_attempt_coordinator.py"],
+        }, now=unknown_now)
+        unknown_claim = queue.claim_next_fenced(
+            "pg-attempt-unknown-worker", lease_seconds=180, now=unknown_now,
+        )
+        unknown_id = "attempt-" + uuid.uuid4().hex[:12]
+        unknown = coordinator.prepare_attempt(
+            attempt_id=unknown_id, task_id=unknown_task,
+            worker_id=unknown_claim.worker_id,
+            lease_generation=unknown_claim.lease_generation,
+            provider_id="integration-provider", model_id="integration-model",
+            role="technical_lead", request_digest=__import__("hashlib").sha256(
+                b"postgresql-attempt-unknown"
+            ).hexdigest(),
+            daily_limit=20, token_daily_limit=1000,
+            max_tokens_per_request=100, now=unknown_now,
+        )
+        coordinator.mark_dispatch_intent(unknown_id)
+        coordinator.finalize_attempt(unknown_id, "unknown", now=unknown_now)
+        with self.connect() as connection:
+            unknown_usage = connection.execute(
+                """SELECT input_tokens,output_tokens,metered
+                   FROM provider_daily_token_events
+                   WHERE provider_id='integration-provider'
+                     AND model_id='integration-model' AND utc_date=%s""",
+                (unknown_now.date(),),
+            ).fetchall()
+            self.assertEqual(unknown_usage, [(None, None, False)])
+            unknown_terminal = connection.execute(
+                """SELECT event_type,token_count,usage_event_id
+                   FROM provider_token_reservation_events
+                   WHERE attempt_id=%s AND event_type IN ('settled','unknown','not_sent')""",
+                (unknown_id,),
+            ).fetchone()
+            self.assertEqual(unknown_terminal[0:2], ("unknown", 0))
+            self.assertIsNotNone(unknown_terminal[2])
+            self.assertEqual(
+                connection.execute(
+                    "SELECT COUNT(*) FROM provider_token_reservations WHERE attempt_id=%s",
+                    (unknown_id,),
+                ).fetchone()[0],
+                0,
+            )
+
+        not_sent_task = "pg-attempt-not-sent-" + uuid.uuid4().hex[:10]
+        not_sent_now = unknown_now + timedelta(seconds=5)
+        queue.enqueue(not_sent_task, {
+            "task": "Verify pre-dispatch reservation release",
+            "project": "Integration Demo",
+            "allowed_paths": ["orchestrator/postgresql_provider_attempt_coordinator.py"],
+        }, now=not_sent_now)
+        not_sent_claim = queue.claim_next_fenced(
+            "pg-attempt-not-sent-worker", lease_seconds=180, now=not_sent_now,
+        )
+        not_sent_id = "attempt-" + uuid.uuid4().hex[:12]
+        coordinator.prepare_attempt(
+            attempt_id=not_sent_id, task_id=not_sent_task,
+            worker_id=not_sent_claim.worker_id,
+            lease_generation=not_sent_claim.lease_generation,
+            provider_id="integration-provider", model_id="integration-model",
+            role="technical_lead", request_digest=__import__("hashlib").sha256(
+                b"postgresql-attempt-not-sent"
+            ).hexdigest(),
+            daily_limit=20, token_daily_limit=1000,
+            max_tokens_per_request=100, now=not_sent_now,
+        )
+        coordinator.finalize_attempt(not_sent_id, "not_sent", now=not_sent_now)
+        with self.connect() as connection:
+            self.assertEqual(
+                connection.execute(
+                    """SELECT event_type,token_count,usage_event_id
+                       FROM provider_token_reservation_events
+                       WHERE attempt_id=%s AND event_type='not_sent'""",
+                    (not_sent_id,),
+                ).fetchall(),
+                [("not_sent", 0, None)],
+            )
+            self.assertEqual(
+                connection.execute(
+                    "SELECT COUNT(*) FROM provider_token_reservations WHERE attempt_id=%s",
+                    (not_sent_id,),
+                ).fetchone()[0],
+                0,
+            )
+            self.assertEqual(
+                connection.execute(
+                    """SELECT COUNT(*) FROM provider_daily_token_events
+                       WHERE provider_id='integration-provider'
+                         AND model_id='integration-model' AND utc_date=%s""",
+                    (not_sent_now.date(),),
+                ).fetchone()[0],
+                1,
+            )
 
     def test_postgresql_provider_start_is_fenced_to_live_queue_generation(self):
         queue = PostgreSQLTaskQueue(self.connect)
