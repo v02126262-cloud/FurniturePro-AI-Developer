@@ -186,3 +186,10 @@ For an enabled token reservation, the same transaction locks the provider/model 
 Terminal replay checks the original outcome, digest, token counts, provider-request journal, attempt-state journal, and token terminal evidence before returning. Conflicting replay fails closed. Provider-result evidence is deliberately accepted without checking the current queue lease: the provider may have completed after lease loss. This method never mutates `queued_tasks`; sandbox continuation and queue completion/retry must be separately fenced against the current claim.
 
 This is an implementation milestone, not proof of end-to-end integration. The coordinator is not yet wired into the trusted child runtime, and recovery/reconciliation remain outstanding. Real PostgreSQL integration coverage has been added for concurrent identical success finalization across two connections, conflicting terminal replay, lease loss/reclaim before recording the provider result, unknown metering, and pre-dispatch not-sent release. These cases are not considered validated until the PostgreSQL 15–18 CI matrix completes successfully; CI validation is pending for the commits that introduced this coverage.
+
+
+### PostgreSQL coordinator: attempt-to-usage evidence — 2026-12-27
+
+Migration `0017_provider_attempt_usage_evidence.sql` adds a restrictive foreign-key link from each metered or unknown terminal attempt to its immutable `provider_daily_token_events` row. A database trigger verifies provider, model, UTC date, exact input/output counts for metered outcomes, and the unmetered/null-token shape for unknown outcomes. The migration fails closed if terminal attempts already exist without a usage link.
+
+The coordinator now records token usage for every provider outcome except `not_sent`, regardless of whether a token-budget reservation was enabled. It serializes this write with the provider/model budget guard, stores the returned usage-event ID on the attempt projection, and checks that exact link on replay. Optional reservation settlement reuses the same event ID; it does not create a second usage row. Integration coverage includes the no-reservation path.
