@@ -7,7 +7,7 @@ from pathlib import Path
 
 from orchestrator.agents import Role, WorkflowState
 from orchestrator.approvals import ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
-from orchestrator.controller import ControllerError, LeaseLostError, build_run_report, build_learning_report, execute_current_phase, resume_task, resume_claimed_task, resume_claimed_execution
+from orchestrator.controller import ControllerError, LeaseLostError, build_run_report, build_learning_report, execute_current_phase, resume_task, resume_claimed_task, resume_claimed_execution, _require_queued_gateway_controls
 from orchestrator.dispatcher import advance_run, create_run
 from orchestrator.agents import Phase
 from orchestrator.providers import ProviderConfig, ProviderGateway
@@ -688,6 +688,19 @@ class ResumableControllerTests(unittest.TestCase):
         self.assertEqual(adapter.calls, 1)
         self.assertEqual(saved.artifacts, ())
         self.assertEqual(guard_calls, 3)
+
+    def test_parent_owned_gateway_requires_callable_generate_method(self):
+        class InvocationService:
+            def invoke(self, *args, **kwargs):
+                raise AssertionError("Provider invocation must not occur during capability validation.")
+
+        class InvalidGateway:
+            accounting_mode = "parent_owned"
+            invocation_service = InvocationService()
+            generate = None
+
+        with self.assertRaisesRegex(ControllerError, "callable provider gateway generate method"):
+            _require_queued_gateway_controls(InvalidGateway(), self.run)
 
     def test_queued_task_requires_shared_quota_and_provider_journal(self):
         queue = SQLiteTaskQueue(Path(self.store.db_path))
