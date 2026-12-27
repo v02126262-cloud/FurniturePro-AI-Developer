@@ -642,13 +642,13 @@ class PostgreSQLProviderAttemptCoordinator:
     @staticmethod
     def _require_current_free_tier(cursor, provider_id: str, model_id: str, moment: datetime):
         """Serialize verification writes with attempt preparation/dispatch and fail closed."""
-        lock_key = f"{provider_id}\x1f{model_id}"
+        lock_key = f"{len(provider_id)}:{provider_id}{model_id}"
         cursor.execute(
             "SELECT pg_advisory_xact_lock(%s, hashtext(%s))",
             (731904222, lock_key),
         )
         cursor.execute(
-            """SELECT status,verified_at,recheck_after
+            """SELECT status,verified_at,recheck_after,clock_timestamp()
                FROM free_tier_verifications
                WHERE provider_id=%s AND model_id=%s
                ORDER BY verified_at DESC,verification_id DESC
@@ -660,16 +660,19 @@ class PostgreSQLProviderAttemptCoordinator:
             raise PostgreSQLProviderAttemptError(
                 "No operator-verified free-tier record exists for this provider/model."
             )
-        status, verified_at, recheck_after = row
+        status, verified_at, recheck_after, checked_at = row
+        if isinstance(checked_at, str):
+            checked_at = datetime.fromisoformat(checked_at)
         if isinstance(verified_at, str):
             verified_at = datetime.fromisoformat(verified_at)
         if isinstance(recheck_after, str):
             recheck_after = datetime.fromisoformat(recheck_after)
         if (status != "free" or not isinstance(verified_at, datetime)
                 or not isinstance(recheck_after, datetime)
+                or not isinstance(checked_at, datetime) or checked_at.tzinfo is None
                 or verified_at.tzinfo is None or recheck_after.tzinfo is None
-                or moment < verified_at.astimezone(timezone.utc)
-                or moment > recheck_after.astimezone(timezone.utc)):
+                or checked_at.astimezone(timezone.utc) < verified_at.astimezone(timezone.utc)
+                or checked_at.astimezone(timezone.utc) > recheck_after.astimezone(timezone.utc)):
             raise PostgreSQLProviderAttemptError(
                 "The latest provider/model free-tier verification is absent, non-free, or expired."
             )
