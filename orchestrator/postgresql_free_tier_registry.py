@@ -74,7 +74,7 @@ class PostgreSQLFreeTierRegistry:
             cursor = connection.cursor()
             cursor.execute(
                 "SELECT pg_advisory_xact_lock(%s, hashtext(%s))",
-                (731904222, f"{provider_id}\\x1f{model_id}"),
+                (731904222, f"{provider_id}\x1f{model_id}"),
             )
             cursor.execute(
                 """INSERT INTO free_tier_verifications(
