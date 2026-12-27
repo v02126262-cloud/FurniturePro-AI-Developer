@@ -610,8 +610,9 @@ class ResumableControllerTests(unittest.TestCase):
                     "orchestrator.controller.FencedLeaseHeartbeat",
                     LostAfterProviderHeartbeat,
                 ):
+                    from orchestrator.providers import ProviderError
                     with self.assertRaisesRegex(
-                        LeaseLostError, "refusing to persist provider output"
+                        ProviderError, "task lease is no longer live"
                     ):
                         resume_claimed_task(
                             self.run.task_id, "worker-heartbeat", gateway,
