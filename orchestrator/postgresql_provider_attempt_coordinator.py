@@ -246,11 +246,13 @@ class PostgreSQLProviderAttemptCoordinator:
                         raise PostgreSQLProviderAttemptError(
                             "Dispatch state is missing its token-reservation marker."
                         )
-                connection.commit()
-                return PreparedPostgreSQLProviderAttempt(
-                    attempt_id,task_id,worker_id,lease_generation,provider_id,
-                    model_id,utc_day.isoformat(),int(daily_count),state,
-                    token_reservation_id,reserved_tokens,
+                # A durable dispatch marker means provider I/O may already have
+                # happened. Returning the same success shape as a fresh transition
+                # could cause a caller to repeat a billable, non-idempotent request.
+                # Verify the immutable evidence above, then fail closed on replay.
+                raise PostgreSQLProviderAttemptError(
+                    "Provider dispatch is already marked; its outcome may be ambiguous "
+                    "and the provider call must not be repeated."
                 )
             if state != "prepared":
                 raise PostgreSQLProviderAttemptError(
