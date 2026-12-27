@@ -285,7 +285,7 @@ class PostgreSQLProviderAttemptCoordinator:
                 )
 
             if require_verified_free_tier:
-                self._require_current_free_tier(cursor, provider_id, model_id, moment)
+                self._require_current_free_tier(cursor, provider_id, model_id)
 
             if token_reservation_id is not None:
                 cursor.execute(
@@ -640,7 +640,7 @@ class PostgreSQLProviderAttemptCoordinator:
         return self.finalize_attempt(attempt_id, "not_sent")
 
     @staticmethod
-    def _require_current_free_tier(cursor, provider_id: str, model_id: str, moment: datetime):
+    def _require_current_free_tier(cursor, provider_id: str, model_id: str):
         """Serialize verification writes with attempt preparation/dispatch and fail closed."""
         lock_key = f"{len(provider_id)}:{provider_id}{model_id}"
         cursor.execute(
