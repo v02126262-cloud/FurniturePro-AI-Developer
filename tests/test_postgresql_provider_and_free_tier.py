@@ -268,7 +268,7 @@ class PostgreSQLFreeTierTests(unittest.TestCase):
             connection.statements[0][0],
             "select pg_advisory_xact_lock(%s, hashtext(%s))",
         )
-        self.assertEqual(connection.statements[0][1], (731904222, "provider-a\\x1fmodel-a"))
+        self.assertEqual(connection.statements[0][1], (731904222, "10:provider-amodel-a"))
         sql = connection.statements[1][0]
         self.assertIn("insert into free_tier_verifications", sql)
         self.assertEqual(connection.commits, 1)
