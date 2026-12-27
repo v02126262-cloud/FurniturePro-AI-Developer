@@ -97,6 +97,8 @@ dispatch.
 
 - A parent-side claim coordinator that owns queue, claim, heartbeat, and
   generation-fenced transitions.
+- The coordinator rejects a queue response whose `worker_id` differs from
+  its configured parent worker before renewal or heartbeat startup.
 - A one-phase child request/response contract that contains no queue mutation
   methods, Docker handles, or reusable lease authority.
 - A provider result validator that binds output to task ID, phase, request
