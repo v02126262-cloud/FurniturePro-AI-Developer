@@ -306,7 +306,7 @@ class PostgreSQLParentOwnedProviderInvocationTests(unittest.TestCase):
 
             registry.record_verification(
                 provider_id="openrouter", model_id=model_id, status="not_free",
-                verified_at=now, recheck_after=now + timedelta(days=1),
+                verified_at=now - timedelta(days=2), recheck_after=now + timedelta(days=1),
                 source_name="Integration fixture", source_url="https://openrouter.ai/models",
             )
             lease_non_free, non_free = prepare("not-free")
@@ -316,7 +316,7 @@ class PostgreSQLParentOwnedProviderInvocationTests(unittest.TestCase):
 
             registry.record_verification(
                 provider_id="openrouter", model_id=model_id, status="free",
-                verified_at=now - timedelta(days=2), recheck_after=now - timedelta(days=1),
+                verified_at=now - timedelta(days=1), recheck_after=now - timedelta(minutes=1),
                 source_name="Expired integration fixture", source_url="https://openrouter.ai/models",
             )
             lease_expired, expired = prepare("expired")
