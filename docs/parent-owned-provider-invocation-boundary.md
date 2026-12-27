@@ -102,3 +102,37 @@ Before Worker Fleet integration, add a durable attempt coordinator with a caller
 Add crash-injection and concurrency tests for every boundary: before and after each reservation; before and after dispatch-intent commit; provider response received but parent dies before journal/settlement; repeated parent preparation with the same attempt ID; duplicate child result delivery; conflicting duplicate result; stale generation attempting to start or settle; lease loss while the provider child is still running; and simultaneous prepare calls from separate connections.
 
 A stale or ambiguous attempt must fail closed. No Docker mutation or terminal queue transition may occur unless the parent still owns the live fenced claim and has confirmed heartbeat shutdown.
+
+
+## PostgreSQL coordinator implementation plan — 2026-12-27
+
+The PostgreSQL adapters already expose the primitives needed for a shared transaction, but their public methods are not composable inside one transaction: `PostgreSQLProviderUsageLedger`, `PostgreSQLDailyUsageLedger`, and `PostgreSQLDailyTokenUsageLedger` each obtain and commit their own connection. The new coordinator must therefore issue transaction-scoped SQL directly through one caller-owned DB-API connection; it must not call those adapter methods while a coordinator transaction is open.
+
+### Durable coordinator state
+
+Add a migration-owned mutable `provider_attempts` state row keyed by caller-supplied `attempt_id`, plus a request-reservation identity row. The attempt row retains immutable request identity (task, worker, lease generation, provider, model, role, phase, request digest, UTC accounting date, daily request count, token reservation ID and ceiling) and a constrained lifecycle state (`prepared`, `dispatch_intent`, `success`, `failure`, `unknown`, `not_sent`). Terminal rows retain exact token counts and an outcome digest so a duplicate result can be compared byte-for-byte at the semantic payload level.
+
+The append-only journals remain authoritative evidence, not mutable state: `provider_request_events` records start/terminal events, `provider_token_reservation_events` records reserved/dispatch/terminal events, and `provider_daily_token_events` stores exact usage. Add uniqueness/FK constraints only after migration preflight verifies existing data can satisfy them. Do not rewrite or weaken existing append-only triggers.
+
+### Transaction boundaries
+
+1. **Prepare:** begin one transaction; acquire a transaction-scoped advisory lock for the attempt ID; return the existing attempt only if every immutable identity and reservation policy field matches. Otherwise lock the queue row `FOR UPDATE`, validate status/worker/generation and PostgreSQL `clock_timestamp()` lease expiry, serialize the provider/model token budget using the existing `provider_token_budget_guard` row, then reserve request quota, token capacity, create the attempt state row, and append both `started` and `reserved` evidence before one commit.
+2. **Dispatch intent:** lock the attempt row and queue row in a consistent order, revalidate the exact live fenced claim against database time, append exactly one token `dispatch_intent` event, change attempt state, and commit before any provider process/network invocation. Replays must not authorize another invocation.
+3. **Terminal evidence:** acquire the attempt advisory/row lock; compare any already-terminal attempt against the exact outcome and token counts. For a first result, append exact usage evidence, append the matching token terminal event, delete only the active reservation after the existing trigger accepts that terminal evidence, append the provider request terminal event, and persist the attempt terminal state in one transaction. Duplicate identical deliveries return the same durable result; conflicting duplicates fail closed.
+4. **Lease loss:** recording a provider result as immutable recoverable evidence is distinct from mutating authoritative task state. If the task lease has been superseded, preserve the provider outcome and accounting evidence, but do not continue sandbox work or perform queue completion/block/retry transitions under the stale claim. A separate fenced queue transition must revalidate the live claim.
+5. **Recovery:** prepared attempts with no dispatch marker may be safely classified/released as not sent only when the parent can prove dispatch never began. A durable dispatch marker without a terminal result is ambiguous; retain reservation and require reconciliation/recovery, never auto-dispatch a second provider call.
+
+### Lock ordering and failure policy
+
+Use one documented lock order across prepare, dispatch, finalize, and recovery: attempt advisory lock, queue row lock (when claim validation is required), provider/model budget guard, attempt row, then reservation row. Review this ordering against existing token-ledger trigger row locks before implementation; avoid taking locks in the reverse order. Database network I/O to the provider is always outside the transaction. Connections must have finite driver connect/statement/lock timeouts. Any schema mismatch, stale claim, missing journal evidence, conflicting replay, or uncertain dispatch state fails closed.
+
+### Required PostgreSQL acceptance tests
+
+- Real PostgreSQL 15, 16, 17, and 18 tests for two independent connections racing the same prepare, different attempts contending for the last request slot, and different attempts contending for the last token capacity.
+- Same-attempt replay before and after dispatch, after exact settlement, and after unknown outcome; reject changed digest, claim generation, token ceiling, outcome, or usage.
+- Inject failures after request quota reservation, after token reservation, after provider-start journal insertion, after dispatch marker insertion, and before terminal reservation deletion; each transaction must roll back every write in its boundary.
+- Duplicate identical child result delivery commits one usage event and one terminal token event; conflicting duplicate delivery commits nothing.
+- Parent crash after dispatch intent remains ambiguous and never becomes an automatic retry. Lease reclaim during provider execution still permits durable result evidence recording but forbids stale queue transitions and sandbox continuation.
+- Migration preflight tests reject conflicting pre-existing attempt/reservation identities and verify append-only triggers, unique indexes, and FK enforcement remain active.
+
+Implementation status: design only. No PostgreSQL coordinator code or migration is claimed by this section. The current SQLite coordinator remains standalone, and the trusted child runtime has not adopted either coordinator.
