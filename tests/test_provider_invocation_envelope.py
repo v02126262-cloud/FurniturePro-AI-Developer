@@ -13,7 +13,8 @@ from orchestrator.provider_invocation_envelope import (
 def request() -> ProviderInvocationRequest:
     return ProviderInvocationRequest(
         task_id="task-1", worker_id="worker-1", lease_generation=7,
-        attempt_id="attempt-1", provider_id="provider-a", model_id="model-a",
+        attempt_id="attempt-1", phase="implementation", request_revision="rev-3",
+        execution_id="exec-9", provider_id="provider-a", model_id="model-a",
         role="engineer", prompt="inspect this bounded task", max_output_chars=128,
     )
 
@@ -49,6 +50,7 @@ class ProviderInvocationEnvelopeTests(unittest.TestCase):
         req = request()
         result = ProviderInvocationResult(
             task_id=req.task_id, worker_id=req.worker_id, lease_generation=req.lease_generation,
+            phase=req.phase, request_revision=req.request_revision, execution_id=req.execution_id,
             attempt_id=req.attempt_id, request_digest=req.request_digest,
             outcome="success", text="bounded output", input_tokens=12, output_tokens=8,
         )
@@ -60,8 +62,19 @@ class ProviderInvocationEnvelopeTests(unittest.TestCase):
         req = request()
         result = ProviderInvocationResult(
             task_id=req.task_id, worker_id=req.worker_id, lease_generation=req.lease_generation - 1,
+            phase=req.phase, request_revision=req.request_revision, execution_id=req.execution_id,
             attempt_id=req.attempt_id, request_digest=req.request_digest,
             outcome="success", text="output",
+        )
+        with self.assertRaises(ProviderEnvelopeError):
+            result.validate_for(req)
+
+    def test_result_rejects_wrong_execution_or_request_revision(self) -> None:
+        req = request()
+        result = ProviderInvocationResult(
+            task_id=req.task_id, worker_id=req.worker_id, lease_generation=req.lease_generation,
+            phase=req.phase, request_revision="rev-4", execution_id=req.execution_id,
+            attempt_id=req.attempt_id, request_digest=req.request_digest, outcome="unknown",
         )
         with self.assertRaises(ProviderEnvelopeError):
             result.validate_for(req)
@@ -122,7 +135,7 @@ class ProviderInvocationEnvelopeTests(unittest.TestCase):
 
     def test_parser_rejects_duplicate_keys(self) -> None:
         with self.assertRaises(ProviderEnvelopeError):
-            ProviderInvocationRequest.from_json('{"schema_version":1,"schema_version":1}')
+            ProviderInvocationRequest.from_json('{"schema_version":2,"schema_version":1}')
 
     def test_parser_rejects_invalid_unicode_scalar(self) -> None:
         payload = json.loads(request().to_json())
