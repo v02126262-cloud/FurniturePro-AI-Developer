@@ -208,7 +208,7 @@ class PosixSubprocessLauncherTests(unittest.TestCase):
                 handle.close()
 
     def test_stdin_accepts_the_provider_ipc_frame_limit(self):
-        payload = b"x" * 16_385
+        payload = b"x" * 1_048_580
         with tempfile.TemporaryDirectory() as directory:
             result = supervise_process(
                 (sys.executable, "-c", "import sys; data=sys.stdin.buffer.read(); print(len(data))"),
