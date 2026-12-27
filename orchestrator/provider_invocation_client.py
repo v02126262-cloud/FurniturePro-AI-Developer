@@ -7,6 +7,7 @@ transport failure after that point is ambiguous and must never be retried.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 import os
 import sys
@@ -132,7 +133,7 @@ def launch_provider_invocation(
     if process.exit_code != 0:
         raise ProviderInvocationLaunchError("Provider child exited unsuccessfully.")
     try:
-        response = read_provider_frame(__import__("io").BytesIO(process.stdout))
+        response = read_provider_frame(BytesIO(process.stdout))
         result = ProviderInvocationResult.from_json(response.decode("utf-8", errors="strict"))
         result.validate_for(request)
     except Exception:
