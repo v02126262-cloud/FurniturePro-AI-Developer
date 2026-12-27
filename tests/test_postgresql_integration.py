@@ -1384,7 +1384,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                        WHERE provider_id=%s AND model_id=%s AND utc_date=%s""",
                     (not_sent_provider,not_sent_model,not_sent_now.date()),
                 ).fetchone()[0],
-                1,
+                0,
             )
 
     def test_postgresql_pre_dispatch_recovery_is_idempotent_and_dispatch_intent_stays_ambiguous(self):
@@ -2135,7 +2135,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 "SELECT version,migration_name,checksum_sha256 FROM schema_migrations ORDER BY version"
             ).fetchall()
         tables = {row[0] for row in rows}
-        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+        self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17])
         self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
         self.assertTrue({
             "schema_migrations", "queued_tasks", "queue_events",
@@ -2486,12 +2486,12 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             applied_versions = sorted(
                 record.version for batch in results for record in batch
             )
-            self.assertEqual(applied_versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+            self.assertEqual(applied_versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17])
             with connect_isolated() as connection:
                 rows = connection.execute(
                     "SELECT version FROM schema_migrations ORDER BY version"
                 ).fetchall()
-            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+            self.assertEqual([row[0] for row in rows], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17])
         finally:
             with psycopg.connect(DSN) as admin:
                 admin.execute(
@@ -2538,7 +2538,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                 connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect_source, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17))
 
             with connect_source() as connection:
                 connection.execute(
@@ -2690,7 +2690,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
                     ).fetchone()[0]
                     restored_table_rows[table_name] = count
             self.assertEqual(restored_table_rows, expected_table_rows)
-            self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+            self.assertEqual([row[0] for row in ledger], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17])
             self.assertTrue(all(len(row[2].strip()) == 64 for row in ledger))
             self.assertEqual(run, ('{"task":"backup probe"}', '{"phase":"complete"}', '{"lead":"test"}'))
             self.assertEqual(artifact, ("durable evidence",))
@@ -4165,7 +4165,7 @@ COMMIT;
         try:
             migration_dir = Path(__file__).resolve().parents[1] / "migrations" / "postgresql"
             applied = PostgreSQLMigrationRunner(connect, migration_dir).apply_all()
-            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16))
+            self.assertEqual(tuple(item.version for item in applied), (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17))
 
             task_id = "postgres-process-race-" + uuid.uuid4().hex[:12]
             run = make_run(task_id)
