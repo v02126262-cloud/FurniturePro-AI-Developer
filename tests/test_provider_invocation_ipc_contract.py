@@ -109,17 +109,17 @@ class ProviderInvocationIpcContractTests(unittest.TestCase):
 
     def test_frame_rejects_truncated_header(self) -> None:
         with self.assertRaises(WorkerChildError):
-            read_ipc_frame(BytesIO(b"\\x00\\x00"), max_bytes=16)
+            read_ipc_frame(BytesIO(bytes([0, 0])), max_bytes=16)
 
     def test_frame_rejects_truncated_payload(self) -> None:
         with self.assertRaises(WorkerChildError):
-            read_ipc_frame(BytesIO(b"\\x00\\x00\\x00\\x05ab"), max_bytes=16)
+            read_ipc_frame(BytesIO(bytes([0, 0, 0, 5]) + b"ab"), max_bytes=16)
 
     def test_frame_rejects_zero_length_and_oversized_headers(self) -> None:
         with self.assertRaises(WorkerChildError):
-            read_ipc_frame(BytesIO(b"\\x00\\x00\\x00\\x00"), max_bytes=16)
+            read_ipc_frame(BytesIO(bytes([0, 0, 0, 0])), max_bytes=16)
         with self.assertRaises(WorkerChildError):
-            read_ipc_frame(BytesIO(b"\\x00\\x00\\x00\\x11"), max_bytes=16)
+            read_ipc_frame(BytesIO(bytes([0, 0, 0, 17])), max_bytes=16)
 
     def test_frame_reader_handles_short_reads(self) -> None:
         class ShortReadStream(BytesIO):
