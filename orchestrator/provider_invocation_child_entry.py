@@ -57,7 +57,7 @@ def _adapter_factory(request: ProviderInvocationRequest):
     api_key = os.environ.get(_API_KEY_ENV)
     if not isinstance(api_key, str) or not api_key.strip() or len(api_key.encode("utf-8")) > 8192:
         raise RuntimeError("Provider credential is unavailable or invalid.")
-    if any(char in api_key for char in "\\r\\n\\x00"):
+    if any(char in api_key for char in "\r\n\x00"):
         raise RuntimeError("Provider credential is unavailable or invalid.")
     return _OpenRouterInvocationAdapter(request, api_key)
 
