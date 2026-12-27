@@ -1294,12 +1294,14 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
         unknown_claim = queue.claim_next_fenced(
             "pg-attempt-unknown-worker", lease_seconds=180, now=unknown_now,
         )
+        unknown_provider = "integration-provider-unknown-" + uuid.uuid4().hex[:8]
+        unknown_model = "integration-model-unknown-" + uuid.uuid4().hex[:8]
         unknown_id = "attempt-" + uuid.uuid4().hex[:12]
         unknown = coordinator.prepare_attempt(
             attempt_id=unknown_id, task_id=unknown_task,
             worker_id=unknown_claim.worker_id,
             lease_generation=unknown_claim.lease_generation,
-            provider_id="integration-provider", model_id="integration-model",
+            provider_id=unknown_provider, model_id=unknown_model,
             role="technical_lead", request_digest=hashlib.sha256(
                 b"postgresql-attempt-unknown"
             ).hexdigest(),
@@ -1313,9 +1315,9 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             unknown_usage = connection.execute(
                 """SELECT input_tokens,output_tokens,metered
                    FROM provider_daily_token_events
-                   WHERE provider_id='integration-provider'
-                     AND model_id='integration-model' AND utc_date=%s""",
-                (unknown_now.date(),),
+                   WHERE provider_id=%s
+                     AND model_id=%s AND utc_date=%s""",
+                (unknown_provider,unknown_model,unknown_now.date()),
             ).fetchall()
             self.assertEqual(unknown_usage, [(None, None, False)])
             unknown_terminal = connection.execute(
