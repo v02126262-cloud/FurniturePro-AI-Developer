@@ -219,11 +219,24 @@ class ParentOwnedTaskLeaseTests(unittest.TestCase):
                     "project": "Worker Fleet",
                     "allowed_paths": ["orchestrator/worker.py"],
                 })
-                # A deterministic heartbeat keeps the test focused on the
-                # parent/queue fencing boundary rather than thread timing.
+                # A deterministic no-thread heartbeat keeps the test focused
+                # on the parent/queue fencing boundary rather than thread timing.
+                class SilentHeartbeat:
+                    def __init__(self, _queue, claim, **_kwargs):
+                        self.current_claim = claim
+
+                    def start(self):
+                        return self
+
+                    def require_live(self):
+                        return None
+
+                    def stop(self):
+                        return None
+
                 lease = ParentOwnedTaskLease(
                     queue, "parent-worker", lease_seconds=30,
-                    heartbeat_factory=lambda *args, **kwargs: _FakeHeartbeat(*args, **kwargs),
+                    heartbeat_factory=SilentHeartbeat,
                 )
                 original_claim = lease.acquire()
                 self.assertIsNotNone(original_claim)
