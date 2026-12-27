@@ -384,7 +384,7 @@ class PostgreSQLProviderAttemptCoordinator:
                 """SELECT task_id,worker_id,lease_generation,provider_id,model_id,
                           role,phase,utc_date,daily_request_count,state,
                           token_reservation_id,reserved_tokens,terminal_digest,
-                          input_tokens,output_tokens,request_digest
+                          input_tokens,output_tokens,request_digest,usage_event_id
                    FROM provider_attempt_states WHERE attempt_id=%s FOR UPDATE""",
                 (attempt_id,),
             )
@@ -393,7 +393,7 @@ class PostgreSQLProviderAttemptCoordinator:
                 raise PostgreSQLProviderAttemptError("Unknown provider attempt.")
             (task_id,worker_id,generation,provider_id,model_id,role,phase,utc_day,
              daily_count,state,reservation_id,reserved_tokens,stored_digest,
-             stored_input,stored_output,request_digest) = row
+             stored_input,stored_output,request_digest,stored_usage_event_id) = row
 
             cursor.execute(
                 """SELECT event_type,event_digest FROM provider_attempt_state_events
@@ -422,6 +422,29 @@ class PostgreSQLProviderAttemptCoordinator:
                     raise PostgreSQLProviderAttemptError(
                         "The finalized attempt is missing or conflicts with immutable state evidence."
                     )
+                if outcome == "not_sent":
+                    if stored_usage_event_id is not None:
+                        raise PostgreSQLProviderAttemptError(
+                            "A not-sent attempt unexpectedly references token usage evidence."
+                        )
+                else:
+                    if not isinstance(stored_usage_event_id, int) or stored_usage_event_id < 1:
+                        raise PostgreSQLProviderAttemptError(
+                            "The terminal attempt is missing its immutable token-usage link."
+                        )
+                    cursor.execute(
+                        """SELECT provider_id,model_id,utc_date,input_tokens,output_tokens,metered
+                           FROM provider_daily_token_events WHERE event_id=%s""",
+                        (stored_usage_event_id,),
+                    )
+                    usage = cursor.fetchone()
+                    metered = outcome in ("success","failure")
+                    if (usage is None or tuple(usage) != (
+                        provider_id,model_id,utc_day,input_tokens,output_tokens,metered
+                    )):
+                        raise PostgreSQLProviderAttemptError(
+                            "The terminal attempt does not match exact immutable token-usage evidence."
+                        )
                 expected_request_identity = ("started",provider_id,model_id,role,task_id,phase)
                 if (request_events.count(expected_request_identity) != 1
                         or sum(1 for e in request_events if e[0] != "started") != 1
@@ -440,25 +463,12 @@ class PostgreSQLProviderAttemptCoordinator:
                     token_events = cursor.fetchall()
                     terminals = [e for e in token_events if e[0] in ("settled","unknown","not_sent")]
                     expected_terminal = "settled" if outcome in ("success","failure") else outcome
-                    if len(terminals) != 1 or terminals[0][0] != expected_terminal or terminals[0][3] != attempt_id:
+                    if (len(terminals) != 1 or terminals[0][0] != expected_terminal
+                            or terminals[0][2] != stored_usage_event_id
+                            or terminals[0][3] != attempt_id):
                         raise PostgreSQLProviderAttemptError(
-                            "The finalized attempt is missing its unique token-reservation terminal event."
+                            "The finalized attempt is missing its unique, correctly linked token-reservation terminal event."
                         )
-                    if outcome in ("success","failure","unknown"):
-                        usage_id = terminals[0][2]
-                        cursor.execute(
-                            """SELECT provider_id,model_id,utc_date,input_tokens,output_tokens,metered
-                               FROM provider_daily_token_events WHERE event_id=%s""",
-                            (usage_id,),
-                        )
-                        usage = cursor.fetchone()
-                        metered = outcome in ("success","failure")
-                        if (usage is None or tuple(usage) != (
-                            provider_id,model_id,utc_day,input_tokens,output_tokens,metered
-                        )):
-                            raise PostgreSQLProviderAttemptError(
-                                "The finalized token event does not match exact immutable usage evidence."
-                            )
                 connection.commit()
                 return PreparedPostgreSQLProviderAttempt(
                     attempt_id,task_id,worker_id,generation,provider_id,model_id,
@@ -483,8 +493,28 @@ class PostgreSQLProviderAttemptCoordinator:
                 )
 
             usage_event_id = None
-            if reservation_id is not None:
+            if outcome != "not_sent":
                 self._lock_token_budget(cursor,provider_id,model_id)
+                metered = outcome in ("success","failure")
+                cursor.execute(
+                    """INSERT INTO provider_daily_token_events(
+                           provider_id,model_id,utc_date,input_tokens,output_tokens,
+                           metered,recorded_at
+                       ) VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING event_id""",
+                    (provider_id,model_id,utc_day,input_tokens,output_tokens,metered,
+                     self._database_time(cursor,now)),
+                )
+                usage_row = cursor.fetchone()
+                if (usage_row is None or not isinstance(usage_row[0],int)
+                        or isinstance(usage_row[0],bool) or usage_row[0] < 1):
+                    raise PostgreSQLProviderAttemptError(
+                        "PostgreSQL did not return a valid immutable token-usage event ID."
+                    )
+                usage_event_id = usage_row[0]
+
+            if reservation_id is not None:
+                if outcome == "not_sent":
+                    self._lock_token_budget(cursor,provider_id,model_id)
                 cursor.execute(
                     """SELECT provider_id,model_id,utc_date,reserved_tokens,attempt_id
                        FROM provider_token_reservations WHERE reservation_id=%s FOR UPDATE""",
@@ -516,22 +546,6 @@ class PostgreSQLProviderAttemptCoordinator:
                     raise PostgreSQLProviderAttemptError(
                         "The token reservation dispatch evidence conflicts with the provider outcome."
                     )
-                if outcome != "not_sent":
-                    metered = outcome in ("success","failure")
-                    cursor.execute(
-                        """INSERT INTO provider_daily_token_events(
-                               provider_id,model_id,utc_date,input_tokens,output_tokens,
-                               metered,recorded_at
-                           ) VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING event_id""",
-                        (provider_id,model_id,utc_day,input_tokens,output_tokens,metered,
-                         self._database_time(cursor,now)),
-                    )
-                    usage_row = cursor.fetchone()
-                    if usage_row is None or not isinstance(usage_row[0],int) or usage_row[0] < 1:
-                        raise PostgreSQLProviderAttemptError(
-                            "PostgreSQL did not return a valid immutable token-usage event ID."
-                        )
-                    usage_event_id = usage_row[0]
                 token_event_type = (
                     "settled" if outcome in ("success","failure") else outcome
                 )
@@ -556,9 +570,11 @@ class PostgreSQLProviderAttemptCoordinator:
             moment = self._database_time(cursor,now)
             cursor.execute(
                 """UPDATE provider_attempt_states
-                   SET state=%s,terminal_digest=%s,input_tokens=%s,output_tokens=%s
+                   SET state=%s,terminal_digest=%s,input_tokens=%s,output_tokens=%s,
+                       usage_event_id=%s
                    WHERE attempt_id=%s AND state=%s""",
-                (outcome,terminal_digest,input_tokens,output_tokens,attempt_id,expected_prior_state),
+                (outcome,terminal_digest,input_tokens,output_tokens,usage_event_id,
+                 attempt_id,expected_prior_state),
             )
             if cursor.rowcount != 1:
                 raise PostgreSQLProviderAttemptError(
