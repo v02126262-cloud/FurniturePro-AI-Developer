@@ -51,6 +51,10 @@ class PostgreSQLProviderAttemptStateMigrationTests(unittest.TestCase):
     def test_state_events_are_append_only_and_unique_per_transition(self):
         self.assertIn("create table provider_attempt_state_events", self.normalized)
         self.assertIn("unique (attempt_id, event_type)", self.normalized)
+        self.assertIn("create function validate_provider_attempt_state_event()", self.normalized)
+        self.assertIn("current_attempt.state is distinct from new.event_type", self.normalized)
+        self.assertIn("new.event_digest is distinct from expected_digest", self.normalized)
+        self.assertIn("before insert on provider_attempt_state_events", self.normalized)
         self.assertIn("before update or delete on provider_attempt_state_events", self.normalized)
         self.assertIn("before truncate on provider_attempt_state_events", self.normalized)
         self.assertIn("before delete on provider_attempt_states", self.normalized)
