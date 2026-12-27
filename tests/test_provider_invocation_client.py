@@ -128,5 +128,53 @@ class ProviderInvocationClientTests(unittest.TestCase):
                 )
 
 
+    def test_rejects_response_bound_to_a_different_request(self):
+        req = request()
+        wrong = ProviderInvocationRequest(
+            task_id="other-task", worker_id=req.worker_id,
+            lease_generation=req.lease_generation, attempt_id=req.attempt_id,
+            phase=req.phase, request_revision=req.request_revision,
+            execution_id=req.execution_id, provider_id=req.provider_id,
+            model_id=req.model_id, role=req.role, prompt=req.prompt,
+            max_output_chars=req.max_output_chars,
+        )
+        payload = framed_result(wrong)
+        with (
+            patch("orchestrator.provider_invocation_client.sys.platform", "darwin"),
+            patch("orchestrator.provider_invocation_client.PosixSubprocessLauncher"),
+            patch(
+                "orchestrator.provider_invocation_client.supervise_process",
+                return_value=ProcessResult(
+                    exit_code=0, stdout=payload, stderr=b"",
+                    output_bytes=len(payload), timed_out=False,
+                    output_limited=False, terminated=False,
+                ),
+            ),
+        ):
+            with self.assertRaises(ProviderInvocationLaunchError):
+                launch_provider_invocation(
+                    req, "test-secret", cwd=str(Path(__file__).resolve().parents[1])
+                )
+
+    def test_timeout_is_reported_as_ambiguous_without_relaunch(self):
+        req = request()
+        with (
+            patch("orchestrator.provider_invocation_client.sys.platform", "darwin"),
+            patch("orchestrator.provider_invocation_client.PosixSubprocessLauncher"),
+            patch(
+                "orchestrator.provider_invocation_client.supervise_process",
+                return_value=ProcessResult(
+                    exit_code=-9, stdout=b"", stderr=b"", output_bytes=0,
+                    timed_out=True, output_limited=False, terminated=True,
+                ),
+            ) as run_process,
+        ):
+            with self.assertRaises(ProviderInvocationLaunchError):
+                launch_provider_invocation(
+                    req, "test-secret", cwd=str(Path(__file__).resolve().parents[1])
+                )
+        run_process.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()
