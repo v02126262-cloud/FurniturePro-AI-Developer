@@ -80,6 +80,7 @@ CREATE TABLE provider_attempt_states (
     utc_date date NOT NULL,
     request_limit bigint NOT NULL CHECK (request_limit > 0),
     daily_request_count bigint NOT NULL CHECK (daily_request_count > 0),
+    token_daily_limit bigint CHECK (token_daily_limit IS NULL OR token_daily_limit > 0),
     token_reservation_id varchar(64) UNIQUE,
     reserved_tokens bigint CHECK (reserved_tokens IS NULL OR reserved_tokens > 0),
     state varchar(24) NOT NULL CHECK (state IN (
@@ -91,6 +92,7 @@ CREATE TABLE provider_attempt_states (
     output_tokens bigint CHECK (output_tokens IS NULL OR output_tokens >= 0),
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    CHECK ((token_daily_limit IS NULL) = (token_reservation_id IS NULL)),
     CHECK ((token_reservation_id IS NULL) = (reserved_tokens IS NULL)),
     CHECK ((input_tokens IS NULL) = (output_tokens IS NULL)),
     CHECK (
@@ -198,6 +200,7 @@ BEGIN
        OR NEW.utc_date IS DISTINCT FROM OLD.utc_date
        OR NEW.request_limit IS DISTINCT FROM OLD.request_limit
        OR NEW.daily_request_count IS DISTINCT FROM OLD.daily_request_count
+       OR NEW.token_daily_limit IS DISTINCT FROM OLD.token_daily_limit
        OR NEW.token_reservation_id IS DISTINCT FROM OLD.token_reservation_id
        OR NEW.reserved_tokens IS DISTINCT FROM OLD.reserved_tokens
        OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
