@@ -1,0 +1,61 @@
+from pathlib import Path
+import unittest
+
+
+SOURCE = (
+    Path(__file__).resolve().parents[1]
+    / "orchestrator"
+    / "postgresql_provider_attempt_coordinator.py"
+)
+
+
+class PostgreSQLProviderAttemptCoordinatorContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.source = SOURCE.read_text(encoding="utf-8")
+        cls.normalized = " ".join(cls.source.lower().split())
+
+    def test_coordinator_uses_one_connection_and_owns_transaction(self):
+        self.assertIn("class postgresqlproviderattemptcoordinator", self.normalized)
+        self.assertIn("connection = self._connect()", self.normalized)
+        self.assertIn("connection.commit()", self.normalized)
+        self.assertIn("connection.rollback()", self.normalized)
+        self.assertNotIn("postgresqldailyusageledger(", self.normalized)
+        self.assertNotIn("postgresqldailytokenusageledger(", self.normalized)
+
+    def test_prepare_serializes_attempt_before_fenced_queue_lock(self):
+        lock = self.normalized.index("pg_advisory_xact_lock(hashtextextended")
+        queue = self.normalized.index("from queued_tasks where task_id=%s for update")
+        self.assertLess(lock, queue)
+        self.assertIn("lease_generation", self.normalized)
+        self.assertIn("lease_until", self.normalized)
+
+    def test_request_quota_is_reserved_with_conditional_upsert(self):
+        self.assertIn("insert into provider_daily_usage(provider_id,utc_date,requests)", self.normalized)
+        self.assertIn("where provider_daily_usage.requests < %s", self.normalized)
+        self.assertIn("returning requests", self.normalized)
+
+    def test_token_quota_is_optional_and_serialized_on_guard_row(self):
+        self.assertIn("if token_daily_limit is not none", self.normalized)
+        self.assertIn("insert into provider_token_budget_guard", self.normalized)
+        self.assertIn("from provider_token_budget_guard", self.normalized)
+        self.assertIn("for update", self.normalized)
+        self.assertIn("insert into provider_token_reservations", self.normalized)
+        self.assertIn("insert into provider_token_reservation_events", self.normalized)
+
+    def test_attempt_and_both_provider_journals_share_prepare_transaction(self):
+        self.assertIn("insert into provider_attempt_states", self.normalized)
+        self.assertIn("insert into provider_attempt_state_events", self.normalized)
+        self.assertIn("insert into provider_request_events", self.normalized)
+        self.assertIn("values (%s,'prepared',%s)", self.normalized)
+        self.assertIn("values (%s,%s,%s,%s,%s,%s,%s,'started')", self.normalized)
+
+    def test_attempt_replay_rejects_identity_and_policy_changes(self):
+        self.assertIn("from provider_attempt_states where attempt_id=%s", self.normalized)
+        self.assertIn("attempt_id is already bound to a different request identity", self.normalized)
+        self.assertIn("attempt_id is already bound to a different token reservation policy", self.normalized)
+        self.assertIn("events.count('started') != 1", self.normalized)
+
+
+if __name__ == "__main__":
+    unittest.main()
