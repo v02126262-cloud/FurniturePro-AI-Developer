@@ -87,6 +87,13 @@ class ParentOwnedTaskLease:
     def acquired(self) -> bool:
         return self._claim is not None
 
+    @property
+    def cancel_event(self):
+        """Expose cooperative cancellation from the parent-owned heartbeat."""
+        if self._heartbeat is None:
+            return None
+        return getattr(self._heartbeat, "cancel_event", None)
+
     def acquire(self) -> LeaseClaim | None:
         """Claim at most one task and establish a live parent heartbeat."""
         if self._acquire_attempted:
