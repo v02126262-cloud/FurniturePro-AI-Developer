@@ -6,7 +6,6 @@ durably journal dispatch intent before launching it.
 """
 from __future__ import annotations
 
-from io import BytesIO
 import struct
 from typing import BinaryIO, Callable
 
