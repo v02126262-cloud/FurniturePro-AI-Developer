@@ -75,12 +75,13 @@ CREATE TABLE provider_attempt_states (
     provider_id text NOT NULL CHECK (length(btrim(provider_id)) > 0),
     model_id text NOT NULL CHECK (length(btrim(model_id)) > 0),
     role text NOT NULL CHECK (length(btrim(role)) > 0),
-    phase text NOT NULL CHECK (length(btrim(phase)) > 0),
+    phase text CHECK (phase IS NULL OR length(btrim(phase)) > 0),
     request_digest char(64) NOT NULL CHECK (request_digest ~ '^[0-9a-f]{64}$'),
     utc_date date NOT NULL,
     request_limit bigint NOT NULL CHECK (request_limit > 0),
-    token_reservation_id varchar(64) NOT NULL UNIQUE,
-    reserved_tokens bigint NOT NULL CHECK (reserved_tokens > 0),
+    daily_request_count bigint NOT NULL CHECK (daily_request_count > 0),
+    token_reservation_id varchar(64) UNIQUE,
+    reserved_tokens bigint CHECK (reserved_tokens IS NULL OR reserved_tokens > 0),
     state varchar(24) NOT NULL CHECK (state IN (
         'prepared','dispatch_intent','success','failure','unknown','not_sent'
     )),
@@ -90,6 +91,7 @@ CREATE TABLE provider_attempt_states (
     output_tokens bigint CHECK (output_tokens IS NULL OR output_tokens >= 0),
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    CHECK ((token_reservation_id IS NULL) = (reserved_tokens IS NULL)),
     CHECK ((input_tokens IS NULL) = (output_tokens IS NULL)),
     CHECK (
         (state IN ('prepared','dispatch_intent') AND terminal_digest IS NULL
@@ -176,6 +178,7 @@ BEGIN
        OR NEW.request_digest IS DISTINCT FROM OLD.request_digest
        OR NEW.utc_date IS DISTINCT FROM OLD.utc_date
        OR NEW.request_limit IS DISTINCT FROM OLD.request_limit
+       OR NEW.daily_request_count IS DISTINCT FROM OLD.daily_request_count
        OR NEW.token_reservation_id IS DISTINCT FROM OLD.token_reservation_id
        OR NEW.reserved_tokens IS DISTINCT FROM OLD.reserved_tokens
        OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
