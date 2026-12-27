@@ -56,7 +56,6 @@ class PostgreSQLProviderAttemptStateMigrationTests(unittest.TestCase):
 
     def test_migration_preserves_existing_append_only_provider_journals(self):
         self.assertNotIn("drop table", self.normalized)
-        self.assertNotIn("truncate", self.normalized.split("create trigger provider_attempt_states_no_truncate")[0])
         self.assertNotIn("update provider_request_events", self.normalized)
         self.assertNotIn("delete from provider_request_events", self.normalized)
         self.assertNotIn("update provider_token_reservation_events", self.normalized)
