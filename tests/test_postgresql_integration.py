@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 import multiprocessing
+import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 import os
@@ -1183,7 +1184,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             "pg-attempt-old-worker", lease_seconds=60, now=actual_now,
         )
         attempt_id = "attempt-" + uuid.uuid4().hex[:12]
-        request_digest = __import__("hashlib").sha256(
+        request_digest = hashlib.sha256(
             b"postgresql-attempt-finalization-success"
         ).hexdigest()
         prepared = coordinator.prepare_attempt(
@@ -1297,7 +1298,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             worker_id=unknown_claim.worker_id,
             lease_generation=unknown_claim.lease_generation,
             provider_id="integration-provider", model_id="integration-model",
-            role="technical_lead", request_digest=__import__("hashlib").sha256(
+            role="technical_lead", request_digest=hashlib.sha256(
                 b"postgresql-attempt-unknown"
             ).hexdigest(),
             daily_limit=20, token_daily_limit=1000,
@@ -1346,7 +1347,7 @@ class PostgreSQLRealIntegrationTests(unittest.TestCase):
             worker_id=not_sent_claim.worker_id,
             lease_generation=not_sent_claim.lease_generation,
             provider_id="integration-provider", model_id="integration-model",
-            role="technical_lead", request_digest=__import__("hashlib").sha256(
+            role="technical_lead", request_digest=hashlib.sha256(
                 b"postgresql-attempt-not-sent"
             ).hexdigest(),
             daily_limit=20, token_daily_limit=1000,
