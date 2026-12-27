@@ -314,3 +314,32 @@ The next safe integration unit is a dedicated parent-owned invocation service wi
 6. Keep the existing `ProviderGateway` path available until the new invocation service passes unit, crash-injection, and real PostgreSQL 15–18 integration tests. Switch the live runtime only in a separate reviewed change after the acceptance matrix is green.
 
 Before implementation, add tests for deterministic attempt-ID derivation, exact request construction from a phase, dispatch authorization exactly once, child cancellation and malformed frames, finalize success/failure/unknown, duplicate result replay, lease loss during child execution, and proof that no sandbox or queue operation occurs after lease loss.
+
+
+## Worker Fleet integration audit — 2026-12-27 (follow-up)
+
+The current feature-branch implementation was re-read against the runtime and controller call graph. The standalone service and PostgreSQL coordinator are real, tested primitives, but the normal Worker Fleet execution path still does not invoke them.
+
+### Confirmed runtime facts
+
+- `resume_claimed_task()` renews the exact incoming `LeaseClaim`, creates one `FencedLeaseHeartbeat`, and passes its cancellation event plus a live-claim guard into `execute_current_phase()`. It does not currently pass the heartbeat object itself.
+- `execute_current_phase()` still calls `execute_current_role()`, which builds the role prompt and invokes `ProviderGateway.generate()`.
+- `run_trusted_postgresql_worker_runtime()` still constructs the regular `ProviderGateway` with PostgreSQL daily request quota, provider telemetry, and free-tier registry adapters, then starts `run_postgresql_worker_loop()`.
+- `ParentOwnedProviderInvocationService.invoke()` independently requires a fully formed v2 request envelope, provider credential, trusted package-root cwd, live lease object, and explicit daily/token limits. It performs prepare, dispatch-intent commit, one child launch, terminal settlement, and a final live-lease check.
+- The service deliberately does not own the role prompt, gateway character budgets, free-tier registry lookup, queue transitions, or engine result conversion. Those responsibilities must be connected explicitly by the caller.
+
+### Integration obligations before enabling the new path
+
+1. Add an explicit invocation-executor seam to the engine/controller. Preserve the existing `ProviderGateway.generate()` route for non-PostgreSQL and legacy callers; do not silently switch all gateway users.
+2. Pass the live `FencedLeaseHeartbeat` (or a narrow lease protocol backed by it) into the PostgreSQL invocation executor. The executor must use the heartbeat's latest claim and cancellation state, not a stale initial claim or a second heartbeat.
+3. Define deterministic `request_revision` and `execution_id` construction from durable task/phase/role execution state. The same logical attempt must reconstruct the same identity after a parent-side preparation retry; a changed prompt or execution scope must produce a different identity. Do not generate a fresh random ID on every call.
+4. Split gateway preflight from legacy accounting. Preserve provider/model identity checks, verified-free-tier checks, prompt/output/total-character budgets, and configured request caps while ensuring the old daily request ledger, provider telemetry ledger, and token ledger are not also mutated for a parent-owned invocation.
+5. Convert a finalized success into the engine's `GenerationResult` only after exact metering and durable PostgreSQL finalization. A failure may be retryable only if the child protocol can prove a provider rejection and expose the existing narrow safe-retry classification; transport errors, timeouts, missing usage, and unknown outcomes must remain blocked for reconciliation.
+6. Add tests through the actual `resume_claimed_task → execute_current_phase → execute_current_role → invocation executor` route. Cover prompt identity stability, heartbeat renewal/loss while the child runs, exactly one request-quota reservation, exactly one token reservation/settlement, old-ledger non-use, finalization-before-engine-acceptance, and ambiguous-outcome blocking.
+7. Keep the PostgreSQL 15/16/17/18 coordinator integration suite and existing legacy gateway suite green. The passing coordinator test with a fake launcher is not by itself proof that the supervised Worker Fleet runtime is integrated.
+
+### Current test evidence and status
+
+The PostgreSQL parent-owned integration test file currently contains two tests: a real PostgreSQL queue/lease/coordinator success-and-replay test using a fake launcher, and a UTC-midnight preparation replay test. The separate service unit suite covers pre-dispatch lease loss, post-finalization lease loss, dispatch replay, launch ambiguity, missing token usage, and identity mismatch. These are useful primitive-level checks, but they do not yet exercise the complete Worker Fleet controller/engine integration route described above.
+
+The CI run for HEAD `c14afc530a4910ac0caf01a8d5128ec911662aec` completed successfully with all eight jobs, including PostgreSQL 15–18. This validates the current branch snapshot; it does not change the integration status stated at the top of this document.
