@@ -54,7 +54,7 @@ class PostgreSQLProviderAttemptCoordinatorContractTests(unittest.TestCase):
         self.assertIn("from provider_attempt_states where attempt_id=%s", self.normalized)
         self.assertIn("attempt_id is already bound to a different request identity", self.normalized)
         self.assertIn("attempt_id is already bound to a different token reservation policy", self.normalized)
-        self.assertIn("events.count('started') != 1", self.normalized)
+        self.assertIn('events.count("started") != 1', self.normalized)
 
 
 if __name__ == "__main__":
