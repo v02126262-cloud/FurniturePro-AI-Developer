@@ -78,10 +78,10 @@ FROM schema_migrations
 ORDER BY version;
 
 SELECT
-  count(*) = 15
+  count(*) = 16
   AND min(version) = 1
-  AND max(version) = 15
-  AND count(DISTINCT version) = 15 AS expected_migration_prefix
+  AND max(version) = 16
+  AND count(DISTINCT version) = 16 AS expected_migration_prefix
 FROM schema_migrations;
 
 SELECT status, count(*)
