@@ -175,3 +175,14 @@ Added `mark_dispatch_intent(attempt_id)`. It locks the durable attempt, checks t
 The method is replay-safe: an already-marked attempt returns only after verifying its immutable state event and, when applicable, token-reservation marker. A stale/expired lease is rejected and no dispatch marker is committed. This deliberately does not write a second `provider_request_events` row: that journal's established contract records request start and terminal provider outcomes, while the new attempt-state journal records the dispatch boundary.
 
 The source-contract suite now covers the fencing check, both durable markers, transaction commit, and replay evidence. No live PostgreSQL test or successful CI result is claimed yet. Terminal outcome finalization and recovery remain outstanding.
+
+
+### PostgreSQL coordinator: terminal outcome finalization — 2026-12-27
+
+Added `finalize_attempt(attempt_id, outcome, input_tokens, output_tokens)` to the PostgreSQL coordinator. It uses one DB-API transaction to lock the attempt, validate the prior durable lifecycle and provider-request start evidence, and persist the terminal attempt projection plus append-only transition and provider-request events.
+
+For an enabled token reservation, the same transaction locks the provider/model budget guard, verifies the active reservation and dispatch evidence, writes exact metered usage (or an explicit unmetered/unknown usage row), writes the linked terminal reservation event, and deletes the active reservation only after that terminal evidence is accepted. A `not_sent` result is accepted only from `prepared` with no dispatch marker; it writes no usage row and releases only through a `not_sent` reservation event. Token budgeting remains optional.
+
+Terminal replay checks the original outcome, digest, token counts, provider-request journal, attempt-state journal, and token terminal evidence before returning. Conflicting replay fails closed. Provider-result evidence is deliberately accepted without checking the current queue lease: the provider may have completed after lease loss. This method never mutates `queued_tasks`; sandbox continuation and queue completion/retry must be separately fenced against the current claim.
+
+This is an implementation milestone, not proof of end-to-end integration. The coordinator is not yet wired into the trusted child runtime, and recovery/reconciliation plus real PostgreSQL integration and concurrency tests for these new terminal paths remain outstanding. CI validation is pending for the commits that introduced the method and contract tests.
