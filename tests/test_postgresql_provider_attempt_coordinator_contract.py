@@ -129,6 +129,21 @@ class PostgreSQLProviderAttemptCoordinatorContractTests(unittest.TestCase):
         self.assertIn("attempt_id is already bound to a different token reservation policy", self.normalized)
         self.assertIn('events.count("started") != 1', self.normalized)
 
+    def test_parent_owned_attempt_persists_and_rechecks_free_tier_policy(self):
+        prepare = self.normalized.split("def prepare_attempt", 1)[1]
+        dispatch = self.normalized.split("def mark_dispatch_intent", 1)[1].split(
+            "def finalize_attempt", 1
+        )[0]
+        self.assertIn("require_verified_free_tier: bool = false", self.normalized)
+        self.assertIn("if require_verified_free_tier:", prepare)
+        self.assertIn("self._require_current_free_tier(cursor, provider_id, model_id, moment)", prepare)
+        self.assertIn("require_verified_free_tier", prepare)
+        self.assertIn("require_verified_free_tier", dispatch)
+        self.assertIn("self._require_current_free_tier(cursor, provider_id, model_id, moment)", dispatch)
+        self.assertIn("free_tier_verifications", self.normalized)
+        self.assertIn("pg_advisory_xact_lock(%s, hashtext(%s))", self.normalized)
+        self.assertIn("latest provider/model free-tier verification is absent, non-free, or expired", self.normalized)
+
 
 if __name__ == "__main__":
     unittest.main()
