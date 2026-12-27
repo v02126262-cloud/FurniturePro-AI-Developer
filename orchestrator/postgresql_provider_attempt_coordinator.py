@@ -731,7 +731,7 @@ class PostgreSQLProviderAttemptCoordinator:
                 raise PostgreSQLProviderAttemptError("The task lease has expired.")
             utc_day = moment.date()
             if require_verified_free_tier:
-                self._require_current_free_tier(cursor, provider_id, model_id, moment)
+                self._require_current_free_tier(cursor, provider_id, model_id)
             identity = (task_id,worker_id,lease_generation,provider_id,model_id,
                         role,phase,request_digest,daily_limit)
             cursor.execute(
