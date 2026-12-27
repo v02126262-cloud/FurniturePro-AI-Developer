@@ -197,6 +197,152 @@ class PostgreSQLProviderAttemptCoordinator:
         )
         return reservation_id
 
+
+    def mark_dispatch_intent(self, attempt_id: str) -> PreparedPostgreSQLProviderAttempt:
+        """Commit durable dispatch intent before the caller performs provider I/O.
+
+        Replays are idempotent. A prepared attempt whose exact queue lease is
+        no longer live is rejected; callers must not dispatch it.
+        """
+        if not isinstance(attempt_id, str) or not _ATTEMPT_ID.fullmatch(attempt_id):
+            raise ValueError("attempt_id must be 1-64 safe ASCII characters.")
+        connection = self._connect()
+        cursor = None
+        try:
+            cursor = connection.cursor()
+            cursor.execute(
+                """SELECT task_id,worker_id,lease_generation,provider_id,model_id,
+                          utc_date,daily_request_count,state,token_reservation_id,
+                          reserved_tokens,role,phase,request_digest
+                   FROM provider_attempt_states WHERE attempt_id=%s FOR UPDATE""",
+                (attempt_id,),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                raise PostgreSQLProviderAttemptError("Unknown provider attempt.")
+            (task_id,worker_id,lease_generation,provider_id,model_id,utc_day,
+             daily_count,state,token_reservation_id,reserved_tokens,role,phase,
+             request_digest) = row
+            if state == "dispatch_intent":
+                cursor.execute(
+                    """SELECT 1 FROM provider_attempt_state_events
+                       WHERE attempt_id=%s AND event_type='dispatch_intent'
+                         AND event_digest=%s""",
+                    (attempt_id,request_digest),
+                )
+                if cursor.fetchone() is None:
+                    raise PostgreSQLProviderAttemptError(
+                        "Dispatch state is missing its immutable transition evidence."
+                    )
+                if token_reservation_id is not None:
+                    cursor.execute(
+                        """SELECT 1 FROM provider_token_reservation_events
+                           WHERE reservation_id=%s AND attempt_id=%s
+                             AND event_type='dispatch_intent' AND token_count=0""",
+                        (token_reservation_id,attempt_id),
+                    )
+                    if cursor.fetchone() is None:
+                        raise PostgreSQLProviderAttemptError(
+                            "Dispatch state is missing its token-reservation marker."
+                        )
+                connection.commit()
+                return PreparedPostgreSQLProviderAttempt(
+                    attempt_id,task_id,worker_id,lease_generation,provider_id,
+                    model_id,utc_day.isoformat(),int(daily_count),state,
+                    token_reservation_id,reserved_tokens,
+                )
+            if state != "prepared":
+                raise PostgreSQLProviderAttemptError(
+                    "Only a prepared provider attempt can enter dispatch."
+                )
+
+            cursor.execute(
+                """SELECT status,worker_id,lease_generation,lease_until
+                   FROM queued_tasks WHERE task_id=%s FOR UPDATE""",
+                (task_id,),
+            )
+            claim = cursor.fetchone()
+            moment = self._database_time(cursor, None)
+            lease_until = claim[3] if claim is not None else None
+            if isinstance(lease_until, str):
+                try:
+                    lease_until = datetime.fromisoformat(lease_until)
+                except ValueError:
+                    lease_until = None
+            if (claim is None or claim[0] != "claimed"
+                    or claim[1] != worker_id or claim[2] != lease_generation
+                    or not isinstance(lease_until, datetime)
+                    or lease_until.tzinfo is None
+                    or lease_until.astimezone(timezone.utc) <= moment):
+                raise PostgreSQLProviderAttemptError(
+                    "The exact queue lease is no longer live; provider dispatch is forbidden."
+                )
+
+            if token_reservation_id is not None:
+                cursor.execute(
+                    """SELECT provider_id,model_id,utc_date,reserved_tokens,attempt_id
+                       FROM provider_token_reservations
+                       WHERE reservation_id=%s FOR UPDATE""",
+                    (token_reservation_id,),
+                )
+                reservation = cursor.fetchone()
+                if (reservation is None
+                        or tuple(reservation) != (
+                            provider_id,model_id,utc_day,reserved_tokens,attempt_id
+                        )):
+                    raise PostgreSQLProviderAttemptError(
+                        "The active token reservation does not match the provider attempt."
+                    )
+                cursor.execute(
+                    """INSERT INTO provider_token_reservation_events(
+                           reservation_id,provider_id,model_id,utc_date,event_type,
+                           token_count,recorded_at,attempt_id
+                       ) VALUES (%s,%s,%s,%s,'dispatch_intent',0,%s,%s)""",
+                    (token_reservation_id,provider_id,model_id,utc_day,moment,attempt_id),
+                )
+
+            cursor.execute(
+                """UPDATE provider_attempt_states
+                   SET state='dispatch_intent' WHERE attempt_id=%s AND state='prepared'""",
+                (attempt_id,),
+            )
+            if cursor.rowcount != 1:
+                raise PostgreSQLProviderAttemptError(
+                    "Provider attempt state changed before dispatch marker commit."
+                )
+            cursor.execute(
+                """INSERT INTO provider_attempt_state_events(
+                       attempt_id,event_type,event_digest
+                   ) VALUES (%s,'dispatch_intent',%s)""",
+                (attempt_id,request_digest),
+            )
+            connection.commit()
+            return PreparedPostgreSQLProviderAttempt(
+                attempt_id,task_id,worker_id,lease_generation,provider_id,
+                model_id,utc_day.isoformat(),int(daily_count),"dispatch_intent",
+                token_reservation_id,reserved_tokens,
+            )
+        except Exception as exc:
+            try:
+                connection.rollback()
+            except Exception:
+                pass
+            if isinstance(exc, (ValueError, PostgreSQLProviderAttemptError)):
+                raise
+            raise PostgreSQLProviderAttemptError(
+                f"Could not persist PostgreSQL dispatch intent: {type(exc).__name__}"
+            ) from exc
+        finally:
+            if cursor is not None:
+                try:
+                    cursor.close()
+                except Exception:
+                    pass
+            try:
+                connection.close()
+            except Exception:
+                pass
+
     def prepare_attempt(
         self, *, attempt_id: str, task_id: str, worker_id: str,
         lease_generation: int, provider_id: str, model_id: str, role: str,
