@@ -96,15 +96,16 @@ class PostgreSQLProviderAttemptCoordinatorContractTests(unittest.TestCase):
         self.assertIn("transport_error_unknown", method)
         self.assertIn("not_sent", method)
         self.assertIn("missing or conflicts with immutable state evidence", method)
-        self.assertIn("missing its unique token-reservation terminal event", method)
+        self.assertIn("missing its unique, correctly linked token-reservation terminal event", method)
 
     def test_token_usage_is_recorded_and_linked_even_without_a_reservation(self):
         method = self.normalized.split("def finalize_attempt", 1)[1].split(
             "def prepare_attempt", 1
         )[0]
+        write_path = method.split("usage_event_id = none", 1)[1]
         self.assertLess(
-            method.index('if outcome != "not_sent"'),
-            method.index("if reservation_id is not none"),
+            write_path.index('if outcome != "not_sent"'),
+            write_path.index("if reservation_id is not none"),
         )
         self.assertIn("usage_event_id=%s", method)
         self.assertIn("request_digest,usage_event_id", method)
