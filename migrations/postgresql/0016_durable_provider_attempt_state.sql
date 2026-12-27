@@ -34,6 +34,18 @@ BEGIN
             USING ERRCODE = 'P0001';
     END IF;
 
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'provider_token_reservations'
+          AND column_name = 'attempt_id'
+    ) THEN
+        RAISE EXCEPTION
+            'PostgreSQL migration 0016 blocked: provider_token_reservations.attempt_id is missing'
+            USING ERRCODE = 'P0001';
+    END IF;
+
     IF EXISTS (
         SELECT attempt_id
         FROM provider_token_reservations
