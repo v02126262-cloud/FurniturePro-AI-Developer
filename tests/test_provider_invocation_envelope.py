@@ -19,6 +19,18 @@ def request() -> ProviderInvocationRequest:
     )
 
 
+def result_for(req: ProviderInvocationRequest, **overrides) -> ProviderInvocationResult:
+    values = {
+        "task_id": req.task_id, "worker_id": req.worker_id,
+        "lease_generation": req.lease_generation, "attempt_id": req.attempt_id,
+        "phase": req.phase, "request_revision": req.request_revision,
+        "execution_id": req.execution_id, "request_digest": req.request_digest,
+        "outcome": "unknown",
+    }
+    values.update(overrides)
+    return ProviderInvocationResult(**values)
+
+
 class ProviderInvocationEnvelopeTests(unittest.TestCase):
     def test_request_round_trip_and_stable_digest(self) -> None:
         original = request()
@@ -35,7 +47,8 @@ class ProviderInvocationEnvelopeTests(unittest.TestCase):
     def test_request_rejects_boolean_generation(self) -> None:
         with self.assertRaises(ProviderEnvelopeError):
             ProviderInvocationRequest(
-                task_id="t", worker_id="w", lease_generation=True, attempt_id="a", phase="implementation", request_revision="rev-3", execution_id="exec-9",
+                task_id="t", worker_id="w", lease_generation=True, attempt_id="a",
+                phase="implementation", request_revision="rev-3", execution_id="exec-9",
                 provider_id="p", model_id="m", role="r", prompt="p", max_output_chars=1,
             )
 
@@ -49,11 +62,9 @@ class ProviderInvocationEnvelopeTests(unittest.TestCase):
 
     def test_success_result_round_trip_and_identity_validation(self) -> None:
         req = request()
-        result = ProviderInvocationResult(
-            task_id=req.task_id, worker_id=req.worker_id, lease_generation=req.lease_generation,
-            phase=req.phase, request_revision=req.request_revision, execution_id=req.execution_id,
-            attempt_id=req.attempt_id, request_digest=req.request_digest,
-            outcome="success", text="bounded output", input_tokens=12, output_tokens=8,
+        result = result_for(
+            req, outcome="success", text="bounded output",
+            input_tokens=12, output_tokens=8,
         )
         restored = ProviderInvocationResult.from_json(result.to_json())
         restored.validate_for(req)
@@ -61,64 +72,35 @@ class ProviderInvocationEnvelopeTests(unittest.TestCase):
 
     def test_result_rejects_stale_generation(self) -> None:
         req = request()
-        result = ProviderInvocationResult(
-            task_id=req.task_id, worker_id=req.worker_id, lease_generation=req.lease_generation - 1,
-            phase=req.phase, request_revision=req.request_revision, execution_id=req.execution_id,
-            attempt_id=req.attempt_id, request_digest=req.request_digest,
-            outcome="success", text="output",
-        )
+        result = result_for(req, lease_generation=req.lease_generation - 1, outcome="success", text="output")
         with self.assertRaises(ProviderEnvelopeError):
             result.validate_for(req)
 
     def test_result_rejects_wrong_execution_or_request_revision(self) -> None:
         req = request()
-        result = ProviderInvocationResult(
-            task_id=req.task_id, worker_id=req.worker_id, lease_generation=req.lease_generation,
-            phase=req.phase, request_revision="rev-4", execution_id=req.execution_id,
-            attempt_id=req.attempt_id, phase=req.phase, request_revision=req.request_revision,
-            execution_id=req.execution_id, request_digest=req.request_digest, outcome="unknown",
-        )
+        result = result_for(req, request_revision="rev-4")
         with self.assertRaises(ProviderEnvelopeError):
             result.validate_for(req)
 
     def test_result_rejects_wrong_attempt(self) -> None:
         req = request()
-        result = ProviderInvocationResult(
-            task_id=req.task_id, worker_id=req.worker_id, lease_generation=req.lease_generation,
-            attempt_id="other-attempt", phase=req.phase, request_revision=req.request_revision,
-            execution_id=req.execution_id, request_digest=req.request_digest, outcome="unknown",
-        )
+        result = result_for(req, attempt_id="other-attempt")
         with self.assertRaises(ProviderEnvelopeError):
             result.validate_for(req)
 
     def test_unknown_outcome_cannot_claim_response_text(self) -> None:
         req = request()
         with self.assertRaises(ProviderEnvelopeError):
-            ProviderInvocationResult(
-                task_id=req.task_id, worker_id=req.worker_id, lease_generation=req.lease_generation,
-                attempt_id=req.attempt_id, phase=req.phase, request_revision=req.request_revision,
-                execution_id=req.execution_id, request_digest=req.request_digest,
-                outcome="unknown", text="maybe sent",
-            )
+            result_for(req, text="maybe sent")
 
     def test_failure_error_code_is_sanitized(self) -> None:
         req = request()
         with self.assertRaises(ProviderEnvelopeError):
-            ProviderInvocationResult(
-                task_id=req.task_id, worker_id=req.worker_id, lease_generation=req.lease_generation,
-                attempt_id=req.attempt_id, phase=req.phase, request_revision=req.request_revision,
-                execution_id=req.execution_id, request_digest=req.request_digest,
-                outcome="failure", error_code="provider timeout with secret",
-            )
+            result_for(req, outcome="failure", error_code="provider timeout with secret")
 
     def test_result_obeys_per_request_output_limit(self) -> None:
         req = request()
-        result = ProviderInvocationResult(
-            task_id=req.task_id, worker_id=req.worker_id, lease_generation=req.lease_generation,
-            attempt_id=req.attempt_id, phase=req.phase, request_revision=req.request_revision,
-            execution_id=req.execution_id, request_digest=req.request_digest,
-            outcome="success", text="x" * 129,
-        )
+        result = result_for(req, outcome="success", text="x" * 129)
         with self.assertRaises(ProviderEnvelopeError):
             result.validate_for(req)
 
@@ -129,12 +111,7 @@ class ProviderInvocationEnvelopeTests(unittest.TestCase):
             ProviderInvocationRequest.from_json(json.dumps(payload))
 
     def test_result_rejects_boolean_schema_version(self) -> None:
-        req = request()
-        result = ProviderInvocationResult(
-            task_id=req.task_id, worker_id=req.worker_id, lease_generation=req.lease_generation,
-            attempt_id=req.attempt_id, request_digest=req.request_digest, outcome="unknown",
-        )
-        payload = json.loads(result.to_json())
+        payload = json.loads(result_for(request()).to_json())
         payload["schema_version"] = True
         with self.assertRaises(ProviderEnvelopeError):
             ProviderInvocationResult.from_json(json.dumps(payload))
