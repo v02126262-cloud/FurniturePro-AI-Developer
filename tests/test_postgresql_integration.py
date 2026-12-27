@@ -5341,7 +5341,7 @@ COMMIT;
                 execution_id=request.execution_id,
                 request_digest=request.request_digest,
                 outcome="success",
-                text="parent-owned-postgresql-phase-ok",
+                text='{"task_record":"parent-owned-postgresql-phase-ok","status_report":"Parent-owned phase completed with durable provider evidence."}',
                 input_tokens=13,
                 output_tokens=7,
             )
@@ -5375,17 +5375,18 @@ COMMIT;
             lease_seconds=120,
         )
 
-        self.assertEqual(result.outcome, "PHASE_EXECUTED")
+        self.assertEqual(
+            result.outcome, "PHASE_EXECUTED",
+            "parent-owned iteration blocked: " + str(result.reason_code),
+        )
         self.assertEqual(result.task_id, task_id)
         self.assertIsNotNone(result.phase_execution)
         self.assertEqual(len(launches), 1)
         request, supplied_key, launch_kwargs = launches[0]
         self.assertEqual(supplied_key, "integration-only-secret")
         self.assertEqual(request.task_id, task_id)
-        self.assertIsInstance(
-            launch_kwargs["lease"],
-            __import__("orchestrator.parent_owned_task_lease", fromlist=["ParentOwnedTaskLease"]).ParentOwnedTaskLease,
-        )
+        self.assertTrue(callable(launch_kwargs["cancel_check"]))
+        self.assertEqual(set(launch_kwargs), {"cwd", "cancel_check"})
         self.assertEqual(queue.get(task_id).status.value, "claimed")
         saved = store.load(task_id)
         self.assertTrue(saved.artifacts)
