@@ -115,6 +115,21 @@ class ParentOwnedTaskLeaseTests(unittest.TestCase):
         lease.close()
         self.assertTrue(queue.heartbeat.stopped)
 
+    def test_claim_owned_by_another_worker_is_rejected_before_renewal(self):
+        foreign_claim = LeaseClaim(
+            "parent-owned-task",
+            "different-worker",
+            3,
+            (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+        )
+        queue = _FakeQueue(claim=foreign_claim)
+        lease = self.make_coordinator(queue)
+        with self.assertRaisesRegex(ParentOwnedLeaseError, "different worker"):
+            lease.acquire()
+        self.assertEqual(queue.events, ["claim"])
+        self.assertIsNone(queue.heartbeat)
+        self.assertFalse(lease.acquired)
+
     def test_failed_initial_renewal_prevents_heartbeat_and_child_eligibility(self):
         queue = _FakeQueue()
         queue.fail_renew = True
