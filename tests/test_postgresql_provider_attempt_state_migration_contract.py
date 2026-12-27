@@ -44,6 +44,9 @@ class PostgreSQLProviderAttemptStateMigrationTests(unittest.TestCase):
         self.assertIn("information_schema.columns", self.normalized)
 
     def test_terminal_state_is_immutable_and_transitions_are_fenced(self):
+        self.assertIn("create function validate_provider_attempt_state_insert()", self.normalized)
+        self.assertIn("new.state <> 'prepared'", self.normalized)
+        self.assertIn("before insert on provider_attempt_states", self.normalized)
         self.assertIn("create function protect_provider_attempt_state()", self.normalized)
         self.assertIn("old.state = 'prepared' and new.state in ('dispatch_intent','not_sent')", self.normalized)
         self.assertIn("old.state = 'dispatch_intent' and new.state in ('success','failure','unknown')", self.normalized)
