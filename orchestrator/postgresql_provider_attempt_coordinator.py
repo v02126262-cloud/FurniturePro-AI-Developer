@@ -635,13 +635,51 @@ class PostgreSQLProviderAttemptCoordinator:
         """
         return self.finalize_attempt(attempt_id, "not_sent")
 
+    @staticmethod
+    def _require_current_free_tier(cursor, provider_id: str, model_id: str, moment: datetime):
+        """Serialize verification writes with attempt preparation/dispatch and fail closed."""
+        lock_key = f"{provider_id}\x1f{model_id}"
+        cursor.execute(
+            "SELECT pg_advisory_xact_lock(%s, hashtext(%s))",
+            (731904222, lock_key),
+        )
+        cursor.execute(
+            """SELECT status,verified_at,recheck_after
+               FROM free_tier_verifications
+               WHERE provider_id=%s AND model_id=%s
+               ORDER BY verified_at DESC,verification_id DESC
+               LIMIT 1""",
+            (provider_id,model_id),
+        )
+        row = cursor.fetchone()
+        if row is None:
+            raise PostgreSQLProviderAttemptError(
+                "No operator-verified free-tier record exists for this provider/model."
+            )
+        status, verified_at, recheck_after = row
+        if isinstance(verified_at, str):
+            verified_at = datetime.fromisoformat(verified_at)
+        if isinstance(recheck_after, str):
+            recheck_after = datetime.fromisoformat(recheck_after)
+        if (status != "free" or not isinstance(verified_at, datetime)
+                or not isinstance(recheck_after, datetime)
+                or verified_at.tzinfo is None or recheck_after.tzinfo is None
+                or moment < verified_at.astimezone(timezone.utc)
+                or moment > recheck_after.astimezone(timezone.utc)):
+            raise PostgreSQLProviderAttemptError(
+                "The latest provider/model free-tier verification is absent, non-free, or expired."
+            )
+
     def prepare_attempt(
         self, *, attempt_id: str, task_id: str, worker_id: str,
         lease_generation: int, provider_id: str, model_id: str, role: str,
         request_digest: str, daily_limit: int, phase: str | None = None,
         now: datetime | None = None, token_daily_limit: int | None = None,
         max_tokens_per_request: int | None = None,
+        require_verified_free_tier: bool = False,
     ) -> PreparedPostgreSQLProviderAttempt:
+        if not isinstance(require_verified_free_tier, bool):
+            raise ValueError("require_verified_free_tier must be a boolean.")
         self._validate(
             attempt_id=attempt_id,task_id=task_id,worker_id=worker_id,
             lease_generation=lease_generation,provider_id=provider_id,
@@ -685,13 +723,15 @@ class PostgreSQLProviderAttemptCoordinator:
                     or lease_until.astimezone(timezone.utc) <= moment):
                 raise PostgreSQLProviderAttemptError("The task lease has expired.")
             utc_day = moment.date()
+            if require_verified_free_tier:
+                self._require_current_free_tier(cursor, provider_id, model_id, moment)
             identity = (task_id,worker_id,lease_generation,provider_id,model_id,
                         role,phase,request_digest,daily_limit)
             cursor.execute(
                 """SELECT task_id,worker_id,lease_generation,provider_id,model_id,
                           role,phase,request_digest,utc_date,request_limit,
                           daily_request_count,state,token_reservation_id,reserved_tokens,
-                          token_daily_limit
+                          token_daily_limit,require_verified_free_tier
                    FROM provider_attempt_states WHERE attempt_id=%s""",
                 (attempt_id,),
             )
@@ -708,7 +748,8 @@ class PostgreSQLProviderAttemptCoordinator:
                 stored_token_policy = (existing[13], existing[14])
                 requested_token_policy = (max_tokens_per_request, token_daily_limit)
                 if (stored_token_policy != requested_token_policy
-                        or (existing[12] is not None) != (token_daily_limit is not None)):
+                        or (existing[12] is not None) != (token_daily_limit is not None)
+                        or bool(existing[15]) != require_verified_free_tier):
                     raise PostgreSQLProviderAttemptError(
                         "attempt_id is already bound to a different token reservation policy."
                     )
@@ -755,11 +796,12 @@ class PostgreSQLProviderAttemptCoordinator:
                        attempt_id,task_id,worker_id,lease_generation,provider_id,
                        model_id,role,phase,request_digest,utc_date,request_limit,
                        daily_request_count,token_daily_limit,token_reservation_id,
-                       reserved_tokens,state
-                   ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'prepared')""",
+                       reserved_tokens,require_verified_free_tier,state
+                   ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'prepared')""",
                 (attempt_id,task_id,worker_id,lease_generation,provider_id,
                  model_id,role,phase,request_digest,utc_day,daily_limit,daily_count,
-                 token_daily_limit,token_reservation_id,max_tokens_per_request),
+                 token_daily_limit,token_reservation_id,max_tokens_per_request,
+                 require_verified_free_tier),
             )
             cursor.execute(
                 """INSERT INTO provider_attempt_state_events(
