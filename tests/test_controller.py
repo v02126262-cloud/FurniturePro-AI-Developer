@@ -610,7 +610,7 @@ class ResumableControllerTests(unittest.TestCase):
                     LostAfterProviderHeartbeat,
                 ):
                     with self.assertRaisesRegex(
-                        LeaseLostError, "queue claim was lost; refusing to persist provider output"
+                        LeaseLostError, "The queue claim was lost; refusing to persist provider output."
                     ):
                         resume_claimed_task(
                             self.run.task_id, "worker-heartbeat", gateway,
