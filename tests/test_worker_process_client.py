@@ -228,5 +228,31 @@ class WorkerProcessClientTests(unittest.TestCase):
         self.assertEqual(called, [])
 
 
+    def test_rejects_truncated_child_result_frame_after_clean_exit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            code = (
+                "import sys; "
+                "sys.stdout.buffer.write(bytes([0, 0, 0, 8]) + b'xx'); "
+                "sys.stdout.buffer.flush()"
+            )
+            with self.assertRaisesRegex(WorkerChildError, "ended before"):
+                run_supervised_worker_child(
+                    self.make_spec(),
+                    (sys.executable, "-c", code),
+                    self.make_launcher(directory),
+                    output_limit_bytes=2048,
+                )
+
+    def test_rejects_child_exit_without_result_frame(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(WorkerChildError):
+                run_supervised_worker_child(
+                    self.make_spec(),
+                    (sys.executable, "-c", "pass"),
+                    self.make_launcher(directory),
+                    output_limit_bytes=2048,
+                )
+
+
 if __name__ == "__main__":
     unittest.main()
