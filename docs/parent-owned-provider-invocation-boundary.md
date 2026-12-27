@@ -136,3 +136,12 @@ Use one documented lock order across prepare, dispatch, finalize, and recovery: 
 - Migration preflight tests reject conflicting pre-existing attempt/reservation identities and verify append-only triggers, unique indexes, and FK enforcement remain active.
 
 Implementation status: design only. No PostgreSQL coordinator code or migration is claimed by this section. The current SQLite coordinator remains standalone, and the trusted child runtime has not adopted either coordinator.
+
+
+## PostgreSQL provider attempt state migration 0016
+
+Migration `0016_durable_provider_attempt_state.sql` introduces a lockable mutable state projection keyed by `attempt_id`, while retaining the existing request and token journals as append-only evidence. It binds task/worker/lease generation, provider/model/role/phase, request digest, UTC quota date, request limit, token reservation identity, and reserved token ceiling.
+
+Allowed transitions are deliberately narrow: `prepared -> dispatch_intent` or `prepared -> not_sent`; after dispatch, `dispatch_intent -> success|failure|unknown`. Terminal state and request/reservation identity are immutable. An append-only per-attempt transition event table records one digest per transition type. Migration preflight rejects duplicate active reservation attempt IDs before adding a unique partial index.
+
+This is schema groundwork only. It does not yet implement the PostgreSQL coordinator, atomically reserve request/token quotas, write the transition events, validate a live lease, or reconcile ambiguous dispatched attempts. The migration contract test is added, but migration application and PostgreSQL 15–18 execution still require CI confirmation.
