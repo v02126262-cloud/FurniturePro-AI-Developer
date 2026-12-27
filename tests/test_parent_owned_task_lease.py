@@ -210,6 +210,46 @@ class ParentOwnedTaskLeaseTests(unittest.TestCase):
         self.assertEqual(lease.block(reason="manual review required"), "blocked")
         self.assertIn(("block", 3, "manual review required"), queue.events)
 
+    def test_reclaimed_lease_during_child_work_prevents_parent_completion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "queue.sqlite"
+            with SQLiteTaskQueue(path) as queue:
+                queue.enqueue("parent-owned-task", {
+                    "task": "Do not complete after lease reclamation.",
+                    "project": "Worker Fleet",
+                    "allowed_paths": ["orchestrator/worker.py"],
+                })
+                # A deterministic heartbeat keeps the test focused on the
+                # parent/queue fencing boundary rather than thread timing.
+                lease = ParentOwnedTaskLease(
+                    queue, "parent-worker", lease_seconds=30,
+                    heartbeat_factory=lambda *args, **kwargs: _FakeHeartbeat(*args, **kwargs),
+                )
+                original_claim = lease.acquire()
+                self.assertIsNotNone(original_claim)
+
+                # Model a child still running after its lease expires and a
+                # replacement worker atomically reclaims the task.
+                reclaimed_at = datetime.now(timezone.utc) + timedelta(seconds=31)
+                replacement_claim = queue.claim_next_fenced(
+                    "replacement-worker", lease_seconds=30, now=reclaimed_at,
+                )
+                self.assertIsNotNone(replacement_claim)
+                self.assertGreater(
+                    replacement_claim.lease_generation,
+                    original_claim.lease_generation,
+                )
+
+                # The old parent must fail closed; it cannot complete the
+                # replacement worker's generation.
+                with self.assertRaises(ParentOwnedLeaseError):
+                    lease.complete()
+
+                current = queue.get("parent-owned-task")
+                self.assertEqual(current.status.value, "claimed")
+                self.assertEqual(current.worker_id, "replacement-worker")
+                self.assertEqual(current.lease_generation, replacement_claim.lease_generation)
+
     def test_sqlite_parent_heartbeat_keeps_exact_claim_live_until_completion(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "queue.sqlite"
