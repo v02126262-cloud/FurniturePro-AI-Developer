@@ -96,6 +96,18 @@ class ParentOwnedProviderInvocationService:
         self.launcher = launcher
 
     @staticmethod
+    def _matches_attempt(record: Any, request: ProviderInvocationRequest, state: str) -> bool:
+        return (
+            getattr(record, "state", None) == state
+            and getattr(record, "attempt_id", None) == request.attempt_id
+            and getattr(record, "task_id", None) == request.task_id
+            and getattr(record, "worker_id", None) == request.worker_id
+            and getattr(record, "lease_generation", None) == request.lease_generation
+            and getattr(record, "provider_id", None) == request.provider_id
+            and getattr(record, "model_id", None) == request.model_id
+        )
+
+    @staticmethod
     def _require_live(lease: Any, request: ProviderInvocationRequest) -> None:
         require_live = getattr(lease, "require_live", None)
         if not callable(require_live):
@@ -145,6 +157,20 @@ class ParentOwnedProviderInvocationService:
                 "Provider request attempt ID is not bound to its execution identity."
             )
 
+        if request.provider_id != "openrouter" or not request.model_id.endswith(":free"):
+            raise ParentOwnedProviderInvocationError(
+                "Request is outside the trusted OpenRouter free profile."
+            )
+        try:
+            key_size = len(api_key.encode("utf-8", errors="strict")) if isinstance(api_key, str) else 0
+        except UnicodeEncodeError:
+            raise ParentOwnedProviderInvocationError("Provider credential is invalid.") from None
+        if (
+            not isinstance(api_key, str) or not api_key.strip() or key_size > 8192
+            or any(ch in api_key for ch in "\r\n\x00")
+        ):
+            raise ParentOwnedProviderInvocationError("Provider credential is invalid.")
+
         self._require_live(lease, request)
         try:
             prepared = self.coordinator.prepare_attempt(
@@ -166,7 +192,7 @@ class ParentOwnedProviderInvocationService:
                 "The durable provider attempt could not be prepared; no child was launched."
             ) from exc
 
-        if getattr(prepared, "state", None) != "prepared":
+        if not self._matches_attempt(prepared, request, "prepared"):
             raise ProviderInvocationAmbiguousError(
                 "The durable attempt is not in the fresh prepared state; provider I/O was not repeated."
             )
@@ -192,7 +218,7 @@ class ParentOwnedProviderInvocationService:
             raise ProviderInvocationAmbiguousError(
                 "Dispatch authorization could not be confirmed; do not replay this attempt."
             ) from exc
-        if getattr(dispatched, "state", None) != "dispatch_intent":
+        if not self._matches_attempt(dispatched, request, "dispatch_intent"):
             raise ProviderInvocationAmbiguousError(
                 "Dispatch authorization did not return the expected durable state."
             )
@@ -244,7 +270,7 @@ class ParentOwnedProviderInvocationService:
                 "Provider result was received but durable finalization failed; manual reconciliation is required."
             ) from exc
 
-        if getattr(finalized, "state", None) != terminal_outcome:
+        if not self._matches_attempt(finalized, request, terminal_outcome):
             raise ProviderInvocationAmbiguousError(
                 "Durable provider finalization returned an unexpected terminal state."
             )
