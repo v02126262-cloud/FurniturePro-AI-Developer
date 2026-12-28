@@ -26,6 +26,8 @@ def compute_request_revision(
         "max_output_chars": max_output_chars,
     }
     for name, value in fields.items():
+        if name == "max_output_chars":
+            continue
         if not isinstance(value, str) or not value:
             raise ValueError(f"{name} must be non-empty text.")
     if (not isinstance(max_output_chars, int) or isinstance(max_output_chars, bool)
