@@ -82,7 +82,7 @@ class IsolatedOpenRouterAdapterTests(unittest.TestCase):
             lease_guard=(lambda: None) if guard else None,
         )
 
-    def run(self, envelope, outcome="success"):
+    def make_run(self, envelope, outcome="success"):
         result = ProviderInvocationResult(
             task_id=envelope.task_id, worker_id=envelope.worker_id,
             lease_generation=envelope.lease_generation, attempt_id=envelope.attempt_id,
@@ -106,7 +106,7 @@ class IsolatedOpenRouterAdapterTests(unittest.TestCase):
                 self.assertEqual(kwargs["attempt_id"], "attempt-001")
                 self.assertIs(kwargs["journal"], self.journal)
                 self.assertTrue(kwargs["lease_is_current"](self.claim))
-                return self.run(
+                return self.make_run(
                     type("Envelope", (), {
                         "task_id": "task-001", "worker_id": "worker-01",
                         "lease_generation": 4, "attempt_id": "attempt-001",
