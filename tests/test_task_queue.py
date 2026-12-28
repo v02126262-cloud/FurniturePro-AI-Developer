@@ -310,7 +310,6 @@ class SQLiteTaskQueueTests(unittest.TestCase):
     def test_heartbeat_shutdown_does_not_mask_active_exception(self):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("task-heartbeat-error", TASK, now=datetime.now(timezone.utc))
-            claim = queue.claim_next_fenced("worker-a", lease_seconds=30)
             heartbeat = queue.heartbeat(
                 "task-heartbeat-error", "worker-a", lease_seconds=30,
                 interval_seconds=10,
