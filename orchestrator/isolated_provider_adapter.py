@@ -33,6 +33,7 @@ class IsolatedOpenRouterAdapter:
         journal: SQLiteProviderInvocationJournal,
         *,
         cwd: str,
+        max_output_chars: int = 8_000,
         api_key_environment_variable: str = "OPENROUTER_API_KEY",
     ) -> None:
         if not isinstance(model_id, str) or not model_id.endswith(":free"):
@@ -41,6 +42,8 @@ class IsolatedOpenRouterAdapter:
             raise ValueError("A durable SQLite provider invocation journal is required.")
         if not isinstance(cwd, str) or not Path(cwd).is_absolute():
             raise ValueError("cwd must be an absolute project directory.")
+        if isinstance(max_output_chars, bool) or not isinstance(max_output_chars, int) or not 1 <= max_output_chars <= 262_144:
+            raise ValueError("max_output_chars must be within the provider envelope limit.")
         if (
             not isinstance(api_key_environment_variable, str)
             or not api_key_environment_variable.isidentifier()
@@ -49,6 +52,7 @@ class IsolatedOpenRouterAdapter:
         self.model_id = model_id
         self.journal = journal
         self.cwd = cwd
+        self.max_output_chars = max_output_chars
         self.api_key_environment_variable = api_key_environment_variable
 
     def generate(self, request: GenerationRequest) -> AdapterResponse:
@@ -87,7 +91,7 @@ class IsolatedOpenRouterAdapter:
                 attempt_id=request.attempt_id,
                 provider_id=self.provider_id,
                 model_id=self.model_id,
-                max_output_chars=request.max_output_chars,
+                max_output_chars=self.max_output_chars,
                 journal=self.journal,
                 api_key=api_key,
                 cwd=self.cwd,
