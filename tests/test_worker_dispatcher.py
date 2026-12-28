@@ -85,6 +85,31 @@ class WorkerDispatcherTests(unittest.TestCase):
                 should_stop=True,
             )
 
+    def test_runtime_close_failure_is_reported_without_masking_worker_report(self):
+        def factory(worker_id):
+            runtime = self.factory(worker_id)
+            def close():
+                runtime.close()
+                raise RuntimeError("cleanup failed")
+            return WorkerRuntime(
+                runtime.gateway, runtime.queue, runtime.store, runtime.approvals,
+                runtime.fleet, close,
+            )
+
+        report = run_worker_fleet_dispatch(
+            ["worker-close-fails"], factory,
+            max_iterations_per_worker=1, max_parallel_workers=1,
+            heartbeat_interval_seconds=1, idle_sleep_seconds=0.01,
+            max_idle_sleep_seconds=0.02,
+        )
+        result = report.results[0]
+        self.assertIsNotNone(result.report)
+        self.assertIsNone(result.error_code)
+        self.assertEqual(result.cleanup_error_code, "RuntimeError")
+        self.assertEqual(report.workers_succeeded, 0)
+        self.assertEqual(report.workers_failed, 1)
+        self.assertTrue(all(closed for _, closed in self.created))
+
     def test_runtime_failure_isolated_to_one_worker(self):
         def factory(worker_id):
             if worker_id == "worker-b":
