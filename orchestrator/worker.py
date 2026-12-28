@@ -161,8 +161,24 @@ def run_one_iteration(
             reason_code="HandoffJournalIntegrityFailure",
         )
     if recovery_report is not None:
-        _handoff_recovery_check(store)
-        recovery_report = _provider_recovery_report(gateway, queue, store)
+        # The pre-claim inspection can become stale while another worker is
+        # active. Recheck after acquiring the exact claim, and release this
+        # task into an audited blocked state if the second inspection fails.
+        try:
+            _handoff_recovery_check(store)
+            recovery_report = _provider_recovery_report(gateway, queue, store)
+        except WorkerError:
+            try:
+                queue.block_claim(
+                    claim,
+                    reason="Post-claim recovery inspection failed; manual inspection is required.",
+                )
+            except QueueError:
+                pass
+            return WorkerIteration(
+                claim.task_id, worker_id, "BLOCKED",
+                reason_code="RecoveryInspectionFailure",
+            )
         item = _recovery_item(recovery_report, claim.task_id)
         if item is None:
             try:
