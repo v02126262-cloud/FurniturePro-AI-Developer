@@ -287,6 +287,26 @@ class WorkerIterationTests(unittest.TestCase):
         finally:
             ledger.close()
 
+    def test_network_adapter_requires_durable_request_journal_before_claim(self):
+        from orchestrator.openai_compatible import OpenAICompatibleAdapter
+        from orchestrator.worker import WorkerError
+
+        adapter = OpenAICompatibleAdapter(
+            provider_id="openai-compatible", model_id="test-model",
+            endpoint="https://api.example.test/v1/chat/completions",
+            api_key_env="TEST_PROVIDER_API_KEY",
+        )
+        gateway = ProviderGateway(
+            ProviderConfig("openai-compatible", "test-model", free_tier_only=False),
+            adapter,
+        )
+        with self.assertRaisesRegex(WorkerError, "require a durable request journal"):
+            run_one_iteration(
+                "worker-network-no-journal", gateway,
+                self.queue, self.store, self.approvals,
+            )
+        self.assertEqual(self.queue.pending_count(), 0)
+
     def test_idle_worker_does_not_call_provider(self):
         result = run_one_iteration(
             "worker-a", NeverCalledGateway(), self.queue, self.store, self.approvals
