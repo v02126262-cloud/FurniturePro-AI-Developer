@@ -72,7 +72,7 @@ def launch_provider_invocation(
         raise ProviderInvocationLaunchError("Provider credential is invalid.") from None
     if (
         not isinstance(api_key, str) or not api_key.strip() or key_size > 8192
-        or any(ch in api_key for ch in "\\r\\n\\x00")
+        or any(ch in api_key for ch in "\r\n\x00")
     ):
         raise ProviderInvocationLaunchError("Provider credential is invalid.")
     if not isinstance(cwd, str) or not Path(cwd).is_absolute() or not Path(cwd).is_dir():
