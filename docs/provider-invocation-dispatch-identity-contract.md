@@ -173,3 +173,18 @@ Before process isolation is enabled in the standard worker path:
 - Keep unsupported platforms fail-closed and retain the current Draft PR state until both CI workflows pass on the exact final commit.
 
 Until these gates pass, the existing in-process provider gateway remains the only standard worker execution route; this design does not activate the isolated child process.
+ 
+## Run-store v3 implementation status
+
+The proposed run identity migration is now implemented in `orchestrator/storage.py`:
+
+- `SCHEMA_VERSION` is 3; fresh databases and v2 databases install the dedicated `task_run_execution_identity` table.
+- The v2→v3 DDL is enclosed in an explicit `BEGIN IMMEDIATE` transaction. A failed table/trigger creation must roll back the schema change and leave `user_version` at 2.
+- A newly inserted `task_runs` row receives a random opaque UUID execution ID in the same `save()` transaction. Read-back is checked before the save can commit.
+- Updating an existing run never invents an identity. This preserves legacy v2 rows as unidentified after migration.
+- Identity rows have database-level UPDATE and DELETE rejection.
+- `SQLiteRunStore.get_execution_id(task_id)` returns the persisted ID or `None` for a legacy run.
+
+Regression coverage was added for fresh schema, v1/v2 migration fixtures, stable identity across save/reopen, preservation of legacy rows, identity immutability, repeat migration, rollback when identity insertion fails, and rollback when v2 migration DDL fails.
+
+This is only the persistence foundation. It does not yet add an execution identity to `TaskRun`, calculate canonical request revisions, forward the lease claim into `GenerationRequest`, or enable isolated provider execution. Those remain explicit integration gates.
