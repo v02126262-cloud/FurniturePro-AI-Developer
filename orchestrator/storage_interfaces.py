@@ -95,6 +95,27 @@ class ApprovalStore(Protocol):
 
 
 @runtime_checkable
+class SandboxExecutionRequestStore(Protocol):
+    """Revisioned request persistence; approval remains a separate human ledger."""
+
+    def create_revision(
+        self, request_id: str, revision: int, task_id: str, scope_digest: str,
+        request_json: Any, actor_id: str, *, now_epoch: int,
+    ) -> Any: ...
+    def link_human_approval(
+        self, request_id: str, revision: int, approval_event_id: int,
+        actor_id: str, scope_digest: str, *, now_epoch: int,
+    ) -> Any: ...
+    def transition(
+        self, request_id: str, revision: int, expected_state: str,
+        new_state: str, actor_id: str, *, now_epoch: int,
+        reason: str | None = None,
+    ) -> Any: ...
+    def get(self, request_id: str, revision: int | None = None) -> Any | None: ...
+    def events(self, request_id: str, revision: int) -> tuple[Any, ...]: ...
+
+
+@runtime_checkable
 class RequestQuotaStore(Protocol):
     """Atomic provider request-count reservation."""
 

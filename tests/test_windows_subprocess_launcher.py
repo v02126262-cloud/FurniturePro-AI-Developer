@@ -656,6 +656,98 @@ class WindowsReaderDrainTests(unittest.TestCase):
 
 class WindowsProcessTreeLifecycleRegressionTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "requires the Windows kernel")
+    def test_owner_process_crash_closes_job_and_terminates_descendants(self):
+        import ctypes
+        import json
+        import subprocess
+        import tempfile
+        from ctypes import wintypes
+
+        project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with tempfile.TemporaryDirectory() as directory:
+            ready = os.path.join(directory, "job-ready")
+            pids_file = os.path.join(directory, "job-pids.json")
+            child_code = (
+                "import json,os,subprocess,sys,time\n"
+                "grandchild=subprocess.Popen((sys.executable,'-c','import time; time.sleep(60)'))\n"
+                "with open(sys.argv[1],'w',encoding='ascii') as marker:\n"
+                " json.dump({'child':os.getpid(),'grandchild':grandchild.pid},marker); marker.flush(); os.fsync(marker.fileno())\n"
+                "time.sleep(60)\n"
+            )
+            helper_code = (
+                "import os,sys,time\n"
+                "from orchestrator.windows_subprocess_launcher import WindowsSubprocessLauncher\n"
+                "root,ready,pids_file,child_code=sys.argv[1:]\n"
+                "system_root=os.environ.get('SYSTEMROOT') or os.environ.get('SystemRoot')\n"
+                "if not system_root or not os.path.isabs(system_root): os._exit(90)\n"
+                "child_env={'SYSTEMROOT':system_root,'WINDIR':system_root,'PATH':os.pathsep.join((os.path.dirname(os.path.abspath(sys.executable)),os.path.join(system_root,'System32')))}\n"
+                "for name in ('TEMP','TMP'):\n"
+                " value=os.environ.get(name)\n"
+                " if value and os.path.isabs(value): child_env[name]=value\n"
+                "launcher=WindowsSubprocessLauncher(cwd=root,environment=child_env)\n"
+                "handle=launcher((sys.executable,'-c',child_code,pids_file))\n"
+                "deadline=time.monotonic()+8\n"
+                "while time.monotonic()<deadline and not os.path.exists(pids_file): time.sleep(0.01)\n"
+                "if not os.path.exists(pids_file): os._exit(91)\n"
+                "with open(ready,'w',encoding='ascii') as marker: marker.write('READY'); marker.flush(); os.fsync(marker.fileno())\n"
+                "time.sleep(60)\n"
+            )
+            helper_env = dict(os.environ)
+            helper_env["PYTHONPATH"] = project_root
+            helper = subprocess.Popen(
+                (sys.executable, "-c", helper_code, project_root, ready, pids_file, child_code),
+                cwd=project_root,
+                env=helper_env,
+                close_fds=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.argtypes = [
+                wintypes.DWORD, wintypes.BOOL, wintypes.DWORD,
+            ]
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            kernel32.WaitForSingleObject.restype = wintypes.DWORD
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+            process_handles = []
+            try:
+                deadline = time.monotonic() + 12
+                while time.monotonic() < deadline and not os.path.exists(ready) and helper.poll() is None:
+                    time.sleep(0.01)
+                self.assertTrue(os.path.exists(ready), "launcher owner did not publish child readiness")
+                with open(pids_file, encoding="ascii") as marker:
+                    pids = json.load(marker)
+                self.assertEqual(set(pids), {"child", "grandchild"})
+
+                for name in ("child", "grandchild"):
+                    handle = kernel32.OpenProcess(0x00100000, False, int(pids[name]))
+                    self.assertTrue(handle, f"could not observe {name} process before owner crash")
+                    process_handles.append(handle)
+                    self.assertEqual(
+                        kernel32.WaitForSingleObject(handle, 0), 258,
+                        f"{name} process exited before the Job Object owner crashed",
+                    )
+
+                # TerminateProcess bypasses Python cleanup. Windows must close
+                # the owner's Job Object handle and apply KILL_ON_JOB_CLOSE.
+                helper.kill()
+                helper.wait(timeout=5)
+                for name, handle in zip(("child", "grandchild"), process_handles):
+                    self.assertEqual(
+                        kernel32.WaitForSingleObject(handle, 5_000), 0,
+                        f"{name} survived abrupt closure of the final Job Object handle",
+                    )
+            finally:
+                if helper.poll() is None:
+                    helper.kill()
+                    helper.wait(timeout=5)
+                for handle in process_handles:
+                    kernel32.CloseHandle(handle)
+
+    @unittest.skipUnless(os.name == "nt", "requires the Windows kernel")
     def test_cancellation_reaps_descendant_processes_in_job(self):
         launcher = WindowsSubprocessLauncher(
             cwd=os.getcwd(),

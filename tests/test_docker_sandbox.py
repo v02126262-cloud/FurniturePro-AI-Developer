@@ -2,11 +2,12 @@ import unittest
 from dataclasses import replace
 
 from orchestrator.docker_sandbox import (
-    DockerSandboxError, build_docker_invocation, docker_sandbox_fingerprint,
+    DockerSandboxError, build_docker_invocation, build_worker_execution_id, build_worker_execution_id_from_claim, docker_sandbox_fingerprint,
     require_builder_issued_invocation,
 )
 from orchestrator.sandbox import build_sandbox_plan
 from orchestrator.task_contract import TaskSpec
+from orchestrator.task_queue import LeaseClaim
 
 
 class DockerSandboxBuilderTests(unittest.TestCase):
@@ -41,6 +42,46 @@ class DockerSandboxBuilderTests(unittest.TestCase):
         self.assertEqual(result.argv[-3:], ("-m", "unittest", "tests.test_feature"))
         self.assertEqual(len(result.writable_mounts), 1)
         self.assertIn("dst=/workspace/src/feature.py,rw", result.writable_mounts[0])
+
+    def test_worker_execution_id_is_fenced_by_lease_generation(self):
+        first = build_worker_execution_id("task-42", 4)
+        second = build_worker_execution_id("task-42", 5)
+        other_task = build_worker_execution_id("task-43", 4)
+        self.assertNotEqual(first, second)
+        self.assertNotEqual(first, other_task)
+        self.assertRegex(first, r"^exec-[0-9a-f]{32}-g4$")
+        with self.assertRaises(DockerSandboxError):
+            build_worker_execution_id("task-42", 0)
+
+    def test_execution_identity_comes_from_original_lease_claim(self):
+        claim = LeaseClaim("task-42", "worker-a", 9, "2026-12-25T10:00:00+00:00")
+        self.assertEqual(
+            build_worker_execution_id_from_claim(claim),
+            build_worker_execution_id("task-42", 9),
+        )
+        with self.assertRaises(DockerSandboxError):
+            build_worker_execution_id_from_claim(object())
+
+    def test_execution_id_is_per_attempt_and_bound_to_label_and_fingerprint(self):
+        first = build_docker_invocation(
+            self.spec, self.plan, "/srv/work", self.image, execution_id="docker-task-1-g4",
+        )
+        second = build_docker_invocation(
+            self.spec, self.plan, "/srv/work", self.image, execution_id="docker-task-1-g5",
+        )
+        label = "com.furniturepro.ai-developer.execution-id="
+        self.assertIn(label + "docker-task-1-g4", first.argv)
+        self.assertIn(label + "docker-task-1-g5", second.argv)
+        first_digest = docker_sandbox_fingerprint(self.spec, self.plan, first, "c" * 64)
+        second_digest = docker_sandbox_fingerprint(self.spec, self.plan, second, "c" * 64)
+        self.assertNotEqual(first_digest, second_digest)
+
+    def test_execution_id_rejects_unsafe_values(self):
+        for value in ("", "../escape", "task id", "x" * 129):
+            with self.subTest(value=value), self.assertRaises(DockerSandboxError):
+                build_docker_invocation(
+                    self.spec, self.plan, "/srv/work", self.image, execution_id=value,
+                )
 
     def test_execution_boundary_rejects_hand_built_or_replaced_invocations(self):
         invocation = build_docker_invocation(

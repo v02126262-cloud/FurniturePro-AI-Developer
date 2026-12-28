@@ -22,6 +22,7 @@ from .providers import ProviderGateway
 from .storage import SQLiteRunStore, RunStoreError
 from .task_queue import LeaseClaim, QueueError, QueueStatus, SQLiteTaskQueue
 from .fenced_lease_heartbeat import FencedLeaseHeartbeat
+from .parent_owned_task_lease import ParentOwnedTaskLease
 from .fenced_run_store import SQLiteFencedRunStoreAdapter
 from .learning import SQLiteLearningLedger
 from .learning_regression import build_approved_lesson_dataset
@@ -40,10 +41,17 @@ class LeaseLostError(ControllerError):
 
 
 def _require_queued_gateway_controls(gateway: ProviderGateway, run: TaskRun) -> None:
-    """Require durable shared controls only when the resumed phase will call a provider."""
+    """Require one explicit durable accounting owner before queued provider work."""
     pending_roles = [role for role in current_assignments(run) if not artifacts_for_role(run, role)]
     if not pending_roles:
         return
+    if getattr(gateway, "accounting_mode", None) == "parent_owned":
+        if not callable(getattr(gateway, "generate", None)):
+            raise ControllerError(
+                "A callable provider gateway generate method is required before queued provider work."
+            )
+        if callable(getattr(getattr(gateway, "invocation_service", None), "invoke", None)):
+            return
     if not isinstance(getattr(gateway, "usage_ledger", None), RequestQuotaStore):
         raise ControllerError(
             "A shared daily request-quota store is required before queued provider work."
@@ -193,6 +201,7 @@ def execute_current_phase(
     lease_owner: tuple[str, str] | None = None,
     lease_claim=None,
     cancel_event=None,
+    lease_context=None,
     fenced_persist: Callable[[TaskRun], None] | None = None,
     fenced_store: FencedRunStore | None = None,
     handoff_journal=None,
@@ -344,15 +353,19 @@ def execute_current_phase(
                 lease_guard()
             provider_claim = (
                 lease_claim
-                if callable(getattr(
-                    getattr(gateway, "telemetry_ledger", None),
-                    "begin_request_fenced", None,
-                )) else None
+                if (
+                    getattr(gateway, "accounting_mode", None) == "parent_owned"
+                    or callable(getattr(
+                        getattr(gateway, "telemetry_ledger", None),
+                        "begin_request_fenced", None,
+                    ))
+                ) else None
             )
             try:
                 execution: AgentExecution = execute_current_role(
                     current, role, gateway, approved_lessons,
                     lease_claim=provider_claim, cancel_event=cancel_event,
+                    lease_context=lease_context,
                 )
             except Exception as exc:
                 if (
@@ -531,6 +544,7 @@ def resume_claimed_task(
     lease_seconds: int = 900,
     now: datetime | None = None,
     lease_claim: LeaseClaim | None = None,
+    parent_lease=None,
     handoff_anchor: SignedHandoffAnchor | None = None,
     anchor_journal_id: str | None = None,
     handoff_journal=None,
@@ -539,9 +553,10 @@ def resume_claimed_task(
 
     SQLite uses its same-file fenced adapter; server databases use their own
     transactional FencedRunStore. Both paths require exact-scope human intake
-    approval, independent claim renewal, and a live-claim check before writes.
-    Provider calls are not exactly-once and this function never completes the
-    queue item automatically.
+    approval and a live-claim check before writes. By default the controller
+    renews and owns a heartbeat; parent_lease lets a parent runtime retain that
+    ownership without creating a second heartbeat. Provider calls are not
+    exactly-once and this function never completes the queue item automatically.
     """
     if not isinstance(task_id, str) or not task_id.strip():
         raise ControllerError("A non-empty task ID is required.")
@@ -576,12 +591,30 @@ def resume_claimed_task(
             or lease_claim.worker_id != worker_id):
         raise ControllerError("The original generation-bearing LeaseClaim is required; a claim cannot be reconstructed from the current queue row.")
 
-    try:
-        claim = queue.renew_claim(
-            lease_claim, lease_seconds=lease_seconds, now=now,
-        )
-    except (QueueError, ValueError) as exc:
-        raise ControllerError("The exact queue claim could not be renewed; provider work was not started.") from exc
+    if parent_lease is None:
+        try:
+            claim = queue.renew_claim(
+                lease_claim, lease_seconds=lease_seconds, now=now,
+            )
+        except (QueueError, ValueError) as exc:
+            raise ControllerError("The exact queue claim could not be renewed; provider work was not started.") from exc
+    else:
+        if not isinstance(parent_lease, ParentOwnedTaskLease):
+            raise ControllerError("parent_lease must be an active ParentOwnedTaskLease.")
+        current_claim = parent_lease.current_claim
+        if (
+            not isinstance(current_claim, LeaseClaim)
+            or current_claim.task_id != task_id
+            or current_claim.worker_id != worker_id
+            or current_claim.lease_generation != lease_claim.lease_generation
+        ):
+            raise ControllerError("An active parent-owned lease for the exact task generation is required.")
+        try:
+            parent_lease.require_live()
+            queue.assert_claim(current_claim)
+        except Exception as exc:
+            raise ControllerError("The parent-owned task lease is not live; provider work was not started.") from exc
+        claim = current_claim
 
     _require_queued_gateway_controls(gateway, saved)
 
@@ -594,26 +627,33 @@ def resume_claimed_task(
     else:
         raise ControllerError("The selected run store does not implement atomic claim-fenced persistence.")
 
-    def require_live_claim() -> None:
-        try:
-            heartbeat.require_live()
-            queue.assert_claim(heartbeat.current_claim)
-        except QueueError as exc:
-            raise LeaseLostError(
-                "The queue claim was lost or expired; refusing to persist provider output."
-            ) from exc
+    def execute_under_lease(active_lease) -> PhaseExecution:
+        def require_live_claim() -> None:
+            try:
+                active_lease.require_live()
+                queue.assert_claim(active_lease.current_claim)
+            except Exception as exc:
+                raise LeaseLostError(
+                    "The queue claim was lost or expired; refusing to persist provider output."
+                ) from exc
 
-    with FencedLeaseHeartbeat(
-        queue, claim, lease_seconds=lease_seconds
-    ) as heartbeat:
         return execute_current_phase(
             saved, gateway, store, approval_ledger, learning_ledger, learning_scope,
             lease_guard=require_live_claim, lease_claim=claim,
-            cancel_event=heartbeat.cancel_event,
+            cancel_event=getattr(active_lease, "cancel_event", None),
+            lease_context=active_lease,
             fenced_store=fenced_store,
             handoff_anchor=handoff_anchor, anchor_journal_id=anchor_journal_id,
             handoff_journal=handoff_journal,
         )
+
+    if parent_lease is not None:
+        return execute_under_lease(parent_lease)
+
+    with FencedLeaseHeartbeat(
+        queue, claim, lease_seconds=lease_seconds
+    ) as heartbeat:
+        return execute_under_lease(heartbeat)
 
 
 def build_run_report(run: TaskRun) -> str:

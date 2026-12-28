@@ -47,6 +47,55 @@ class PosixSubprocessAdapterTests(unittest.TestCase):
         self.assertEqual(result.output_bytes, 128)
         self.assertTrue(result.terminated)
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux seccomp guard only")
+    def test_descendants_cannot_escape_group_with_setpgid_or_setsid(self):
+        marker = os.path.join(self.temp.name, "escape-attempts")
+        code = chr(10).join((
+            "import os, time",
+            "pid = os.fork()",
+            "if pid == 0:",
+            "    outcomes = []",
+            "    for operation in (os.setpgid, os.setsid):",
+            "        try:",
+            "            operation(0, 0) if operation is os.setpgid else operation()",
+            "            outcomes.append('UNEXPECTED_SUCCESS')",
+            "        except PermissionError as exc:",
+            "            outcomes.append(str(exc.errno))",
+            "    open(" + repr(marker) + ", 'w').write(','.join(outcomes))",
+            "    time.sleep(30)",
+            "    os._exit(0)",
+            "os._exit(0)",
+        ))
+        result = supervise_process(
+            (self.executable, "-c", code), self.launcher,
+            timeout_seconds=0.5, output_limit_bytes=1024,
+            termination_grace_seconds=0.2,
+        )
+        self.assertTrue(result.terminated)
+        with open(marker, encoding="ascii") as stream:
+            self.assertEqual(stream.read(), "1,1")
+
+    @unittest.skipUnless(sys.platform == "linux" and __import__("platform").machine().lower() in ("x86_64", "amd64"), "x86-64 Linux x32 ABI guard only")
+    def test_seccomp_rejects_x32_process_group_syscall_numbers(self):
+        # x32 uses AUDIT_ARCH_X86_64 but sets __X32_SYSCALL_BIT in nr.
+        # Reject the ABI-tagged numbers without killing the supervised worker.
+        code = chr(10).join((
+            "import ctypes, errno",
+            "libc = ctypes.CDLL(None, use_errno=True)",
+            "outcomes = []",
+            "for number in (0x40000000 + 109, 0x40000000 + 112):",
+            "    ctypes.set_errno(0)",
+            "    result = libc.syscall(ctypes.c_long(number), ctypes.c_long(0), ctypes.c_long(0))",
+            "    outcomes.append((result, ctypes.get_errno()))",
+            "print(outcomes)",
+            "assert all(result == -1 and error == errno.EPERM for result, error in outcomes), outcomes",
+        ))
+        result = supervise_process(
+            (self.executable, "-c", code), self.launcher,
+            timeout_seconds=5, output_limit_bytes=1024,
+        )
+        self.assertEqual(result.exit_code, 0, result.stderr.decode("utf-8", errors="replace"))
+
     def test_close_kills_descendant_that_closed_both_output_pipes(self):
         marker = os.path.join(self.temp.name, "descendant-survived")
         code = chr(10).join((

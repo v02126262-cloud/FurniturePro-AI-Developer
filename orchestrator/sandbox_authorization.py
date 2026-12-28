@@ -28,6 +28,7 @@ def require_docker_execution_approval(
     *,
     cpu_count: int = 1,
     pids_limit: int = 64,
+    execution_id: str | None = None,
 ) -> AuthorizedDockerInvocation:
     """Rebuild the canonical runtime and require approval for its exact fingerprint.
 
@@ -38,7 +39,7 @@ def require_docker_execution_approval(
         raise TypeError("An ApprovalStore implementation is required.")
     manifest = build_sandbox_manifest(
         spec, plan, workspace_root, image_digest,
-        cpu_count=cpu_count, pids_limit=pids_limit,
+        cpu_count=cpu_count, pids_limit=pids_limit, execution_id=execution_id,
     )
     approval = ledger.require_approved(
         plan.task_id, ApprovalStage.SANDBOX_EXECUTION, manifest.approval_fingerprint,

@@ -2,8 +2,9 @@
 
 PR_SET_PDEATHSIG is installed before importing the worker runtime. The parent
 death signal invokes a handler that kills the worker's isolated process group,
-including ordinary descendants that do not inherit PDEATHSIG. This is not a
-cgroup boundary: a descendant that deliberately creates a new session can escape.
+including descendants that do not inherit PDEATHSIG. An inherited seccomp filter
+denies setpgid(2) and setsid(2), preventing descendants from leaving that group.
+This is process-group containment, not a cgroup resource or privilege boundary.
 """
 from __future__ import annotations
 
@@ -12,6 +13,8 @@ import os
 import signal
 import sys
 import threading
+
+from .posix_exec_guard import install_linux_process_group_guard
 
 
 class ParentDeathProtectionError(RuntimeError):
@@ -116,4 +119,8 @@ def install_linux_parent_death_signal(
     # and prctl, no signal is sent retroactively. Recheck both identities.
     if not parent_identity_matches():
         raise ParentDeathProtectionError("Worker parent exited during protection setup.")
+    try:
+        install_linux_process_group_guard()
+    except RuntimeError as exc:
+        raise ParentDeathProtectionError("Linux process-group escape protection could not be installed.") from exc
     return True

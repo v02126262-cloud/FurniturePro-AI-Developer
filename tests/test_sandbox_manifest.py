@@ -27,9 +27,13 @@ class SandboxManifestTests(unittest.TestCase):
         self.temp.cleanup()
 
     def test_builds_reviewable_manifest_without_execution(self):
-        manifest = build_sandbox_manifest(self.spec, self.plan, str(self.root), self.image)
+        manifest = build_sandbox_manifest(
+            self.spec, self.plan, str(self.root), self.image,
+            execution_id="manifest-task-attempt-7",
+        )
         payload = manifest.to_dict()
         self.assertEqual(payload["task_id"], "manifest-task")
+        self.assertEqual(payload["execution_id"], "manifest-task-attempt-7")
         self.assertEqual(payload["image_digest"], self.image)
         self.assertEqual(payload["docker_argv"][0:2], ["docker", "run"])
         self.assertEqual(payload["writable_files"], [str(self.root / "src" / "app.py")])

@@ -197,7 +197,7 @@ class PosixSubprocessLauncherTests(unittest.TestCase):
                 (sys.executable, "-c", "import sys; sys.stdin.buffer.read()")
             )
             try:
-                for invalid_limit in (True, False, 0, -1, 1.5, "10", 16_385):
+                for invalid_limit in (True, False, 0, -1, 1.5, "10", 1_048_581):
                     with self.subTest(max_bytes=invalid_limit):
                         with self.assertRaises(ValueError):
                             handle.write_stdin(b"x", max_bytes=invalid_limit)
@@ -206,6 +206,55 @@ class PosixSubprocessLauncherTests(unittest.TestCase):
                 self.assertTrue(handle.wait_group(1.0))
             finally:
                 handle.close()
+
+    def test_stdin_accepts_the_provider_ipc_frame_limit(self):
+        payload = b"x" * 1_048_580
+        with tempfile.TemporaryDirectory() as directory:
+            result = supervise_process(
+                (sys.executable, "-c", "import sys; data=sys.stdin.buffer.read(); print(len(data))"),
+                self.make_launcher(directory),
+                timeout_seconds=3,
+                output_limit_bytes=128,
+                on_started=lambda handle: (
+                    handle.write_stdin(payload, max_bytes=1_048_580),
+                    handle.close_stdin(),
+                ),
+            )
+        self.assertEqual(result.exit_code, 0)
+        self.assertEqual(result.stdout.strip(), str(len(payload)).encode("ascii"))
+
+    def test_stdin_completes_partial_writes(self):
+        class PartialStream:
+            def __init__(self):
+                self.data = bytearray()
+                self.closed = False
+            def write(self, payload):
+                piece = bytes(payload[:3])
+                self.data.extend(piece)
+                return len(piece)
+            def flush(self):
+                pass
+            def close(self):
+                self.closed = True
+        class EmptyStream:
+            def read(self, size):
+                return b""
+            def close(self):
+                pass
+        class FakeProcess:
+            pid = 12345
+            def __init__(self):
+                self.stdin = PartialStream()
+                self.stdout = EmptyStream()
+                self.stderr = EmptyStream()
+        from orchestrator.subprocess_launcher import PosixSubprocessHandle
+        process = FakeProcess()
+        handle = PosixSubprocessHandle(process)
+        payload = b"one complete bounded frame"
+        handle.write_stdin(payload, max_bytes=1024)
+        self.assertEqual(bytes(process.stdin.data), payload)
+        handle.close_stdin()
+        handle.close()
 
     def test_rejects_non_absolute_executable(self):
         with tempfile.TemporaryDirectory() as directory:

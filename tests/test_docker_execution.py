@@ -36,7 +36,7 @@ class DockerExecutionTests(unittest.TestCase):
 
     def test_rejects_hand_constructed_invocation_before_launch(self):
         bad = DockerSandboxInvocation(
-            argv=("sh", "-c", "echo unsafe"), image=self.image,
+            argv=("sh", "-c", "echo unsafe"), image=self.image, execution_id="forged-test",
             workspace_mount="readonly", writable_mounts=(),
             workspace_root="/workspace/job", cpu_count=1, pids_limit=64,
         )

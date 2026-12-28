@@ -117,6 +117,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     print(json.dumps({"ok": True, **result}, ensure_ascii=False, sort_keys=True))
+    if str(result.get("task_status", "")).startswith("requeue_failed:"):
+        return 2
     return 0
 
 

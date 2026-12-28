@@ -74,6 +74,42 @@ def inspect_postgresql_task_resume_state(
                     "code": "missing_schema",
                     "detail": f"{table}:{','.join(sorted(missing))}",
                 })
+        required_triggers = {
+            "provider_request_events": (
+                "provider_request_no_update_or_delete",
+                "provider_request_no_truncate",
+            ),
+            "provider_request_reconciliations": (
+                "provider_reconciliation_no_update_or_delete",
+                "provider_reconciliation_no_truncate",
+            ),
+        }
+        cursor.execute(
+            """SELECT c.relname,t.tgname,t.tgenabled
+               FROM pg_trigger t
+               JOIN pg_class c ON c.oid=t.tgrelid
+               JOIN pg_namespace n ON n.oid=c.relnamespace
+               WHERE n.nspname=current_schema()
+                 AND c.relname = ANY(%s)
+                 AND NOT t.tgisinternal""",
+            (list(required_triggers),),
+        )
+        trigger_states = {
+            (table, name): enabled for table, name, enabled in cursor.fetchall()
+        }
+        for table, names in required_triggers.items():
+            for name in names:
+                enabled = trigger_states.get((table, name))
+                if enabled is None:
+                    issues.append({
+                        "code": "missing_append_only_trigger",
+                        "detail": f"{table}.{name}",
+                    })
+                elif enabled not in ("O", "A"):
+                    issues.append({
+                        "code": "disabled_append_only_trigger",
+                        "detail": f"{table}.{name}",
+                    })
         if issues:
             connection.rollback()
             return {

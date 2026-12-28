@@ -7,7 +7,7 @@ from pathlib import Path
 
 from orchestrator.agents import Role, WorkflowState
 from orchestrator.approvals import ApprovalStage, SQLiteApprovalLedger, scope_fingerprint
-from orchestrator.controller import ControllerError, LeaseLostError, build_run_report, build_learning_report, execute_current_phase, resume_task, resume_claimed_task, resume_claimed_execution
+from orchestrator.controller import ControllerError, LeaseLostError, build_run_report, build_learning_report, execute_current_phase, resume_task, resume_claimed_task, resume_claimed_execution, _require_queued_gateway_controls
 from orchestrator.dispatcher import advance_run, create_run
 from orchestrator.agents import Phase
 from orchestrator.providers import ProviderConfig, ProviderGateway
@@ -17,6 +17,7 @@ from orchestrator.task_contract import TaskSpec
 from orchestrator.task_queue import QueueStatus, SQLiteTaskQueue
 from orchestrator.handoff_anchor import SignedHandoffAnchor, VersionedAnchor
 from orchestrator.handoff_anchor_runtime import initialize_handoff_anchor
+from orchestrator.parent_owned_task_lease import ParentOwnedTaskLease
 
 
 
@@ -369,6 +370,49 @@ class ResumableControllerTests(unittest.TestCase):
             queue.close()
 
 
+    def test_resume_claimed_task_reuses_parent_heartbeat_without_second_heartbeat(self):
+        from unittest.mock import patch
+
+        queue = SQLiteTaskQueue(Path(self.store.db_path))
+        parent_lease = None
+        try:
+            self.store.save(self.run)
+            queue.enqueue(self.run.task_id, {
+                "task": self.run.spec.task,
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            parent_lease = ParentOwnedTaskLease(
+                queue, "parent-worker", lease_seconds=60,
+                heartbeat_interval_seconds=0.02,
+            )
+            claim = parent_lease.acquire()
+            self.assertIsNotNone(claim)
+            gateway, adapter = make_gateway([coordinator_output()])
+            with SQLiteApprovalLedger(Path(self.temp.name) / "parent-lease-approval.sqlite") as approvals:
+                approvals.record_decision(
+                    self.run.task_id, ApprovalStage.INTAKE, "human-reviewer",
+                    scope_fingerprint(self.run.spec), True,
+                )
+                with patch(
+                    "orchestrator.controller.FencedLeaseHeartbeat",
+                    side_effect=AssertionError("controller created a second heartbeat"),
+                ):
+                    result = resume_claimed_task(
+                        self.run.task_id, "parent-worker", gateway, queue, self.store,
+                        approval_ledger=approvals, lease_claim=claim,
+                        parent_lease=parent_lease,
+                    )
+            self.assertEqual(result.completed_roles, (Role.COORDINATOR.value,))
+            self.assertEqual(adapter.calls, 1)
+            self.assertEqual(queue.get(self.run.task_id).status, QueueStatus.CLAIMED)
+            self.assertTrue(parent_lease.require_live())
+            self.assertEqual(parent_lease.current_claim.lease_generation, claim.lease_generation)
+        finally:
+            if parent_lease is not None:
+                parent_lease.close()
+            queue.close()
+
     def test_resume_claimed_execution_uses_unified_fenced_store(self):
         from orchestrator.sqlite_execution_store import SQLiteFencedExecutionStore
 
@@ -586,7 +630,7 @@ class ResumableControllerTests(unittest.TestCase):
 
                 def require_live(inner_self):
                     inner_self.checks += 1
-                    if inner_self.checks == 3:
+                    if inner_self.checks == 5:
                         raise QueueError("simulated heartbeat renewal failure")
 
             original_generate = adapter.generate
@@ -595,7 +639,6 @@ class ResumableControllerTests(unittest.TestCase):
                 self.assertIs(request.cancel_event, heartbeat_instances[0].cancel_event)
                 heartbeat_instances[0].cancel_event.set()
                 original_generate(request)
-                raise RuntimeError("simulated provider cancellation after lease loss")
 
             adapter.generate = lose_lease_during_provider
 
@@ -611,7 +654,7 @@ class ResumableControllerTests(unittest.TestCase):
                     LostAfterProviderHeartbeat,
                 ):
                     with self.assertRaisesRegex(
-                        LeaseLostError, "refusing to persist provider output"
+                        LeaseLostError, "The queue claim was lost; refusing to persist provider output."
                     ):
                         resume_claimed_task(
                             self.run.task_id, "worker-heartbeat", gateway,
@@ -645,6 +688,19 @@ class ResumableControllerTests(unittest.TestCase):
         self.assertEqual(adapter.calls, 1)
         self.assertEqual(saved.artifacts, ())
         self.assertEqual(guard_calls, 3)
+
+    def test_parent_owned_gateway_requires_callable_generate_method(self):
+        class InvocationService:
+            def invoke(self, *args, **kwargs):
+                raise AssertionError("Provider invocation must not occur during capability validation.")
+
+        class InvalidGateway:
+            accounting_mode = "parent_owned"
+            invocation_service = InvocationService()
+            generate = None
+
+        with self.assertRaisesRegex(ControllerError, "callable provider gateway generate method"):
+            _require_queued_gateway_controls(InvalidGateway(), self.run)
 
     def test_queued_task_requires_shared_quota_and_provider_journal(self):
         queue = SQLiteTaskQueue(Path(self.store.db_path))

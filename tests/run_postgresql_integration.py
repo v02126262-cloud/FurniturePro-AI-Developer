@@ -19,11 +19,17 @@ def main() -> int:
     faulthandler.enable()
     faulthandler.dump_traceback_later(180, repeat=True)
     try:
-        suite = unittest.defaultTestLoader.discover(
-            str(tests_directory),
-            pattern="test_postgresql_integration.py",
-            top_level_dir=str(tests_directory),
-        )
+        suite = unittest.TestSuite()
+        for pattern in (
+            "test_postgresql_integration.py",
+            "test_postgresql_parent_crash_slot_recovery.py",
+            "test_postgresql_parent_owned_provider_invocation.py",
+        ):
+            suite.addTests(unittest.defaultTestLoader.discover(
+                str(tests_directory),
+                pattern=pattern,
+                top_level_dir=str(tests_directory),
+            ))
         result = unittest.TextTestRunner(verbosity=2).run(suite)
     finally:
         faulthandler.cancel_dump_traceback_later()

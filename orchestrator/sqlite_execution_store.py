@@ -9,8 +9,9 @@ from datetime import datetime
 from pathlib import Path
 
 from .dispatcher import TaskRun
+from .fenced_lease_heartbeat import FencedLeaseHeartbeat
 from .storage import SQLiteRunStore
-from .task_queue import LeaseClaim, QueueError, QueuedTask, SQLiteTaskQueue
+from .task_queue import LeaseClaim, QueuedTask, SQLiteTaskQueue
 
 
 class SQLiteExecutionStoreError(RuntimeError):
@@ -85,8 +86,11 @@ class SQLiteFencedExecutionStore:
         queue, _ = self._require_open()
         if not isinstance(claim, LeaseClaim):
             raise SQLiteExecutionStoreError("A generation-bearing lease claim is required.")
-        return queue.heartbeat(
-            claim.task_id, claim.worker_id, lease_seconds=lease_seconds,
+        # Use the portable fenced heartbeat so each renewal carries the
+        # complete generation-bearing claim. SQLite gets a dedicated
+        # connection owned by the heartbeat thread.
+        return FencedLeaseHeartbeat(
+            queue, claim, lease_seconds=lease_seconds,
             interval_seconds=interval_seconds,
         )
 

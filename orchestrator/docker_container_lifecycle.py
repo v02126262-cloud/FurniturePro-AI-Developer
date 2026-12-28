@@ -78,6 +78,8 @@ def execute_docker_container(
     cleanup_timeout_seconds: float = 10.0,
     clock=time.monotonic,
     before_create: Callable[[], None] | None = None,
+    after_create: Callable[[str], None] | None = None,
+    on_create_uncertain: Callable[[str], None] | None = None,
 ) -> DockerContainerReport:
     """Create, run, collect bounded logs, then safely stop/remove the exact container.
 
@@ -101,6 +103,10 @@ def execute_docker_container(
             raise TypeError("A complete Docker container lifecycle backend is required.")
     if before_create is not None and not callable(before_create):
         raise TypeError("before_create must be callable when supplied.")
+    if after_create is not None and not callable(after_create):
+        raise TypeError("after_create must be callable when supplied.")
+    if on_create_uncertain is not None and not callable(on_create_uncertain):
+        raise TypeError("on_create_uncertain must be callable when supplied.")
 
     deadline = clock() + float(timeout_seconds)
     container_id = ""
@@ -111,6 +117,7 @@ def execute_docker_container(
     exit_code = None
     log_result = ProcessResult(None, b"", b"", 0, False, False, False)
     timed_out = False
+    preserve_for_reconciliation = False
     try:
         # Run the trusted authorization/preflight gate at the last controlled
         # point before any Docker mutation. A failure means no container exists.
@@ -120,9 +127,31 @@ def execute_docker_container(
         # finish it to capture the exact ID, then cancellation is honored by start.
         if bool(getattr(backend, "cancel_requested", False)):
             raise ProcessCancelled("Docker execution was cancelled before container creation.")
-        container_id = backend.create(invocation, _remaining(deadline, clock))
+        try:
+            container_id = backend.create(invocation, _remaining(deadline, clock))
+        except Exception as exc:
+            # A failed client response does not prove that the daemon did not
+            # create the container. Preserve the durable intent for reconciliation.
+            preserve_for_reconciliation = on_create_uncertain is not None
+            if on_create_uncertain is not None:
+                try:
+                    on_create_uncertain(type(exc).__name__)
+                except Exception:
+                    pass
+            raise
         if not isinstance(container_id, str) or not _CONTAINER_ID.fullmatch(container_id):
+            preserve_for_reconciliation = after_create is not None or on_create_uncertain is not None
             raise DockerLifecycleError("Docker create did not return a canonical container ID.")
+        if after_create is not None:
+            try:
+                after_create(container_id)
+            except Exception as exc:
+                # The exact ID exists, but it is not durably bound. Do not start,
+                # stop, or remove it; leave it for explicit journal reconciliation.
+                preserve_for_reconciliation = True
+                raise DockerLifecycleError(
+                    "Created container could not be durably bound; left untouched for reconciliation."
+                ) from exc
         # A failed start may still have partially started the container.
         # From this point onward, always attempt stop before removal.
         started = True
@@ -153,7 +182,7 @@ def execute_docker_container(
         primary_error = exc
         should_stop = bool(container_id)
     finally:
-        if container_id:
+        if container_id and not preserve_for_reconciliation:
             safe_to_remove = not should_stop
             if should_stop and started:
                 try:

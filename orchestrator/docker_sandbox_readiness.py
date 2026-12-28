@@ -36,6 +36,7 @@ def prepare_docker_sandbox(
     image_digest: str,
     cpu_count: int = 1,
     pids_limit: int = 64,
+    execution_id: str | None = None,
 ) -> DockerSandboxReadiness:
     """Verify trust anchors first, then build (but never execute) Docker argv."""
     report = verify_docker_host(
@@ -50,6 +51,7 @@ def prepare_docker_sandbox(
         image_digest,
         cpu_count=cpu_count,
         pids_limit=pids_limit,
+        execution_id=execution_id,
     )
     if report.daemon_id != expected_daemon_id or report.image_digest != invocation.image:
         raise RuntimeError("Docker preflight trust anchors changed during sandbox preparation.")

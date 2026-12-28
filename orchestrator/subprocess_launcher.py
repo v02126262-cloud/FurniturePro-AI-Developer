@@ -16,6 +16,9 @@ import time
 from collections.abc import Mapping, Sequence
 
 
+MAX_STDIN_PAYLOAD_BYTES = 1_048_580  # 1 MiB IPC envelope plus its 4-byte frame header.
+
+
 class SubprocessLauncherError(RuntimeError):
     """Raised when a safe POSIX subprocess cannot be created."""
 
@@ -73,22 +76,27 @@ class PosixSubprocessHandle:
         finally:
             self._emit((name, self._EOF))
 
-    def write_stdin(self, payload: bytes, *, max_bytes: int = 16_384) -> None:
+    def write_stdin(self, payload: bytes, *, max_bytes: int = MAX_STDIN_PAYLOAD_BYTES) -> None:
         """Write exactly one bounded request payload to the child's stdin pipe."""
         if self._stdin_closed or self._process.stdin is None:
             raise SubprocessLauncherError("Child stdin is already closed.")
         if self._stdin_written:
             raise SubprocessLauncherError("The one-shot child request was already delivered.")
         if (isinstance(max_bytes, bool) or not isinstance(max_bytes, int)
-                or not 1 <= max_bytes <= 16_384):
-            raise ValueError("max_bytes must be an integer from 1 to 16384.")
+                or not 1 <= max_bytes <= MAX_STDIN_PAYLOAD_BYTES):
+            raise ValueError("max_bytes must be an integer within the configured bounded stdin limit.")
         if not isinstance(payload, bytes) or not payload or len(payload) > max_bytes:
             raise ValueError("stdin payload is empty or exceeds its configured limit.")
         # Consume the one-shot capability before writing. A partial/failed pipe
         # write is ambiguous and must never be retried with a second payload.
         self._stdin_written = True
         try:
-            self._process.stdin.write(payload)
+            view = memoryview(payload)
+            while view:
+                written = self._process.stdin.write(view)
+                if not isinstance(written, int) or written <= 0:
+                    raise SubprocessLauncherError("Child request write was incomplete.")
+                view = view[written:]
             self._process.stdin.flush()
         except (BrokenPipeError, OSError, ValueError) as exc:
             raise SubprocessLauncherError("Child request could not be delivered.") from exc

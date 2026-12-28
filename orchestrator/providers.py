@@ -119,6 +119,7 @@ class GenerationRequest:
     phase: str | None = None
     lease_claim: object | None = None
     cancel_event: object | None = None
+    lease_context: object | None = None
 
     def __post_init__(self) -> None:
         for name, value in (("task_id", self.task_id), ("phase", self.phase)):
@@ -139,6 +140,18 @@ class GenerationRequest:
                     or not worker_id.strip() or not isinstance(generation, int)
                     or isinstance(generation, bool) or generation < 1):
                 raise ValueError("lease_claim must be the exact generation-bearing claim for task_id.")
+        if self.lease_context is not None:
+            require_live = getattr(self.lease_context, "require_live", None)
+            current_claim = getattr(self.lease_context, "current_claim", None)
+            if not callable(require_live):
+                raise ValueError("lease_context must expose require_live().")
+            if getattr(current_claim, "task_id", None) != self.task_id:
+                raise ValueError("lease_context must own the exact task_id.")
+            if self.lease_claim is not None and (
+                getattr(current_claim, "worker_id", None) != getattr(self.lease_claim, "worker_id", None)
+                or getattr(current_claim, "lease_generation", None) != getattr(self.lease_claim, "lease_generation", None)
+            ):
+                raise ValueError("lease_context must own the exact lease_claim generation.")
 
 
 @dataclass(frozen=True)
@@ -247,6 +260,18 @@ class ProviderGateway:
         except (RuntimeError, ValueError) as exc:
             raise ProviderError("Provider usage telemetry could not be persisted.") from exc
 
+    @staticmethod
+    def _require_request_lease_live(request: GenerationRequest) -> None:
+        context = request.lease_context
+        if context is None:
+            return
+        try:
+            context.require_live()
+        except Exception as exc:
+            raise ProviderError(
+                "The task lease is no longer live; provider execution must stop."
+            ) from exc
+
     def generate(self, request: GenerationRequest) -> GenerationResult:
         if not isinstance(request, GenerationRequest):
             raise ProviderError("A GenerationRequest is required.")
@@ -258,6 +283,7 @@ class ProviderGateway:
             raise ProviderError(
                 "A cancellation-bearing request requires an adapter implementing generate_with_context."
             )
+        self._require_request_lease_live(request)
         self.budget.reserve(request.prompt)
         if self.config.free_tier_only or self.config.require_verified_free_tier:
             try:
@@ -354,6 +380,8 @@ class ProviderGateway:
                 raise ProviderError("Token dispatch intent could not be durably recorded; provider adapter was not invoked.") from exc
         execution = None
         try:
+            # Recheck after durable dispatch intent and immediately before provider I/O.
+            self._require_request_lease_live(request)
             if self.config.max_execution_seconds is not None or request.cancel_event is not None:
                 execution = ProviderExecutionContext.start(
                     self.config.max_execution_seconds, request.cancel_event
@@ -363,6 +391,8 @@ class ProviderGateway:
                 execution.raise_if_cancelled()
             else:
                 raw_output = self.adapter.generate(request)
+            # A late response from a superseded lease is never returned to the engine.
+            self._require_request_lease_live(request)
         except Exception as exc:
             failure = exc if isinstance(exc, ProviderFailure) else ProviderFailure(
                 f"Selected provider failed: {type(exc).__name__}",
