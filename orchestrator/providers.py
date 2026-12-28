@@ -110,6 +110,8 @@ class GenerationRequest:
     lease_claim: object | None = None
     execution_id: str | None = None
     request_revision: str | None = None
+    attempt_id: str | None = None
+    lease_guard: object | None = None
 
     def __post_init__(self) -> None:
         if (self.execution_id is None) != (self.request_revision is None):
@@ -120,6 +122,13 @@ class GenerationRequest:
             if (not isinstance(self.request_revision, str) or len(self.request_revision) != 64
                     or any(ch not in "0123456789abcdef" for ch in self.request_revision)):
                 raise ValueError("request_revision must be a lowercase SHA-256 digest.")
+        if self.attempt_id is not None and (
+            not isinstance(self.attempt_id, str) or not self.attempt_id.strip()
+            or len(self.attempt_id) > 128
+        ):
+            raise ValueError("attempt_id must be a non-empty bounded identifier when supplied.")
+        if self.lease_guard is not None and not callable(self.lease_guard):
+            raise ValueError("lease_guard must be callable when supplied.")
         if self.lease_claim is not None:
             claim_task = getattr(self.lease_claim, "task_id", None)
             claim_worker = getattr(self.lease_claim, "worker_id", None)
@@ -202,6 +211,8 @@ class ProviderGateway:
     ) -> None:
         if adapter.provider_id != config.provider_id or adapter.model_id != config.model_id:
             raise ProviderError("Adapter identity does not match explicit provider configuration.")
+        if getattr(adapter, "requires_durable_request_journal", False) and telemetry_ledger is None:
+            raise ProviderError("This provider adapter requires a durable request journal.")
         if (config.free_tier_only or config.require_verified_free_tier) and free_tier_registry is None:
             raise ProviderError("A free-tier verification store is required for verified free-tier mode.")
         self.free_tier_registry = free_tier_registry
@@ -273,8 +284,17 @@ class ProviderGateway:
                 )
             except (ProviderUsageLedgerError, ValueError) as exc:
                 raise ProviderError("Provider request start could not be durably recorded; network call was not started.") from exc
+        adapter_request = (
+            GenerationRequest(
+                role=request.role, prompt=request.prompt, task_id=request.task_id,
+                phase=request.phase, lease_claim=request.lease_claim,
+                execution_id=request.execution_id, request_revision=request.request_revision,
+                attempt_id=request_attempt_id, lease_guard=request.lease_guard,
+            )
+            if request_attempt_id is not None else request
+        )
         try:
-            raw_output = self.adapter.generate(request)
+            raw_output = self.adapter.generate(adapter_request)
         except Exception as exc:
             failure = exc if isinstance(exc, ProviderFailure) else ProviderFailure(
                 f"Selected provider failed: {type(exc).__name__}",
