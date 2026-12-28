@@ -281,5 +281,45 @@ class SQLiteRunStoreTests(unittest.TestCase):
                 self.assertIsNone(store.get_execution_id("not-present"))
 
 
+    def test_identity_insert_failure_rolls_back_new_task_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "atomic-identity.sqlite3"
+            run = make_run()
+            with SQLiteRunStore(path):
+                pass
+            with sqlite3.connect(path) as connection:
+                connection.execute("""
+                    CREATE TRIGGER reject_execution_identity
+                    BEFORE INSERT ON task_run_execution_identity
+                    BEGIN SELECT RAISE(ABORT, 'injected identity failure'); END
+                """)
+            with SQLiteRunStore(path) as store:
+                with self.assertRaises(RunStoreError):
+                    store.save(run)
+                self.assertIsNone(store.load(run.task_id))
+                self.assertIsNone(store.get_execution_id(run.task_id))
+
+    def test_v2_migration_failure_rolls_back_schema_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "failed-v2-migration.sqlite3"
+            with SQLiteRunStore(path):
+                pass
+            with sqlite3.connect(path) as connection:
+                connection.execute("PRAGMA user_version = 2")
+                connection.execute("""
+                    CREATE TRIGGER task_run_execution_identity_no_update
+                    BEFORE UPDATE ON task_runs
+                    BEGIN SELECT RAISE(ABORT, 'injected migration failure'); END
+                """)
+            with self.assertRaises(RunStoreError):
+                SQLiteRunStore(path)
+            with sqlite3.connect(path) as connection:
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
+                table = connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_run_execution_identity'"
+                ).fetchone()
+                self.assertIsNone(table)
+
+
 if __name__ == "__main__":
     unittest.main()
