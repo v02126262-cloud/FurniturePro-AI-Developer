@@ -76,6 +76,49 @@ class SQLiteTaskQueueTests(unittest.TestCase):
                 ["enqueued", "claimed"],
             )
 
+    def test_expired_claim_cannot_race_reclaim_with_heartbeat_renewal(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("expiry-renew-race", TASK, now=self.now)
+            original = queue.claim_next_fenced(
+                "worker-a", lease_seconds=30, now=self.now
+            )
+
+        barrier = threading.Barrier(2)
+        renewal_errors = []
+
+        def renew_expired_claim():
+            with SQLiteTaskQueue(self.path) as queue:
+                barrier.wait(timeout=5)
+                try:
+                    queue.renew_claim(
+                        original, lease_seconds=30,
+                        now=self.now + timedelta(seconds=30),
+                    )
+                except QueueError as exc:
+                    renewal_errors.append(exc)
+
+        def reclaim_expired_claim():
+            with SQLiteTaskQueue(self.path) as queue:
+                barrier.wait(timeout=5)
+                return queue.claim_next_fenced(
+                    "worker-b", lease_seconds=30,
+                    now=self.now + timedelta(seconds=30),
+                )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            renewal = pool.submit(renew_expired_claim)
+            reclaimed = pool.submit(reclaim_expired_claim).result(timeout=10)
+            renewal.result(timeout=10)
+
+        self.assertEqual(len(renewal_errors), 1)
+        self.assertIsNotNone(reclaimed)
+        self.assertEqual(reclaimed.worker_id, "worker-b")
+        self.assertEqual(reclaimed.lease_generation, original.lease_generation + 1)
+        with SQLiteTaskQueue(self.path) as queue:
+            self.assertEqual(queue.assert_claim(reclaimed).worker_id, "worker-b")
+            with self.assertRaises(QueueError):
+                queue.renew_claim(original)
+
     def test_claim_is_reclaimed_at_exact_lease_expiry_boundary(self):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("expiry-boundary", TASK, now=self.now)
