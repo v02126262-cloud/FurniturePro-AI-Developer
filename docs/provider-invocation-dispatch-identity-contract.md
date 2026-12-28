@@ -1,6 +1,6 @@
 # Provider Invocation Dispatch Identity Contract
 
-Status: proposed architecture contract; implementation is intentionally not started.
+Status: partially implemented contract. The additive SQLite dispatch journal and its persistence tests are present; propagation of the original lease claim into the provider request and execution identity/revision persistence remain open integration gates.
 
 ## Why this contract is required
 
@@ -9,7 +9,7 @@ The repository currently has two different execution paths:
 - The live worker path calls `ProviderGateway.generate()`, which creates an opaque `attempt_id` inside `SQLiteProviderUsageLedger.begin_request()`, appends `started`, and then invokes `adapter.generate()` in-process.
 - The isolated path calls `launch_provider_invocation()` with a v2 envelope containing `task_id`, `worker_id`, `lease_generation`, `attempt_id`, `phase`, `request_revision`, `execution_id`, provider/model/role, prompt, and a request digest.
 
-The paths do not yet share a durable identity contract. The current request journal stores task and phase, but not worker identity, lease generation, execution identity, request revision, or the envelope digest. `TaskRun` also has no persisted execution ID or revision field. Wiring the child process into the gateway before resolving these gaps would create an invocation that cannot be reliably tied to the lease and durable request record after a crash.
+The paths do not yet share a durable identity contract. The legacy request telemetry stores task and phase, but not worker identity, lease generation, execution identity, request revision, or the envelope digest. A separate `SQLiteProviderInvocationJournal` now stores the complete immutable dispatch identity and append-only lifecycle events. `TaskRun` also has no persisted execution ID or revision field. Wiring the child process into the gateway before resolving these gaps would create an invocation that cannot be reliably tied to the lease and durable request record after a crash.
 
 ## Contract invariants
 
@@ -24,9 +24,13 @@ The paths do not yet share a durable identity contract. The current request jour
 9. **Terminal events are append-only and single-assignment.** Each attempt can receive exactly one terminal classification. A child result is not itself proof that the provider accepted or rejected a request; the parent must map the validated result conservatively.
 10. **Platform claims are explicit.** The current launcher is POSIX-specific. Windows support must use a separately reviewed process-containment mechanism (for example, Job Objects with kill-on-close and descendant containment); until then, unsupported platforms must fail closed before dispatch.
 
-## Proposed durable record
+## Implemented durable record
 
-Prefer a dedicated append-only `provider_invocation_dispatches` table rather than overloading the existing telemetry event table with mutable dispatch state.
+`orchestrator/provider_invocation_journal.py` implements the additive `SQLiteProviderInvocationJournal`. It creates immutable `provider_invocation_dispatches` records and append-only `provider_invocation_events`, verifies dispatch read-back before commit returns, rejects duplicate child-start and terminal events, and leaves legacy telemetry rows untouched. The journal stores the request digest rather than prompt or credentials. Its schema and persistence behavior have regression coverage. This implementation does not yet create dispatches from the live worker path.
+
+## Durable record contract
+
+The dedicated append-only `provider_invocation_dispatches` table is implemented rather than overloading the existing telemetry event table with mutable dispatch state.
 
 Minimum immutable dispatch columns:
 
@@ -101,6 +105,6 @@ The existing `provider_request_events` and reconciliation APIs must remain backw
 - No Windows isolation claim until Windows process containment is implemented and tested.
 - No change to approval requirements, task queue semantics, or merge/deployment policy.
 
-## Implementation gate
+## Remaining implementation gate
 
-Do not connect `ProviderGateway` to `launch_provider_invocation()` until the durable schema, execution-ID/revision persistence strategy, lease-claim propagation, terminal-event semantics, and migration tests above are implemented and reviewed. This document records the design gate; it does not claim that process isolation is already active in the standard worker path.
+Do not connect `ProviderGateway` to `launch_provider_invocation()` until the execution-ID/revision persistence strategy, lease-claim propagation into `GenerationRequest`, terminal-event reconciliation with the legacy request ledger, and remaining migration tests above are implemented and reviewed. The durable identity journal is implemented, but process isolation is not yet active in the standard worker path.
