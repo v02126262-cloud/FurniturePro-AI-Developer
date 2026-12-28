@@ -59,6 +59,29 @@ class WorkerDispatcherTests(unittest.TestCase):
         self.assertEqual(sorted(x[0] for x in self.created), ["worker-a", "worker-b"])
         self.assertTrue(all(closed for _, closed in self.created))
 
+    def test_dispatch_honors_graceful_stop_and_closes_runtime(self):
+        report = run_worker_fleet_dispatch(
+            ["worker-stop"], self.factory,
+            max_iterations_per_worker=5, max_parallel_workers=1,
+            heartbeat_interval_seconds=1, should_stop=lambda: True,
+        )
+        self.assertEqual(report.workers_succeeded, 1)
+        self.assertEqual(report.iterations, 0)
+        self.assertEqual(report.results[0].report.stop_reason, "stop_requested")
+        self.assertTrue(all(closed for _, closed in self.created))
+        with SQLiteWorkerFleet(self.db, stale_after_seconds=30) as fleet:
+            presence = fleet.list_workers()
+        self.assertEqual(len(presence), 1)
+        self.assertEqual(presence[0].state, "stopped")
+
+    def test_dispatch_rejects_non_callable_stop_signal(self):
+        with self.assertRaises(DispatcherError):
+            run_worker_fleet_dispatch(
+                ["worker-stop-invalid"], self.factory,
+                max_iterations_per_worker=1, max_parallel_workers=1,
+                should_stop=True,
+            )
+
     def test_runtime_failure_isolated_to_one_worker(self):
         def factory(worker_id):
             if worker_id == "worker-b":
