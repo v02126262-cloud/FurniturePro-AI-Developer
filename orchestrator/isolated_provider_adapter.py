@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import time
 
 from .provider_dispatch_runner import (
     ProviderDispatchExecutionError,
@@ -86,12 +87,18 @@ class IsolatedOpenRouterAdapter:
             request.lease_guard()
             return True
 
+        last_lease_check = [0.0]
+        lease_lost = [False]
+
         def cancel_if_lease_lost() -> bool:
-            try:
-                request.lease_guard()
-            except Exception:
-                return True
-            return False
+            now = time.monotonic()
+            if now - last_lease_check[0] >= 1.0:
+                last_lease_check[0] = now
+                try:
+                    request.lease_guard()
+                except Exception:
+                    lease_lost[0] = True
+            return lease_lost[0]
 
         try:
             run = run_committed_provider_dispatch(
