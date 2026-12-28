@@ -13,7 +13,6 @@ from .dispatcher import DispatchError, TaskRun, current_assignments, record_role
 from .providers import GenerationRequest, GenerationResult, ProviderError, ProviderGateway
 from .task_contract import TaskSpec
 from .learning import CandidateLesson
-from .task_queue import LeaseClaim
 
 
 class EngineError(ValueError):
@@ -86,7 +85,7 @@ def build_role_prompt(
 def execute_current_role(
     run: TaskRun, role: Role, gateway: ProviderGateway,
     approved_lessons: tuple[CandidateLesson, ...] = (),
-    *, lease_claim: LeaseClaim | None = None,
+    *, lease_claim: object | None = None,
 ) -> AgentExecution:
     """Call one explicitly assigned role and accept only its exact output contract."""
     try:
@@ -95,9 +94,14 @@ def execute_current_role(
         raise EngineError(str(exc)) from exc
 
     if lease_claim is not None and (
-        not isinstance(lease_claim, LeaseClaim) or lease_claim.task_id != run.task_id
+        getattr(lease_claim, "task_id", None) != run.task_id
+        or not isinstance(getattr(lease_claim, "worker_id", None), str)
+        or not getattr(lease_claim, "worker_id", "").strip()
+        or not isinstance(getattr(lease_claim, "lease_generation", None), int)
+        or isinstance(getattr(lease_claim, "lease_generation", None), bool)
+        or getattr(lease_claim, "lease_generation", 0) < 1
     ):
-        raise EngineError("Provider work requires the original lease claim for this task.")
+        raise EngineError("Provider work requires the original generation-bearing claim for this task.")
 
     result = gateway.generate(GenerationRequest(
         role.value, prompt, task_id=run.task_id, phase=run.workflow.phase.value,
