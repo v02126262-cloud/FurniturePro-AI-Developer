@@ -181,6 +181,9 @@ class SQLiteRunStoreTests(unittest.TestCase):
                 connection.execute("DROP TRIGGER artifacts_no_update")
                 connection.execute("DROP TRIGGER artifacts_no_delete")
                 connection.execute("DROP INDEX artifacts_task_role_kind_uq")
+                connection.execute("DROP TRIGGER task_run_execution_identity_no_update")
+                connection.execute("DROP TRIGGER task_run_execution_identity_no_delete")
+                connection.execute("DROP TABLE task_run_execution_identity")
                 connection.execute("PRAGMA user_version = 1")
             with SQLiteRunStore(path) as migrated:
                 self.assertEqual(migrated.load(run.task_id), run)
@@ -274,6 +277,9 @@ class SQLiteRunStoreTests(unittest.TestCase):
             with SQLiteRunStore(path):
                 pass
             with sqlite3.connect(path) as connection:
+                connection.execute("DROP TRIGGER task_run_execution_identity_no_update")
+                connection.execute("DROP TRIGGER task_run_execution_identity_no_delete")
+                connection.execute("DROP TABLE task_run_execution_identity")
                 connection.execute("PRAGMA user_version = 2")
             with SQLiteRunStore(path):
                 pass
