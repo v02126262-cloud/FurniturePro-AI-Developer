@@ -435,6 +435,27 @@ class WorkerLoopTests(unittest.TestCase):
         self.assertEqual(report.iterations, 0)
         self.assertEqual(report.stop_reason, "stop_requested")
 
+    def test_stop_during_active_iteration_drains_current_iteration_before_exit(self):
+        from orchestrator.worker import WorkerIteration, run_worker_loop
+
+        stop = {"requested": False}
+        calls = []
+
+        def active_iteration(worker_id, gateway, queue, store, approvals, **kwargs):
+            calls.append(worker_id)
+            stop["requested"] = True
+            return WorkerIteration("task-active", worker_id, "PHASE_EXECUTED")
+
+        report = run_worker_loop(
+            "worker-drain", NeverCalledGateway(), self.queue, self.store, self.approvals,
+            max_iterations=5, should_stop=lambda: stop["requested"],
+            iteration_runner=active_iteration,
+        )
+        self.assertEqual(calls, ["worker-drain"])
+        self.assertEqual(report.iterations, 1)
+        self.assertEqual(report.executed, 1)
+        self.assertEqual(report.stop_reason, "stop_requested")
+
     def test_idle_backoff_jitter_spreads_polling_without_exceeding_configured_cap(self):
         from orchestrator.worker import WorkerIteration, run_worker_loop
 
