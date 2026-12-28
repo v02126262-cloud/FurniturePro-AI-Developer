@@ -214,7 +214,7 @@ def execute_current_phase(
             if lease_guard is not None:
                 lease_guard()
             execution: AgentExecution = execute_current_role(
-                current, role, gateway, approved_lessons
+                current, role, gateway, approved_lessons, lease_claim=lease_claim
             )
             current = execution.run
             # A provider may return after this worker's lease has expired or been
@@ -361,6 +361,7 @@ def resume_claimed_execution(
             saved, gateway, _FencedRunStoreView(execution_store),
             approval_ledger, learning_ledger, learning_scope,
             lease_guard=require_live_claim,
+            lease_claim=claim,
             fenced_persist=lambda current: execution_store.persist_run(current, claim),
         )
 
