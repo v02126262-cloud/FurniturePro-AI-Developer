@@ -86,6 +86,13 @@ class IsolatedOpenRouterAdapter:
             request.lease_guard()
             return True
 
+        def cancel_if_lease_lost() -> bool:
+            try:
+                request.lease_guard()
+            except Exception:
+                return True
+            return False
+
         try:
             run = run_committed_provider_dispatch(
                 request,
@@ -97,6 +104,7 @@ class IsolatedOpenRouterAdapter:
                 api_key=api_key,
                 cwd=self.cwd,
                 lease_is_current=lease_is_current,
+                cancel_check=cancel_if_lease_lost,
             )
         except ProviderDispatchExecutionError as exc:
             raise ProviderFailure(
