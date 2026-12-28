@@ -224,6 +224,7 @@ def execute_current_phase(
             execution: AgentExecution = execute_current_role(
                 current, role, gateway, approved_lessons,
                 lease_claim=lease_claim, execution_id=execution_id,
+                lease_guard=lease_guard,
             )
             current = execution.run
             # A provider may return after this worker's lease has expired or been
