@@ -291,6 +291,13 @@ class WorkerIterationTests(unittest.TestCase):
         from orchestrator.openai_compatible import OpenAICompatibleAdapter
         from orchestrator.worker import WorkerError
 
+        task_id = "worker-network-no-journal"
+        spec = TaskSpec("Do not start without a durable request journal.", "AI Developer", ("src/a.py",))
+        self.store.save(create_run(spec, task_id))
+        self.queue.enqueue(task_id, {
+            "task": spec.task, "project": spec.project,
+            "allowed_paths": list(spec.allowed_paths),
+        })
         adapter = OpenAICompatibleAdapter(
             provider_id="openai-compatible", model_id="test-model",
             endpoint="https://api.example.test/v1/chat/completions",
@@ -305,6 +312,7 @@ class WorkerIterationTests(unittest.TestCase):
                 "worker-network-no-journal", gateway,
                 self.queue, self.store, self.approvals,
             )
+        self.assertEqual(self.queue.get(task_id).status, QueueStatus.PENDING)
 
     def test_idle_worker_does_not_call_provider(self):
         result = run_one_iteration(
