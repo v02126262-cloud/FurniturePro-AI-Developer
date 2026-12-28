@@ -35,6 +35,7 @@ class SQLiteProviderInvocationJournal:
             self._connection = sqlite3.connect(self.db_path, timeout=10)
             self._connection.row_factory = sqlite3.Row
             self._connection.execute("PRAGMA busy_timeout=10000")
+            self._connection.execute("PRAGMA foreign_keys=ON")
             self._connection.executescript("""
                 CREATE TABLE IF NOT EXISTS provider_invocation_dispatches (
                     attempt_id TEXT PRIMARY KEY,
