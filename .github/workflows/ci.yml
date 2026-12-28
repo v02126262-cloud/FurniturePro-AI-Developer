@@ -27,6 +27,7 @@ on:
       - feature/bounded-provider-response-reading
       - feature/typed-worker-process-spec
       - feature/worker-child-bootstrap
+      - feature/supervised-worker-fleet-refresh-3
   workflow_dispatch:
 
 permissions:
@@ -140,8 +141,8 @@ jobs:
         run: timeout --signal=TERM --kill-after=15s 25m python tests/run_postgresql_integration.py
 
   rootless-docker-integration:
-    # A fresh GitHub-hosted VM is provisioned for this job and discarded afterwards.
-    # No Docker service container, shared daemon, or container lifecycle operation is used.
+    # A fresh GitHub-hosted VM and its isolated rootless daemon are discarded afterwards.
+    # Container lifecycle operations are limited to exact test-owned IDs in this daemon.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -181,7 +182,7 @@ jobs:
           # Never use the runner's rootful Docker service for this test.
           sudo systemctl disable --now docker.service docker.socket || true
 
-      - name: Start isolated rootless daemon and run read-only integration checks
+      - name: Start isolated rootless daemon and run crash-recovery lifecycle checks
         shell: bash
         env:
           DOCKERD_ROOTLESS_ROOTLESSKIT_NET: slirp4netns
@@ -221,7 +222,7 @@ jobs:
           }
           trap cleanup EXIT
 
-          if ! timeout --signal=TERM --kill-after=5s 75s python tests/run_rootless_docker_integration.py; then
+          if ! timeout --signal=TERM --kill-after=10s 300s python tests/run_rootless_docker_integration.py; then
             echo "Rootless Docker daemon log:"
             cat "$daemon_log"
             exit 1
