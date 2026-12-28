@@ -173,7 +173,7 @@ Before process isolation is enabled in the standard worker path:
 - Keep unsupported platforms fail-closed and retain the current Draft PR state until both CI workflows pass on the exact final commit.
 
 Until these gates pass, the existing in-process provider gateway remains the only standard worker execution route; this design does not activate the isolated child process.
- 
+
 ## Run-store v3 implementation status
 
 The proposed run identity migration is now implemented in `orchestrator/storage.py`:
