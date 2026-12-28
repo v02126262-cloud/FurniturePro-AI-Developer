@@ -96,15 +96,15 @@ def run_committed_provider_dispatch(
         if child_started:
             journal.record_event(attempt_id, "transport_error_unknown")
         raise ProviderDispatchExecutionError("Provider launcher returned an invalid run object.")
+    if not child_started:
+        raise ProviderDispatchExecutionError(
+            "Provider launcher returned without confirming child startup; dispatch remains unresolved."
+        )
     try:
         run.result.validate_for(envelope)
     except (TypeError, ValueError) as exc:
         journal.record_event(attempt_id, "transport_error_unknown")
         raise ProviderDispatchExecutionError("Provider result identity failed parent-side validation.") from exc
-    if not child_started:
-        raise ProviderDispatchExecutionError(
-            "Provider launcher returned without confirming child startup; dispatch remains unresolved."
-        )
 
     terminal = "response_received" if run.result.outcome == "success" else "transport_error_unknown"
     journal.record_event(attempt_id, terminal)
