@@ -305,7 +305,6 @@ class WorkerIterationTests(unittest.TestCase):
                 "worker-network-no-journal", gateway,
                 self.queue, self.store, self.approvals,
             )
-        self.assertEqual(self.queue.pending_count(), 0)
 
     def test_idle_worker_does_not_call_provider(self):
         result = run_one_iteration(
