@@ -79,6 +79,7 @@ def run_worker_fleet_dispatch(
     idle_sleep_seconds: float = 2.0,
     max_idle_sleep_seconds: float = 30.0,
     worker_profiles: dict[str, WorkerCapabilityProfile] | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> FleetDispatchReport:
     """Run one bounded polling loop per worker, with a hard concurrency cap.
 
@@ -90,6 +91,8 @@ def run_worker_fleet_dispatch(
     ids = _validate_worker_ids(worker_ids)
     if not callable(runtime_factory):
         raise DispatcherError("runtime_factory must be callable.")
+    if should_stop is not None and not callable(should_stop):
+        raise DispatcherError("should_stop must be callable when supplied.")
     if worker_profiles is not None:
         if not isinstance(worker_profiles, dict) or set(worker_profiles) != set(ids):
             raise DispatcherError("worker_profiles must define exactly one profile for every worker ID.")
@@ -137,6 +140,7 @@ def run_worker_fleet_dispatch(
                 idle_sleep_seconds=idle_sleep_seconds,
                 max_idle_sleep_seconds=max_idle_sleep_seconds,
                 capability_profile=worker_profiles.get(worker_id) if worker_profiles else None,
+                should_stop=should_stop,
             )
             return WorkerDispatchResult(worker_id, report)
         except Exception as exc:
