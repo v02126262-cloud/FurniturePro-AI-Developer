@@ -453,6 +453,103 @@ def run_one_parent_owned_postgresql_iteration(
                 pass
         journal.close()
 
+
+def run_parent_owned_postgresql_worker_loop(
+    worker_id: str,
+    gateway: ParentOwnedProviderGateway,
+    queue: PostgreSQLTaskQueue,
+    store: PostgreSQLFencedRunStore,
+    approvals: PostgreSQLApprovalLedger,
+    *,
+    connection_factory: Callable[[], Any],
+    max_iterations: int,
+    should_stop: Callable[[], bool] | None = None,
+    idle_sleep_seconds: float = 1.0,
+    max_idle_sleep_seconds: float = 8.0,
+    idle_jitter_ratio: float = 0.1,
+    jitter_source: Callable[[], float] | None = None,
+    sleeper: Callable[[float], None] | None = None,
+    lease_seconds: int = 900,
+    capability_profile: WorkerCapabilityProfile | None = None,
+) -> WorkerLoopReport:
+    """Run bounded PostgreSQL iterations in the parent process.
+
+    Unlike run_postgresql_worker_loop, this loop calls the parent-owned
+    iteration directly. The parent owns each queue lease and heartbeat; the
+    gateway launches only the one-shot provider invocation child. This API is
+    intentionally separate from the legacy whole-worker child runtime.
+    """
+    import random
+    import time
+
+    if (not isinstance(max_iterations, int) or isinstance(max_iterations, bool)
+            or not 1 <= max_iterations <= 100_000):
+        raise WorkerError("max_iterations must be an integer between 1 and 100000.")
+    if (not isinstance(idle_sleep_seconds, (int, float)) or isinstance(idle_sleep_seconds, bool)
+            or not 0 < idle_sleep_seconds <= 300):
+        raise WorkerError("idle_sleep_seconds must be greater than zero and at most 300.")
+    if (not isinstance(max_idle_sleep_seconds, (int, float))
+            or isinstance(max_idle_sleep_seconds, bool)
+            or not idle_sleep_seconds <= max_idle_sleep_seconds <= 900):
+        raise WorkerError("max_idle_sleep_seconds must be >= idle_sleep_seconds and <= 900.")
+    if (not isinstance(idle_jitter_ratio, (int, float))
+            or isinstance(idle_jitter_ratio, bool)
+            or not 0 <= idle_jitter_ratio <= 0.5):
+        raise WorkerError("idle_jitter_ratio must be between 0 and 0.5.")
+    if should_stop is not None and not callable(should_stop):
+        raise WorkerError("should_stop must be callable.")
+    if sleeper is None:
+        sleeper = time.sleep
+    if jitter_source is None:
+        jitter_source = random.random
+    if not callable(sleeper) or not callable(jitter_source):
+        raise WorkerError("sleeper and jitter_source must be callable.")
+
+    executed = idle = blocked = iterations = retry_scheduled = 0
+    delay = float(idle_sleep_seconds)
+    stop_reason = "iteration_limit"
+    for _ in range(max_iterations):
+        if should_stop is not None:
+            requested = should_stop()
+            if not isinstance(requested, bool):
+                raise WorkerError("should_stop must return a boolean.")
+            if requested:
+                stop_reason = "stop_requested"
+                break
+
+        result = run_one_parent_owned_postgresql_iteration(
+            worker_id, gateway, queue, store, approvals,
+            connection_factory=connection_factory,
+            lease_seconds=lease_seconds,
+            capability_profile=capability_profile,
+        )
+        iterations += 1
+        if result.outcome == "IDLE":
+            idle += 1
+            sample = jitter_source()
+            if (not isinstance(sample, (int, float)) or isinstance(sample, bool)
+                    or not 0 <= sample <= 1):
+                raise WorkerError("jitter_source must return a number between 0 and 1.")
+            multiplier = 1 + ((float(sample) * 2) - 1) * float(idle_jitter_ratio)
+            sleeper(delay * multiplier)
+            delay = min(float(max_idle_sleep_seconds), delay * 2)
+        elif result.outcome == "PHASE_EXECUTED":
+            executed += 1
+            delay = float(idle_sleep_seconds)
+        elif result.outcome == "BLOCKED":
+            blocked += 1
+            delay = float(idle_sleep_seconds)
+        elif result.outcome == "RETRY_SCHEDULED":
+            retry_scheduled += 1
+            delay = float(idle_sleep_seconds)
+        else:
+            raise WorkerError("Parent-owned iteration returned an unknown outcome.")
+
+    return WorkerLoopReport(
+        worker_id, iterations, executed, idle, blocked, stop_reason,
+        retry_scheduled,
+    )
+
 def run_postgresql_worker_loop(
     worker_id: str,
     gateway: ProviderGateway,
