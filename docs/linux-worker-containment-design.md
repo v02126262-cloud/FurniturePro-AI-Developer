@@ -25,6 +25,24 @@ Worker's parent-death signal themselves.
 These are lifecycle controls, not a sandbox. No arbitrary code execution is
 enabled by this worker profile.
 
+## Verified limitation and cgroup preflight
+
+The Linux test suite now includes an adversarial case in which a worker starts
+a descendant in a new session before its spawning parent exits. The worker's
+parent-death handler kills the worker's own process group, but the deliberately
+escaped session remains alive. The test verifies that limitation and then
+terminates only the exact test-owned escaped process group. This is a passing
+boundary test, not a containment success.
+
+`orchestrator.linux_cgroup_v2.inspect_delegated_cgroup_v2()` provides a
+read-only capability preflight. It resolves the current unified cgroup against
+the visible cgroup2 mount, inspects controller availability, subtree control,
+write permissions, and `cgroup.kill`. Its `delegated_candidate` result is
+only a candidate: `containment_established` is always false because the
+preflight does not create an owned child cgroup, move a process, or verify
+`cgroup.kill` against a real test workload. Missing or ambiguous metadata
+fails closed. No process-group fallback is described as equivalent.
+
 ## Candidate designs
 
 ### A. Dedicated guardian process
