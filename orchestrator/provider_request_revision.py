@@ -6,7 +6,7 @@ import json
 import re
 
 
-_DOMAIN = b"FurniturePro.ProviderRequestRevision.v1\\0"
+_DOMAIN = b"FurniturePro.ProviderRequestRevision.v1\0"
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 
 
