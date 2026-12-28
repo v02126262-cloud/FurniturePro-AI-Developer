@@ -207,6 +207,39 @@ class PosixSubprocessLauncherTests(unittest.TestCase):
             finally:
                 handle.close()
 
+    def test_stdin_write_deadline_bounds_a_child_that_never_reads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            handle = self.make_launcher(directory)(
+                (sys.executable, "-c", "import time; time.sleep(30)")
+            )
+            try:
+                with self.assertRaisesRegex(SubprocessLauncherError, "write deadline"):
+                    handle.write_stdin(
+                        b"x" * 1_048_580,
+                        max_bytes=1_048_580,
+                        timeout_seconds=0.05,
+                    )
+            finally:
+                handle.kill_group()
+                self.assertTrue(handle.wait_group(1.0))
+                handle.close()
+
+    def test_stdin_write_deadline_rejects_invalid_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            handle = self.make_launcher(directory)(
+                (sys.executable, "-c", "import sys; sys.stdin.buffer.read()")
+            )
+            try:
+                for timeout in (True, False, 0, -1, 0.001, 30.1, "1"):
+                    with self.subTest(timeout_seconds=timeout):
+                        with self.assertRaises(ValueError):
+                            handle.write_stdin(b"x", timeout_seconds=timeout)
+                handle.write_stdin(b"x", timeout_seconds=0.1)
+                handle.close_stdin()
+                self.assertTrue(handle.wait_group(1.0))
+            finally:
+                handle.close()
+
     def test_stdin_accepts_the_provider_ipc_frame_limit(self):
         payload = b"x" * 1_048_580
         with tempfile.TemporaryDirectory() as directory:
