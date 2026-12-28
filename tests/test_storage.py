@@ -168,8 +168,8 @@ class SQLiteRunStoreTests(unittest.TestCase):
                         "SELECT name FROM sqlite_master WHERE type='table'"
                     )
                 }
-            self.assertEqual(version, 2)
-            self.assertTrue({"task_runs", "artifacts"}.issubset(tables))
+            self.assertEqual(version, 3)
+            self.assertTrue({"task_runs", "artifacts", "task_run_execution_identity"}.issubset(tables))
 
     def test_schema_v1_is_migrated_to_database_enforced_artifact_immutability(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -185,7 +185,7 @@ class SQLiteRunStoreTests(unittest.TestCase):
             with SQLiteRunStore(path) as migrated:
                 self.assertEqual(migrated.load(run.task_id), run)
             with sqlite3.connect(path) as connection:
-                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
                 with self.assertRaises(sqlite3.IntegrityError):
                     connection.execute(
                         "UPDATE artifacts SET content='tampered' WHERE artifact_id=?",
@@ -210,7 +210,75 @@ class SQLiteRunStoreTests(unittest.TestCase):
             with SQLiteRunStore(path):
                 pass
             with sqlite3.connect(path) as connection:
-                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+
+
+    def test_new_run_gets_stable_execution_identity_atomically(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "identity.sqlite3"
+            run = make_run()
+            with SQLiteRunStore(path) as store:
+                self.assertIsNone(store.get_execution_id(run.task_id))
+                store.save(run)
+                first = store.get_execution_id(run.task_id)
+                self.assertIsInstance(first, str)
+                self.assertEqual(len(first), 32)
+                store.save(run)
+                self.assertEqual(store.get_execution_id(run.task_id), first)
+            with SQLiteRunStore(path) as reopened:
+                self.assertEqual(reopened.get_execution_id(run.task_id), first)
+
+    def test_v2_migration_preserves_legacy_rows_without_inventing_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "legacy-v2.sqlite3"
+            run = make_run()
+            with SQLiteRunStore(path) as store:
+                store.save(run)
+            with sqlite3.connect(path) as connection:
+                connection.execute("DROP TRIGGER task_run_execution_identity_no_update")
+                connection.execute("DROP TRIGGER task_run_execution_identity_no_delete")
+                connection.execute("DROP TABLE task_run_execution_identity")
+                connection.execute("PRAGMA user_version = 2")
+            with SQLiteRunStore(path) as migrated:
+                self.assertEqual(migrated.load(run.task_id), run)
+                self.assertIsNone(migrated.get_execution_id(run.task_id))
+                migrated.save(run)
+                self.assertIsNone(migrated.get_execution_id(run.task_id))
+            with sqlite3.connect(path) as connection:
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+
+    def test_execution_identity_is_immutable_at_database_level(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "identity-immutable.sqlite3"
+            run = make_run()
+            with SQLiteRunStore(path) as store:
+                store.save(run)
+                identity = store.get_execution_id(run.task_id)
+            with sqlite3.connect(path) as connection:
+                with self.assertRaises(sqlite3.IntegrityError):
+                    connection.execute(
+                        "UPDATE task_run_execution_identity SET execution_id=? WHERE task_id=?",
+                        ("replacement", run.task_id),
+                    )
+                with self.assertRaises(sqlite3.IntegrityError):
+                    connection.execute(
+                        "DELETE FROM task_run_execution_identity WHERE task_id=?",
+                        (run.task_id,),
+                    )
+            with SQLiteRunStore(path) as store:
+                self.assertEqual(store.get_execution_id(run.task_id), identity)
+
+    def test_v2_migration_is_repeatable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "repeat-migration.sqlite3"
+            with SQLiteRunStore(path):
+                pass
+            with sqlite3.connect(path) as connection:
+                connection.execute("PRAGMA user_version = 2")
+            with SQLiteRunStore(path):
+                pass
+            with SQLiteRunStore(path) as store:
+                self.assertIsNone(store.get_execution_id("not-present"))
 
 
 if __name__ == "__main__":
