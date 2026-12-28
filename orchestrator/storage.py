@@ -148,6 +148,9 @@ class SQLiteRunStore:
         if version == 2:
             try:
                 with self._connection:
+                    # DDL must participate in one explicit transaction so a
+                    # trigger/index failure cannot leave a partial v3 schema.
+                    self._connection.execute("BEGIN IMMEDIATE")
                     self._connection.execute("""
                         CREATE TABLE task_run_execution_identity (
                             task_id TEXT PRIMARY KEY
