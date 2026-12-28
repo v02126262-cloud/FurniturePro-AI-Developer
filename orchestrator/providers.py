@@ -11,6 +11,7 @@ from typing import Protocol
 from .storage_interfaces import (
     FreeTierRegistry, ProviderUsageStore, RequestQuotaStore, TokenBudgetStore,
 )
+from .task_queue import LeaseClaim
 
 
 class ProviderError(RuntimeError):
@@ -107,8 +108,14 @@ class GenerationRequest:
     prompt: str
     task_id: str | None = None
     phase: str | None = None
+    lease_claim: LeaseClaim | None = None
 
     def __post_init__(self) -> None:
+        if self.lease_claim is not None:
+            if not isinstance(self.lease_claim, LeaseClaim):
+                raise ValueError("lease_claim must be the original LeaseClaim when supplied.")
+            if self.task_id != self.lease_claim.task_id:
+                raise ValueError("Provider request task ID must match its lease claim.")
         for name, value in (("task_id", self.task_id), ("phase", self.phase)):
             if value is not None and (
                 not isinstance(value, str) or not value.strip() or len(value) > 64
