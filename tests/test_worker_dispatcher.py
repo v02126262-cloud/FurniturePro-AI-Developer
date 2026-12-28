@@ -121,24 +121,14 @@ class WorkerDispatcherTests(unittest.TestCase):
                 runtime.fleet, close,
             )
 
-        def fail_iteration(*args, **kwargs):
+        def fail_stop_check():
             raise RuntimeError("worker failed")
 
-        from orchestrator.worker import run_registered_worker_loop
-        # Keep the worker's primary failure at the dispatcher boundary while
-        # still exercising the runtime's independent cleanup path.
-        original = run_registered_worker_loop
-        import orchestrator.worker_dispatcher as dispatcher_module
-        dispatcher_module.run_registered_worker_loop = fail_iteration
-        try:
-            report = run_worker_fleet_dispatch(
-                ["worker-and-cleanup-fail"], factory,
-                max_iterations_per_worker=1, max_parallel_workers=1,
-                heartbeat_interval_seconds=1,
-            )
-        finally:
-            dispatcher_module.run_registered_worker_loop = original
-
+        report = run_worker_fleet_dispatch(
+            ["worker-and-cleanup-fail"], factory,
+            max_iterations_per_worker=1, max_parallel_workers=1,
+            heartbeat_interval_seconds=1, should_stop=fail_stop_check,
+        )
         result = report.results[0]
         self.assertIsNone(result.report)
         self.assertEqual(result.error_code, "RuntimeError")
