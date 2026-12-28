@@ -27,6 +27,9 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 class OpenAICompatibleAdapter:
     """Minimal Chat Completions adapter with env-only credentials and strict bounds."""
 
+    # Workers must persist request-start/terminal events before allowing recovery.
+    requires_durable_request_journal = True
+
     def __init__(
         self,
         *,
