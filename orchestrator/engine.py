@@ -12,6 +12,7 @@ from .agents import ROLE_CATALOG, Role
 from .dispatcher import DispatchError, TaskRun, current_assignments, record_role_outputs, validate_run_snapshot
 from .providers import GenerationRequest, GenerationResult, ProviderError, ProviderGateway
 from .task_contract import TaskSpec
+from .provider_request_revision import compute_request_revision
 from .learning import CandidateLesson
 
 
@@ -85,7 +86,7 @@ def build_role_prompt(
 def execute_current_role(
     run: TaskRun, role: Role, gateway: ProviderGateway,
     approved_lessons: tuple[CandidateLesson, ...] = (),
-    *, lease_claim: object | None = None,
+    *, lease_claim: object | None = None, execution_id: str | None = None,
 ) -> AgentExecution:
     """Call one explicitly assigned role and accept only its exact output contract."""
     try:
@@ -103,9 +104,23 @@ def execute_current_role(
     ):
         raise EngineError("Provider work requires the original generation-bearing claim for this task.")
 
+    request_revision = None
+    if execution_id is not None:
+        try:
+            request_revision = compute_request_revision(
+                execution_id=execution_id, task_id=run.task_id,
+                phase=run.workflow.phase.value, role=role.value,
+                provider_id=gateway.config.provider_id,
+                model_id=gateway.config.model_id, prompt=prompt,
+                max_output_chars=gateway.config.max_output_chars,
+            )
+        except ValueError as exc:
+            raise EngineError("A canonical provider request revision could not be created.") from exc
+
     result = gateway.generate(GenerationRequest(
         role.value, prompt, task_id=run.task_id, phase=run.workflow.phase.value,
-        lease_claim=lease_claim,
+        lease_claim=lease_claim, execution_id=execution_id,
+        request_revision=request_revision,
     ))
     try:
         outputs = json.loads(result.text, object_pairs_hook=_unique_json_object)
