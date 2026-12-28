@@ -311,6 +311,9 @@ class SQLiteRunStoreTests(unittest.TestCase):
             with SQLiteRunStore(path):
                 pass
             with sqlite3.connect(path) as connection:
+                connection.execute("DROP TRIGGER task_run_execution_identity_no_update")
+                connection.execute("DROP TRIGGER task_run_execution_identity_no_delete")
+                connection.execute("DROP TABLE task_run_execution_identity")
                 connection.execute("PRAGMA user_version = 2")
                 connection.execute("""
                     CREATE TRIGGER task_run_execution_identity_no_update
