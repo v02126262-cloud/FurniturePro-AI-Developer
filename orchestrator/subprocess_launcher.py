@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections import deque
 import os
 import queue
+import select
 import signal
 import subprocess
 import threading
@@ -76,8 +77,14 @@ class PosixSubprocessHandle:
         finally:
             self._emit((name, self._EOF))
 
-    def write_stdin(self, payload: bytes, *, max_bytes: int = MAX_STDIN_PAYLOAD_BYTES) -> None:
-        """Write exactly one bounded request payload to the child's stdin pipe."""
+    def write_stdin(
+        self,
+        payload: bytes,
+        *,
+        max_bytes: int = MAX_STDIN_PAYLOAD_BYTES,
+        timeout_seconds: float = 5.0,
+    ) -> None:
+        """Write one bounded request without allowing a stalled child to block forever."""
         if self._stdin_closed or self._process.stdin is None:
             raise SubprocessLauncherError("Child stdin is already closed.")
         if self._stdin_written:
@@ -85,19 +92,54 @@ class PosixSubprocessHandle:
         if (isinstance(max_bytes, bool) or not isinstance(max_bytes, int)
                 or not 1 <= max_bytes <= MAX_STDIN_PAYLOAD_BYTES):
             raise ValueError("max_bytes must be an integer within the configured bounded stdin limit.")
+        if (isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float))
+                or not 0.01 <= timeout_seconds <= 30.0):
+            raise ValueError("timeout_seconds must be between 0.01 and 30 seconds.")
         if not isinstance(payload, bytes) or not payload or len(payload) > max_bytes:
             raise ValueError("stdin payload is empty or exceeds its configured limit.")
+
         # Consume the one-shot capability before writing. A partial/failed pipe
         # write is ambiguous and must never be retried with a second payload.
         self._stdin_written = True
+        stream = self._process.stdin
         try:
+            try:
+                fd = stream.fileno()
+            except (AttributeError, OSError, ValueError):
+                # Small in-memory test doubles have no OS descriptor. Production
+                # Popen pipes always take the deadline-enforced descriptor path.
+                view = memoryview(payload)
+                while view:
+                    written = stream.write(view)
+                    if not isinstance(written, int) or written <= 0:
+                        raise SubprocessLauncherError("Child request write was incomplete.")
+                    view = view[written:]
+                stream.flush()
+                return
+
+            was_blocking = os.get_blocking(fd)
+            os.set_blocking(fd, False)
+            deadline = time.monotonic() + float(timeout_seconds)
             view = memoryview(payload)
-            while view:
-                written = self._process.stdin.write(view)
-                if not isinstance(written, int) or written <= 0:
-                    raise SubprocessLauncherError("Child request write was incomplete.")
-                view = view[written:]
-            self._process.stdin.flush()
+            try:
+                while view:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise SubprocessLauncherError("Child request delivery exceeded its write deadline.")
+                    _readable, writable, _errors = select.select([], [fd], [], remaining)
+                    if not writable:
+                        raise SubprocessLauncherError("Child request delivery exceeded its write deadline.")
+                    try:
+                        written = os.write(fd, view)
+                    except BlockingIOError:
+                        continue
+                    if written <= 0:
+                        raise SubprocessLauncherError("Child request write was incomplete.")
+                    view = view[written:]
+            finally:
+                os.set_blocking(fd, was_blocking)
+        except SubprocessLauncherError:
+            raise
         except (BrokenPipeError, OSError, ValueError) as exc:
             raise SubprocessLauncherError("Child request could not be delivered.") from exc
 
