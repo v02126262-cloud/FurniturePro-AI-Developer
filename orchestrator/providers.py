@@ -108,8 +108,18 @@ class GenerationRequest:
     task_id: str | None = None
     phase: str | None = None
     lease_claim: object | None = None
+    execution_id: str | None = None
+    request_revision: str | None = None
 
     def __post_init__(self) -> None:
+        if (self.execution_id is None) != (self.request_revision is None):
+            raise ValueError("execution_id and request_revision must be supplied together.")
+        if self.execution_id is not None:
+            if not isinstance(self.execution_id, str) or not self.execution_id.strip():
+                raise ValueError("execution_id must be non-empty text.")
+            if (not isinstance(self.request_revision, str) or len(self.request_revision) != 64
+                    or any(ch not in "0123456789abcdef" for ch in self.request_revision)):
+                raise ValueError("request_revision must be a lowercase SHA-256 digest.")
         if self.lease_claim is not None:
             claim_task = getattr(self.lease_claim, "task_id", None)
             claim_worker = getattr(self.lease_claim, "worker_id", None)
