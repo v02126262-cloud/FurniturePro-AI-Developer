@@ -95,6 +95,25 @@ class AgentEngineTests(unittest.TestCase):
         self.assertIs(adapter.last_request.lease_claim, claim)
         self.assertEqual(adapter.last_request.lease_claim.lease_generation, 7)
 
+    def test_provider_request_includes_canonical_execution_revision(self):
+        run = new_run()
+        output = json.dumps({"task_record": "Scope recorded", "status_report": "Ready"})
+        provider, adapter = gateway(output)
+        execute_current_role(
+            run, run.assignments[0].role, provider, execution_id="execution-123",
+        )
+        request = adapter.last_request
+        self.assertEqual(request.execution_id, "execution-123")
+        self.assertEqual(len(request.request_revision), 64)
+        self.assertTrue(all(ch in "0123456789abcdef" for ch in request.request_revision))
+
+    def test_provider_request_without_execution_identity_has_no_revision(self):
+        run = new_run()
+        provider, adapter = gateway(json.dumps({"task_record": "Scope", "status_report": "Ready"}))
+        execute_current_role(run, run.assignments[0].role, provider)
+        self.assertIsNone(adapter.last_request.execution_id)
+        self.assertIsNone(adapter.last_request.request_revision)
+
     def test_provider_request_rejects_claim_for_another_task(self):
         run = new_run()
         provider, adapter = gateway("{}")
