@@ -115,7 +115,10 @@ class SQLiteTaskQueueTests(unittest.TestCase):
         self.assertEqual(reclaimed.worker_id, "worker-b")
         self.assertEqual(reclaimed.lease_generation, original.lease_generation + 1)
         with SQLiteTaskQueue(self.path) as queue:
-            self.assertEqual(queue.assert_claim(reclaimed).worker_id, "worker-b")
+            self.assertEqual(
+                queue.assert_claim(reclaimed, now=self.now + timedelta(seconds=30)).worker_id,
+                "worker-b",
+            )
             with self.assertRaises(QueueError):
                 queue.renew_claim(original)
 
