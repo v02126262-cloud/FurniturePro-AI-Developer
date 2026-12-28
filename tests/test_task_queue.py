@@ -307,6 +307,30 @@ class SQLiteTaskQueueTests(unittest.TestCase):
                 [event.event_type for event in queue.events_for("task-heartbeat")],
             )
 
+    def test_heartbeat_shutdown_does_not_mask_active_exception(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("task-heartbeat-error", TASK, now=datetime.now(timezone.utc))
+            claim = queue.claim_next_fenced("worker-a", lease_seconds=30)
+            heartbeat = queue.heartbeat(
+                "task-heartbeat-error", "worker-a", lease_seconds=30,
+                interval_seconds=10,
+            )
+            with self.assertRaisesRegex(RuntimeError, "provider failure"):
+                with heartbeat:
+                    heartbeat._lost.set()
+                    raise RuntimeError("provider failure")
+
+    def test_heartbeat_shutdown_failure_is_reported_without_body_error(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("task-heartbeat-stop", TASK, now=datetime.now(timezone.utc))
+            heartbeat = queue.heartbeat(
+                "task-heartbeat-stop", "worker-a", lease_seconds=30,
+                interval_seconds=10,
+            )
+            with self.assertRaises(QueueError):
+                with heartbeat:
+                    heartbeat._lost.set()
+
     def test_wrong_or_expired_worker_cannot_renew_lease(self):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("task-009", TASK, now=self.now)
