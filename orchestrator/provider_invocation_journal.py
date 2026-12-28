@@ -16,6 +16,7 @@ class ProviderInvocationJournalError(RuntimeError):
 
 
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+_MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$")
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _TERMINAL = frozenset({
     "response_received", "provider_rejected", "transport_error_unknown",
@@ -117,7 +118,11 @@ class SQLiteProviderInvocationJournal:
             "role": role,
         }
         for name, value in fields.items():
-            self._identity(name, value)
+            if name == "model_id":
+                if not isinstance(value, str) or not _MODEL_ID.fullmatch(value):
+                    raise ValueError("model_id must be a bounded provider model identifier.")
+            else:
+                self._identity(name, value)
         if isinstance(lease_generation, bool) or not isinstance(lease_generation, int) or lease_generation <= 0:
             raise ValueError("lease_generation must be a positive integer.")
         if not isinstance(request_digest, str) or not _DIGEST.fullmatch(request_digest):
