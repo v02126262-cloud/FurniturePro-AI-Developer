@@ -87,6 +87,7 @@ def execute_current_role(
     run: TaskRun, role: Role, gateway: ProviderGateway,
     approved_lessons: tuple[CandidateLesson, ...] = (),
     *, lease_claim: object | None = None, execution_id: str | None = None,
+    lease_guard=None,
 ) -> AgentExecution:
     """Call one explicitly assigned role and accept only its exact output contract."""
     try:
@@ -94,6 +95,8 @@ def execute_current_role(
     except (EngineError, DispatchError) as exc:
         raise EngineError(str(exc)) from exc
 
+    if lease_guard is not None and not callable(lease_guard):
+        raise EngineError("lease_guard must be callable when supplied.")
     if lease_claim is not None and (
         getattr(lease_claim, "task_id", None) != run.task_id
         or not isinstance(getattr(lease_claim, "worker_id", None), str)
@@ -120,7 +123,7 @@ def execute_current_role(
     result = gateway.generate(GenerationRequest(
         role.value, prompt, task_id=run.task_id, phase=run.workflow.phase.value,
         lease_claim=lease_claim, execution_id=execution_id,
-        request_revision=request_revision,
+        request_revision=request_revision, lease_guard=lease_guard,
     ))
     try:
         outputs = json.loads(result.text, object_pairs_hook=_unique_json_object)
