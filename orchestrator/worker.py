@@ -64,6 +64,11 @@ def _handoff_recovery_check(store) -> None:
 def _provider_recovery_report(gateway, queue, store):
     """Inspect persisted provider attempts before any task can call a model."""
     ledger = getattr(gateway, "telemetry_ledger", None)
+    adapter = getattr(gateway, "adapter", None)
+    if getattr(adapter, "requires_durable_request_journal", False) and ledger is None:
+        raise WorkerError(
+            "Network-backed provider adapters require a durable request journal; no task was claimed."
+        )
     if ledger is None:
         return None
     provider_db = getattr(ledger, "db_path", None)
