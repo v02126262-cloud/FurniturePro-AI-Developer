@@ -128,10 +128,6 @@ class ProviderDispatchRunnerTests(unittest.TestCase):
         )
 
     def test_start_callback_failure_prevents_provider_launch_handoff(self):
-        def fail_start(envelope, api_key, **kwargs):
-            kwargs["on_started"]()
-            self.fail("callback should have failed before this point")
-
         # A journal write failure is injected before child_started can be persisted.
         with patch.object(self.journal, "record_event", side_effect=RuntimeError("disk unavailable")):
             with patch(
