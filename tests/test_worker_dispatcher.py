@@ -69,8 +69,11 @@ class WorkerDispatcherTests(unittest.TestCase):
         self.assertEqual(report.iterations, 0)
         self.assertEqual(report.results[0].report.stop_reason, "stop_requested")
         self.assertTrue(all(closed for _, closed in self.created))
-        with SQLiteWorkerFleet(self.db, stale_after_seconds=30) as fleet:
+        fleet = SQLiteWorkerFleet(self.db, stale_after_seconds=30)
+        try:
             presence = fleet.list_workers()
+        finally:
+            fleet.close()
         self.assertEqual(len(presence), 1)
         self.assertEqual(presence[0].state, "stopped")
 
