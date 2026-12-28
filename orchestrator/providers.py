@@ -211,8 +211,11 @@ class ProviderGateway:
     ) -> None:
         if adapter.provider_id != config.provider_id or adapter.model_id != config.model_id:
             raise ProviderError("Adapter identity does not match explicit provider configuration.")
-        if getattr(adapter, "requires_durable_request_journal", False) and telemetry_ledger is None:
-            raise ProviderError("This provider adapter requires a durable request journal.")
+        if getattr(adapter, "requires_durable_request_journal", False):
+            if telemetry_ledger is None:
+                raise ProviderError("This provider adapter requires a durable request journal.")
+            if getattr(adapter, "max_output_chars", config.max_output_chars) != config.max_output_chars:
+                raise ProviderError("Isolated adapter output limit must match the provider gateway policy.")
         if (config.free_tier_only or config.require_verified_free_tier) and free_tier_registry is None:
             raise ProviderError("A free-tier verification store is required for verified free-tier mode.")
         self.free_tier_registry = free_tier_registry
