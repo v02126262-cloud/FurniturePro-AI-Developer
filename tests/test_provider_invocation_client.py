@@ -92,6 +92,59 @@ class ProviderInvocationClientTests(unittest.TestCase):
         self.assertEqual(handle.max_bytes, MAX_ENVELOPE_BYTES + 4)
         self.assertEqual(int.from_bytes(handle.payload[:4], "big"), len(handle.payload) - 4)
 
+
+    def test_on_started_callback_is_recorded_before_request_handoff(self):
+        req = request()
+        handle = _Handle()
+        order = []
+
+        def supervisor(argv, launcher, **kwargs):
+            kwargs["on_started"](handle)
+            return ProcessResult(
+                exit_code=0, stdout=framed_result(req), stderr=b"",
+                output_bytes=len(framed_result(req)), timed_out=False,
+                output_limited=False, terminated=False,
+            )
+
+        with (
+            patch("orchestrator.provider_invocation_client.sys.platform", "darwin"),
+            patch("orchestrator.provider_invocation_client.PosixSubprocessLauncher"),
+            patch("orchestrator.provider_invocation_client.supervise_process", side_effect=supervisor),
+        ):
+            launch_provider_invocation(
+                req, "test-secret", cwd=str(Path(__file__).resolve().parents[1]),
+                on_started=lambda: order.append("journal-child-started"),
+            )
+
+        self.assertEqual(order, ["journal-child-started"])
+        self.assertIsNotNone(handle.payload)
+
+    def test_on_started_failure_prevents_request_handoff(self):
+        req = request()
+        handle = _Handle()
+
+        def supervisor(argv, launcher, **kwargs):
+            kwargs["on_started"](handle)
+            return ProcessResult(
+                exit_code=0, stdout=framed_result(req), stderr=b"",
+                output_bytes=len(framed_result(req)), timed_out=False,
+                output_limited=False, terminated=False,
+            )
+
+        with (
+            patch("orchestrator.provider_invocation_client.sys.platform", "darwin"),
+            patch("orchestrator.provider_invocation_client.PosixSubprocessLauncher"),
+            patch("orchestrator.provider_invocation_client.supervise_process", side_effect=supervisor),
+        ):
+            with self.assertRaises(ProviderInvocationLaunchError):
+                launch_provider_invocation(
+                    req, "test-secret", cwd=str(Path(__file__).resolve().parents[1]),
+                    on_started=lambda: (_ for _ in ()).throw(RuntimeError("journal unavailable")),
+                )
+
+        self.assertIsNone(handle.payload)
+        self.assertFalse(handle.closed)
+
     def test_rejects_non_allowlisted_provider_before_process_creation(self):
         req = request()
         invalid = ProviderInvocationRequest(
