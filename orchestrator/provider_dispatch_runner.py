@@ -6,13 +6,12 @@ ambiguous post-start outcomes are durably terminalized as unknown.
 from __future__ import annotations
 
 from collections.abc import Callable
-from pathlib import Path
-
 from .process_supervisor import ProcessCancelled
 from .provider_dispatch import (
     ProviderDispatchPreparationError,
     commit_provider_dispatch,
 )
+from .provider_invocation_envelope import ProviderInvocationResult
 from .provider_invocation_client import (
     ProviderInvocationRun,
     launch_provider_invocation,
@@ -93,10 +92,15 @@ def run_committed_provider_dispatch(
             "Provider child did not produce a trusted result; automatic retry is forbidden."
         ) from exc
 
-    if not isinstance(run, ProviderInvocationRun):
+    if not isinstance(run, ProviderInvocationRun) or not isinstance(run.result, ProviderInvocationResult):
         if child_started:
             journal.record_event(attempt_id, "transport_error_unknown")
         raise ProviderDispatchExecutionError("Provider launcher returned an invalid run object.")
+    try:
+        run.result.validate_for(envelope)
+    except (TypeError, ValueError) as exc:
+        journal.record_event(attempt_id, "transport_error_unknown")
+        raise ProviderDispatchExecutionError("Provider result identity failed parent-side validation.") from exc
     if not child_started:
         raise ProviderDispatchExecutionError(
             "Provider launcher returned without confirming child startup; dispatch remains unresolved."
