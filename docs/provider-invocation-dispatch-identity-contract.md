@@ -65,8 +65,9 @@ The existing `provider_request_events` and reconciliation APIs must remain backw
 
 - `worker_dispatcher` knows the worker ID, but the current `run_worker_fleet_dispatch` / worker-loop boundary must be inspected to ensure the actual claimed `LeaseClaim` (including generation) is passed into the execution path without reconstruction.
 - `resume_claimed_task` already receives the original `LeaseClaim`, renews it, runs a heartbeat, and checks claim ownership before fenced persistence. This is the authoritative source for `worker_id` and `lease_generation`.
-- `execute_current_phase` and `execute_current_role` know the task, phase, role, and exact prompt. They are the natural boundary for an invocation context, but they currently do not receive the lease claim or a persisted execution identity.
-- The saved `TaskRun` currently has no execution ID or monotonic request revision. Before implementation, define a migration-safe way to persist execution lineage and revision. Do not silently use a process-local counter or reconstruct identity after restart.
+- `execute_current_phase` receives `lease_claim` from `resume_claimed_task`, and `run_one_iteration` passes the original claim returned by `claim_next_fenced`. However, `execute_current_phase` currently calls `execute_current_role` without forwarding that claim; `execute_current_role` therefore cannot put `worker_id` or `lease_generation` into `GenerationRequest`. This is a concrete, bounded propagation gap.
+- `execute_current_phase` and `execute_current_role` know the task, phase, role, and exact prompt. They are the natural boundary for an invocation context, but they currently do not receive a persisted execution identity.
+- The saved `TaskRun` currently has no execution ID or monotonic request revision. `SQLiteRunStore` persists task specification, workflow state, assignments, and artifacts only; its schema version is 2. Before implementation, define a migration-safe schema and write protocol for execution lineage and request revision. Do not silently use a process-local counter or reconstruct identity after restart.
 - The gateway currently creates `attempt_id` internally. Refactor the future contract so the parent creates it once, passes it through the request context, and the ledger persists it before launch. The gateway must not replace it.
 
 ## Required transaction and acceptance sequence
@@ -81,6 +82,12 @@ The existing `provider_request_events` and reconciliation APIs must remain backw
 8. Re-check heartbeat and exact lease generation immediately before any artifact/run persistence. Persist through the existing fenced store transaction.
 9. Append exactly one terminal journal event. If terminal persistence fails after provider response, stop and require reconciliation; do not replay automatically.
 10. On timeout/cancel/parent crash/invalid IPC, retain an unresolved attempt and require evidence-backed reconciliation before any retry.
+
+## Audit result — exact current boundary
+
+The original fenced claim already survives the worker-to-controller boundary: `run_one_iteration` obtains it from `claim_next_fenced`, `resume_claimed_task` renews it, starts a heartbeat, and supplies it to `execute_current_phase`. The claim is then used by `require_live_claim` and fenced persistence. The missing hop is specifically `execute_current_phase` → `execute_current_role` → `GenerationRequest`; the claim is not forwarded beyond the phase controller today.
+
+The second blocker is independent: `TaskRun` has no durable execution lineage or request-revision field, and `SQLiteRunStore` schema v2 has no corresponding columns/table. Adding only `worker_id` and `lease_generation` to `GenerationRequest` would therefore create a partially identified invocation and would not satisfy the envelope contract. The next implementation should first define a transactional execution identity/revision record and its migration/recovery semantics, then propagate the already-existing claim through the engine. No provider process integration is authorized by this audit alone.
 
 ## Required tests before integration
 
