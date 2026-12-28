@@ -110,6 +110,42 @@ class WorkerDispatcherTests(unittest.TestCase):
         self.assertEqual(report.workers_failed, 1)
         self.assertTrue(all(closed for _, closed in self.created))
 
+    def test_runtime_cleanup_failure_is_reported_alongside_worker_failure(self):
+        def factory(worker_id):
+            runtime = self.factory(worker_id)
+            def close():
+                runtime.close()
+                raise OSError("cleanup failed")
+            return WorkerRuntime(
+                runtime.gateway, runtime.queue, runtime.store, runtime.approvals,
+                runtime.fleet, close,
+            )
+
+        def fail_iteration(*args, **kwargs):
+            raise RuntimeError("worker failed")
+
+        from orchestrator.worker import run_registered_worker_loop
+        # Keep the worker's primary failure at the dispatcher boundary while
+        # still exercising the runtime's independent cleanup path.
+        original = run_registered_worker_loop
+        import orchestrator.worker_dispatcher as dispatcher_module
+        dispatcher_module.run_registered_worker_loop = fail_iteration
+        try:
+            report = run_worker_fleet_dispatch(
+                ["worker-and-cleanup-fail"], factory,
+                max_iterations_per_worker=1, max_parallel_workers=1,
+                heartbeat_interval_seconds=1,
+            )
+        finally:
+            dispatcher_module.run_registered_worker_loop = original
+
+        result = report.results[0]
+        self.assertIsNone(result.report)
+        self.assertEqual(result.error_code, "RuntimeError")
+        self.assertEqual(result.cleanup_error_code, "OSError")
+        self.assertEqual(report.workers_failed, 1)
+        self.assertEqual(report.workers_succeeded, 0)
+
     def test_runtime_failure_isolated_to_one_worker(self):
         def factory(worker_id):
             if worker_id == "worker-b":
