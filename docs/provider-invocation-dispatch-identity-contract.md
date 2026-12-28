@@ -115,3 +115,61 @@ The second blocker is independent: `TaskRun` has no durable execution lineage or
 ## Remaining implementation gate
 
 Do not connect `ProviderGateway` to `launch_provider_invocation()` until the execution-ID/revision persistence strategy, lease-claim propagation into `GenerationRequest`, terminal-event reconciliation with the legacy request ledger, and remaining migration tests above are implemented and reviewed. The durable identity journal is implemented, but process isolation is not yet active in the standard worker path.
+
+## Proposed migration-safe execution lineage and request revision design
+
+This section is a design decision for review, not a claim that the run-store migration or worker integration is implemented.
+
+### Identity semantics
+
+- **Execution lineage:** one stable opaque execution_id per persisted TaskRun lifecycle. It is created when the run is first durably created, not when a worker claims it and not when a provider call starts. Reclaiming a lease, restarting a worker, or restarting the process must reuse the same execution ID. A genuinely new run lifecycle must receive a new ID.
+- **Request revision:** a content-derived SHA-256 identifier for the canonical role-request snapshot. It is not a process-local counter. Its canonical input is the immutable semantic request: execution ID, task ID, phase, role, provider ID, model ID, prompt bytes, and all generation-affecting parameters (including output limits and relevant structured options). Exclude volatile dispatch fields such as attempt ID, worker ID, lease generation, timestamps, and process identity. Identical semantic requests in the same execution lineage therefore have the same revision; a changed prompt or generation parameter produces a different revision.
+- **Envelope digest:** remains distinct from request revision. It hashes the complete serialized invocation envelope, including attempt and lease identity. The revision identifies what was requested; the envelope digest identifies this exact dispatch.
+
+Canonicalization must be versioned (for example, request_revision_v1) and deterministic: UTF-8 strings, explicit field names, stable key ordering, unambiguous length-delimited or canonical JSON encoding, no implicit defaults, and explicit representation of optional values. A future canonicalization change must use a new version prefix and must not reinterpret old revisions.
+
+### Run-store schema migration
+
+Introduce a dedicated run identity table in SQLiteRunStore schema version 3 rather than adding nullable identity columns to legacy rows and guessing values:
+
+- task_run_execution_identity(task_id TEXT PRIMARY KEY REFERENCES task_runs(task_id), execution_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, identity_version INTEGER NOT NULL CHECK(identity_version = 1)).
+- Insert the task_runs row and its execution identity in the same transaction when a new run is created.
+- Read-back verify both records before the create operation reports success.
+- Treat the identity row as immutable: reject UPDATE and DELETE through triggers or equivalent store-level invariants.
+- On v2→v3 migration, do not manufacture execution IDs for historical runs. Existing rows remain explicitly legacy/unidentified until a controlled recovery or operator-approved new execution lifecycle creates a new identity. A worker must fail closed for isolated provider dispatch if a run has no identity row.
+- A missing identity row for a newly created v3 run is corruption, not a cue to generate an ID during resume.
+
+The migration must be additive, transactional, idempotent under the repository's migration runner, and preserve all existing task-run and artifact rows. Migration tests must cover populated v2 databases, empty databases, repeated initialization, rollback on injected failure, and legacy rows remaining unidentified.
+
+### Revision and dispatch persistence
+
+The immutable dispatch journal remains the source of truth for each provider attempt. Its existing request_revision column stores the versioned content-derived revision. Before commit_dispatch, the parent must:
+
+1. Load the persisted execution ID for the task run.
+2. Build the exact semantic request snapshot and calculate its revision.
+3. Build the complete envelope with the current original LeaseClaim.
+4. Calculate the envelope digest.
+5. Commit the immutable dispatch row and first event atomically, then read back and compare every identity field and digest before spawning.
+
+No prompt or credential is added to the execution identity table or invocation journal. The journal stores only the content-derived revision and envelope digest. The prompt is reconstructed from the current approved run state and compared by recomputing the revision; it is never recovered from the journal.
+
+### Crash and recovery rules
+
+- A worker restart or lease reclaim does not create a new execution ID.
+- A retry with an identical semantic request gets the same request revision but a new attempt ID, new lease binding, and new envelope digest.
+- A changed semantic request gets a new request revision and a new attempt ID.
+- A committed dispatch with no terminal event remains unresolved after restart. Recovery must inspect the journal and require evidence-backed reconciliation; it must never spawn the same attempt again.
+- If the persisted run identity is missing, duplicated, or inconsistent, stop before dispatch and require repair. Never infer identity from task ID, phase, worker name, queue attempt count, or wall-clock time.
+
+### Integration and acceptance gates
+
+Before process isolation is enabled in the standard worker path:
+- Implement and test the schema v3 migration and atomic run-identity creation.
+- Propagate the original LeaseClaim unchanged from execute_current_phase through execute_current_role to GenerationRequest.
+- Add deterministic canonicalization/revision tests (same snapshot stable across restart; any generation-affecting field changes the revision; volatile lease/attempt fields do not).
+- Prove journal commit/read-back occurs before child launch and that journal failure prevents both child launch and provider invocation.
+- Prove stale lease generation rejects child output before any artifact or run-state persistence.
+- Define and test reconciliation between the new invocation journal and legacy provider usage ledger; no double terminal classification or automatic retry.
+- Keep unsupported platforms fail-closed and retain the current Draft PR state until both CI workflows pass on the exact final commit.
+
+Until these gates pass, the existing in-process provider gateway remains the only standard worker execution route; this design does not activate the isolated child process.
