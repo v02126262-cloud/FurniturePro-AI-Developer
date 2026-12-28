@@ -4,7 +4,6 @@ from __future__ import annotations
 import os
 import sys
 
-from .provider_execution import ProviderExecutionContext
 from .provider_invocation_child import ProviderAdapterResponse
 from .provider_invocation_envelope import ProviderInvocationRequest
 from .provider_invocation_process import serve_provider_invocation_once
@@ -29,7 +28,6 @@ class _OpenRouterInvocationAdapter:
         max_tokens = min(4096, max(1, (request.max_output_chars + 3) // 4))
         self._adapter = OpenRouterFreeAdapter(
             model_id=request.model_id,
-            api_key_value=api_key,
             timeout_seconds=_MAX_EXECUTION_SECONDS,
             max_response_bytes=256_000,
             max_tokens=max_tokens,
@@ -41,10 +39,8 @@ class _OpenRouterInvocationAdapter:
             raise ValueError("Provider invocation identity changed after adapter construction.")
         from .providers import GenerationRequest
 
-        execution = ProviderExecutionContext.start(_MAX_EXECUTION_SECONDS)
-        raw = self._adapter.generate_with_context(
+        raw = self._adapter.generate(
             GenerationRequest(role=request.role, prompt=request.prompt),
-            execution,
         )
         return ProviderAdapterResponse(
             text=raw.text,
