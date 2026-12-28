@@ -27,6 +27,7 @@ on:
       - feature/bounded-provider-response-reading
       - feature/typed-worker-process-spec
       - feature/worker-child-bootstrap
+      - feature/supervised-worker-fleet-refresh-3
   workflow_dispatch:
 
 permissions:
