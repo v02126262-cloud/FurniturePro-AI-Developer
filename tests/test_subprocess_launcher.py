@@ -149,7 +149,7 @@ class PosixSubprocessLauncherTests(unittest.TestCase):
                 poll_interval_seconds=0.02,
             )
         self.assertTrue(result.terminated)
-        self.assertTrue(result.timed_out or result.exit_code is not None)
+        self.assertTrue(result.timed_out, "hard deadline did not trigger for a descendant holding inherited pipes")
 
 
     def test_cancellation_stops_process_group(self):
