@@ -168,6 +168,14 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
                 (attempt, "2026-12-29T00:00:01+00:00", "dispatch_committed"),
             )
 
+    def add_invocation_events(self, attempt="attempt-1", events=()):
+        with sqlite3.connect(self.invocation) as db:
+            for event_id, (occurred_at, event_type) in enumerate(events, start=2):
+                db.execute(
+                    "INSERT INTO provider_invocation_events VALUES(?,?,?,?)",
+                    (event_id, attempt, occurred_at, event_type),
+                )
+
     def test_execution_identity_is_required_for_new_provider_dispatch(self):
         self.add_task()
         self.add_run()
@@ -300,6 +308,67 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertIn("provider_attempt_context_changed",
                       {item["code"] for item in report["issues"]})
+
+    def test_invocation_terminal_must_match_legacy_provider_terminal(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider(events=("started", "response_received"))
+        self.add_invocation()
+        self.add_invocation_events(events=(
+            ("2026-12-29T00:00:02+00:00", "child_started"),
+            ("2026-12-29T00:00:03+00:00", "transport_error_unknown"),
+        ))
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("provider_invocation_terminal_mismatch",
+                      {item["code"] for item in report["issues"]})
+
+    def test_isolated_response_requires_matching_legacy_receipt(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider(events=("started",))
+        self.add_invocation()
+        self.add_invocation_events(events=(
+            ("2026-12-29T00:00:02+00:00", "child_started"),
+            ("2026-12-29T00:00:03+00:00", "response_received"),
+        ))
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("provider_invocation_terminal_mismatch",
+                      {item["code"] for item in report["issues"]})
+
+    def test_confirmed_not_received_cannot_override_isolated_response(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider(events=("started", "transport_error_unknown"))
+        self.add_invocation()
+        self.add_invocation_events(events=(
+            ("2026-12-29T00:00:02+00:00", "child_started"),
+            ("2026-12-29T00:00:03+00:00", "response_received"),
+        ))
+        self.add_reconciliation(
+            resolution="confirmed_not_received",
+            reconciled_at="2026-12-29T00:00:04+00:00",
+        )
+        report = self.report()
+        self.assertFalse(report["ok"])
+        codes = {item["code"] for item in report["issues"]}
+        self.assertIn("provider_invocation_terminal_mismatch", codes)
+        self.assertIn("contradictory_provider_reconciliation", codes)
+
+    def test_unknown_invocation_terminal_matches_legacy_ambiguous_terminal(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider(events=("started", "transport_error_unknown"))
+        self.add_invocation()
+        self.add_invocation_events(events=(
+            ("2026-12-29T00:00:02+00:00", "child_started"),
+            ("2026-12-29T00:00:03+00:00", "cancelled_unknown"),
+        ))
+        report = self.report()
+        self.assertTrue(report["ok"], report)
+        item = report["items"][0]
+        self.assertEqual(item["provider_safety"], "manual_reconciliation_required")
 
     def test_provider_dispatch_provider_id_must_match_provider_ledger(self):
         self.add_task()

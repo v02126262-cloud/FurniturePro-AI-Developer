@@ -417,10 +417,14 @@ def inspect_task_resume_state(
 
         if invocation is not None:
             provider_attempts: dict[str, tuple[str | None, str | None, str | None]] = {}
+            provider_event_types_by_attempt: dict[str, list[str]] = {}
             for event in provider_events:
                 provider_attempts[event["attempt_id"]] = (
                     event["task_id"], event["phase"], event["role"],
                     event["provider_id"], event["model_id"],
+                )
+                provider_event_types_by_attempt.setdefault(event["attempt_id"], []).append(
+                    event["event_type"]
                 )
             invocation_events_by_attempt: dict[str, list[sqlite3.Row]] = {}
             for event in invocation_events:
@@ -507,6 +511,39 @@ def inspect_task_resume_state(
                 )
                 if not valid_lifecycle:
                     issues.append({"code": "invalid_invocation_event_sequence", "detail": str(attempt_id)[:80]})
+
+                provider_types = provider_event_types_by_attempt.get(attempt_id, [])
+                provider_terminal = provider_types[-1] if len(provider_types) == 2 else None
+                invocation_terminal = lifecycle[-1] if lifecycle and lifecycle[-1] in terminal_events else None
+                expected_provider_terminal = {
+                    "response_received": "response_received",
+                    "provider_rejected": "provider_rejected",
+                    "transport_error_unknown": "transport_error_unknown",
+                    "cancelled_unknown": "transport_error_unknown",
+                    "child_exit_unknown": "transport_error_unknown",
+                }.get(invocation_terminal)
+                terminal_mismatch = (
+                    expected_provider_terminal is not None
+                    and provider_terminal != expected_provider_terminal
+                ) or (
+                    invocation_terminal is None
+                    and provider_terminal in ("response_received", "provider_rejected")
+                )
+                if terminal_mismatch:
+                    issues.append({
+                        "code": "provider_invocation_terminal_mismatch",
+                        "detail": str(attempt_id)[:80],
+                    })
+                reconciliation = reconciliation_by_attempt.get(attempt_id)
+                if (
+                    reconciliation is not None
+                    and reconciliation["resolution"] == "confirmed_not_received"
+                    and invocation_terminal in ("response_received", "provider_rejected")
+                ):
+                    issues.append({
+                        "code": "contradictory_provider_reconciliation",
+                        "detail": str(attempt_id)[:80],
+                    })
             for attempt_id in invocation_events_by_attempt:
                 if attempt_id not in seen_invocation_attempts:
                     issues.append({"code": "orphan_invocation_event", "detail": str(attempt_id)[:80]})
