@@ -48,3 +48,48 @@ CI #4023 failed because a lease-heartbeat test relied on a fixed sleep and somet
 - **Code/test acceptance on the audited stacked revision:** PASS for the covered single-host Linux implementation and its fail-closed boundaries.
 - **Production acceptance:** NOT COMPLETE. It requires the stacked PR series to be integrated through the project's normal review process, a post-integration CI run, and separate operational validation for the intended deployment environment.
 - **No merge or deployment was performed.** `main` was not modified by this audit.
+
+## Addendum: SQLite lock contention and dispatcher/provider replay audit
+
+**Addendum date:** 2026-12-29  
+**Audited code ancestry:** PR #96 → PR #97 → PR #98, stacked on this document's PR #95 revision.  
+**Latest verified evidence:** PR #98 CI #4047 — SUCCESS; 881 unit tests passed in 4.891s.
+
+### SQLite contention and fail-closed behavior
+
+| Scenario | Evidence | Assessment |
+|---|---|---|
+| Two queue claimers contend for one pending task | `test_concurrent_claimers_cannot_both_acquire_one_task`, `test_two_queue_instances_cannot_claim_same_live_task` | Pass |
+| Lease heartbeat races with expiry/reclaim | `test_expired_claim_cannot_race_reclaim_with_heartbeat_renewal`, `test_claim_waits_for_inflight_lease_renewal_before_reclaiming` | Pass |
+| SQLite writer lock prevents queue reclaim | `test_busy_timeout_failure_rolls_back_claim_without_partial_journal` | Pass; lock failure does not append a false claim/reclaim event |
+| RunStore write fails while SQLite is locked | PR #97; typed error and rollback path | Pass in CI #4044 |
+| Provider invocation journal is locked before dispatch commit | PR #98; `test_sqlite_writer_lock_prevents_dispatch_commit_and_child_launch` | Pass in CI #4047; launcher is not called and no journal event is persisted |
+
+The queue, RunStore and provider invocation journal use separate SQLite connections and, in some configurations, separate database files. Their operations are not one cross-database atomic transaction. Safety therefore depends on explicit fail-closed recovery and reconciliation, not on pretending these stores commit atomically together. The provider dispatch runner commits the immutable dispatch identity before child launch; failure to commit prevents launch. Ambiguous post-start outcomes remain non-retryable until reconciled.
+
+### Dispatcher restart and duplicate provider invocation
+
+The reviewed code and tests establish these safeguards:
+
+- `claim_next` serializes competing claimers with a write transaction; a live task lease cannot be claimed by a second Worker.
+- Lease generation increments on reclaim and fences stale Worker writes and completion attempts.
+- Dispatcher process-crash tests verify that replacement waits for task-lease expiry, reclaims with a higher generation, and does not execute the still-live reclaimed task again.
+- Worker recovery inspects the durable provider request ledger and isolated invocation journal before claiming work, and rechecks after acquiring the exact claim.
+- An unresolved provider request or an isolated child-start without a trusted terminal result blocks the task for manual reconciliation; it does not issue another provider request.
+- A persisted response without its matching saved artifact is also blocked rather than regenerated.
+
+Relevant tests include `test_dispatcher_process_crash_restarts_with_durable_queue_and_fenced_reclaim`, `test_worker_crash_after_isolated_child_start_is_blocked_without_reissue`, `test_worker_crash_after_isolated_response_receipt_is_blocked_without_reissue`, and registered-worker restart variants in `test_worker.py`.
+
+### Remaining boundaries
+
+- This is implementation and deterministic fixture evidence, not a production load test or multi-host SQLite guarantee.
+- SQLite busy timeouts are finite; sustained lock contention can stop a Worker iteration. The safety contract is fail-closed, not guaranteed availability under indefinite contention.
+- Queue, RunStore, legacy provider usage ledger and isolated invocation journal do not form a distributed transaction. Cross-store recovery remains an explicit inspection/reconciliation protocol.
+- The isolated provider child containment backend remains Linux-only. Windows/macOS support has not been demonstrated.
+- No real provider API calls were made; tests use local SQLite fixtures and mocked/offline adapters.
+- PRs #96–#98 remain Draft and unmerged pending the normal integration/review sequence. No changes to `main` or deployment were made.
+
+### Updated disposition
+
+**Covered single-host concurrency, lock-failure and restart/replay safeguards:** PASS for the tested paths and supported Linux isolated-dispatch environment.  
+**Production acceptance:** NOT COMPLETE. Native platform validation, sustained contention/load tests, operational backup/restore drills and post-integration CI remain outstanding.
