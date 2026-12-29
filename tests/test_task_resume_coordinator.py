@@ -200,7 +200,7 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
             model_id="fixture-model",
         )
         report = self.report()
-        self.assertTrue(report["ok"], report["issues"])
+        self.assertTrue(report["ok"], str(report))
 
     def test_artifact_request_revision_must_match_invocation_dispatch(self):
         self.add_task()
@@ -566,7 +566,9 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
         self.add_run()
         with sqlite3.connect(self.runs) as db:
             db.execute(
-                "INSERT INTO artifacts VALUES('a1','task-1','SPECIALIST_ENGINEER','implementation','SPECIALIST_WORK')"
+                """INSERT INTO artifacts
+                   (artifact_id,task_id,role,kind,phase)
+                   VALUES('a1','task-1','SPECIALIST_ENGINEER','implementation','SPECIALIST_WORK')"""
             )
         item = self.report()["items"][0]
         self.assertEqual(item["classification"], "saved_artifacts_available")
@@ -676,7 +678,9 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
         self.add_provider(events=("started", "response_received"))
         with sqlite3.connect(self.runs) as db:
             db.execute(
-                "INSERT INTO artifacts VALUES('a1','task-1','QA_ENGINEER','qa_report','SPECIALIST_WORK')"
+                """INSERT INTO artifacts
+                   (artifact_id,task_id,role,kind,phase)
+                   VALUES('a1','task-1','QA_ENGINEER','qa_report','SPECIALIST_WORK')"""
             )
         item = self.report()["items"][0]
         self.assertEqual(item["classification"], "provider_response_without_artifact")
