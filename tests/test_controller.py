@@ -162,6 +162,33 @@ class ResumableControllerTests(unittest.TestCase):
             )
         self.assertEqual(adapter.calls, 0)
 
+    def test_resume_rejects_artifact_content_tampering_against_handoff_digest(self):
+        first_gateway, _ = make_gateway([coordinator_output()])
+        first = execute_current_phase(self.run, first_gateway, self.store)
+
+        # Simulate an out-of-band database edit after the artifact was sealed
+        # by its handoff event. The normal append-only trigger is deliberately
+        # removed to model direct database tampering.
+        connection = sqlite3.connect(self.store.db_path)
+        try:
+            connection.execute("DROP TRIGGER artifacts_no_update")
+            connection.execute(
+                "UPDATE artifacts SET content='tampered after handoff' WHERE task_id=?",
+                (self.run.task_id,),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        gateway, adapter = make_gateway([lead_output()])
+        with self.assertRaises(ControllerError):
+            resume_task(self.run.task_id, gateway, self.store)
+        self.assertEqual(adapter.calls, 0)
+        self.assertIn(
+            "tampered after handoff",
+            [item.content for item in self.store.load(self.run.task_id).artifacts],
+        )
+
     def test_corrupt_handoff_journal_blocks_provider_call_on_resume(self):
         first_gateway, _ = make_gateway([coordinator_output()])
         first = execute_current_phase(self.run, first_gateway, self.store)
