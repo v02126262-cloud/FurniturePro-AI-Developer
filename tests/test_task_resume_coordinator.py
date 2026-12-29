@@ -73,7 +73,8 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
                 CREATE TABLE provider_request_events(
                     event_id INTEGER PRIMARY KEY, attempt_id TEXT NOT NULL,
                     occurred_at TEXT NOT NULL, provider_id TEXT NOT NULL, model_id TEXT NOT NULL,
-                    task_id TEXT, phase TEXT, role TEXT NOT NULL, event_type TEXT NOT NULL
+                    task_id TEXT, phase TEXT, role TEXT NOT NULL,
+                    execution_id TEXT, request_revision TEXT, event_type TEXT NOT NULL
                 );
                 CREATE TABLE provider_request_reconciliations(
                     attempt_id TEXT PRIMARY KEY, reconciled_at TEXT NOT NULL,
@@ -122,14 +123,15 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
 
     def add_provider(self, attempt="attempt-1", task="task-1", phase="SPECIALIST_WORK",
                      role="SPECIALIST_ENGINEER", provider_id="fixture-provider",
-                     model_id="fixture-model", events=("started",)):
+                     model_id="fixture-model", events=("started",),
+                     execution_id=None, request_revision=None):
         with sqlite3.connect(self.provider) as db:
             for index, event in enumerate(events):
                 occurred_at = datetime(2026, 12, 29, 0, 0, 2 + index, tzinfo=timezone.utc).isoformat()
                 db.execute(
-                    "INSERT INTO provider_request_events(attempt_id,occurred_at,provider_id,model_id,task_id,phase,role,event_type) "
-                    "VALUES(?,?,?,?,?,?,?,?)",
-                    (attempt, occurred_at, provider_id, model_id, task, phase, role, event),
+                    "INSERT INTO provider_request_events(attempt_id,occurred_at,provider_id,model_id,task_id,phase,role,execution_id,request_revision,event_type) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    (attempt, occurred_at, provider_id, model_id, task, phase, role, execution_id, request_revision, event),
                 )
 
     def add_reconciliation(self, attempt="attempt-1", resolution="confirmed_not_received",
@@ -219,6 +221,42 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
         report = self.report()
         self.assertFalse(report["ok"])
         self.assertIn("artifact_invocation_provenance_mismatch",
+                      {item["code"] for item in report["issues"]})
+
+    def test_artifact_attempt_must_match_provider_request_execution_revision(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider(
+            events=("started", "response_received"),
+            execution_id="execution-task-1", request_revision="c" * 64,
+        )
+        self.add_artifact(
+            execution_id="execution-task-1", request_revision="a" * 64,
+            attempt_id="attempt-1", provider_id="fixture-provider",
+            model_id="fixture-model",
+        )
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "artifact_provider_attempt_lineage_mismatch",
+            {item["code"] for item in report["issues"]},
+        )
+
+    def test_provider_attempt_cannot_change_execution_revision_mid_attempt(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider(
+            events=("started", "response_received"),
+            execution_id="execution-task-1", request_revision="a" * 64,
+        )
+        with sqlite3.connect(self.provider) as db:
+            db.execute(
+                "UPDATE provider_request_events SET request_revision=? WHERE event_type='response_received'",
+                ("b" * 64,),
+            )
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("provider_attempt_context_changed",
                       {item["code"] for item in report["issues"]})
 
     def test_artifact_attempt_must_exist_in_provider_ledger(self):
