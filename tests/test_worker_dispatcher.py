@@ -50,7 +50,7 @@ def _crash_dispatcher_after_claim(db_path, marker_path):
     def crash_iteration(worker_id, gateway, queue, store, approvals, **kwargs):
         claim = queue.claim_next_fenced(
             worker_id,
-            lease_seconds=30,
+            lease_seconds=60,
             worker_registration=kwargs["worker_registration"],
             worker_stale_after_seconds=kwargs["worker_stale_after_seconds"],
         )
@@ -366,9 +366,24 @@ class WorkerDispatcherTests(unittest.TestCase):
             replacement = fleet.register(
                 worker_id, now=crashed_at + timedelta(seconds=31),
             )
-            reclaimed = queue.claim_next_fenced(
+            # Worker presence expires first (30s), but the original task lease
+            # remains live for 60s. A replacement registration alone cannot reclaim it.
+            early_claim = queue.claim_next_fenced(
                 worker_id, lease_seconds=30,
                 now=crashed_at + timedelta(seconds=31),
+                worker_registration=replacement,
+                worker_stale_after_seconds=30,
+            )
+            self.assertIsNone(early_claim)
+            self.assertEqual(queue.get(task_id).lease_generation, 1)
+            self.assertEqual(queue.get(task_id).attempts, 1)
+
+            # Keep the replacement process registration live while the separate
+            # task-lease clock reaches its expiry.
+            fleet.heartbeat(replacement, now=crashed_at + timedelta(seconds=60))
+            reclaimed = queue.claim_next_fenced(
+                worker_id, lease_seconds=30,
+                now=crashed_at + timedelta(seconds=61),
                 worker_registration=replacement,
                 worker_stale_after_seconds=30,
             )
@@ -377,12 +392,12 @@ class WorkerDispatcherTests(unittest.TestCase):
             self.assertEqual(reclaimed.lease_generation, 2)
             self.assertEqual(queue.get(task_id).attempts, 2)
             with self.assertRaises(QueueError):
-                queue.finish_claim(old_claim, now=crashed_at + timedelta(seconds=32))
+                queue.finish_claim(old_claim, now=crashed_at + timedelta(seconds=62))
             self.assertEqual(
                 [event.event_type for event in queue.events_for(task_id)],
                 ["enqueued", "claimed", "reclaimed"],
             )
-            fleet.stop(replacement, now=crashed_at + timedelta(seconds=32))
+            fleet.stop(replacement, now=crashed_at + timedelta(seconds=62))
         finally:
             queue.close()
             fleet.close()
