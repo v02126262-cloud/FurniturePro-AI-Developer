@@ -371,6 +371,21 @@ class WorkerFleetTests(unittest.TestCase):
         finally:
             blocker.close()
 
+    def test_heartbeat_startup_failure_joins_thread_before_raising(self):
+        heartbeat = _FleetHeartbeatThread(
+            self.db, WorkerRegistration("worker-startup-failure", 1),
+            stale_after_seconds=30, interval_seconds=0.01,
+        )
+        with patch(
+            "orchestrator.worker_fleet.SQLiteWorkerFleet",
+            side_effect=sqlite3.OperationalError("database unavailable"),
+        ):
+            with self.assertRaises(WorkerFleetError):
+                heartbeat.start()
+
+        self.assertFalse(heartbeat._thread.is_alive())
+        self.assertTrue(heartbeat._ready.is_set())
+
     def test_heartbeat_shutdown_waits_for_inflight_heartbeat_and_closes_registry(self):
         heartbeat_entered = threading.Event()
         release_heartbeat = threading.Event()

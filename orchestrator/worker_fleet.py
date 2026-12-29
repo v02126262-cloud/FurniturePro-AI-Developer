@@ -242,8 +242,21 @@ class _FleetHeartbeatThread:
         self._thread.start()
         if not self._ready.wait(timeout=5):
             self._stop.set()
+            self._thread.join(timeout=max(5.0, self.interval_seconds + 1.0))
+            if self._thread.is_alive():
+                raise WorkerFleetError(
+                    "Fleet heartbeat thread did not stop after initialization timeout."
+                )
             raise WorkerFleetError("Fleet heartbeat thread failed to initialize.")
         if self._error is not None:
+            # _run() signals readiness before its finally block closes the
+            # registry. Join so startup failure never leaks that thread or
+            # returns control before its connection cleanup has completed.
+            self._thread.join(timeout=max(5.0, self.interval_seconds + 1.0))
+            if self._thread.is_alive():
+                raise WorkerFleetError(
+                    "Fleet heartbeat thread did not stop after initialization failure."
+                ) from self._error
             raise WorkerFleetError("Fleet heartbeat thread could not initialize.") from self._error
         return self
 
