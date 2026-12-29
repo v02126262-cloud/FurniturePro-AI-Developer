@@ -1,6 +1,9 @@
 import json
 import sqlite3
 import tempfile
+import subprocess
+import sys
+import textwrap
 from dataclasses import replace
 import unittest
 from pathlib import Path
@@ -210,6 +213,71 @@ class ResumableControllerTests(unittest.TestCase):
         self.assertEqual(len([a for a in self.store.load(self.run.task_id).artifacts if a.role == Role.COORDINATOR]), 2)
         self.assertEqual(resumed.completed_roles, (Role.TECHNICAL_LEAD.value,))
         self.assertEqual(next_adapter.calls, 1)
+
+    def test_process_crash_after_artifact_commit_before_handoff_journal_is_reconciled(self):
+        script = textwrap.dedent(
+            """
+            import json
+            import os
+            import sys
+            from orchestrator.agents import Role
+            from orchestrator.controller import execute_current_phase
+            import orchestrator.controller as controller
+            from orchestrator.dispatcher import create_run
+            from orchestrator.providers import ProviderConfig, ProviderGateway
+            from orchestrator.storage import SQLiteRunStore
+            from orchestrator.task_contract import TaskSpec
+
+            class LocalAdapter:
+                provider_id = "offline"
+                model_id = "fixture"
+                def generate(self, request):
+                    return json.dumps({
+                        "task_record": "Scope captured",
+                        "status_report": "Ready",
+                    })
+
+            store = SQLiteRunStore(sys.argv[1])
+            run = create_run(
+                TaskSpec("Create a bounded feature", "Demo", ("src/feature.py",)),
+                "resume-run-001",
+            )
+            controller._ensure_role_handoff = lambda *args: os._exit(41)
+            gateway = ProviderGateway(
+                ProviderConfig("offline", "fixture", free_tier_only=False),
+                LocalAdapter(),
+            )
+            execute_current_phase(run, gateway, store)
+            os._exit(42)
+            """
+        )
+        completed = subprocess.run(
+            [sys.executable, "-c", script, str(self.store.db_path)],
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(completed.returncode, 41, completed.stderr)
+
+        saved = self.store.load(self.run.task_id)
+        self.assertIsNotNone(saved)
+        self.assertEqual(len(saved.artifacts), 2)
+        from orchestrator.handoff_journal import SQLiteHandoffJournal, verify_handoff_journal
+        with SQLiteHandoffJournal(self.store.db_path) as journal:
+            self.assertEqual(journal.events(self.run.task_id), ())
+        self.assertTrue(verify_handoff_journal(self.store.db_path)["ok"])
+
+        recovery_gateway, adapter = make_gateway([coordinator_output()])
+        recovered = execute_current_phase(saved, recovery_gateway, self.store)
+        self.assertEqual(adapter.calls, 0)
+        self.assertEqual(recovered.completed_roles, ())
+        self.assertEqual(recovered.skipped_roles, (Role.COORDINATOR.value,))
+        with SQLiteHandoffJournal(self.store.db_path) as journal:
+            events = journal.events(self.run.task_id)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["to_agent"], Role.COORDINATOR.value)
+        self.assertEqual(len(self.store.load(self.run.task_id).artifacts), 2)
 
     def test_resume_claimed_queue_task_renews_lease_and_resumes_saved_run(self):
         self.store.save(self.run)
