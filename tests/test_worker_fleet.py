@@ -42,6 +42,36 @@ def _race_capacity_process(db_path, worker_id, start_event, results):
         fleet.close()
 
 
+def _race_old_stop_process(db_path, registration, now, start_event, results):
+    fleet = SQLiteWorkerFleet(db_path, stale_after_seconds=30)
+    try:
+        if not start_event.wait(10):
+            results.put(("timeout", None))
+            return
+        try:
+            fleet.stop(registration, now=now)
+            results.put(("stopped", registration.generation))
+        except WorkerFleetError:
+            results.put(("fenced", registration.generation))
+    finally:
+        fleet.close()
+
+
+def _race_reclaim_process(db_path, worker_id, now, start_event, results):
+    fleet = SQLiteWorkerFleet(db_path, stale_after_seconds=30)
+    try:
+        if not start_event.wait(10):
+            results.put(("timeout", None))
+            return
+        try:
+            registration = fleet.register(worker_id, now=now)
+            results.put(("registered", registration.generation))
+        except WorkerFleetError:
+            results.put(("rejected", None))
+    finally:
+        fleet.close()
+
+
 def _race_old_heartbeat_process(db_path, registration, start_event, results):
     fleet = SQLiteWorkerFleet(db_path, stale_after_seconds=30)
     try:
@@ -184,6 +214,45 @@ class WorkerFleetTests(unittest.TestCase):
         self.assertIn(("registered", 2), outcomes)
         current = self.fleet.list_workers()[0]
         self.assertEqual((current.generation, current.state), (2, "active"))
+
+    def test_reclaim_racing_old_registration_stop_keeps_new_generation_active(self):
+        old = self.fleet.register(
+            "worker-reclaim-stop-race",
+            now=datetime.now(timezone.utc) - timedelta(seconds=60),
+        )
+        race_now = datetime.now(timezone.utc)
+        context = multiprocessing.get_context("spawn")
+        start_event = context.Event()
+        results = context.Queue()
+        old_stop = context.Process(
+            target=_race_old_stop_process,
+            args=(self.db, old, race_now, start_event, results),
+        )
+        reclaim = context.Process(
+            target=_race_reclaim_process,
+            args=(self.db, old.worker_id, race_now, start_event, results),
+        )
+        old_stop.start()
+        reclaim.start()
+        start_event.set()
+        outcomes = [results.get(timeout=15) for _ in range(2)]
+        for process in (old_stop, reclaim):
+            process.join(timeout=15)
+            self.assertFalse(process.is_alive(), "worker race subprocess did not exit")
+            self.assertEqual(process.exitcode, 0)
+
+        self.assertIn(outcomes[0][0], ("stopped", "fenced"))
+        self.assertIn(outcomes[1][0], ("registered", "rejected"))
+        self.assertIn(("registered", old.generation + 1), outcomes)
+        current = self.fleet.list_workers(now=race_now + timedelta(seconds=1))
+        self.assertEqual(len(current), 1)
+        self.assertEqual(
+            (current[0].generation, current[0].state),
+            (old.generation + 1, "active"),
+        )
+        with self.assertRaises(WorkerFleetError):
+            self.fleet.stop(old, now=race_now + timedelta(seconds=2))
+
 
     def test_abrupt_process_death_allows_same_worker_id_restart_after_stale_timeout(self):
         context = multiprocessing.get_context("spawn")
