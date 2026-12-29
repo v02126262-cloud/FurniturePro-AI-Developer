@@ -39,6 +39,7 @@ class WorkerDispatchResult:
     report: WorkerLoopReport | None
     error_code: str | None = None
     cleanup_error_code: str | None = None
+    started: bool = False
 
 
 @dataclass(frozen=True)
@@ -121,6 +122,7 @@ def run_worker_fleet_dispatch(
         runtime = None
         result: WorkerDispatchResult | None = None
         cleanup_error_code = None
+        started = False
         try:
             with runtime_factory_lock:
                 runtime = runtime_factory(worker_id)
@@ -134,6 +136,7 @@ def run_worker_fleet_dispatch(
                 callable(runtime.close),
             )):
                 raise DispatcherError("Worker runtime must own valid SQLite connections and a close callback.")
+            started = True
             report = run_registered_worker_loop(
                 worker_id, runtime.gateway, runtime.queue, runtime.store,
                 runtime.approvals, runtime.fleet,
@@ -147,7 +150,9 @@ def run_worker_fleet_dispatch(
             )
             result = WorkerDispatchResult(worker_id, report)
         except Exception as exc:
-            result = WorkerDispatchResult(worker_id, None, type(exc).__name__)
+            result = WorkerDispatchResult(
+                worker_id, None, type(exc).__name__, started=started
+            )
         finally:
             if runtime is not None and callable(getattr(runtime, "close", None)):
                 try:
@@ -159,7 +164,8 @@ def run_worker_fleet_dispatch(
             result = WorkerDispatchResult(worker_id, None, "WorkerDispatchFailed")
         if cleanup_error_code is not None:
             return WorkerDispatchResult(
-                worker_id, result.report, result.error_code, cleanup_error_code
+                worker_id, result.report, result.error_code, cleanup_error_code,
+                result.started,
             )
         return result
 
@@ -181,7 +187,7 @@ def run_worker_fleet_dispatch(
     reports = [item.report for item in ordered if item.report is not None]
     return FleetDispatchReport(
         workers_requested=len(ids),
-        workers_started=len(reports),
+        workers_started=sum(item.started for item in ordered),
         workers_succeeded=sum(
             item.report is not None and item.error_code is None
             and item.cleanup_error_code is None for item in ordered
