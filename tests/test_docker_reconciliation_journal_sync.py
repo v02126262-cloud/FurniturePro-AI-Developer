@@ -53,8 +53,8 @@ class DockerReconciliationJournalSyncTests(unittest.TestCase):
 
             import hashlib
             raw = (
-                f"{self.candidate.task_id}\\0{self.candidate.worker_id}\\0"
-                f"{self.candidate.lease_generation}\\0{self.candidate.worker_registration_generation}"
+                f"{self.candidate.task_id}\0{self.candidate.worker_id}\0"
+                f"{self.candidate.lease_generation}\0{self.candidate.worker_registration_generation}"
             )
             execution_key = "docker-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
             events = journal.events(execution_key)
