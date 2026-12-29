@@ -69,6 +69,7 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
             db.executescript("""
                 CREATE TABLE provider_request_events(
                     event_id INTEGER PRIMARY KEY, attempt_id TEXT NOT NULL,
+                    provider_id TEXT NOT NULL, model_id TEXT NOT NULL,
                     task_id TEXT, phase TEXT, role TEXT NOT NULL, event_type TEXT NOT NULL
                 );
                 CREATE TABLE provider_request_reconciliations(
@@ -110,12 +111,14 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
             )
 
     def add_provider(self, attempt="attempt-1", task="task-1", phase="SPECIALIST_WORK",
-                     role="SPECIALIST_ENGINEER", events=("started",)):
+                     role="SPECIALIST_ENGINEER", provider_id="fixture-provider",
+                     model_id="fixture-model", events=("started",)):
         with sqlite3.connect(self.provider) as db:
             for event in events:
                 db.execute(
-                    "INSERT INTO provider_request_events(attempt_id,task_id,phase,role,event_type) "
-                    "VALUES(?,?,?,?,?)", (attempt, task, phase, role, event),
+                    "INSERT INTO provider_request_events(attempt_id,provider_id,model_id,task_id,phase,role,event_type) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    (attempt, provider_id, model_id, task, phase, role, event),
                 )
 
     def add_reconciliation(self, attempt="attempt-1", resolution="confirmed_not_received"):
@@ -134,7 +137,8 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
 
     def add_invocation(self, attempt="attempt-1", task="task-1",
                        execution_id="execution-task-1", phase="SPECIALIST_WORK",
-                       role="SPECIALIST_ENGINEER"):
+                       role="SPECIALIST_ENGINEER", provider_id="fixture-provider",
+                       model_id="fixture-model"):
         with sqlite3.connect(self.queue) as db:
             db.execute(
                 """UPDATE queued_tasks SET status='claimed',worker_id='worker-1',
@@ -153,7 +157,7 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
                 """INSERT INTO provider_invocation_dispatches
                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (attempt, task, "worker-1", 1, execution_id, "a" * 64,
-                 phase, "fixture-provider", "fixture-model", role, "b" * 64,
+                 phase, provider_id, model_id, role, "b" * 64,
                  "2026-12-29T00:00:01+00:00"),
             )
             db.execute(
@@ -203,6 +207,41 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
         self.assertIn("invalid_or_duplicate_execution_identity",
                       {item["code"] for item in report["issues"]})
 
+
+    def test_provider_attempt_cannot_change_provider_or_model_mid_attempt(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider()
+        self.add_invocation()
+        with sqlite3.connect(self.provider) as db:
+            db.execute(
+                "INSERT INTO provider_request_events(attempt_id,provider_id,model_id,task_id,phase,role,event_type) "
+                "VALUES('attempt-1','other-provider','fixture-model','task-1','SPECIALIST_WORK','SPECIALIST_ENGINEER','response_received')"
+            )
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("provider_attempt_context_changed",
+                      {item["code"] for item in report["issues"]})
+
+    def test_provider_dispatch_provider_id_must_match_provider_ledger(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider()
+        self.add_invocation(provider_id="different-provider")
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("provider_attempt_dispatch_mismatch",
+                      {item["code"] for item in report["issues"]})
+
+    def test_provider_dispatch_model_id_must_match_provider_ledger(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider()
+        self.add_invocation(model_id="different-model")
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("provider_attempt_dispatch_mismatch",
+                      {item["code"] for item in report["issues"]})
 
     def test_provider_dispatch_worker_must_match_historical_queue_claim(self):
         self.add_task()
@@ -449,8 +488,8 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
         self.add_task()
         with sqlite3.connect(self.provider) as db:
             db.execute(
-                "INSERT INTO provider_request_events(attempt_id,task_id,phase,role,event_type) "
-                "VALUES('bad','task-1',NULL,'QA_ENGINEER','started')"
+                "INSERT INTO provider_request_events(attempt_id,provider_id,model_id,task_id,phase,role,event_type) "
+                "VALUES('bad','fixture-provider','fixture-model','task-1',NULL,'QA_ENGINEER','started')"
             )
         report = self.report()
         self.assertFalse(report["ok"])
