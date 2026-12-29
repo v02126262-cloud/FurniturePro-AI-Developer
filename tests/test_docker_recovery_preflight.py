@@ -412,6 +412,49 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
             self.assertEqual(recovered.evidence_digest, committed.evidence_digest)
             self.assertIsNone(reopened.get(rejected_attempt))
 
+    def test_journal_recovers_committed_wal_data_after_process_crash(self):
+        import subprocess
+        import sys
+
+        db_path = Path(self.temp.name) / "preflight-audit-crash.sqlite"
+        committed_attempt = "b" * 32
+        uncommitted_attempt = "c" * 32
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            committed = journal.record(
+                attempt_id=committed_attempt, plan=self.plan, assessment=self.assessment,
+                outcome="rejected", now=self.now, reason="committed before crash",
+            )
+
+        crash_script = """
+import os
+import sqlite3
+import sys
+connection = sqlite3.connect(sys.argv[1], timeout=10)
+connection.execute("PRAGMA journal_mode=WAL")
+connection.execute("BEGIN IMMEDIATE")
+connection.execute(
+    "INSERT INTO docker_recovery_preflight_events "
+    "(attempt_id,outcome,scope_digest,evidence_digest,event_json,reason,recorded_at) "
+    "VALUES(?,?,?,?,?,?,?)",
+    ("cccccccccccccccccccccccccccccccc", "rejected", "a" * 64, "d" * 64,
+     "{}", "uncommitted crash write", 1),
+)
+os._exit(23)
+"""
+        crashed = subprocess.run(
+            [sys.executable, "-c", crash_script, str(db_path)],
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+        self.assertEqual(crashed.returncode, 23)
+
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as recovered:
+            event = recovered.get(committed_attempt)
+            self.assertIsNotNone(event)
+            self.assertEqual(event.evidence_digest, committed.evidence_digest)
+            self.assertIsNone(recovered.get(uncommitted_attempt))
+
     def test_concurrent_journal_writers_never_create_duplicate_attempts(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier
