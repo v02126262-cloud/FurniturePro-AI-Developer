@@ -332,7 +332,8 @@ def inspect_task_resume_state(
             item = attempts.setdefault(attempt_id, {
                 "task_id": event["task_id"], "phase": event["phase"], "role": event["role"],
                 "provider_id": event["provider_id"], "model_id": event["model_id"],
-                "execution_id": event["execution_id"], "request_revision": event["request_revision"],
+                "execution_id": event["execution_id"] if "execution_id" in event.keys() else None,
+                "request_revision": event["request_revision"] if "request_revision" in event.keys() else None,
                 "events": [], "event_types": [], "last_event_at": None,
             })
             try:
