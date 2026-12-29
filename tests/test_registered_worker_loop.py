@@ -53,6 +53,26 @@ class RegisteredWorkerLoopTests(unittest.TestCase):
                 max_active_workers=1,
             )
 
+
+    def test_registered_loop_passes_generation_guard_into_active_iteration(self):
+        from orchestrator.worker_fleet import WorkerFleetError
+
+        observed = []
+
+        def stale_runner(worker_id, gateway, queue, store, approvals, **kwargs):
+            guard = kwargs.get("worker_presence_guard")
+            self.assertTrue(callable(guard))
+            with self.fleet._connection:
+                self.fleet._connection.execute(
+                    "UPDATE worker_presence SET last_seen_at=? WHERE worker_id=?",
+                    ("2000-01-01T00:00:00+00:00", worker_id),
+                )
+            replacement = self.fleet.register(worker_id)
+            observed.append(replacement.generation)
+            with self.assertRaises(WorkerFleetError):
+                guard()
+            raise WorkerError("stale worker fenced")
+
     def test_registered_loop_rejects_duplicate_live_worker_id(self):
         self.fleet.register("worker-duplicate")
         with self.assertRaises(WorkerError):
