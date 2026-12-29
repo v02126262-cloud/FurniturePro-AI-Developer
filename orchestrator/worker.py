@@ -413,6 +413,8 @@ def run_registered_worker_loop(
 
     if not isinstance(fleet, SQLiteWorkerFleet):
         raise WorkerError("An explicit SQLiteWorkerFleet is required.")
+    if Path(fleet.db_path).expanduser().resolve() != Path(queue.db_path).expanduser().resolve():
+        raise WorkerError("Worker Fleet registry and task queue must share one SQLite database for atomic generation fencing.")
     registration = None
     heartbeat = None
     try:
