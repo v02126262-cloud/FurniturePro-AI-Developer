@@ -92,15 +92,58 @@ class ProviderInvocationClientTests(unittest.TestCase):
         self.assertEqual(handle.max_bytes, MAX_ENVELOPE_BYTES + 4)
         self.assertEqual(int.from_bytes(handle.payload[:4], "big"), len(handle.payload) - 4)
 
-    def test_rejects_control_characters_in_credential_before_process_creation(self):
+
+    def test_on_started_callback_is_recorded_before_request_handoff(self):
         req = request()
-        cwd = str(Path(__file__).resolve().parents[1])
-        for invalid_key in ("test" + chr(13) + "secret", "test" + chr(10) + "secret", "test" + chr(0) + "secret"):
-            with self.subTest(invalid_key=repr(invalid_key)):
-                with patch("orchestrator.provider_invocation_client.PosixSubprocessLauncher") as launcher:
-                    with self.assertRaises(ProviderInvocationLaunchError):
-                        launch_provider_invocation(req, invalid_key, cwd=cwd)
-                launcher.assert_not_called()
+        handle = _Handle()
+        order = []
+
+        def supervisor(argv, launcher, **kwargs):
+            kwargs["on_started"](handle)
+            return ProcessResult(
+                exit_code=0, stdout=framed_result(req), stderr=b"",
+                output_bytes=len(framed_result(req)), timed_out=False,
+                output_limited=False, terminated=False,
+            )
+
+        with (
+            patch("orchestrator.provider_invocation_client.sys.platform", "darwin"),
+            patch("orchestrator.provider_invocation_client.PosixSubprocessLauncher"),
+            patch("orchestrator.provider_invocation_client.supervise_process", side_effect=supervisor),
+        ):
+            launch_provider_invocation(
+                req, "test-secret", cwd=str(Path(__file__).resolve().parents[1]),
+                on_started=lambda: order.append("journal-child-started"),
+            )
+
+        self.assertEqual(order, ["journal-child-started"])
+        self.assertIsNotNone(handle.payload)
+
+    def test_on_started_failure_prevents_request_handoff(self):
+        req = request()
+        handle = _Handle()
+
+        def supervisor(argv, launcher, **kwargs):
+            kwargs["on_started"](handle)
+            return ProcessResult(
+                exit_code=0, stdout=framed_result(req), stderr=b"",
+                output_bytes=len(framed_result(req)), timed_out=False,
+                output_limited=False, terminated=False,
+            )
+
+        with (
+            patch("orchestrator.provider_invocation_client.sys.platform", "darwin"),
+            patch("orchestrator.provider_invocation_client.PosixSubprocessLauncher"),
+            patch("orchestrator.provider_invocation_client.supervise_process", side_effect=supervisor),
+        ):
+            with self.assertRaises(ProviderInvocationLaunchError):
+                launch_provider_invocation(
+                    req, "test-secret", cwd=str(Path(__file__).resolve().parents[1]),
+                    on_started=lambda: (_ for _ in ()).throw(RuntimeError("journal unavailable")),
+                )
+
+        self.assertIsNone(handle.payload)
+        self.assertFalse(handle.closed)
 
     def test_rejects_non_allowlisted_provider_before_process_creation(self):
         req = request()
@@ -137,6 +180,17 @@ class ProviderInvocationClientTests(unittest.TestCase):
                     req, "test-secret", cwd=str(Path(__file__).resolve().parents[1])
                 )
 
+
+
+    def test_rejects_control_characters_in_credential_before_process_creation(self):
+        req = request()
+        cwd = str(Path(__file__).resolve().parents[1])
+        for invalid_key in ("test" + chr(13) + "secret", "test" + chr(10) + "secret", "test" + chr(0) + "secret"):
+            with self.subTest(invalid_key=repr(invalid_key)):
+                with patch("orchestrator.provider_invocation_client.PosixSubprocessLauncher") as launcher:
+                    with self.assertRaises(ProviderInvocationLaunchError):
+                        launch_provider_invocation(req, invalid_key, cwd=cwd)
+                launcher.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()
