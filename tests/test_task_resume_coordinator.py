@@ -15,6 +15,7 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
         self.queue = root / "queue.sqlite"
         self.runs = root / "runs.sqlite"
         self.provider = root / "provider.sqlite"
+        self.invocation = root / "invocation.sqlite"
         self._create_stores()
 
     def tearDown(self):
@@ -41,6 +42,24 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
                 CREATE TABLE artifacts(
                     artifact_id TEXT PRIMARY KEY, task_id TEXT NOT NULL,
                     role TEXT NOT NULL, kind TEXT NOT NULL, phase TEXT NOT NULL
+                );
+                CREATE TABLE task_run_execution_identity(
+                    task_id TEXT PRIMARY KEY, execution_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL, identity_version INTEGER NOT NULL
+                );
+            """)
+        with sqlite3.connect(self.invocation) as db:
+            db.executescript("""
+                CREATE TABLE provider_invocation_dispatches(
+                    attempt_id TEXT PRIMARY KEY, task_id TEXT NOT NULL,
+                    worker_id TEXT NOT NULL, lease_generation INTEGER NOT NULL,
+                    execution_id TEXT NOT NULL, request_revision TEXT NOT NULL,
+                    phase TEXT NOT NULL, provider_id TEXT NOT NULL, model_id TEXT NOT NULL,
+                    role TEXT NOT NULL, request_digest TEXT NOT NULL, created_at TEXT NOT NULL
+                );
+                CREATE TABLE provider_invocation_events(
+                    event_id INTEGER PRIMARY KEY, attempt_id TEXT NOT NULL,
+                    occurred_at TEXT NOT NULL, event_type TEXT NOT NULL
                 );
             """)
         with sqlite3.connect(self.provider) as db:
@@ -71,6 +90,10 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
                 "INSERT INTO task_runs VALUES(?,?,?)",
                 (task_id, json.dumps({"phase": phase}), "[]"),
             )
+            db.execute(
+                "INSERT INTO task_run_execution_identity VALUES(?,?,?,1)",
+                (task_id, "execution-" + task_id, "2026-12-29T00:00:00+00:00"),
+            )
 
     def add_artifact(self, artifact_id="a1", task_id="task-1", role="SPECIALIST_ENGINEER",
                      kind="implementation", phase="SPECIALIST_WORK"):
@@ -98,9 +121,68 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
 
     def report(self, **kwargs):
         return inspect_task_resume_state(
-            self.queue, self.runs, self.provider,
+            self.queue, self.runs, self.provider, invocation_db=self.invocation,
             now=datetime(2026, 12, 19, tzinfo=timezone.utc), **kwargs,
         )
+
+
+    def add_invocation(self, attempt="attempt-1", task="task-1",
+                       execution_id="execution-task-1", phase="SPECIALIST_WORK",
+                       role="SPECIALIST_ENGINEER"):
+        with sqlite3.connect(self.invocation) as db:
+            db.execute(
+                """INSERT INTO provider_invocation_dispatches
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (attempt, task, "worker-1", 1, execution_id, "a" * 64,
+                 phase, "fixture-provider", "fixture-model", role, "b" * 64,
+                 "2026-12-29T00:00:00+00:00"),
+            )
+            db.execute(
+                "INSERT INTO provider_invocation_events VALUES(1,?,?,?)",
+                (attempt, "2026-12-29T00:00:00+00:00", "dispatch_committed"),
+            )
+
+    def test_execution_identity_is_required_for_new_provider_dispatch(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider()
+        self.add_invocation()
+        with sqlite3.connect(self.runs) as db:
+            db.execute("DELETE FROM task_run_execution_identity WHERE task_id='task-1'")
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("provider_execution_identity_mismatch",
+                      {item["code"] for item in report["issues"]})
+
+    def test_provider_invocation_execution_identity_must_match_saved_run(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider()
+        self.add_invocation(execution_id="execution-from-another-run")
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["reason"], "cross_store_validation_failed")
+        self.assertIn("provider_execution_identity_mismatch",
+                      {item["code"] for item in report["issues"]})
+
+    def test_duplicate_execution_identity_across_runs_fails_closed(self):
+        self.add_task("task-1")
+        self.add_run("task-1")
+        self.add_task("task-2")
+        self.add_run("task-2")
+        with sqlite3.connect(self.runs) as db:
+            db.execute(
+                "UPDATE task_run_execution_identity SET execution_id='shared-execution' "
+                "WHERE task_id='task-1'"
+            )
+            db.execute(
+                "UPDATE task_run_execution_identity SET execution_id='shared-execution' "
+                "WHERE task_id='task-2'"
+            )
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("invalid_or_duplicate_execution_identity",
+                      {item["code"] for item in report["issues"]})
 
     def test_pending_without_provider_attempt_is_dispatchable(self):
         self.add_task()
