@@ -77,7 +77,16 @@ def _provider_recovery_report(gateway, queue, store):
     from .task_resume_coordinator import inspect_task_resume_state
     if Path(queue.db_path).expanduser().resolve() != Path(store.db_path).expanduser().resolve():
         raise WorkerError("Queue and run store must share one SQLite database for recovery inspection.")
-    report = inspect_task_resume_state(queue.db_path, store.db_path, provider_db)
+    invocation_journal = getattr(adapter, "journal", None)
+    invocation_db = getattr(invocation_journal, "db_path", None)
+    if getattr(adapter, "requires_durable_request_journal", False) and (
+        not isinstance(invocation_db, (str, Path)) or not str(invocation_db).strip()
+    ):
+        raise WorkerError("Isolated provider invocation journal has no inspectable database path.")
+    report = inspect_task_resume_state(
+        queue.db_path, store.db_path, provider_db,
+        invocation_db=invocation_db,
+    )
     if not report.get("ok"):
         raise WorkerError("Provider recovery inspection failed closed; no task was claimed.")
     return report
