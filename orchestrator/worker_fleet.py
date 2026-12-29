@@ -265,7 +265,14 @@ class _FleetHeartbeatThread:
             self._ready.set()
         finally:
             if registry is not None:
-                registry.close()
+                try:
+                    registry.close()
+                except Exception as exc:
+                    # Preserve an earlier heartbeat/initialization failure, but
+                    # never report a clean shutdown when connection cleanup failed.
+                    if self._error is None:
+                        self._error = exc
+                    self._stop.set()
 
     def require_live(self) -> None:
         if self._error is not None:
