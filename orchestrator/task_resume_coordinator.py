@@ -363,6 +363,26 @@ def inspect_task_resume_state(
                     if attempt_id in reconciliation_by_attempt else None,
             })
 
+        for attempt_id, reconciliation in reconciliation_by_attempt.items():
+            attempt = attempts.get(attempt_id)
+            if attempt is None:
+                issues.append({
+                    "code": "orphan_provider_reconciliation",
+                    "detail": str(attempt_id)[:80],
+                })
+                continue
+            if (
+                reconciliation["resolution"] == "confirmed_not_received"
+                and any(
+                    event_type in ("response_received", "provider_rejected")
+                    for event_type in attempt["event_types"]
+                )
+            ):
+                issues.append({
+                    "code": "contradictory_provider_reconciliation",
+                    "detail": str(attempt_id)[:80],
+                })
+
         if invocation is not None:
             provider_attempts: dict[str, tuple[str | None, str | None, str | None]] = {}
             for event in provider_events:
