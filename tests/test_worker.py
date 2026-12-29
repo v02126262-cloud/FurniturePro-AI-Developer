@@ -1273,6 +1273,146 @@ class WorkerIsolatedDispatchCrashTests(unittest.TestCase):
             fleet.close()
 
 
+    def test_registered_worker_restart_after_child_start_before_journal_commit_blocks_reissue(self):
+        from datetime import datetime, timedelta, timezone
+        from orchestrator.worker import run_one_iteration, run_registered_worker_loop
+        from orchestrator.worker_fleet import SQLiteWorkerFleet
+
+        task_id = "worker-fleet-child-start-journal-gap"
+        worker_id = "worker-fleet-child-start-journal-gap"
+        spec = TaskSpec(
+            "Verify recovery when a child starts but the durable child-start event is not committed.",
+            "AI Developer",
+            ("orchestrator/worker.py",),
+        )
+        run = create_run(spec, task_id)
+        self.store.save(run)
+        self.queue.enqueue(task_id, {
+            "task": spec.task, "project": spec.project,
+            "allowed_paths": list(spec.allowed_paths),
+        })
+        self.approvals.record_decision(
+            task_id, ApprovalStage.INTAKE, "human-reviewer",
+            scope_fingerprint(spec), True,
+        )
+        with SQLiteProviderUsageLedger(self.provider_db):
+            pass
+
+        script = textwrap.dedent(
+            """
+            import os
+            import sys
+            from orchestrator.approvals import SQLiteApprovalLedger
+            from orchestrator.isolated_provider_adapter import IsolatedOpenRouterAdapter
+            from orchestrator.provider_invocation_journal import SQLiteProviderInvocationJournal
+            from orchestrator.provider_usage import SQLiteProviderUsageLedger
+            from orchestrator.providers import ProviderConfig, ProviderGateway
+            from orchestrator.storage import SQLiteRunStore
+            from orchestrator.task_queue import SQLiteTaskQueue
+            from orchestrator.worker import run_registered_worker_loop
+            from orchestrator.worker_fleet import SQLiteWorkerFleet
+            import orchestrator.provider_dispatch_runner as dispatch_runner
+
+            original_record_event = SQLiteProviderInvocationJournal.record_event
+
+            def crash_before_child_started_commit(self, attempt_id, event_type, **kwargs):
+                if event_type == "child_started":
+                    os._exit(34)
+                return original_record_event(self, attempt_id, event_type, **kwargs)
+
+            SQLiteProviderInvocationJournal.record_event = crash_before_child_started_commit
+
+            def child_started_but_parent_lost(request, api_key, **kwargs):
+                # The launcher has crossed its child-start boundary. The callback
+                # simulates parent death before that fact reaches the durable journal.
+                kwargs["on_started"]()
+                os._exit(35)
+
+            dispatch_runner.launch_provider_invocation = child_started_but_parent_lost
+            queue = SQLiteTaskQueue(sys.argv[1])
+            store = SQLiteRunStore(sys.argv[1])
+            approvals = SQLiteApprovalLedger(sys.argv[1])
+            provider_ledger = SQLiteProviderUsageLedger(sys.argv[2])
+            invocation_journal = SQLiteProviderInvocationJournal(sys.argv[3])
+            fleet = SQLiteWorkerFleet(sys.argv[1], stale_after_seconds=15)
+            adapter = IsolatedOpenRouterAdapter(
+                "openai/gpt-oss-120b:free", invocation_journal, cwd=os.getcwd()
+            )
+            gateway = ProviderGateway(
+                ProviderConfig("openrouter", "openai/gpt-oss-120b:free", free_tier_only=False),
+                adapter, telemetry_ledger=provider_ledger,
+            )
+            run_registered_worker_loop(
+                sys.argv[4], gateway, queue, store, approvals, fleet,
+                max_iterations=1, heartbeat_interval_seconds=1,
+            )
+            os._exit(36)
+            """
+        )
+        env = dict(__import__("os").environ)
+        env["OPENROUTER_API_KEY"] = "test-only-not-a-real-credential"
+        completed = subprocess.run(
+            [
+                sys.executable, "-c", script, self.db, self.provider_db,
+                self.invocation_db, worker_id,
+            ],
+            cwd=Path(__file__).resolve().parents[1],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(completed.returncode, 34, completed.stderr)
+
+        fleet = SQLiteWorkerFleet(self.db, stale_after_seconds=15)
+        recovery_ledger = SQLiteProviderUsageLedger(self.provider_db)
+        invocation_journal = SQLiteProviderInvocationJournal(self.invocation_db)
+        recovery_gateway = ProviderGateway(
+            ProviderConfig("offline", "fixture", free_tier_only=False),
+            NeverCalledGateway(), telemetry_ledger=recovery_ledger,
+        )
+        future = datetime.now(timezone.utc) + timedelta(days=1)
+        try:
+            self.assertEqual(fleet.mark_stale(now=future), 1)
+            request_events = recovery_ledger.list_request_events(
+                task_id=task_id, phase=run.workflow.phase.value
+            )
+            self.assertEqual([event["event_type"] for event in request_events], ["started"])
+            attempt_id = request_events[0]["attempt_id"]
+            self.assertEqual(
+                [event["event_type"] for event in invocation_journal.list_events(attempt_id)],
+                ["dispatch_committed"],
+            )
+
+            def restart_iteration(worker_id, gateway, queue, store, approvals, **kwargs):
+                return run_one_iteration(
+                    worker_id, gateway, queue, store, approvals, now=future, **kwargs
+                )
+
+            report = run_registered_worker_loop(
+                worker_id, recovery_gateway, self.queue, self.store, self.approvals,
+                fleet, max_iterations=1, heartbeat_interval_seconds=1,
+                iteration_runner=restart_iteration,
+            )
+            self.assertEqual(report.blocked, 1)
+            self.assertEqual(self.queue.get(task_id).status, QueueStatus.BLOCKED)
+            self.assertEqual(fleet.list_workers()[0].generation, 2)
+            self.assertEqual(
+                [event["event_type"] for event in recovery_ledger.list_request_events(
+                    task_id=task_id, phase=run.workflow.phase.value
+                )],
+                ["started"],
+            )
+            self.assertEqual(
+                [event["event_type"] for event in invocation_journal.list_events(attempt_id)],
+                ["dispatch_committed"],
+            )
+            self.assertEqual(self.store.load(task_id).artifacts, ())
+        finally:
+            invocation_journal.close()
+            recovery_ledger.close()
+            fleet.close()
+
     def test_registered_worker_restart_after_isolated_child_start_crash_blocks_reissue(self):
         from datetime import datetime, timedelta, timezone
         from orchestrator.worker import run_one_iteration, run_registered_worker_loop
