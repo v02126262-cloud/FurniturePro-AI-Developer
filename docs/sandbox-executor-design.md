@@ -50,3 +50,8 @@ Queue-correlated dry-run plans can be persisted through a separate journal bridg
 ## Live-container recovery assessment (no actions)
 
 A separate read-only assessment now classifies `created`, `running`, `paused`, and `restarting` app-owned containers against task and Worker Fleet generations. An exact, unexpired task lease plus the exact active/fresh worker registration is reported as currently owned. Expired, superseded, or stale fences are surfaced only as `approval_required` recommendations with exact daemon/container identity, both observed generations, current database generations, state, heartbeat evidence, and a stable fingerprint. Missing rows, malformed or future generations, inconsistent owners, and future timestamps fail closed. The plan always carries `requires_explicit_approval`, contains no actions, and never invokes Docker. This is not a stop/remove implementation or approval token.
+
+
+## Exact-target Docker recovery approval ledger
+
+A separate append-only approval ledger can record a human decision for one `stop_remove` scope. The scope digest binds the pinned daemon ID, full container ID, task ID, worker ID, both execution generations, live container state, and the complete dry-run plan fingerprint. Approval expires after a bounded interval (30–900 seconds); a later rejection supersedes an earlier approval, and any changed target or generation produces a different digest. The ledger only records and verifies decisions. It does not revalidate live queue ownership, issue a Docker command, or authorize a caller to skip the mandatory final revalidation immediately before a future mutation.
