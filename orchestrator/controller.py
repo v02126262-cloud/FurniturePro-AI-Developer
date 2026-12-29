@@ -72,7 +72,7 @@ def _require_journal_for_existing_artifacts(store) -> None:
 
 def _verify_artifact_execution_lineage(run: TaskRun, execution_id: str | None) -> None:
     """Reject partially provenanced or cross-execution artifacts before resume."""
-    by_role: dict[object, tuple[object, ...]] = {}
+    by_role_phase: dict[tuple[object, object], tuple[object, ...]] = {}
     for artifact in run.artifacts:
         fields = (
             artifact.execution_id, artifact.request_revision,
@@ -97,7 +97,8 @@ def _verify_artifact_execution_lineage(run: TaskRun, execution_id: str | None) -
             artifact.execution_id, artifact.request_revision, artifact.attempt_id,
             artifact.provider_id, artifact.model_id,
         )
-        previous = by_role.setdefault(artifact.role, lineage)
+        role_phase = (artifact.phase, artifact.role)
+        previous = by_role_phase.setdefault(role_phase, lineage)
         if previous != lineage:
             raise ControllerError("Saved artifacts for one role span multiple provider attempts or revisions; refusing resume.")
 
