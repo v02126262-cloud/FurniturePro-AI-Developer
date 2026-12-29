@@ -231,6 +231,14 @@ def run_one_iteration(
             claim.task_id, worker_id, "PHASE_EXECUTED", phase_execution=execution
         )
     except ProviderFailure as exc:
+        if worker_presence_guard is not None:
+            try:
+                worker_presence_guard()
+            except Exception:
+                return WorkerIteration(
+                    claim.task_id, worker_id, "BLOCKED",
+                    reason_code="WorkerPresenceLost",
+                )
         # Only a typed, confirmed provider rejection can enter bounded retry.
         try:
             decision = queue.schedule_provider_failure(claim, exc)
@@ -253,6 +261,14 @@ def run_one_iteration(
             reason_code=decision.reason,
         )
     except Exception as exc:
+        if worker_presence_guard is not None:
+            try:
+                worker_presence_guard()
+            except Exception:
+                return WorkerIteration(
+                    claim.task_id, worker_id, "BLOCKED",
+                    reason_code="WorkerPresenceLost",
+                )
         # Exact claim fencing prevents a stale worker from blocking a reclaimed task.
         try:
             queue.block_claim(claim, reason="Worker iteration failed: " + type(exc).__name__)
