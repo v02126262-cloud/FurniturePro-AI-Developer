@@ -232,6 +232,8 @@ def run_one_iteration(
             learning_ledger, learning_scope, lease_seconds=lease_seconds,
             now=now, lease_claim=claim,
             worker_presence_guard=worker_presence_guard,
+            worker_registration=worker_registration,
+            worker_stale_after_seconds=worker_stale_after_seconds,
         )
         return WorkerIteration(
             claim.task_id, worker_id, "PHASE_EXECUTED", phase_execution=execution
