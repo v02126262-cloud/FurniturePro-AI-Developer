@@ -1,7 +1,10 @@
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
+import subprocess
+import sys
 import tempfile
+import textwrap
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -25,6 +28,53 @@ class SQLiteTaskQueueTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_abrupt_process_exit_rolls_back_claim_and_queue_event(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("crash-claim", TASK, now=self.now)
+
+        script = textwrap.dedent(
+            """
+            import os
+            import sys
+            from datetime import datetime, timezone
+
+            from orchestrator.task_queue import SQLiteTaskQueue
+
+            queue = SQLiteTaskQueue(sys.argv[1])
+            def crash_before_event(*args, **kwargs):
+                os._exit(24)
+            queue._append_event = crash_before_event
+            queue.claim_next(
+                "worker-crash",
+                now=datetime(2026, 12, 18, 12, 1, tzinfo=timezone.utc),
+            )
+            """
+        )
+        completed = subprocess.run(
+            [sys.executable, "-c", script, str(self.path)],
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+
+        self.assertEqual(completed.returncode, 24, completed.stderr)
+        with SQLiteTaskQueue(self.path) as reopened:
+            task = reopened.get("crash-claim")
+            self.assertEqual(task.status, QueueStatus.PENDING)
+            self.assertIsNone(task.worker_id)
+            self.assertIsNone(task.lease_until)
+            self.assertEqual(task.attempts, 0)
+            self.assertEqual(task.lease_generation, 0)
+            self.assertEqual(
+                [event.event_type for event in reopened.events_for("crash-claim")],
+                ["enqueued"],
+            )
+            self.assertEqual(
+                reopened._connection.execute("PRAGMA integrity_check").fetchone()[0],
+                "ok",
+            )
 
     def test_claim_prefers_higher_priority_then_fifo_and_keeps_legacy_default(self):
         with SQLiteTaskQueue(self.path) as queue:
