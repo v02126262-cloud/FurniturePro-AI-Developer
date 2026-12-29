@@ -302,6 +302,8 @@ class ProviderGateway:
                     role=request.role,
                     task_id=request.task_id,
                     phase=request.phase,
+                    execution_id=request.execution_id,
+                    request_revision=request.request_revision,
                 )
             except (ProviderUsageLedgerError, ValueError) as exc:
                 raise ProviderError("Provider request start could not be durably recorded; network call was not started.") from exc
