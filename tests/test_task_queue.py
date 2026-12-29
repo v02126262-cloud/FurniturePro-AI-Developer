@@ -844,12 +844,6 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             }
             self.assertIn("reason", columns)
 
-
-
-if __name__ == "__main__":
-    unittest.main()
-
-
     def test_claim_waits_for_inflight_lease_renewal_before_reclaiming(self):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("task-lock-renewal", TASK, now=self.now)
@@ -933,3 +927,7 @@ if __name__ == "__main__":
                 if blocker.in_transaction:
                     blocker.rollback()
                 blocker.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
