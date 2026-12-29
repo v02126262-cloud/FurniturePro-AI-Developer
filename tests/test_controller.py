@@ -4,6 +4,7 @@ import tempfile
 import subprocess
 import sys
 import textwrap
+from datetime import datetime, timedelta, timezone
 from dataclasses import replace
 import unittest
 from pathlib import Path
@@ -506,6 +507,92 @@ class ResumableControllerTests(unittest.TestCase):
         self.assertEqual(adapter.calls, 1)
         self.assertEqual(saved.artifacts, ())
         self.assertEqual(guard_calls, 4)
+
+    def test_old_live_worker_cannot_persist_provider_output_after_lease_reclaim(self):
+        from orchestrator.worker_fleet import SQLiteWorkerFleet
+
+        worker_id = "worker-live-stale-lease"
+        queue = SQLiteTaskQueue(Path(self.store.db_path))
+        approvals = SQLiteApprovalLedger(Path(self.store.db_path))
+        fleet = SQLiteWorkerFleet(Path(self.store.db_path), stale_after_seconds=30)
+        try:
+            self.store.save(self.run)
+            queue.enqueue(self.run.task_id, {
+                "task": self.run.spec.task,
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            approvals.record_decision(
+                self.run.task_id, ApprovalStage.INTAKE, "human-reviewer",
+                scope_fingerprint(self.run.spec), True,
+            )
+            original_registration = fleet.register(worker_id)
+            original_claim = queue.claim_next_fenced(
+                worker_id, lease_seconds=30,
+                worker_registration=original_registration,
+                worker_stale_after_seconds=30,
+            )
+
+            class ReclaimDuringProviderAdapter(SequenceAdapter):
+                def generate(adapter_self, request):
+                    response = super().generate(request)
+                    stale_stamp = (
+                        datetime.now(timezone.utc) - timedelta(seconds=60)
+                    ).isoformat()
+                    fleet._connection.execute(
+                        "UPDATE worker_presence SET last_seen_at=? WHERE worker_id=?",
+                        (stale_stamp, worker_id),
+                    )
+                    fleet._connection.commit()
+                    replacement_registration = fleet.register(worker_id)
+                    expired = (
+                        datetime.now(timezone.utc) - timedelta(seconds=1)
+                    ).isoformat()
+                    queue._connection.execute(
+                        "UPDATE queued_tasks SET lease_until=? WHERE task_id=?",
+                        (expired, self.run.task_id),
+                    )
+                    queue._connection.commit()
+                    replacement_claim = queue.claim_next_fenced(
+                        worker_id, lease_seconds=30,
+                        worker_registration=replacement_registration,
+                        worker_stale_after_seconds=30,
+                    )
+                    self.assertIsNotNone(replacement_claim)
+                    self.assertEqual(
+                        replacement_claim.lease_generation,
+                        original_claim.lease_generation + 1,
+                    )
+                    adapter_self.replacement_claim = replacement_claim
+                    return response
+
+            adapter = ReclaimDuringProviderAdapter([coordinator_output()])
+            gateway = ProviderGateway(ProviderConfig(
+                "offline", "fixture", max_requests_per_run=10,
+                max_input_chars=20_000, max_output_chars=8_000,
+                max_total_chars_per_run=60_000, free_tier_only=False,
+            ), adapter)
+
+            with self.assertRaises(ControllerError):
+                resume_claimed_task(
+                    self.run.task_id, worker_id, gateway, queue, self.store,
+                    approvals, lease_seconds=30,
+                    lease_claim=original_claim,
+                    worker_registration=original_registration,
+                    worker_stale_after_seconds=30,
+                )
+
+            self.assertEqual(adapter.calls, 1)
+            self.assertEqual(self.store.load(self.run.task_id).artifacts, ())
+            self.assertEqual(queue.get(self.run.task_id).status, QueueStatus.CLAIMED)
+            self.assertEqual(
+                queue.assert_claim(adapter.replacement_claim).lease_generation,
+                original_claim.lease_generation + 1,
+            )
+        finally:
+            fleet.close()
+            approvals.close()
+            queue.close()
 
     def test_queued_task_requires_explicit_intake_approval_before_provider_call(self):
         queue = SQLiteTaskQueue(Path(self.store.db_path))
