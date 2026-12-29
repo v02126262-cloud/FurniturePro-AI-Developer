@@ -395,6 +395,7 @@ class SQLiteTaskQueue:
         now: datetime | None = None,
         capabilities: tuple[str, ...] | frozenset[str] | list[str] | set[str] = (),
         roles: tuple[str, ...] | frozenset[str] | list[str] | set[str] = (),
+        worker_registration=None, worker_stale_after_seconds: int | None = None,
     ) -> QueuedTask | None:
         """Atomically claim oldest pending or expired task eligible for this worker."""
         if not isinstance(worker_id, str) or not worker_id.strip() or len(worker_id) > MAX_WORKER_ID_CHARS:
@@ -406,6 +407,24 @@ class SQLiteTaskQueue:
         lease = (moment + timedelta(seconds=lease_seconds)).isoformat()
         try:
             self._connection.execute("BEGIN IMMEDIATE")
+            if worker_registration is not None:
+                registered_id = getattr(worker_registration, "worker_id", None)
+                generation = getattr(worker_registration, "generation", None)
+                if (registered_id != worker_id or not isinstance(generation, int)
+                        or isinstance(generation, bool) or generation < 1
+                        or not isinstance(worker_stale_after_seconds, int)
+                        or isinstance(worker_stale_after_seconds, bool)
+                        or not 15 <= worker_stale_after_seconds <= 86_400):
+                    raise QueueError("A valid worker registration and stale timeout are required for fenced claiming.")
+                presence = self._connection.execute(
+                    "SELECT generation,state,last_seen_at FROM worker_presence WHERE worker_id=?",
+                    (worker_id,),
+                ).fetchone()
+                cutoff = (moment - timedelta(seconds=worker_stale_after_seconds)).isoformat()
+                if (presence is None or presence["state"] != "active"
+                        or presence["generation"] != generation
+                        or presence["last_seen_at"] <= cutoff):
+                    raise QueueError("Worker Fleet registration was superseded or stale; task claim refused.")
             if (isinstance(capabilities, (str, bytes)) or isinstance(roles, (str, bytes))
                     or not isinstance(capabilities, (tuple, list, set, frozenset))
                     or not isinstance(roles, (tuple, list, set, frozenset))):
@@ -462,8 +481,17 @@ class SQLiteTaskQueue:
             self._connection.rollback()
             raise QueueError(f"Could not claim queued task: {type(exc).__name__}") from exc
 
-    def claim_next_fenced(self, worker_id: str, *, lease_seconds: int = 900, now: datetime | None = None, capabilities=(), roles=()) -> LeaseClaim | None:
-        task = self.claim_next(worker_id, lease_seconds=lease_seconds, now=now, capabilities=capabilities, roles=roles)
+    def claim_next_fenced(
+        self, worker_id: str, *, lease_seconds: int = 900,
+        now: datetime | None = None, capabilities=(), roles=(),
+        worker_registration=None, worker_stale_after_seconds: int | None = None,
+    ) -> LeaseClaim | None:
+        task = self.claim_next(
+            worker_id, lease_seconds=lease_seconds, now=now,
+            capabilities=capabilities, roles=roles,
+            worker_registration=worker_registration,
+            worker_stale_after_seconds=worker_stale_after_seconds,
+        )
         if task is None:
             return None
         return LeaseClaim(task.task_id, worker_id, task.lease_generation, task.lease_until)
