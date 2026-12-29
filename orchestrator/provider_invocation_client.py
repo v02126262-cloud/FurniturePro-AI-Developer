@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 import os
+import platform
 import sys
 from typing import Callable
 import struct
@@ -87,8 +88,17 @@ def launch_provider_invocation(
         raise ValueError("cwd must resolve to the trusted package root.") from None
     if requested_root != trusted_root:
         raise ValueError("cwd must resolve to the trusted package root.")
-    if os.name != "posix":
-        raise ProviderInvocationLaunchError("Provider child launcher currently requires POSIX.")
+    # Parent-death cleanup is a hard safety requirement, not an optional
+    # optimization. The current implementation depends on Linux PDEATHSIG
+    # plus an architecture-specific seccomp process-group guard.
+    if not sys.platform.startswith("linux") or os.name != "posix":
+        raise ProviderInvocationLaunchError(
+            "Provider child isolation currently requires supported Linux; macOS and Windows fail closed."
+        )
+    if platform.machine().lower() not in {"x86_64", "amd64", "aarch64", "arm64"}:
+        raise ProviderInvocationLaunchError(
+            "Provider child isolation is unavailable on this Linux architecture."
+        )
     environment = {"OPENROUTER_API_KEY": api_key}
     if sys.platform.startswith("linux"):
         identity = current_linux_parent_thread_identity()

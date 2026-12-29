@@ -69,8 +69,6 @@ class RegisteredWorkerLoopTests(unittest.TestCase):
             other_fleet.close()
 
     def test_registered_loop_passes_generation_guard_into_active_iteration(self):
-        from orchestrator.worker_fleet import WorkerFleetError
-
         from orchestrator.worker import run_one_iteration
         observed = []
 
@@ -98,7 +96,26 @@ class RegisteredWorkerLoopTests(unittest.TestCase):
                     worker_id, gateway, queue, store, approvals, **kwargs
                 )
             self.assertEqual(queue.get("generation-guard-task").status.value, "pending")
+            self.fleet.stop(replacement)
             raise WorkerError("stale worker fenced")
+
+        with self.assertRaisesRegex(WorkerError, "stale worker fenced"):
+            run_registered_worker_loop(
+                "worker-generation-guard", NeverCalledGateway(),
+                self.queue, self.store, self.approvals, self.fleet,
+                max_iterations=1, heartbeat_interval_seconds=1,
+                sleeper=lambda _: None, iteration_runner=stale_runner,
+            )
+
+        self.assertEqual(observed, [2])
+        self.assertEqual(
+            self.queue.get("generation-guard-task").status.value,
+            "pending",
+        )
+        presence = self.fleet.list_workers()
+        self.assertEqual(len(presence), 1)
+        self.assertEqual(presence[0].generation, 2)
+        self.assertEqual(presence[0].state, "stopped")
 
     def test_registered_loop_rejects_duplicate_live_worker_id(self):
         self.fleet.register("worker-duplicate")
