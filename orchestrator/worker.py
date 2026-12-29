@@ -177,7 +177,7 @@ def run_one_iteration(
         _handoff_recovery_check(store)
     except WorkerError:
         try:
-            queue.block_claim(claim, reason="Handoff journal verification failed after claim.")
+            queue.block_claim(claim, reason="Handoff journal verification failed after claim.", worker_registration=worker_registration, worker_stale_after_seconds=worker_stale_after_seconds)
         except QueueError:
             pass
         return WorkerIteration(
@@ -196,6 +196,8 @@ def run_one_iteration(
                 queue.block_claim(
                     claim,
                     reason="Post-claim recovery inspection failed; manual inspection is required.",
+                    worker_registration=worker_registration,
+                    worker_stale_after_seconds=worker_stale_after_seconds,
                 )
             except QueueError:
                 pass
@@ -206,7 +208,7 @@ def run_one_iteration(
         item = _recovery_item(recovery_report, claim.task_id)
         if item is None:
             try:
-                queue.block_claim(claim, reason="Recovery inspection did not find the claimed task.")
+                queue.block_claim(claim, reason="Recovery inspection did not find the claimed task.", worker_registration=worker_registration, worker_stale_after_seconds=worker_stale_after_seconds)
             except QueueError:
                 pass
             return WorkerIteration(
@@ -218,6 +220,8 @@ def run_one_iteration(
                 queue.block_claim(
                     claim,
                     reason="Provider request outcome requires manual reconciliation; no duplicate request was sent.",
+                    worker_registration=worker_registration,
+                    worker_stale_after_seconds=worker_stale_after_seconds,
                 )
             except QueueError:
                 pass
@@ -249,10 +253,13 @@ def run_one_iteration(
                 )
         # Only a typed, confirmed provider rejection can enter bounded retry.
         try:
-            decision = queue.schedule_provider_failure(claim, exc)
+            decision = queue.schedule_provider_failure(
+                claim, exc, worker_registration=worker_registration,
+                worker_stale_after_seconds=worker_stale_after_seconds,
+            )
         except QueueError:
             try:
-                queue.block_claim(claim, reason="Provider failure scheduling failed.")
+                queue.block_claim(claim, reason="Provider failure scheduling failed.", worker_registration=worker_registration, worker_stale_after_seconds=worker_stale_after_seconds)
             except QueueError:
                 pass
             return WorkerIteration(
@@ -279,7 +286,7 @@ def run_one_iteration(
                 )
         # Exact claim fencing prevents a stale worker from blocking a reclaimed task.
         try:
-            queue.block_claim(claim, reason="Worker iteration failed: " + type(exc).__name__)
+            queue.block_claim(claim, reason="Worker iteration failed: " + type(exc).__name__, worker_registration=worker_registration, worker_stale_after_seconds=worker_stale_after_seconds)
         except QueueError:
             pass
         return WorkerIteration(
