@@ -135,7 +135,7 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             registration = fleet.register(worker_id, now=now)
             claim = queue.claim_next_fenced(
                 worker_id,
-                lease_seconds=10,
+                lease_seconds=30,
                 now=now,
                 worker_registration=registration,
                 worker_stale_after_seconds=30,
