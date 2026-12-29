@@ -135,6 +135,8 @@ def run_one_iteration(
     now: datetime | None = None,
     capability_profile: WorkerCapabilityProfile | None = None,
     worker_presence_guard: Callable[[], None] | None = None,
+    worker_registration=None,
+    worker_stale_after_seconds: int | None = None,
 ) -> WorkerIteration:
     """Claim and execute at most one eligible task phase; never auto-approve."""
     if not isinstance(worker_id, str) or not worker_id.strip() or len(worker_id) > 100:
@@ -156,9 +158,13 @@ def run_one_iteration(
             raise WorkerError("capability_profile must belong to this worker.")
         if worker_presence_guard is not None:
             worker_presence_guard()
-        claim = queue.claim_next_fenced(worker_id, lease_seconds=lease_seconds, now=now,
+        claim = queue.claim_next_fenced(
+            worker_id, lease_seconds=lease_seconds, now=now,
             capabilities=capability_profile.capabilities if capability_profile else (),
-            roles=capability_profile.roles if capability_profile else ())
+            roles=capability_profile.roles if capability_profile else (),
+            worker_registration=worker_registration,
+            worker_stale_after_seconds=worker_stale_after_seconds,
+        )
     except QueueError as exc:
         raise WorkerError("Could not claim the next task.") from exc
     if claim is None:
@@ -299,6 +305,8 @@ def run_worker_loop(
     lease_seconds: int = 900,
     capability_profile: WorkerCapabilityProfile | None = None,
     worker_presence_guard: Callable[[], None] | None = None,
+    worker_registration=None,
+    worker_stale_after_seconds: int | None = None,
 ) -> WorkerLoopReport:
     """Poll a shared SQLite queue for a bounded number of iterations.
 
@@ -341,6 +349,9 @@ def run_worker_loop(
             iteration_kwargs["capability_profile"] = capability_profile
         if worker_presence_guard is not None:
             iteration_kwargs["worker_presence_guard"] = worker_presence_guard
+        if worker_registration is not None:
+            iteration_kwargs["worker_registration"] = worker_registration
+            iteration_kwargs["worker_stale_after_seconds"] = worker_stale_after_seconds
         result = iteration_runner(worker_id, gateway, queue, store, approvals, **iteration_kwargs)
         iterations += 1
         if result.outcome == "IDLE":
@@ -423,6 +434,8 @@ def run_registered_worker_loop(
             learning_ledger=learning_ledger, learning_scope=learning_scope,
             lease_seconds=lease_seconds, capability_profile=capability_profile,
             worker_presence_guard=heartbeat.require_live,
+            worker_registration=registration,
+            worker_stale_after_seconds=fleet.stale_after_seconds,
         )
         return report
     except WorkerFleetError as exc:
