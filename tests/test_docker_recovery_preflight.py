@@ -179,6 +179,10 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
         self.assert_approval_unconsumed()
 
     def test_task_generation_drift_after_plan_fails_closed(self):
+        self.queue.block_claim(
+            self.current_claim, now=self.now, worker_registration=self.registration,
+            worker_stale_after_seconds=90,
+        )
         self.queue.requeue(self.task_id, "operator", now=self.now)
         self.queue.claim_next_fenced(
             self.worker_id, now=self.now, worker_registration=self.registration,
@@ -205,7 +209,7 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
         )
         with self.assertRaises(DockerRecoveryPreflightError):
             self.preflight()
-        self.assertEqual(self.probe.calls, ["daemon_info", ("inspect_container", self.container_id)])
+        self.assertEqual(self.probe.calls, [("daemon_info",), ("inspect_container", self.container_id)])
 
 
 if __name__ == "__main__":
