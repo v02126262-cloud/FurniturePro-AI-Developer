@@ -53,6 +53,21 @@ def _crash_after_worker_registration(db_path, marker_path):
     os._exit(23)
 
 
+def _race_old_stop_process(db_path, registration, start_event, results):
+    fleet = SQLiteWorkerFleet(db_path, stale_after_seconds=30)
+    try:
+        if not start_event.wait(10):
+            results.put(("timeout", None))
+            return
+        try:
+            fleet.stop(registration)
+            results.put(("stopped", registration.generation))
+        except WorkerFleetError:
+            results.put(("fenced", None))
+    finally:
+        fleet.close()
+
+
 class WorkerFleetTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
