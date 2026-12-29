@@ -12,6 +12,7 @@ on:
   pull_request:
     branches:
       - main
+      - fix/narrow-process-supervisor-contract
       - feature/docker-daemon-preflight
       - feature/remediation-scope-invariant
   workflow_dispatch:

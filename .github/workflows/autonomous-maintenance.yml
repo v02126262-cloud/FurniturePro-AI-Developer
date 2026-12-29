@@ -9,6 +9,7 @@ on:
   pull_request:
     branches:
       - main
+      - fix/narrow-process-supervisor-contract
 
 permissions:
   contents: read
