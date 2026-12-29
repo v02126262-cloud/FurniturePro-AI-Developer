@@ -72,6 +72,14 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
                 (task_id, json.dumps({"phase": phase}), "[]"),
             )
 
+    def add_artifact(self, artifact_id="a1", task_id="task-1", role="SPECIALIST_ENGINEER",
+                     kind="implementation", phase="SPECIALIST_WORK"):
+        with sqlite3.connect(self.runs) as db:
+            db.execute(
+                "INSERT INTO artifacts VALUES(?,?,?,?,?)",
+                (artifact_id, task_id, role, kind, phase),
+            )
+
     def add_provider(self, attempt="attempt-1", task="task-1", phase="SPECIALIST_WORK",
                      role="SPECIALIST_ENGINEER", events=("started",)):
         with sqlite3.connect(self.provider) as db:
@@ -128,6 +136,35 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
         item = self.report()["items"][0]
         self.assertEqual(item["classification"], "saved_artifacts_available")
         self.assertEqual(item["artifact_count"], 1)
+
+    def test_artifact_without_parent_run_fails_closed(self):
+        self.add_task()
+        self.add_artifact()
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["reason"], "cross_store_validation_failed")
+        self.assertIn("orphan_artifact_run", {item["code"] for item in report["issues"]})
+        self.assertEqual(report["items"], [])
+
+    def test_declared_foreign_key_violation_fails_closed(self):
+        self.add_task()
+        with sqlite3.connect(self.runs) as db:
+            db.execute("DROP TABLE artifacts")
+            db.execute("""
+                CREATE TABLE artifacts(
+                    artifact_id TEXT PRIMARY KEY,
+                    task_id TEXT NOT NULL REFERENCES task_runs(task_id),
+                    role TEXT NOT NULL, kind TEXT NOT NULL, phase TEXT NOT NULL
+                )
+            """)
+            db.execute(
+                "INSERT INTO artifacts VALUES('orphan','missing-run','SPECIALIST_ENGINEER','implementation','SPECIALIST_WORK')"
+            )
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["reason"], "sqlite_foreign_key_failed")
+        self.assertEqual(report["issues"][0]["code"], "foreign_key_check")
+        self.assertEqual(report["items"], [])
 
     def test_terminal_task_is_never_resumed(self):
         self.add_task(status="completed")

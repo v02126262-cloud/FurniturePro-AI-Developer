@@ -121,6 +121,12 @@ def inspect_task_resume_state(
                 return _fail("sqlite_integrity_failed", [{
                     "code": "integrity_check", "detail": label,
                 }])
+            foreign_key_violations = connection.execute("PRAGMA foreign_key_check").fetchall()
+            if foreign_key_violations:
+                return _fail("sqlite_foreign_key_failed", [{
+                    "code": "foreign_key_check",
+                    "detail": f"{label}:{len(foreign_key_violations)}",
+                }])
             for table, expected in required_columns[label].items():
                 missing = expected - _columns(connection, table)
                 if missing:
@@ -196,11 +202,16 @@ def inspect_task_resume_state(
         artifacts_by_task: dict[str, list[sqlite3.Row]] = {}
         artifact_keys = set()
         for row in artifact_rows:
-            key = (row["task_id"], row["role"], row["kind"])
-            if row["task_id"] not in tasks or key in artifact_keys:
-                issues.append({"code": "orphan_or_duplicate_artifact", "detail": str(row["artifact_id"])[:80]})
+            task_id = row["task_id"]
+            key = (task_id, row["role"], row["kind"])
+            if task_id not in tasks:
+                issues.append({"code": "orphan_artifact_task", "detail": str(row["artifact_id"])[:80]})
+            if task_id not in runs_by_task:
+                issues.append({"code": "orphan_artifact_run", "detail": str(row["artifact_id"])[:80]})
+            if key in artifact_keys:
+                issues.append({"code": "duplicate_artifact_identity", "detail": str(row["artifact_id"])[:80]})
             artifact_keys.add(key)
-            artifacts_by_task.setdefault(row["task_id"], []).append(row)
+            artifacts_by_task.setdefault(task_id, []).append(row)
 
         reconciliation_by_attempt = {}
         for row in reconciliations:
