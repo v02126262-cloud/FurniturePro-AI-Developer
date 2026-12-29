@@ -1136,6 +1136,43 @@ class WorkerIsolatedDispatchCrashTests(unittest.TestCase):
             recovery_ledger.close()
 
 
+    def test_registered_worker_cleans_up_registration_when_heartbeat_start_fails(self):
+        from unittest.mock import patch
+        from orchestrator.worker import WorkerError, run_registered_worker_loop
+        from orchestrator.worker_fleet import SQLiteWorkerFleet, WorkerFleetError
+
+        fleet = SQLiteWorkerFleet(self.db, stale_after_seconds=15)
+
+        class FailedHeartbeat:
+            def __init__(self):
+                self.stopped = False
+
+            def start(self):
+                raise WorkerFleetError("simulated heartbeat startup failure")
+
+            def stop(self):
+                self.stopped = True
+
+        heartbeat = FailedHeartbeat()
+        try:
+            with patch(
+                "orchestrator.worker._FleetHeartbeatThread",
+                return_value=heartbeat,
+            ):
+                with self.assertRaises(WorkerError):
+                    run_registered_worker_loop(
+                        "worker-heartbeat-startup-failure",
+                        None, self.queue, self.store, self.approvals, fleet,
+                        max_iterations=1,
+                    )
+
+            self.assertTrue(heartbeat.stopped)
+            workers = fleet.list_workers()
+            self.assertEqual(len(workers), 1)
+            self.assertEqual(workers[0].state, "stopped")
+        finally:
+            fleet.close()
+
     def test_registered_worker_restart_after_isolated_response_crash_reclaims_presence_and_blocks_reissue(self):
         from datetime import datetime, timedelta, timezone
         from orchestrator.worker_fleet import SQLiteWorkerFleet
