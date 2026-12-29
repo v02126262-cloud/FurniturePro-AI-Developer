@@ -34,9 +34,12 @@ provider errors.
 
 ## Fail-closed behavior
 
-Missing tables/columns, invalid provider event sequences, partial correlation
-keys, orphaned rows, malformed run JSON, invalid leases, and row-limit
-violations produce an unsuccessful report with no recommendations. The
+Missing tables/columns, invalid provider event sequences, non-monotonic provider
+request timestamps, reconciliation timestamps earlier than the latest request
+event, partial correlation keys, orphaned rows, malformed run JSON, invalid
+leases, and row-limit violations produce an unsuccessful report with no
+recommendations. Provider finish and reconciliation writes also reject a
+timestamp earlier than the durable event they follow. The
 inspector rechecks row counts after reading the three independent snapshots and
 fails closed if a store changed during inspection.
 

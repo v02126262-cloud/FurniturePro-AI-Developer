@@ -234,6 +234,9 @@ class SQLiteProviderUsageLedger:
             ).fetchone()
             if started is None or terminal is not None:
                 raise ValueError("Unknown or already finalized provider request attempt.")
+            started_at = datetime.fromisoformat(started["occurred_at"])
+            if started_at.tzinfo is None or moment.astimezone(timezone.utc) < started_at.astimezone(timezone.utc):
+                raise ValueError("Provider request event time cannot precede request start.")
             cursor = self._connection.execute(
                 """INSERT INTO provider_request_events
                 (attempt_id, occurred_at, provider_id, model_id, role,
@@ -341,11 +344,18 @@ class SQLiteProviderUsageLedger:
         try:
             self._connection.execute("BEGIN IMMEDIATE")
             started = self._connection.execute(
-                "SELECT 1 FROM provider_request_events WHERE attempt_id=? AND event_type='started'",
+                "SELECT 1 FROM provider_request_events WHERE attempt_id=? AND event_type='started' LIMIT 1",
                 (attempt_id,),
             ).fetchone()
-            if started is None:
+            latest = self._connection.execute(
+                "SELECT occurred_at FROM provider_request_events WHERE attempt_id=? ORDER BY event_id DESC LIMIT 1",
+                (attempt_id,),
+            ).fetchone()
+            if started is None or latest is None:
                 raise ValueError("Unknown provider request attempt.")
+            latest_at = datetime.fromisoformat(latest["occurred_at"])
+            if latest_at.tzinfo is None or moment.astimezone(timezone.utc) < latest_at.astimezone(timezone.utc):
+                raise ValueError("Provider reconciliation time cannot precede the latest request event.")
             terminal = self._connection.execute(
                 "SELECT 1 FROM provider_request_events "
                 "WHERE attempt_id=? AND event_type IN ('response_received','provider_rejected')",

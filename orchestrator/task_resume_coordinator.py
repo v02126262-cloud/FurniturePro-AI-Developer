@@ -122,7 +122,7 @@ def inspect_task_resume_state(
             "provider_ledger": {
                 "provider_request_events": {"event_id", "attempt_id", "occurred_at", "task_id", "phase",
                                             "provider_id", "model_id", "role", "event_type"},
-                "provider_request_reconciliations": {"attempt_id", "resolution"},
+                "provider_request_reconciliations": {"attempt_id", "reconciled_at", "resolution"},
             },
         }
         if "task_run_execution_identity" in _tables(runs):
@@ -389,6 +389,20 @@ def inspect_task_resume_state(
                     "detail": str(attempt_id)[:80],
                 })
                 continue
+            try:
+                reconciled_at = datetime.fromisoformat(reconciliation["reconciled_at"])
+                if reconciled_at.tzinfo is None:
+                    raise ValueError
+                last_event_at = datetime.fromisoformat(attempt["events"][-1]["occurred_at"])
+                if last_event_at.tzinfo is None:
+                    raise ValueError
+                if reconciled_at.astimezone(timezone.utc) < last_event_at.astimezone(timezone.utc):
+                    raise ValueError
+            except (IndexError, TypeError, ValueError):
+                issues.append({
+                    "code": "invalid_provider_reconciliation_timeline",
+                    "detail": str(attempt_id)[:80],
+                })
             if (
                 reconciliation["resolution"] == "confirmed_not_received"
                 and any(

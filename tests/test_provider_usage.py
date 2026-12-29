@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 from orchestrator.providers import (
@@ -373,6 +374,49 @@ class ProviderUsageLedgerTests(unittest.TestCase):
                     "DELETE FROM provider_request_reconciliations WHERE attempt_id=?",
                     (attempt_id,),
                 )
+
+    def test_finish_request_rejects_timestamp_before_started_event(self):
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            started_at = datetime(2026, 12, 29, 0, 0, 10, tzinfo=timezone.utc)
+            attempt_id = ledger.begin_request(
+                provider_id="offline", model_id="fixture", role="QA",
+                now=started_at,
+            )
+            with self.assertRaisesRegex(ValueError, "cannot precede"):
+                ledger.finish_request(
+                    attempt_id, "response_received",
+                    now=datetime(2026, 12, 29, 0, 0, 9, tzinfo=timezone.utc),
+                )
+            self.assertEqual(
+                [row["event_type"] for row in ledger.request_attempt(attempt_id)],
+                ["started"],
+            )
+            ledger.finish_request(attempt_id, "response_received", now=started_at)
+
+    def test_reconciliation_cannot_precede_latest_ambiguous_request_event(self):
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            started_at = datetime(2026, 12, 29, 0, 0, 10, tzinfo=timezone.utc)
+            attempt_id = ledger.begin_request(
+                provider_id="offline", model_id="fixture", role="QA",
+                now=started_at,
+            )
+            ledger.finish_request(
+                attempt_id, "transport_error_unknown",
+                now=datetime(2026, 12, 29, 0, 0, 12, tzinfo=timezone.utc),
+            )
+            with self.assertRaisesRegex(ValueError, "cannot precede"):
+                ledger.reconcile_request(
+                    attempt_id, actor_id="operator-1",
+                    resolution="confirmed_not_received", evidence_ref="case-1",
+                    now=datetime(2026, 12, 29, 0, 0, 11, tzinfo=timezone.utc),
+                )
+            self.assertEqual(len(ledger.unresolved_requests()), 1)
+            ledger.reconcile_request(
+                attempt_id, actor_id="operator-1",
+                resolution="confirmed_not_received", evidence_ref="case-1",
+                now=datetime(2026, 12, 29, 0, 0, 12, tzinfo=timezone.utc),
+            )
+            self.assertEqual(ledger.unresolved_requests(), ())
 
     def test_request_journal_rejects_duplicate_terminal_event(self):
         with SQLiteProviderUsageLedger(self.path) as ledger:

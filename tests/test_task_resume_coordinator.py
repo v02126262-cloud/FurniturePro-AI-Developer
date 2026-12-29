@@ -73,7 +73,8 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
                     task_id TEXT, phase TEXT, role TEXT NOT NULL, event_type TEXT NOT NULL
                 );
                 CREATE TABLE provider_request_reconciliations(
-                    attempt_id TEXT PRIMARY KEY, resolution TEXT NOT NULL
+                    attempt_id TEXT PRIMARY KEY, reconciled_at TEXT NOT NULL,
+                    resolution TEXT NOT NULL
                 );
             """)
 
@@ -122,11 +123,12 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
                     (attempt, occurred_at, provider_id, model_id, task, phase, role, event),
                 )
 
-    def add_reconciliation(self, attempt="attempt-1", resolution="confirmed_not_received"):
+    def add_reconciliation(self, attempt="attempt-1", resolution="confirmed_not_received",
+                           reconciled_at="2026-12-29T00:00:04+00:00"):
         with sqlite3.connect(self.provider) as db:
             db.execute(
-                "INSERT INTO provider_request_reconciliations VALUES(?,?)",
-                (attempt, resolution),
+                "INSERT INTO provider_request_reconciliations VALUES(?,?,?)",
+                (attempt, reconciled_at, resolution),
             )
 
     def report(self, **kwargs):
@@ -208,6 +210,19 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
         self.assertIn("invalid_or_duplicate_execution_identity",
                       {item["code"] for item in report["issues"]})
 
+
+    def test_reconciliation_timestamp_must_follow_latest_provider_event(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider(events=("started", "transport_error_unknown"))
+        self.add_reconciliation(
+            resolution="confirmed_not_received",
+            reconciled_at="2026-12-29T00:00:02+00:00",
+        )
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("invalid_provider_reconciliation_timeline",
+                      {item["code"] for item in report["issues"]})
 
     def test_provider_ledger_rejects_non_monotonic_event_timestamps(self):
         self.add_task()
