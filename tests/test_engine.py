@@ -107,6 +107,22 @@ class AgentEngineTests(unittest.TestCase):
         self.assertEqual(len(request.request_revision), 64)
         self.assertTrue(all(ch in "0123456789abcdef" for ch in request.request_revision))
 
+    def test_provider_request_provenance_is_attached_to_generated_artifacts(self):
+        run = new_run()
+        provider, adapter = gateway(json.dumps({
+            "task_record": "Scope recorded", "status_report": "Ready",
+        }))
+        execution = execute_current_role(
+            run, run.assignments[0].role, provider, execution_id="execution-123",
+        )
+        self.assertEqual(len(execution.run.artifacts), 2)
+        for artifact in execution.run.artifacts:
+            self.assertEqual(artifact.execution_id, "execution-123")
+            self.assertEqual(artifact.request_revision, adapter.last_request.request_revision)
+            self.assertEqual(artifact.provider_id, "offline")
+            self.assertEqual(artifact.model_id, "fixture")
+            self.assertIsNone(artifact.attempt_id)
+
     def test_provider_request_without_execution_identity_has_no_revision(self):
         run = new_run()
         provider, adapter = gateway(json.dumps({"task_record": "Scope", "status_report": "Ready"}))
