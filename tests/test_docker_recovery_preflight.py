@@ -341,5 +341,42 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
             self.assert_approval_unconsumed()
             self.assertEqual(journal.get(attempt_id).reason, "previous attempt rejected")
 
+    def test_journal_rejects_preexisting_incompatible_table_schema(self):
+        db_path = Path(self.temp.name) / "preflight-audit-incompatible.sqlite"
+        import sqlite3
+        connection = sqlite3.connect(db_path)
+        connection.execute(
+            "CREATE TABLE docker_recovery_preflight_events "
+            "(event_id INTEGER PRIMARY KEY, attempt_id TEXT, outcome TEXT)"
+        )
+        connection.commit()
+        connection.close()
+        with self.assertRaises(DockerRecoveryPreflightAuditError):
+            SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+
+    def test_journal_rejects_preexisting_incompatible_append_only_trigger(self):
+        db_path = Path(self.temp.name) / "preflight-audit-trigger.sqlite"
+        import sqlite3
+        connection = sqlite3.connect(db_path)
+        connection.executescript("""
+            CREATE TABLE docker_recovery_preflight_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                attempt_id TEXT NOT NULL UNIQUE CHECK(length(attempt_id)=32),
+                outcome TEXT NOT NULL CHECK(outcome IN ('success','rejected')),
+                scope_digest TEXT NOT NULL CHECK(length(scope_digest)=64),
+                evidence_digest TEXT NOT NULL CHECK(length(evidence_digest)=64),
+                event_json TEXT NOT NULL,
+                reason TEXT,
+                recorded_at INTEGER NOT NULL
+            );
+            CREATE TRIGGER docker_recovery_preflight_no_update
+            BEFORE UPDATE ON docker_recovery_preflight_events
+            BEGIN SELECT 1; END;
+        """)
+        connection.commit()
+        connection.close()
+        with self.assertRaises(DockerRecoveryPreflightAuditError):
+            SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+
 if __name__ == "__main__":
     unittest.main()

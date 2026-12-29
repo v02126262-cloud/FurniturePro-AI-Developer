@@ -70,10 +70,69 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                 BEGIN SELECT RAISE(ABORT, 'Docker recovery preflight journal is append-only'); END;
             """)
             self._db.commit()
-        except (sqlite3.Error, OSError) as exc:
+            self._verify_schema()
+        except (sqlite3.Error, OSError, DockerRecoveryPreflightAuditError) as exc:
+            connection = getattr(self, "_db", None)
+            if connection is not None:
+                try:
+                    connection.close()
+                except sqlite3.Error:
+                    pass
+            if isinstance(exc, DockerRecoveryPreflightAuditError):
+                raise
             raise DockerRecoveryPreflightAuditError(
                 f"Could not initialize Docker recovery preflight journal: {type(exc).__name__}"
             ) from exc
+
+    def _verify_schema(self) -> None:
+        expected_columns = {
+            "event_id", "attempt_id", "outcome", "scope_digest",
+            "evidence_digest", "event_json", "reason", "recorded_at",
+        }
+        columns = {
+            row["name"] for row in self._db.execute(
+                "PRAGMA table_info(docker_recovery_preflight_events)"
+            ).fetchall()
+        }
+        if columns != expected_columns:
+            raise DockerRecoveryPreflightAuditError(
+                "Existing preflight audit table has an incompatible schema."
+            )
+
+        table = self._db.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
+            ("docker_recovery_preflight_events",),
+        ).fetchone()
+        table_sql = "".join((table["sql"] or "").lower().split()) if table else ""
+        required_constraints = (
+            "event_idintegerprimarykeyautoincrement",
+            "attempt_idtextnotnulluniquecheck(length(attempt_id)=32)",
+            "outcometextnotnullcheck(outcomein('success','rejected'))",
+            "scopedigesttextnotnullcheck(length(scope_digest)=64)",
+            "evidencedigesttextnotnullcheck(length(evidence_digest)=64)",
+        )
+        if any(fragment not in table_sql for fragment in required_constraints):
+            raise DockerRecoveryPreflightAuditError(
+                "Existing preflight audit table is missing required integrity constraints."
+            )
+
+        triggers = {
+            row["name"]: "".join((row["sql"] or "").lower().split())
+            for row in self._db.execute(
+                "SELECT name,sql FROM sqlite_master WHERE type='trigger' "
+                "AND tbl_name='docker_recovery_preflight_events'"
+            ).fetchall()
+        }
+        required_triggers = {
+            "docker_recovery_preflight_no_update": "beforeupdateondocker_recovery_preflight_events",
+            "docker_recovery_preflight_no_delete": "beforedeleteondocker_recovery_preflight_events",
+        }
+        for name, prefix in required_triggers.items():
+            sql = triggers.get(name, "")
+            if not sql.startswith(f"createtrigger{name}") or prefix not in sql or "raise(abort," not in sql:
+                raise DockerRecoveryPreflightAuditError(
+                    "Preflight audit append-only trigger is missing or incompatible."
+                )
 
     @staticmethod
     def _event(row: sqlite3.Row) -> DockerRecoveryPreflightAuditEvent:
