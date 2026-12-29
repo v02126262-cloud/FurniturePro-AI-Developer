@@ -455,6 +455,16 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
             ).fetchone()[0]
             self.assertEqual(count, 1)
 
+    def test_journal_startup_fails_closed_on_non_sqlite_file_without_overwriting_it(self):
+        db_path = Path(self.temp.name) / "preflight-audit-corrupt.sqlite"
+        damaged = b"not-a-valid-sqlite-database\\x00\\xff"
+        db_path.write_bytes(damaged)
+
+        with self.assertRaises(DockerRecoveryPreflightAuditError):
+            SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+
+        self.assertEqual(db_path.read_bytes(), damaged)
+
     def test_journal_rejects_preexisting_incompatible_table_schema(self):
         db_path = Path(self.temp.name) / "preflight-audit-incompatible.sqlite"
         import sqlite3
