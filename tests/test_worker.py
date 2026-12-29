@@ -1,6 +1,9 @@
 import sqlite3
 from dataclasses import replace
+import subprocess
+import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -375,6 +378,92 @@ class WorkerIterationTests(unittest.TestCase):
         events = self.queue.events_for("worker-task")
         self.assertEqual(events[-1].event_type, "blocked")
         self.assertIn("ControllerError", events[-1].reason)
+
+
+    def test_worker_blocks_after_process_crash_between_request_start_and_adapter_call(self):
+        task_id = "worker-process-crash-after-journal"
+        spec = TaskSpec(
+            "Recover safely after a worker process exits.",
+            "AI Developer",
+            ("orchestrator/worker.py",),
+        )
+        run = create_run(spec, task_id)
+        self.store.save(run)
+        self.queue.enqueue(task_id, {
+            "task": spec.task,
+            "project": spec.project,
+            "allowed_paths": list(spec.allowed_paths),
+        })
+        self.approvals.record_decision(
+            task_id, ApprovalStage.INTAKE, "human-reviewer",
+            scope_fingerprint(spec), True,
+        )
+
+        provider_db = str(Path(self.temp.name) / "provider-process-crash.sqlite3")
+        with SQLiteProviderUsageLedger(provider_db):
+            pass
+
+        script = textwrap.dedent(
+            """
+            import os
+            import sys
+            from orchestrator.approvals import SQLiteApprovalLedger
+            from orchestrator.providers import ProviderConfig, ProviderGateway
+            from orchestrator.provider_usage import SQLiteProviderUsageLedger
+            from orchestrator.storage import SQLiteRunStore
+            from orchestrator.task_queue import SQLiteTaskQueue
+            from orchestrator.worker import run_one_iteration
+
+            class CrashImmediatelyAfterJournalStart:
+                provider_id = "offline"
+                model_id = "fixture"
+                def generate(self, request):
+                    os._exit(29)
+
+            queue = SQLiteTaskQueue(sys.argv[1])
+            store = SQLiteRunStore(sys.argv[1])
+            approvals = SQLiteApprovalLedger(sys.argv[1])
+            ledger = SQLiteProviderUsageLedger(sys.argv[2])
+            gateway = ProviderGateway(
+                ProviderConfig("offline", "fixture", free_tier_only=False),
+                CrashImmediatelyAfterJournalStart(),
+                telemetry_ledger=ledger,
+            )
+            run_one_iteration(
+                "worker-crash-before-adapter", gateway, queue, store, approvals
+            )
+            os._exit(30)
+            """
+        )
+        completed = subprocess.run(
+            [sys.executable, "-c", script, self.db, provider_db],
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(completed.returncode, 29, completed.stderr)
+
+        recovery_ledger = SQLiteProviderUsageLedger(provider_db)
+        recovery_gateway = ProviderGateway(
+            ProviderConfig("offline", "fixture", free_tier_only=False),
+            NeverCalledGateway(),
+            telemetry_ledger=recovery_ledger,
+        )
+        try:
+            result = run_one_iteration(
+                "worker-after-crash", recovery_gateway,
+                self.queue, self.store, self.approvals,
+            )
+            self.assertEqual(result.outcome, "BLOCKED")
+            self.assertEqual(result.reason_code, "ProviderReconciliationRequired")
+            self.assertEqual(self.queue.get(task_id).status, QueueStatus.BLOCKED)
+            events = recovery_ledger.list_request_events(
+                task_id=task_id, phase=run.workflow.phase.value
+            )
+            self.assertEqual([event["event_type"] for event in events], ["started"])
+        finally:
+            recovery_ledger.close()
 
 
 if __name__ == "__main__":
