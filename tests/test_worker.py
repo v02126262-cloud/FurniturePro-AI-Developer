@@ -130,6 +130,12 @@ class WorkerIterationTests(unittest.TestCase):
                 [event["event_type"] for event in events],
                 ["started", "provider_rejected", "started", "provider_rejected"],
             )
+            attempt_ids = {event["attempt_id"] for event in events}
+            self.assertEqual(len(attempt_ids), 2)
+            self.assertTrue(all(event["execution_id"] for event in events))
+            self.assertEqual(len({event["execution_id"] for event in events}), 1)
+            self.assertTrue(all(event["request_revision"] for event in events))
+            self.assertEqual(len({event["request_revision"] for event in events}), 1)
             self.assertEqual(self.queue.get(task_id).status, QueueStatus.PENDING)
         finally:
             ledger.close()
