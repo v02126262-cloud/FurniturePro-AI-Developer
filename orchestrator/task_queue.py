@@ -586,13 +586,20 @@ class SQLiteTaskQueue:
             self._connection.rollback()
             raise QueueError(f"Could not renew fenced claim: {type(exc).__name__}") from exc
 
-    def finish_claim(self, claim: LeaseClaim, *, blocked: bool = False, reason: str | None = None, now: datetime | None = None) -> QueuedTask:
+    def finish_claim(
+        self, claim: LeaseClaim, *, blocked: bool = False,
+        reason: str | None = None, now: datetime | None = None,
+        worker_registration=None, worker_stale_after_seconds: int | None = None,
+    ) -> QueuedTask:
         status = QueueStatus.BLOCKED if blocked else QueueStatus.COMPLETED
         if reason is not None and (not isinstance(reason, str) or not reason.strip() or len(reason) > 1000):
             raise QueueError("reason must be non-empty text within 1000 characters when supplied.")
         stamp = _utc(now).isoformat()
         try:
             self._connection.execute("BEGIN IMMEDIATE")
+            self._require_worker_registration(
+                claim.worker_id, worker_registration, worker_stale_after_seconds,
+            )
             row = self._require_claim_row(claim, stamp)
             self._connection.execute(
                 "UPDATE queued_tasks SET status=?,updated_at=?,worker_id=NULL,lease_until=NULL WHERE task_id=? AND lease_generation=?",
@@ -611,6 +618,7 @@ class SQLiteTaskQueue:
         self, claim: LeaseClaim, *, failure_class: str,
         policy=None, now: datetime | None = None,
         minimum_delay_seconds: int = 0,
+        worker_registration=None, worker_stale_after_seconds: int | None = None,
     ):
         """Persist a fenced retry schedule or block a task requiring review."""
         from .retry_policy import RetryPolicy, decide_retry
@@ -621,6 +629,9 @@ class SQLiteTaskQueue:
             raise QueueError("policy must be a RetryPolicy.")
         try:
             self._connection.execute("BEGIN IMMEDIATE")
+            self._require_worker_registration(
+                claim.worker_id, worker_registration, worker_stale_after_seconds,
+            )
             row = self._require_claim_row(claim, stamp)
             try:
                 decision = decide_retry(
@@ -676,6 +687,7 @@ class SQLiteTaskQueue:
     def schedule_provider_failure(
         self, claim: LeaseClaim, failure, *,
         policy=None, now: datetime | None = None,
+        worker_registration=None, worker_stale_after_seconds: int | None = None,
     ):
         """Apply a provider failure only when its typed metadata proves retry safety."""
         from .providers import ProviderFailure
@@ -688,20 +700,26 @@ class SQLiteTaskQueue:
             return self.schedule_retry(
                 claim, failure_class="rate_limited", policy=policy, now=now,
                 minimum_delay_seconds=failure.retry_after_seconds or 0,
+                worker_registration=worker_registration,
+                worker_stale_after_seconds=worker_stale_after_seconds,
             )
         # A transport error can be labelled transient by a provider but still be
         # ambiguous. Never pass such a label to the retry policy as retryable.
         return self.schedule_retry(
             claim, failure_class="unknown", policy=policy, now=now,
+            worker_registration=worker_registration,
+            worker_stale_after_seconds=worker_stale_after_seconds,
         )
 
     def heartbeat(
         self, task_id: str, worker_id: str, *, lease_seconds: int = 900,
         interval_seconds: float | None = None,
+        worker_registration=None, worker_stale_after_seconds: int | None = None,
     ) -> LeaseHeartbeat:
         """Create a background renewer; use it as a context manager around provider work."""
         return LeaseHeartbeat(
-            self.db_path, task_id, worker_id, lease_seconds, interval_seconds
+            self.db_path, task_id, worker_id, lease_seconds, interval_seconds,
+            worker_registration, worker_stale_after_seconds,
         )
 
     def assert_lease(
@@ -802,16 +820,27 @@ class SQLiteTaskQueue:
             self._connection.rollback()
             raise QueueError(f"Could not update queued task: {type(exc).__name__}") from exc
 
-    def complete_claim(self, claim: LeaseClaim, *, now: datetime | None = None) -> QueuedTask:
-        """Complete a task only for the exact live claim generation."""
-        return self.finish_claim(claim, now=now)
+    def complete_claim(
+        self, claim: LeaseClaim, *, now: datetime | None = None,
+        worker_registration=None, worker_stale_after_seconds: int | None = None,
+    ) -> QueuedTask:
+        """Complete a task only for the exact live claim and worker generation."""
+        return self.finish_claim(
+            claim, now=now, worker_registration=worker_registration,
+            worker_stale_after_seconds=worker_stale_after_seconds,
+        )
 
     def block_claim(
         self, claim: LeaseClaim, *, reason: str | None = None,
-        now: datetime | None = None,
+        now: datetime | None = None, worker_registration=None,
+        worker_stale_after_seconds: int | None = None,
     ) -> QueuedTask:
-        """Block a task only for the exact live claim generation."""
-        return self.finish_claim(claim, blocked=True, reason=reason, now=now)
+        """Block a task only for the exact live claim and worker generation."""
+        return self.finish_claim(
+            claim, blocked=True, reason=reason, now=now,
+            worker_registration=worker_registration,
+            worker_stale_after_seconds=worker_stale_after_seconds,
+        )
 
     def requeue(
         self, task_id: str, actor_id: str, *, now: datetime | None = None,
