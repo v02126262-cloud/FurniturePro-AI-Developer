@@ -164,7 +164,7 @@ class WorkerDispatcherTests(unittest.TestCase):
         )
 
         self.assertEqual(report.workers_requested, 2)
-        self.assertEqual(report.workers_started, 0)
+        self.assertEqual(report.workers_started, 2)
         self.assertEqual(report.workers_succeeded, 0)
         self.assertEqual(report.workers_failed, 2)
         self.assertEqual(len(report.results), 2)
@@ -197,6 +197,7 @@ class WorkerDispatcherTests(unittest.TestCase):
             heartbeat_interval_seconds=1, idle_sleep_seconds=0.01,
             max_idle_sleep_seconds=0.02,
         )
+        self.assertEqual(report.workers_started, 1)
         self.assertEqual(report.workers_succeeded, 1)
         self.assertEqual(report.workers_failed, 1)
         self.assertEqual(report.results[1].error_code, "RuntimeError")
