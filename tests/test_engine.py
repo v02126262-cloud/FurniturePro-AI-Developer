@@ -107,6 +107,22 @@ class AgentEngineTests(unittest.TestCase):
         self.assertEqual(len(request.request_revision), 64)
         self.assertTrue(all(ch in "0123456789abcdef" for ch in request.request_revision))
 
+    def test_provider_request_provenance_is_attached_to_generated_artifacts(self):
+        run = new_run()
+        provider, adapter = gateway(json.dumps({
+            "task_record": "Scope recorded", "status_report": "Ready",
+        }))
+        execution = execute_current_role(
+            run, run.assignments[0].role, provider, execution_id="execution-123",
+        )
+        self.assertEqual(len(execution.run.artifacts), 2)
+        for artifact in execution.run.artifacts:
+            self.assertEqual(artifact.execution_id, "execution-123")
+            self.assertEqual(artifact.request_revision, adapter.last_request.request_revision)
+            self.assertEqual(artifact.provider_id, "offline")
+            self.assertEqual(artifact.model_id, "fixture")
+            self.assertIsNone(artifact.attempt_id)
+
     def test_provider_request_without_execution_identity_has_no_revision(self):
         run = new_run()
         provider, adapter = gateway(json.dumps({"task_record": "Scope", "status_report": "Ready"}))
@@ -124,6 +140,36 @@ class AgentEngineTests(unittest.TestCase):
         with self.assertRaises(EngineError):
             execute_current_role(run, run.assignments[0].role, provider, lease_claim=claim)
         self.assertEqual(adapter.calls, 0)
+
+    def test_artifacts_retain_provider_attempt_and_request_lineage(self):
+        class Telemetry:
+            def begin_request(self, **kwargs):
+                self.started = kwargs
+                return "attempt-lineage-001"
+            def finish_request(self, attempt_id, event_type, **kwargs):
+                self.finished = (attempt_id, event_type)
+            def record_attempt(self, **kwargs):
+                return 1
+
+        run = new_run()
+        adapter = StaticAdapter(json.dumps({
+            "task_record": "Scope recorded", "status_report": "Ready",
+        }))
+        telemetry = Telemetry()
+        provider = ProviderGateway(
+            ProviderConfig("offline", "fixture", free_tier_only=False),
+            adapter, telemetry_ledger=telemetry,
+        )
+        execution = execute_current_role(
+            run, run.assignments[0].role, provider, execution_id="execution-lineage-001",
+        )
+        self.assertEqual(telemetry.finished, ("attempt-lineage-001", "response_received"))
+        for artifact in execution.run.artifacts:
+            self.assertEqual(artifact.attempt_id, "attempt-lineage-001")
+            self.assertEqual(artifact.execution_id, "execution-lineage-001")
+            self.assertEqual(artifact.request_revision, adapter.last_request.request_revision)
+            self.assertEqual(artifact.provider_id, "offline")
+            self.assertEqual(artifact.model_id, "fixture")
 
     def test_executes_assigned_role_and_records_structured_outputs(self):
         run = new_run()

@@ -35,6 +35,11 @@ class Artifact:
     kind: str
     content: str
     phase: Phase
+    execution_id: str | None = None
+    request_revision: str | None = None
+    attempt_id: str | None = None
+    provider_id: str | None = None
+    model_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -126,6 +131,22 @@ def validate_run_snapshot(run: TaskRun) -> None:
                 or artifact.phase.value not in history
                 or phase_position[artifact.phase.value] > phase_position[run.workflow.phase.value]):
             raise DispatchError("TaskRun artifact history has a forged, duplicate, or out-of-phase record.")
+        provenance = (
+            artifact.execution_id, artifact.request_revision, artifact.provider_id, artifact.model_id,
+        )
+        if any(value is not None for value in provenance):
+            if any(not isinstance(value, str) or not value.strip() for value in provenance):
+                raise DispatchError("Artifact provider provenance is incomplete.")
+            if (len(artifact.request_revision) != 64
+                    or any(ch not in "0123456789abcdef" for ch in artifact.request_revision)):
+                raise DispatchError("Artifact request revision must be a lowercase SHA-256 digest.")
+            if artifact.attempt_id is not None and (
+                not isinstance(artifact.attempt_id, str) or not artifact.attempt_id.strip()
+                or len(artifact.attempt_id) > 128
+            ):
+                raise DispatchError("Artifact attempt ID is invalid.")
+        elif artifact.attempt_id is not None:
+            raise DispatchError("Artifact attempt ID cannot exist without provider provenance.")
         seen_ids.add(artifact.artifact_id)
         seen_outputs.add(key)
     for flag in ("human_plan_approved", "human_implementation_approved", "qa_passed",
@@ -184,14 +205,22 @@ def advance_run(run: TaskRun, target: Phase, *, human_approval: bool = False,
     return replace(run, workflow=next_state)
 
 
-def record_role_outputs(run: TaskRun, role: Role,
-                        outputs: Mapping[str, str]) -> TaskRun:
+def record_role_outputs(
+    run: TaskRun, role: Role, outputs: Mapping[str, str],
+    *, provenance: Mapping[str, str | None] | None = None,
+) -> TaskRun:
     """Validate a role's complete output contract and append immutable artifacts."""
     validate_run_snapshot(run)
     if not isinstance(role, Role) or role not in current_assignments(run):
         raise DispatchError("The requested role is not assigned in the current workflow phase.")
     if not isinstance(outputs, Mapping):
         raise DispatchError("outputs must be a mapping of artifact kind to text.")
+    provenance = {} if provenance is None else dict(provenance)
+    allowed_provenance = {"execution_id", "request_revision", "attempt_id", "provider_id", "model_id"}
+    if set(provenance) - allowed_provenance:
+        raise DispatchError("Artifact provenance contains unsupported fields.")
+    if any(value is not None and not isinstance(value, str) for value in provenance.values()):
+        raise DispatchError("Artifact provenance values must be text or None.")
     try:
         required = validate_outputs(role, outputs.keys())
     except WorkflowError as exc:
@@ -217,6 +246,11 @@ def record_role_outputs(run: TaskRun, role: Role,
         additions.append(Artifact(
             artifact_id=artifact_id, task_id=run.task_id, role=role,
             kind=kind, content=content.strip(), phase=run.workflow.phase,
+            execution_id=provenance.get("execution_id"),
+            request_revision=provenance.get("request_revision"),
+            attempt_id=provenance.get("attempt_id"),
+            provider_id=provenance.get("provider_id"),
+            model_id=provenance.get("model_id"),
         ))
     return replace(run, artifacts=run.artifacts + tuple(additions))
 

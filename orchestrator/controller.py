@@ -84,6 +84,11 @@ def _ensure_role_handoff(journal: SQLiteHandoffJournal, run: TaskRun, role) -> N
             "role": item.role.value,
             "kind": item.kind,
             "phase": item.phase.value,
+            "execution_id": item.execution_id,
+            "request_revision": item.request_revision,
+            "attempt_id": item.attempt_id,
+            "provider_id": item.provider_id,
+            "model_id": item.model_id,
             "content": item.content,
         }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
         for item in artifacts
