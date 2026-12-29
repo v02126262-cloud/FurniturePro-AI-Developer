@@ -124,9 +124,9 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
             "Config": {"Labels": self.labels()},
         }
 
-    def preflight(self, *, probe=None, now=None):
+    def preflight(self, *, probe=None, now=None, plan=None, assessment=None):
         return consume_docker_recovery_preflight(
-            self.plan, self.assessment, self.queue, probe or self.probe, self.ledger,
+            plan or self.plan, assessment or self.assessment, self.queue, probe or self.probe, self.ledger,
             actor_id="recovery-operator", now=now or self.now,
             worker_stale_after_seconds=90,
         )
@@ -193,6 +193,37 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
         self.assert_approval_unconsumed()
 
     def test_live_lease_renewal_invalidates_old_recovery_approval(self):
+        expired = (self.now - timedelta(seconds=1)).isoformat()
+        self.queue._connection.execute(
+            "UPDATE queued_tasks SET lease_until=? WHERE task_id=?",
+            (expired, self.task_id),
+        )
+        self.queue._connection.commit()
+        same_generation_assessment = RunningContainerAssessment(
+            container_id=self.container_id,
+            created_at=self.created_at,
+            age_seconds=600,
+            state="running",
+            task_id=self.task_id,
+            worker_id=self.worker_id,
+            lease_generation=self.current_claim.lease_generation,
+            worker_registration_generation=self.registration.generation,
+            current_task_generation=self.current_claim.lease_generation,
+            current_worker_generation=self.registration.generation,
+            current_worker_state="active",
+            worker_heartbeat_fresh=True,
+            reason="task_or_worker_fence_is_expired_or_superseded",
+        )
+        same_generation_plan = RunningContainerRecoveryPlan(
+            daemon_id="daemon-preflight", dry_run=True,
+            active=(), approval_required=(same_generation_assessment,), rejected=(),
+            plan_fingerprint="c" * 64,
+            requires_explicit_approval=True, actions=(),
+        )
+        scope = build_docker_recovery_approval_scope(same_generation_plan, same_generation_assessment)
+        self.ledger.record_decision(
+            scope, "human-reviewer", True, now=self.now, validity_seconds=300,
+        )
         future = (self.now + timedelta(minutes=5)).isoformat()
         self.queue._connection.execute(
             "UPDATE queued_tasks SET lease_until=? WHERE task_id=?",
@@ -200,8 +231,8 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
         )
         self.queue._connection.commit()
         with self.assertRaises(DockerRecoveryPreflightError):
-            self.preflight()
-        self.assert_approval_unconsumed()
+            self.preflight(plan=same_generation_plan, assessment=same_generation_assessment)
+        self.ledger.require_approved(scope, now=self.now)
 
     def test_missing_approval_does_not_create_preflight_result(self):
         self.ledger.record_decision(
