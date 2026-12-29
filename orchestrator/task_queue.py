@@ -420,7 +420,10 @@ class SQLiteTaskQueue:
                     "SELECT generation,state,last_seen_at FROM worker_presence WHERE worker_id=?",
                     (worker_id,),
                 ).fetchone()
-                cutoff = (moment - timedelta(seconds=worker_stale_after_seconds)).isoformat()
+                # Queue `now` may be a deterministic test/replay timestamp; process
+                # presence freshness must use the actual wall clock independently.
+                presence_now = datetime.now(timezone.utc)
+                cutoff = (presence_now - timedelta(seconds=worker_stale_after_seconds)).isoformat()
                 if (presence is None or presence["state"] != "active"
                         or presence["generation"] != generation
                         or presence["last_seen_at"] <= cutoff):
