@@ -162,6 +162,63 @@ class ResumableControllerTests(unittest.TestCase):
             )
         self.assertEqual(adapter.calls, 0)
 
+    def test_resume_rejects_artifact_from_another_execution_before_provider_call(self):
+        from orchestrator.dispatcher import record_role_outputs
+
+        stale = record_role_outputs(
+            self.run, Role.COORDINATOR,
+            {"task_record": "Scope captured", "status_report": "Ready"},
+            provenance={
+                "execution_id": "different-execution",
+                "request_revision": "a" * 64,
+                "provider_id": "offline",
+                "model_id": "fixture",
+            },
+        )
+
+        class IdentityStore:
+            def save(self, run):
+                pass
+
+            def get_execution_id(self, task_id):
+                return "current-execution"
+
+        gateway, adapter = make_gateway([coordinator_output()])
+        with self.assertRaisesRegex(ControllerError, "different or unknown execution"):
+            execute_current_phase(stale, gateway, IdentityStore())
+        self.assertEqual(adapter.calls, 0)
+
+    def test_resume_rejects_mixed_attempts_for_one_role_before_provider_call(self):
+        from orchestrator.dispatcher import record_role_outputs
+
+        stale = record_role_outputs(
+            self.run, Role.COORDINATOR,
+            {"task_record": "Scope captured", "status_report": "Ready"},
+            provenance={
+                "execution_id": "current-execution",
+                "request_revision": "a" * 64,
+                "attempt_id": "attempt-a",
+                "provider_id": "offline",
+                "model_id": "fixture",
+            },
+        )
+        mixed = replace(
+            stale,
+            artifacts=(stale.artifacts[0], replace(stale.artifacts[1], attempt_id="attempt-b")),
+        )
+
+        class IdentityStore:
+            def save(self, run):
+                pass
+
+            def get_execution_id(self, task_id):
+                return "current-execution"
+
+        gateway, adapter = make_gateway([coordinator_output()])
+        with self.assertRaisesRegex(ControllerError, "span multiple provider attempts"):
+            execute_current_phase(mixed, gateway, IdentityStore())
+        self.assertEqual(adapter.calls, 0)
+
     def test_resume_rejects_artifact_content_tampering_against_handoff_digest(self):
         first_gateway, _ = make_gateway([coordinator_output()])
         first = execute_current_phase(self.run, first_gateway, self.store)
