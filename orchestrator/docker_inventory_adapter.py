@@ -10,7 +10,7 @@ from datetime import datetime
 import re
 from typing import Mapping, Protocol, Sequence
 
-from .docker_orphan_reconciliation import ContainerInventoryItem
+from .docker_orphan_reconciliation import (\n    ContainerInventoryItem,\n    DockerReconciliationPlan,\n    plan_orphan_reconciliation,\n)
 
 _CONTAINER_ID = re.compile(r"^[0-9a-f]{64}$")
 
@@ -212,3 +212,35 @@ def build_docker_inventory(
     # Revalidate after the final inspect so evidence from two daemons is never mixed.
     _daemon_id(probe, pinned_id)
     return tuple(inventory)
+
+
+
+def build_docker_reconciliation_plan(
+    probe: DockerInventoryProbe,
+    *,
+    expected_daemon_id: str,
+    now_epoch: int,
+    max_inventory: int = 100,
+    stale_after_seconds: int = 3600,
+    max_candidates: int = 20,
+) -> DockerReconciliationPlan:
+    """Compose trusted live inventory with the existing dry-run orphan planner.
+
+    This only identifies stale, already-stopped app-owned containers. It does
+    not consult the task queue/Worker Fleet lease and cannot stop or remove
+    anything; callers must not interpret a candidate as cleanup authorization.
+    """
+    inventory = build_docker_inventory(
+        probe,
+        expected_daemon_id=expected_daemon_id,
+        max_inventory=max_inventory,
+    )
+    return plan_orphan_reconciliation(
+        inventory,
+        expected_daemon_id=expected_daemon_id,
+        now_epoch=now_epoch,
+        stale_after_seconds=stale_after_seconds,
+        max_inventory=max_inventory,
+        max_candidates=max_candidates,
+        dry_run=True,
+    )
