@@ -27,6 +27,19 @@ class NeverCalledGateway:
         raise AssertionError("Provider must not be called for a missing saved run.")
 
 
+class StaticOutputAdapter:
+    provider_id = "offline"
+    model_id = "fixture"
+
+    def __init__(self, output):
+        self.output = output
+        self.calls = []
+
+    def generate(self, request):
+        self.calls.append(request)
+        return self.output
+
+
 class RateLimitedAdapter:
     provider_id = "offline"
     model_id = "fixture"
@@ -51,6 +64,88 @@ class WorkerIterationTests(unittest.TestCase):
         self.store.close()
         self.queue.close()
         self.temp.cleanup()
+
+    def test_replacement_worker_reuses_saved_artifact_without_new_provider_attempt(self):
+        from datetime import datetime, timedelta, timezone
+        import json
+
+        task_id = "worker-replacement-saved-artifact"
+        spec = TaskSpec(
+            "Verify a replacement worker reuses the saved artifact and original provider lineage.",
+            "AI Developer", ("orchestrator/worker.py",),
+        )
+        run = create_run(spec, task_id)
+        self.store.save(run)
+        self.queue.enqueue(task_id, {
+            "task": spec.task, "project": spec.project,
+            "allowed_paths": list(spec.allowed_paths),
+        })
+        self.approvals.record_decision(
+            task_id, ApprovalStage.INTAKE, "human-reviewer",
+            scope_fingerprint(spec), True,
+        )
+        ledger = SQLiteProviderUsageLedger(
+            str(Path(self.temp.name) / "provider-replacement.sqlite")
+        )
+        adapter = StaticOutputAdapter(json.dumps({
+            "task_record": "Scope captured",
+            "status_report": "Ready",
+        }))
+        gateway = ProviderGateway(
+            ProviderConfig("offline", "fixture", free_tier_only=False),
+            adapter, telemetry_ledger=ledger,
+        )
+        first_time = datetime.now(timezone.utc)
+        try:
+            first = run_one_iteration(
+                "worker-original", gateway, self.queue, self.store,
+                self.approvals, now=first_time,
+            )
+            self.assertEqual(first.outcome, "PHASE_EXECUTED")
+            saved = self.store.load(task_id)
+            self.assertEqual(len(saved.artifacts), 2)
+            self.assertEqual(len(adapter.calls), 1)
+            first_events = ledger.list_request_events(
+                task_id=task_id, phase=run.workflow.phase.value
+            )
+            self.assertEqual(
+                [event["event_type"] for event in first_events],
+                ["started", "response_received"],
+            )
+            original_attempt = first_events[0]["attempt_id"]
+            original_execution = first_events[0]["execution_id"]
+            original_revision = first_events[0]["request_revision"]
+            self.assertTrue(original_execution)
+            self.assertTrue(original_revision)
+            self.assertTrue(all(
+                artifact.attempt_id == original_attempt
+                and artifact.execution_id == original_execution
+                and artifact.request_revision == original_revision
+                for artifact in saved.artifacts
+            ))
+
+            replacement_time = first_time + timedelta(hours=1)
+            second = run_one_iteration(
+                "worker-replacement", gateway, self.queue, self.store,
+                self.approvals, now=replacement_time,
+            )
+            self.assertEqual(second.outcome, "PHASE_EXECUTED")
+            self.assertEqual(len(adapter.calls), 1)
+            after = self.store.load(task_id)
+            self.assertEqual(after.artifacts, saved.artifacts)
+            events = ledger.list_request_events(
+                task_id=task_id, phase=run.workflow.phase.value
+            )
+            self.assertEqual(
+                [event["event_type"] for event in events],
+                ["started", "response_received"],
+            )
+            self.assertEqual(events[0]["attempt_id"], original_attempt)
+            self.assertEqual(events[0]["execution_id"], original_execution)
+            self.assertEqual(events[0]["request_revision"], original_revision)
+            self.assertEqual(self.queue.get(task_id).worker_id, "worker-replacement")
+        finally:
+            ledger.close()
 
     def test_confirmed_429_schedules_retry_in_real_worker_iteration(self):
         from datetime import datetime, timezone
