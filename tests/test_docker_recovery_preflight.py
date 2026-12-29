@@ -465,6 +465,20 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
 
         self.assertEqual(db_path.read_bytes(), damaged)
 
+    def test_journal_operations_fail_closed_after_close_and_close_is_idempotent(self):
+        db_path = Path(self.temp.name) / "preflight-audit-closed.sqlite"
+        journal = SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+        journal.close()
+        journal.close()
+
+        with self.assertRaisesRegex(DockerRecoveryPreflightAuditError, "journal is closed"):
+            journal.get("9" * 32)
+        with self.assertRaisesRegex(DockerRecoveryPreflightAuditError, "journal is closed"):
+            journal.record(
+                attempt_id="a" * 32, plan=self.plan, assessment=self.assessment,
+                outcome="rejected", now=self.now, reason="must not write after close",
+            )
+
     def test_journal_rejects_preexisting_incompatible_table_schema(self):
         db_path = Path(self.temp.name) / "preflight-audit-incompatible.sqlite"
         import sqlite3

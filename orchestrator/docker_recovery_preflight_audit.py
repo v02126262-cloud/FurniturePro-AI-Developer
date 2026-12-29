@@ -44,6 +44,7 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
     """Append-only journal for both successful and rejected preflight attempts."""
 
     def __init__(self, db_path: str | Path):
+        self._closed = False
         if not isinstance(db_path, (str, Path)) or not str(db_path).strip():
             raise DockerRecoveryPreflightAuditError("An explicit preflight audit database path is required.")
         try:
@@ -180,6 +181,10 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                     "Preflight audit append-only trigger is missing or incompatible."
                 )
 
+    def _ensure_open(self) -> None:
+        if self._closed:
+            raise DockerRecoveryPreflightAuditError("The Docker recovery preflight audit journal is closed.")
+
     @staticmethod
     def _event(row: sqlite3.Row) -> DockerRecoveryPreflightAuditEvent:
         try:
@@ -237,6 +242,7 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
         result: DockerRecoveryPreflightResult | None = None,
         reason: str | None = None,
     ) -> DockerRecoveryPreflightAuditEvent:
+        self._ensure_open()
         if not isinstance(attempt_id, str) or not _ATTEMPT_ID.fullmatch(attempt_id):
             raise DockerRecoveryPreflightAuditError("attempt_id must be 32 lowercase hexadecimal characters.")
         if outcome not in {"success", "rejected"}:
@@ -323,6 +329,7 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
             ) from exc
 
     def get(self, attempt_id: str) -> DockerRecoveryPreflightAuditEvent | None:
+        self._ensure_open()
         if not isinstance(attempt_id, str) or not _ATTEMPT_ID.fullmatch(attempt_id):
             raise DockerRecoveryPreflightAuditError("attempt_id must be 32 lowercase hexadecimal characters.")
         try:
@@ -337,7 +344,9 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
             ) from exc
 
     def close(self) -> None:
-        self._db.close()
+        if not self._closed:
+            self._db.close()
+            self._closed = True
 
     def __enter__(self) -> "SQLiteDockerRecoveryPreflightAuditJournal":
         return self
