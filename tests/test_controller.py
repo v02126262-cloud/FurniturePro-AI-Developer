@@ -612,6 +612,73 @@ class ResumableControllerTests(unittest.TestCase):
             approvals.close()
             queue.close()
 
+    def test_superseded_worker_registration_cannot_persist_before_heartbeat_poll(self):
+        from orchestrator.worker_fleet import SQLiteWorkerFleet
+
+        worker_id = "worker-presence-persist"
+        queue = SQLiteTaskQueue(Path(self.store.db_path))
+        approvals = SQLiteApprovalLedger(Path(self.store.db_path))
+        fleet = SQLiteWorkerFleet(Path(self.store.db_path), stale_after_seconds=30)
+        try:
+            self.store.save(self.run)
+            queue.enqueue(self.run.task_id, {
+                "task": self.run.spec.task,
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            approvals.record_decision(
+                self.run.task_id, ApprovalStage.INTAKE, "human-reviewer",
+                scope_fingerprint(self.run.spec), True,
+            )
+            original_registration = fleet.register(worker_id)
+            claim = queue.claim_next_fenced(
+                worker_id, worker_registration=original_registration,
+                worker_stale_after_seconds=30,
+            )
+            gateway, adapter = make_gateway([coordinator_output()])
+            original_generate = adapter.generate
+            replacement = []
+
+            def supersede_during_provider_call(request):
+                response = original_generate(request)
+                stale_stamp = (
+                    datetime.now(timezone.utc) - timedelta(seconds=60)
+                ).isoformat()
+                fleet._connection.execute(
+                    "UPDATE worker_presence SET last_seen_at=? WHERE worker_id=?",
+                    (stale_stamp, worker_id),
+                )
+                fleet._connection.commit()
+                replacement.append(fleet.register(worker_id))
+                return response
+
+            adapter.generate = supersede_during_provider_call
+            # This no-op models the interval before the background presence
+            # heartbeat notices the takeover. The durable write itself must
+            # still fence the old registration inside its SQLite transaction.
+            with self.assertRaisesRegex(
+                ControllerError, "queue lease could not be atomically verified"
+            ):
+                resume_claimed_task(
+                    self.run.task_id, worker_id, gateway, queue, self.store,
+                    approvals, lease_claim=claim,
+                    worker_registration=original_registration,
+                    worker_stale_after_seconds=30,
+                    worker_presence_guard=lambda: None,
+                )
+
+            self.assertEqual(adapter.calls, 1)
+            self.assertEqual(len(replacement), 1)
+            self.assertEqual(replacement[0].generation, original_registration.generation + 1)
+            self.assertEqual(self.store.load(self.run.task_id).artifacts, ())
+            self.assertEqual(queue.get(self.run.task_id).status, QueueStatus.CLAIMED)
+            current = fleet.list_workers()[0]
+            self.assertEqual((current.generation, current.state), (2, "active"))
+        finally:
+            fleet.close()
+            approvals.close()
+            queue.close()
+
     def test_expired_claim_prevents_provider_output_from_being_persisted(self):
         gateway, adapter = make_gateway([coordinator_output()])
         guard_calls = 0
