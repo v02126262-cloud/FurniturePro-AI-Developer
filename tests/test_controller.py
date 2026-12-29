@@ -15,7 +15,7 @@ from orchestrator.controller import ControllerError, build_run_report, build_lea
 from orchestrator.dispatcher import advance_run, create_run
 from orchestrator.agents import Phase
 from orchestrator.providers import ProviderConfig, ProviderGateway
-from orchestrator.storage import SQLiteRunStore
+from orchestrator.storage import RunStoreError, SQLiteRunStore
 from orchestrator.learning import SQLiteLearningLedger, EvidenceKind, LessonDecision
 from orchestrator.task_contract import TaskSpec
 from orchestrator.task_queue import QueueStatus, SQLiteTaskQueue
@@ -772,6 +772,37 @@ class ResumableControllerTests(unittest.TestCase):
             result = execute_current_phase(specialist_run, gateway, self.store, ledger)
             self.assertEqual(result.completed_roles, (Role.SPECIALIST_ENGINEER.value,))
             self.assertEqual(adapter.calls, 1)
+
+
+    def test_fenced_run_persistence_lock_timeout_is_typed_and_rolls_back(self):
+        path = Path(self.temp.name) / "runs.sqlite"
+        with SQLiteTaskQueue(path) as queue:
+            queue.enqueue(self.run.task_id, {
+                "task": self.run.spec.task,
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            claim = queue.claim_next_fenced("worker-lock-test", lease_seconds=60)
+
+            self.store._connection.execute("PRAGMA busy_timeout=25")
+            blocker = sqlite3.connect(path, timeout=5, isolation_level=None)
+            try:
+                blocker.execute("BEGIN IMMEDIATE")
+                with self.assertRaises(RunStoreError):
+                    self.store.save_if_claim_owned(self.run, path, claim)
+                self.assertIsNone(self.store.load(self.run.task_id))
+                current = queue.get(self.run.task_id)
+                self.assertEqual(current.status, QueueStatus.CLAIMED)
+                self.assertEqual(current.worker_id, claim.worker_id)
+                self.assertEqual(current.lease_generation, claim.lease_generation)
+                self.assertEqual(
+                    [event.event_type for event in queue.events_for(self.run.task_id)],
+                    ["enqueued", "claimed"],
+                )
+            finally:
+                if blocker.in_transaction:
+                    blocker.rollback()
+                blocker.close()
 
 
 if __name__ == "__main__":

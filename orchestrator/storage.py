@@ -278,6 +278,16 @@ class SQLiteRunStore:
             if lease is None or lease.tzinfo is None or lease.astimezone(timezone.utc) <= stamp:
                 raise RunStoreError("The queue lease expired; run state was not saved.")
             self.save(run)
+        except RunStoreError:
+            if self._connection.in_transaction:
+                self._connection.rollback()
+            raise
+        except sqlite3.Error as exc:
+            if self._connection.in_transaction:
+                self._connection.rollback()
+            raise RunStoreError(
+                f"Could not persist task run under its fenced lease: {type(exc).__name__}"
+            ) from exc
         except Exception:
             if self._connection.in_transaction:
                 self._connection.rollback()
@@ -319,6 +329,16 @@ class SQLiteRunStore:
             # save() uses this same connection. Its transaction commits the claim
             # check and run/artifact writes together under the IMMEDIATE lock.
             self.save(run)
+        except RunStoreError:
+            if self._connection.in_transaction:
+                self._connection.rollback()
+            raise
+        except sqlite3.Error as exc:
+            if self._connection.in_transaction:
+                self._connection.rollback()
+            raise RunStoreError(
+                f"Could not persist task run under its lease: {type(exc).__name__}"
+            ) from exc
         except Exception:
             if self._connection.in_transaction:
                 self._connection.rollback()
