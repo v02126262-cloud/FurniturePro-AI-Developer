@@ -1,4 +1,5 @@
 import multiprocessing
+import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -348,6 +349,25 @@ class WorkerFleetTests(unittest.TestCase):
             if status == "registered"
         ))
 
+
+    def test_sqlite_busy_failure_rolls_back_and_registry_recovers(self):
+        blocker = sqlite3.connect(self.db, timeout=1)
+        try:
+            blocker.execute("BEGIN EXCLUSIVE")
+            self.fleet._connection.execute("PRAGMA busy_timeout=10")
+            with self.assertRaises(WorkerFleetError):
+                self.fleet.register("worker-busy", now=self.now)
+            blocker.rollback()
+
+            registration = self.fleet.register("worker-busy", now=self.now)
+            self.assertEqual(registration.generation, 1)
+            current = self.fleet.list_workers(now=self.now)
+            self.assertEqual(
+                [(worker.worker_id, worker.generation, worker.state) for worker in current],
+                [("worker-busy", 1, "active")],
+            )
+        finally:
+            blocker.close()
 
     def test_invalid_global_capacity_is_rejected(self):
         with self.assertRaises(WorkerFleetError):
