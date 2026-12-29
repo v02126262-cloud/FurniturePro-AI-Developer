@@ -1,3 +1,4 @@
+import multiprocessing
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -18,6 +19,40 @@ TASK = {
     "project": "AI Developer",
     "allowed_paths": ["orchestrator/feature.py", "tests/test_feature.py"],
 }
+
+
+
+def _claim_old_generation_process(db_path, registration, start_event, results):
+    from orchestrator.worker_fleet import WorkerRegistration
+    queue = SQLiteTaskQueue(db_path)
+    try:
+        if not start_event.wait(10):
+            results.put(("timeout", None))
+            return
+        try:
+            claim = queue.claim_next_fenced(
+                registration.worker_id,
+                worker_registration=registration,
+                worker_stale_after_seconds=30,
+            )
+            results.put(("claimed" if claim else "empty", claim.lease_generation if claim else None))
+        except QueueError:
+            results.put(("fenced", None))
+    finally:
+        queue.close()
+
+
+def _replace_worker_process(db_path, start_event, results):
+    from orchestrator.worker_fleet import SQLiteWorkerFleet
+    fleet = SQLiteWorkerFleet(db_path, stale_after_seconds=30)
+    try:
+        if not start_event.wait(10):
+            results.put(("timeout", None))
+            return
+        registration = fleet.register("worker-queue-race")
+        results.put(("registered", registration.generation))
+    finally:
+        fleet.close()
 
 
 class SQLiteTaskQueueTests(unittest.TestCase):
@@ -74,6 +109,48 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             self.assertEqual(
                 reopened._connection.execute("PRAGMA integrity_check").fetchone()[0],
                 "ok",
+            )
+
+
+    def test_old_generation_cannot_claim_during_cross_process_registration_race(self):
+        from orchestrator.worker_fleet import SQLiteWorkerFleet, WorkerRegistration
+
+        stale_time = datetime.now(timezone.utc) - timedelta(seconds=60)
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("process-generation-race", TASK)
+        fleet = SQLiteWorkerFleet(self.path, stale_after_seconds=30)
+        try:
+            old = fleet.register("worker-queue-race", now=stale_time)
+        finally:
+            fleet.close()
+
+        context = multiprocessing.get_context("spawn")
+        start_event = context.Event()
+        results = context.Queue()
+        old_claim = context.Process(
+            target=_claim_old_generation_process,
+            args=(str(self.path), old, start_event, results),
+        )
+        replacement = context.Process(
+            target=_replace_worker_process,
+            args=(str(self.path), start_event, results),
+        )
+        old_claim.start()
+        replacement.start()
+        start_event.set()
+        outcomes = [results.get(timeout=15) for _ in range(2)]
+        for process in (old_claim, replacement):
+            process.join(timeout=15)
+            self.assertEqual(process.exitcode, 0)
+        self.assertIn(("fenced", None), outcomes)
+        self.assertIn(("registered", 2), outcomes)
+        with SQLiteTaskQueue(self.path) as queue:
+            task = queue.get("process-generation-race")
+            self.assertEqual(task.status, QueueStatus.PENDING)
+            self.assertEqual(task.lease_generation, 0)
+            self.assertEqual(
+                [event.event_type for event in queue.events_for("process-generation-race")],
+                ["enqueued"],
             )
 
     def test_claim_prefers_higher_priority_then_fifo_and_keeps_legacy_default(self):
