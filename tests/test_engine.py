@@ -148,6 +148,8 @@ class AgentEngineTests(unittest.TestCase):
                 return "attempt-lineage-001"
             def finish_request(self, attempt_id, event_type, **kwargs):
                 self.finished = (attempt_id, event_type)
+            def record_attempt(self, **kwargs):
+                return 1
 
         run = new_run()
         adapter = StaticAdapter(json.dumps({
