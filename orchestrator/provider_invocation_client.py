@@ -53,6 +53,7 @@ def launch_provider_invocation(
     *,
     cwd: str,
     cancel_check: Callable[[], bool] | None = None,
+    on_started: Callable[[], None] | None = None,
     termination_grace_seconds: float = 1.0,
     poll_interval_seconds: float = 0.05,
 ) -> ProviderInvocationRun:
@@ -64,6 +65,8 @@ def launch_provider_invocation(
     """
     if not isinstance(request, ProviderInvocationRequest):
         raise TypeError("request must be a ProviderInvocationRequest.")
+    if on_started is not None and not callable(on_started):
+        raise ValueError("on_started must be callable when supplied.")
     if request.provider_id != "openrouter" or not request.model_id.endswith(":free"):
         raise ProviderInvocationLaunchError("Request is outside the trusted OpenRouter free profile.")
     try:
@@ -103,6 +106,11 @@ def launch_provider_invocation(
     launcher = PosixSubprocessLauncher(cwd=str(trusted_root), environment=environment)
 
     def handoff(handle: object) -> None:
+        # Persist the caller's child-start transition before any request bytes
+        # are handed to the child. If this callback fails, supervision tears
+        # down the child and the provider request is never sent.
+        if on_started is not None:
+            on_started()
         write_stdin = getattr(handle, "write_stdin", None)
         close_stdin = getattr(handle, "close_stdin", None)
         if not callable(write_stdin) or not callable(close_stdin):
