@@ -76,6 +76,8 @@
 - [x] Add a read-only live-container assessment for created/running/paused/restarting containers, distinguishing exact active task+worker fences from expired or superseded attempts that require explicit operator approval; no Docker action is exposed.
 - [x] Add an append-only, expiring, exact-target Docker recovery approval ledger bound to daemon/container/task/worker IDs, both execution generations, live state, and plan fingerprint. This records human decisions only and supports one-time consumption; it is not a Docker action.
 - [x] Make Docker recovery approvals single-use through an atomic append-only consumption record; expired, rejected, or already-consumed approvals cannot be replayed, and a fresh approval can be consumed after a failed attempt.
+- [x] Add a read-only exact-target recovery preflight that re-inspects daemon/container identity, creation timestamp, state and labels, refreshes the task+Worker Fleet snapshot, rejects drift/renewed leases, and consumes the exact approval only after successful checks. This is not an atomic cross-system lock or permission to mutate.
+- [ ] Implement a Docker stop/remove action only after designing a race-safe final revalidation/authorization boundary; the current preflight result must never be reused as a mutation token.
 - [ ] Implement a separately approved stop/remove workflow for approval-required live containers, with exact daemon/container/generation/fingerprint binding and atomic queue/worker revalidation immediately before mutation.
 - [ ] Exercise the Docker lifecycle and cleanup workflow against a real, operator-controlled rootless Docker daemon.
 - [ ] Add isolated workspaces, default-deny networking, and explicit execution approval enforcement.
