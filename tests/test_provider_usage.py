@@ -214,6 +214,36 @@ class ProviderUsageLedgerTests(unittest.TestCase):
                     "UPDATE provider_request_events SET role='OTHER' WHERE attempt_id='old-start'"
                 )
 
+    def test_request_attempt_persists_execution_and_revision_lineage(self):
+        revision = "a" * 64
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            gateway = ProviderGateway(
+                ProviderConfig("offline", "fixture", free_tier_only=False),
+                FixtureAdapter("answer"), telemetry_ledger=ledger,
+            )
+            result = gateway.generate(GenerationRequest(
+                "QA_ENGINEER", "private prompt", task_id="task-lineage",
+                phase="QA", execution_id="execution-7", request_revision=revision,
+            ))
+            events = ledger.request_attempt(result.attempt_id)
+            self.assertEqual([row["event_type"] for row in events], ["started", "response_received"])
+            self.assertTrue(all(row["execution_id"] == "execution-7" for row in events))
+            self.assertTrue(all(row["request_revision"] == revision for row in events))
+
+    def test_request_attempt_rejects_partial_execution_lineage(self):
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            with self.assertRaises(ValueError):
+                ledger.begin_request(
+                    provider_id="offline", model_id="fixture", role="QA_ENGINEER",
+                    task_id="task-lineage", phase="QA", execution_id="execution-7",
+                )
+            with self.assertRaises(ValueError):
+                ledger.begin_request(
+                    provider_id="offline", model_id="fixture", role="QA_ENGINEER",
+                    task_id="task-lineage", phase="QA",
+                    execution_id="execution-7", request_revision="not-a-digest",
+                )
+
     def test_request_context_requires_task_and_phase_together(self):
         with SQLiteProviderUsageLedger(self.path) as ledger:
             with self.assertRaises(ValueError):

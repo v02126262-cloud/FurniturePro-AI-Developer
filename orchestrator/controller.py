@@ -70,6 +70,39 @@ def _require_journal_for_existing_artifacts(store) -> None:
             connection.close()
 
 
+def _verify_artifact_execution_lineage(run: TaskRun, execution_id: str | None) -> None:
+    """Reject partially provenanced or cross-execution artifacts before resume."""
+    by_role_phase: dict[tuple[object, object], tuple[object, ...]] = {}
+    for artifact in run.artifacts:
+        fields = (
+            artifact.execution_id, artifact.request_revision,
+            artifact.provider_id, artifact.model_id,
+        )
+        if all(value is None for value in fields) and artifact.attempt_id is None:
+            # Historical artifacts remain explicitly unprovenanced.
+            continue
+        if any(not isinstance(value, str) or not value.strip() for value in fields):
+            raise ControllerError("Saved artifact provider provenance is incomplete; refusing resume.")
+        if (len(artifact.request_revision) != 64
+                or any(ch not in "0123456789abcdef" for ch in artifact.request_revision)):
+            raise ControllerError("Saved artifact request revision is invalid; refusing resume.")
+        if artifact.execution_id != execution_id:
+            raise ControllerError("Saved artifact belongs to a different or unknown execution; refusing resume.")
+        if artifact.attempt_id is not None and (
+            not isinstance(artifact.attempt_id, str)
+            or not artifact.attempt_id.strip() or len(artifact.attempt_id) > 128
+        ):
+            raise ControllerError("Saved artifact provider attempt identity is invalid; refusing resume.")
+        lineage = (
+            artifact.execution_id, artifact.request_revision, artifact.attempt_id,
+            artifact.provider_id, artifact.model_id,
+        )
+        role_phase = (artifact.phase, artifact.role)
+        previous = by_role_phase.setdefault(role_phase, lineage)
+        if previous != lineage:
+            raise ControllerError("Saved artifacts for one role span multiple provider attempts or revisions; refusing resume.")
+
+
 def _ensure_role_handoff(journal: SQLiteHandoffJournal, run: TaskRun, role) -> None:
     """Reconcile a durable role artifact with its idempotent journal event."""
     artifacts = artifacts_for_role(run, role)
@@ -241,18 +274,27 @@ def execute_current_phase(
                     "The durable handoff journal or external checkpoint could not be verified; refusing provider work."
                 ) from exc
 
-        # Save the initial run before making any model call. New SQLite runs
-        # receive their immutable execution identity in this same save.
+        # Validate existing artifact lineage before writing workflow state. A
+        # fresh run has no execution identity until its first durable save.
         if lease_guard is not None:
             lease_guard()
-        persist_current()
         execution_id = None
         identity_reader = getattr(store, "get_execution_id", None)
-        if callable(identity_reader):
+        if current.artifacts and callable(identity_reader):
             try:
                 execution_id = identity_reader(current.task_id)
             except Exception as exc:
                 raise ControllerError("Persisted execution identity could not be read; refusing provider work.") from exc
+        _verify_artifact_execution_lineage(current, execution_id)
+        # New SQLite runs receive their immutable execution identity atomically
+        # with this initial save; existing artifacts were checked beforehand.
+        persist_current()
+        if execution_id is None and callable(identity_reader):
+            try:
+                execution_id = identity_reader(current.task_id)
+            except Exception as exc:
+                raise ControllerError("Persisted execution identity could not be read; refusing provider work.") from exc
+        _verify_artifact_execution_lineage(current, execution_id)
         # Reconcile every persisted role, including earlier phases, before
         # any new provider call. A crash may have committed artifacts while
         # leaving their handoff event absent; phase advancement must not hide it.

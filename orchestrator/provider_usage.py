@@ -38,6 +38,8 @@ class SQLiteProviderUsageLedger:
                     role TEXT NOT NULL,
                     task_id TEXT,
                     phase TEXT,
+                    execution_id TEXT,
+                    request_revision TEXT,
                     event_type TEXT NOT NULL CHECK (event_type IN
                         ('started', 'response_received', 'transport_error_unknown', 'provider_rejected'))
                 );
@@ -83,6 +85,14 @@ class SQLiteProviderUsageLedger:
                 self._connection.execute(
                     "ALTER TABLE provider_request_events ADD COLUMN phase TEXT"
                 )
+            if "execution_id" not in request_columns:
+                self._connection.execute(
+                    "ALTER TABLE provider_request_events ADD COLUMN execution_id TEXT"
+                )
+            if "request_revision" not in request_columns:
+                self._connection.execute(
+                    "ALTER TABLE provider_request_events ADD COLUMN request_revision TEXT"
+                )
             request_schema = self._connection.execute(
                 "SELECT sql FROM sqlite_master WHERE type='table' AND name='provider_request_events'"
             ).fetchone()
@@ -111,6 +121,8 @@ class SQLiteProviderUsageLedger:
                             role TEXT NOT NULL,
                             task_id TEXT,
                             phase TEXT,
+                            execution_id TEXT,
+                            request_revision TEXT,
                             event_type TEXT NOT NULL CHECK (event_type IN
                                 ('started', 'response_received', 'transport_error_unknown', 'provider_rejected'))
                         )
@@ -120,9 +132,9 @@ class SQLiteProviderUsageLedger:
                         """
                         INSERT INTO provider_request_events
                         (event_id, attempt_id, occurred_at, provider_id, model_id,
-                         role, task_id, phase, event_type)
+                         role, task_id, phase, execution_id, request_revision, event_type)
                         SELECT event_id, attempt_id, occurred_at, provider_id, model_id,
-                               role, task_id, phase, event_type
+                               role, task_id, phase, execution_id, request_revision, event_type
                         FROM provider_request_events_legacy ORDER BY event_id
                         """
                     )
@@ -176,6 +188,7 @@ class SQLiteProviderUsageLedger:
     def begin_request(
         self, *, provider_id: str, model_id: str, role: str,
         task_id: str | None = None, phase: str | None = None,
+        execution_id: str | None = None, request_revision: str | None = None,
         now: datetime | None = None,
     ) -> str:
         """Durably mark an outbound request before network I/O; stores no prompt."""
@@ -190,6 +203,19 @@ class SQLiteProviderUsageLedger:
                 raise ValueError(f"{name} must be a short opaque identifier when supplied.")
         if (task_id is None) != (phase is None):
             raise ValueError("task_id and phase must be supplied together.")
+        if (execution_id is None) != (request_revision is None):
+            raise ValueError("execution_id and request_revision must be supplied together.")
+        if execution_id is not None and (
+            not isinstance(execution_id, str) or not execution_id.strip() or len(execution_id) > 128
+        ):
+            raise ValueError("execution_id must be bounded non-empty text.")
+        if request_revision is not None and (
+            not isinstance(request_revision, str) or len(request_revision) != 64
+            or any(ch not in "0123456789abcdef" for ch in request_revision)
+        ):
+            raise ValueError("request_revision must be a lowercase SHA-256 digest.")
+        if execution_id is not None and task_id is None:
+            raise ValueError("execution lineage requires task_id and phase.")
         moment = now or datetime.now(timezone.utc)
         if not isinstance(moment, datetime) or moment.tzinfo is None:
             raise ValueError("now must be a timezone-aware datetime.")
@@ -199,10 +225,10 @@ class SQLiteProviderUsageLedger:
                 self._connection.execute(
                     """INSERT INTO provider_request_events
                     (attempt_id, occurred_at, provider_id, model_id, role,
-                     task_id, phase, event_type)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 'started')""",
+                     task_id, phase, execution_id, request_revision, event_type)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'started')""",
                     (attempt_id, moment.astimezone(timezone.utc).isoformat(),
-                     provider_id, model_id, role, task_id, phase),
+                     provider_id, model_id, role, task_id, phase, execution_id, request_revision),
                 )
             return attempt_id
         except sqlite3.Error as exc:
@@ -240,10 +266,11 @@ class SQLiteProviderUsageLedger:
             cursor = self._connection.execute(
                 """INSERT INTO provider_request_events
                 (attempt_id, occurred_at, provider_id, model_id, role,
-                 task_id, phase, event_type)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                 task_id, phase, execution_id, request_revision, event_type)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (attempt_id, stamp, started["provider_id"], started["model_id"],
-                 started["role"], started["task_id"], started["phase"], event_type),
+                 started["role"], started["task_id"], started["phase"],
+                 started["execution_id"], started["request_revision"], event_type),
             )
             self._connection.commit()
             return int(cursor.lastrowid)
