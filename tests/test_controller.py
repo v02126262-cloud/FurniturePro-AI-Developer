@@ -657,7 +657,7 @@ class ResumableControllerTests(unittest.TestCase):
             # heartbeat notices the takeover. The durable write itself must
             # still fence the old registration inside its SQLite transaction.
             with self.assertRaisesRegex(
-                ControllerError, "queue lease could not be atomically verified"
+                ControllerError, "Worker Fleet registration could not be atomically verified"
             ):
                 resume_claimed_task(
                     self.run.task_id, worker_id, gateway, queue, self.store,
