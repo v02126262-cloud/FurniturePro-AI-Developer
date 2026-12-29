@@ -281,6 +281,31 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
                     outcome="rejected", now=self.now, reason="different outcome",
                 )
 
+    def test_successful_preflight_audit_failure_requires_fresh_approval(self):
+        import sqlite3
+
+        db_path = Path(self.temp.name) / "preflight-audit-failed-write.sqlite"
+        attempt_id = "d" * 32
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            journal._db.execute("""
+                CREATE TRIGGER reject_success_audit_insert
+                BEFORE INSERT ON docker_recovery_preflight_events
+                BEGIN SELECT RAISE(ABORT, 'injected success audit failure'); END;
+            """)
+            journal._db.commit()
+
+            with self.assertRaises(DockerRecoveryPreflightAuditError):
+                run_audited_docker_recovery_preflight(
+                    self.plan, self.assessment, self.queue, self.probe, self.ledger,
+                    journal, actor_id="recovery-operator", attempt_id=attempt_id,
+                    now=self.now, worker_stale_after_seconds=90,
+                )
+
+            self.assertTrue(self.probe.calls)
+            with self.assertRaises(DockerRecoveryApprovalError):
+                self.ledger.require_approved(self.scope, now=self.now)
+            self.assertIsNone(journal.get(attempt_id))
+
     def test_audited_preflight_persists_rejection_without_consuming_approval(self):
         attempt_id = "2" * 32
         changed_probe = FakeReadOnlyDockerProbe("substituted-daemon", self.inspection())
