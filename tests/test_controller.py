@@ -189,6 +189,26 @@ class ResumableControllerTests(unittest.TestCase):
             [item.content for item in self.store.load(self.run.task_id).artifacts],
         )
 
+    def test_resume_rejects_artifact_request_revision_tampering_against_handoff_digest(self):
+        first_gateway, _ = make_gateway([coordinator_output()])
+        execute_current_phase(self.run, first_gateway, self.store)
+
+        connection = sqlite3.connect(self.store.db_path)
+        try:
+            connection.execute("DROP TRIGGER artifacts_no_update")
+            connection.execute(
+                "UPDATE artifacts SET request_revision=? WHERE task_id=?",
+                ("f" * 64, self.run.task_id),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        gateway, adapter = make_gateway([lead_output()])
+        with self.assertRaises(ControllerError):
+            resume_task(self.run.task_id, gateway, self.store)
+        self.assertEqual(adapter.calls, 0)
+
     def test_resume_blocks_existing_artifacts_when_handoff_journal_is_missing(self):
         from orchestrator.dispatcher import record_role_outputs
 
