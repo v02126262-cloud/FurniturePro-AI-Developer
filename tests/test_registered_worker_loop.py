@@ -57,7 +57,14 @@ class RegisteredWorkerLoopTests(unittest.TestCase):
     def test_registered_loop_passes_generation_guard_into_active_iteration(self):
         from orchestrator.worker_fleet import WorkerFleetError
 
+        from orchestrator.worker import run_one_iteration
         observed = []
+
+        self.queue.enqueue("generation-guard-task", {
+            "task": "Do not claim after process registration is superseded.",
+            "project": "AI Developer",
+            "allowed_paths": ["orchestrator/worker.py"],
+        })
 
         def stale_runner(worker_id, gateway, queue, store, approvals, **kwargs):
             guard = kwargs.get("worker_presence_guard")
@@ -70,7 +77,10 @@ class RegisteredWorkerLoopTests(unittest.TestCase):
             replacement = self.fleet.register(worker_id)
             observed.append(replacement.generation)
             with self.assertRaises(WorkerFleetError):
-                guard()
+                run_one_iteration(
+                    worker_id, gateway, queue, store, approvals, **kwargs
+                )
+            self.assertEqual(queue.get("generation-guard-task").status.value, "pending")
             raise WorkerError("stale worker fenced")
 
     def test_registered_loop_rejects_duplicate_live_worker_id(self):
