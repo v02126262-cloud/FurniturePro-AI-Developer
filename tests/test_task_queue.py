@@ -965,5 +965,34 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             self.assertEqual(events[-1].actor_id, "worker-new")
 
 
+    def test_stale_worker_cannot_schedule_retry_for_reclaimed_generation(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("stale-retry-race", TASK, now=self.now)
+            original = queue.claim_next_fenced(
+                "worker-old", lease_seconds=30, now=self.now
+            )
+            replacement = queue.claim_next_fenced(
+                "worker-new", lease_seconds=30,
+                now=self.now + timedelta(seconds=31),
+            )
+
+            with self.assertRaisesRegex(QueueError, "superseded"):
+                queue.schedule_retry(
+                    original, failure_class="unknown",
+                    now=self.now + timedelta(seconds=32),
+                )
+
+            current = queue.assert_claim(
+                replacement, now=self.now + timedelta(seconds=32)
+            )
+            self.assertEqual(current.worker_id, "worker-new")
+            self.assertEqual(current.status, QueueStatus.CLAIMED)
+            self.assertEqual(current.lease_generation, replacement.lease_generation)
+            self.assertEqual(
+                [event.event_type for event in queue.events_for("stale-retry-race")],
+                ["enqueued", "claimed", "reclaimed"],
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
