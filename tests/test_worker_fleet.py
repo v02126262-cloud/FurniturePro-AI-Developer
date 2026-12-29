@@ -25,6 +25,23 @@ def _race_register_process(db_path, start_event, results):
         fleet.close()
 
 
+def _race_capacity_process(db_path, worker_id, start_event, results):
+    fleet = SQLiteWorkerFleet(db_path, stale_after_seconds=30)
+    try:
+        if not start_event.wait(10):
+            results.put(("timeout", worker_id))
+            return
+        try:
+            registration = fleet.register(
+                worker_id, max_active_workers=1,
+            )
+            results.put(("registered", registration.worker_id))
+        except WorkerFleetError:
+            results.put(("rejected", worker_id))
+    finally:
+        fleet.close()
+
+
 def _race_old_heartbeat_process(db_path, registration, start_event, results):
     fleet = SQLiteWorkerFleet(db_path, stale_after_seconds=30)
     try:
@@ -227,6 +244,40 @@ class WorkerFleetTests(unittest.TestCase):
         self.assertEqual(len(current), 1)
         self.assertEqual(current[0].generation, replacement.generation)
         self.assertEqual(current[0].state, "active")
+
+    def test_global_active_worker_capacity_is_enforced_across_processes(self):
+        context = multiprocessing.get_context("spawn")
+        start_event = context.Event()
+        results = context.Queue()
+        workers = ("worker-capacity-race-a", "worker-capacity-race-b")
+        processes = [
+            context.Process(
+                target=_race_capacity_process,
+                args=(self.db, worker_id, start_event, results),
+            )
+            for worker_id in workers
+        ]
+        for process in processes:
+            process.start()
+        start_event.set()
+        outcomes = [results.get(timeout=15) for _ in processes]
+        for process in processes:
+            process.join(timeout=15)
+            self.assertEqual(process.exitcode, 0)
+        self.assertEqual(
+            sorted(outcome[0] for outcome in outcomes),
+            ["registered", "rejected"],
+        )
+        active = [
+            worker for worker in self.fleet.list_workers()
+            if worker.state == "active"
+        ]
+        self.assertEqual(len(active), 1)
+        self.assertEqual(active[0].worker_id, next(
+            worker_id for status, worker_id in outcomes
+            if status == "registered"
+        ))
+
 
     def test_invalid_global_capacity_is_rejected(self):
         with self.assertRaises(WorkerFleetError):

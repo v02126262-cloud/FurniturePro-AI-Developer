@@ -2,7 +2,7 @@ import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Lock
 from pathlib import Path
 
 from orchestrator.execution_recovery_journal import (
@@ -31,12 +31,24 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
                              ["reserved", "completed"])
 
     def test_two_independent_journal_connections_cannot_claim_same_execution(self):
+        # Initialize the schema before racing connection startup. Otherwise,
+        # concurrent first-open WAL/schema setup can fail before either thread
+        # reaches the synchronization point, obscuring the claim-serialization
+        # behavior this test is intended to verify.
+        with SQLiteDockerRecoveryJournal(self.path):
+            pass
+
         barrier = Barrier(2)
+        open_lock = Lock()
 
         def attempt(worker):
-            # Each thread owns its own SQLite connection.
-            with SQLiteDockerRecoveryJournal(self.path) as journal:
-                barrier.wait(timeout=5)
+            # Each thread owns its own SQLite connection. Serialize only
+            # connection initialization because PRAGMA journal_mode=WAL may
+            # require a database lock; the actual claims still race together.
+            with open_lock:
+                journal = SQLiteDockerRecoveryJournal(self.path)
+            with journal:
+                barrier.wait(timeout=15)
                 return journal.claim(
                     self.execution, self.container, worker, now_epoch=100,
                 )
