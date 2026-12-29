@@ -3,7 +3,10 @@ from __future__ import annotations
 
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 import tempfile
+import textwrap
 import unittest
 
 from orchestrator.provider_invocation_journal import (
@@ -60,6 +63,57 @@ class ProviderInvocationJournalTests(unittest.TestCase):
         with SQLiteProviderInvocationJournal(self.path) as reopened:
             self.assertEqual(reopened.get_dispatch("attempt-001")["request_digest"], "a" * 64)
             self.assertEqual(len(reopened.list_events("attempt-001")), 2)
+
+    def test_abrupt_process_exit_rolls_back_uncommitted_lifecycle_event(self):
+        script = textwrap.dedent(
+            """
+            import os
+            import sys
+            from datetime import datetime, timezone
+
+            from orchestrator.provider_invocation_journal import SQLiteProviderInvocationJournal
+
+            journal = SQLiteProviderInvocationJournal(sys.argv[1])
+            journal.commit_dispatch(
+                attempt_id="attempt-crash",
+                task_id="task-crash",
+                worker_id="worker-crash",
+                lease_generation=1,
+                execution_id="execution-crash",
+                request_revision="revision-1",
+                phase="SPECIALIST_WORK",
+                provider_id="offline",
+                model_id="fixture-model",
+                role="SPECIALIST_ENGINEER",
+                request_digest="b" * 64,
+            )
+            journal._connection.execute("BEGIN IMMEDIATE")
+            journal._connection.execute(
+                "INSERT INTO provider_invocation_events(attempt_id,occurred_at,event_type) "
+                "VALUES (?,?,?)",
+                ("attempt-crash", datetime.now(timezone.utc).isoformat(), "child_started"),
+            )
+            os._exit(23)
+            """
+        )
+        completed = subprocess.run(
+            [sys.executable, "-c", script, str(self.path)],
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+
+        self.assertEqual(completed.returncode, 23, completed.stderr)
+        self.assertIsNotNone(self.journal.get_dispatch("attempt-crash"))
+        self.assertEqual(
+            [row["event_type"] for row in self.journal.list_events("attempt-crash")],
+            ["dispatch_committed"],
+        )
+        self.assertEqual(
+            self.journal._connection.execute("PRAGMA integrity_check").fetchone()[0],
+            "ok",
+        )
 
     def test_legacy_provider_usage_events_are_preserved_by_additive_initialization(self):
         connection = sqlite3.connect(self.path)
