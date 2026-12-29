@@ -70,6 +70,38 @@ def _require_journal_for_existing_artifacts(store) -> None:
             connection.close()
 
 
+def _verify_artifact_execution_lineage(run: TaskRun, execution_id: str | None) -> None:
+    """Reject partially provenanced or cross-execution artifacts before resume."""
+    by_role: dict[object, tuple[object, ...]] = {}
+    for artifact in run.artifacts:
+        fields = (
+            artifact.execution_id, artifact.request_revision,
+            artifact.provider_id, artifact.model_id,
+        )
+        if all(value is None for value in fields) and artifact.attempt_id is None:
+            # Historical artifacts remain explicitly unprovenanced.
+            continue
+        if any(not isinstance(value, str) or not value.strip() for value in fields):
+            raise ControllerError("Saved artifact provider provenance is incomplete; refusing resume.")
+        if (len(artifact.request_revision) != 64
+                or any(ch not in "0123456789abcdef" for ch in artifact.request_revision)):
+            raise ControllerError("Saved artifact request revision is invalid; refusing resume.")
+        if artifact.execution_id != execution_id:
+            raise ControllerError("Saved artifact belongs to a different or unknown execution; refusing resume.")
+        if artifact.attempt_id is not None and (
+            not isinstance(artifact.attempt_id, str)
+            or not artifact.attempt_id.strip() or len(artifact.attempt_id) > 128
+        ):
+            raise ControllerError("Saved artifact provider attempt identity is invalid; refusing resume.")
+        lineage = (
+            artifact.execution_id, artifact.request_revision, artifact.attempt_id,
+            artifact.provider_id, artifact.model_id,
+        )
+        previous = by_role.setdefault(artifact.role, lineage)
+        if previous != lineage:
+            raise ControllerError("Saved artifacts for one role span multiple provider attempts or revisions; refusing resume.")
+
+
 def _ensure_role_handoff(journal: SQLiteHandoffJournal, run: TaskRun, role) -> None:
     """Reconcile a durable role artifact with its idempotent journal event."""
     artifacts = artifacts_for_role(run, role)
@@ -256,6 +288,7 @@ def execute_current_phase(
         # Reconcile every persisted role, including earlier phases, before
         # any new provider call. A crash may have committed artifacts while
         # leaving their handoff event absent; phase advancement must not hide it.
+        _verify_artifact_execution_lineage(current, execution_id)
         if journal is not None:
             for assignment in current.assignments:
                 if not artifacts_for_role(current, assignment.role):
