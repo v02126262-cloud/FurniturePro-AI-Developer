@@ -1060,6 +1060,90 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             )
 
 
+    def test_concurrent_reclaim_commits_before_stale_heartbeat_renewal(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("concurrent-heartbeat-reclaim", TASK, now=self.now)
+            original = queue.claim_next_fenced(
+                "worker-old", lease_seconds=30, now=self.now
+            )
+
+        reclaim_updated = threading.Event()
+        allow_reclaim_commit = threading.Event()
+        heartbeat_started = threading.Event()
+        heartbeat_finished = threading.Event()
+        results = {}
+
+        def reclaim():
+            try:
+                with SQLiteTaskQueue(self.path) as contender:
+                    append_event = contender._append_event
+
+                    def pause_after_reclaim(*args, **kwargs):
+                        append_event(*args, **kwargs)
+                        if args[1] == "reclaimed":
+                            reclaim_updated.set()
+                            if not allow_reclaim_commit.wait(5):
+                                raise RuntimeError("reclaim commit gate timed out")
+
+                    contender._append_event = pause_after_reclaim
+                    results["replacement"] = contender.claim_next_fenced(
+                        "worker-new", lease_seconds=60,
+                        now=self.now + timedelta(seconds=31),
+                    )
+            except Exception as exc:
+                results["reclaim_error"] = exc
+
+        def renew_stale_claim():
+            try:
+                with SQLiteTaskQueue(self.path) as heartbeat_queue:
+                    heartbeat_started.set()
+                    results["renewal"] = heartbeat_queue.renew_claim(
+                        original, lease_seconds=120,
+                        now=self.now + timedelta(seconds=32),
+                    )
+            except Exception as exc:
+                results["renewal_error"] = exc
+            finally:
+                heartbeat_finished.set()
+
+        reclaim_thread = threading.Thread(target=reclaim, daemon=True)
+        heartbeat_thread = threading.Thread(target=renew_stale_claim, daemon=True)
+        reclaim_thread.start()
+        self.assertTrue(
+            reclaim_updated.wait(5),
+            "reclaim did not reach its in-transaction update",
+        )
+        heartbeat_thread.start()
+        self.assertTrue(heartbeat_started.wait(2), "heartbeat contender did not start")
+        self.assertFalse(
+            heartbeat_finished.wait(0.1),
+            "stale heartbeat bypassed the reclaim transaction's writer lock",
+        )
+
+        allow_reclaim_commit.set()
+        reclaim_thread.join(timeout=5)
+        heartbeat_thread.join(timeout=5)
+        self.assertFalse(reclaim_thread.is_alive(), "reclaim thread did not finish")
+        self.assertFalse(heartbeat_thread.is_alive(), "heartbeat thread did not finish")
+        self.assertNotIn("reclaim_error", results)
+        self.assertIsInstance(results.get("renewal_error"), QueueError)
+        self.assertRegex(str(results["renewal_error"]), "superseded")
+
+        replacement = results["replacement"]
+        with SQLiteTaskQueue(self.path) as verify:
+            current = verify.assert_claim(
+                replacement, now=self.now + timedelta(seconds=32)
+            )
+            self.assertEqual(current.worker_id, "worker-new")
+            self.assertEqual(current.status, QueueStatus.CLAIMED)
+            self.assertEqual(current.lease_generation, original.lease_generation + 1)
+            self.assertEqual(current.lease_until, replacement.lease_until)
+            self.assertEqual(
+                [event.event_type for event in verify.events_for("concurrent-heartbeat-reclaim")],
+                ["enqueued", "claimed", "reclaimed"],
+            )
+
+
     def test_provider_failure_cannot_schedule_retry_after_lease_expiry(self):
         failure = ProviderFailure(
             "rate limited", failure_class="rate_limited",
