@@ -54,6 +54,20 @@ class RegisteredWorkerLoopTests(unittest.TestCase):
             )
 
 
+
+    def test_registered_loop_requires_shared_fleet_and_queue_database(self):
+        other_db = str(Path(self.temp.name) / "separate-fleet.sqlite3")
+        other_fleet = SQLiteWorkerFleet(other_db, stale_after_seconds=30)
+        try:
+            with self.assertRaisesRegex(WorkerError, "must share one SQLite database"):
+                run_registered_worker_loop(
+                    "worker-separate-db", NeverCalledGateway(), self.queue,
+                    self.store, self.approvals, other_fleet, max_iterations=1,
+                )
+            self.assertEqual(other_fleet.list_workers(), ())
+        finally:
+            other_fleet.close()
+
     def test_registered_loop_passes_generation_guard_into_active_iteration(self):
         from orchestrator.worker_fleet import WorkerFleetError
 
