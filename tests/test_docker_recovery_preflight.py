@@ -51,7 +51,7 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
         self.ledger = SQLiteDockerRecoveryApprovalLedger(
             Path(self.temp.name) / "approvals.sqlite"
         )
-        self.now = datetime(2026, 12, 29, 20, 0, tzinfo=timezone.utc)
+        self.now = datetime.now(timezone.utc)
         self.worker_id = "worker-preflight"
         self.registration = self.fleet.register(self.worker_id, now=self.now)
         self.task_id = "task-preflight"
