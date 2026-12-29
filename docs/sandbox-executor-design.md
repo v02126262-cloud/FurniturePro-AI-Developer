@@ -33,7 +33,10 @@ The CLI lifecycle adapter still requires integration testing against a real, ope
 
 No automatic Git commit, push, pull request, merge, or deployment is permitted. Real Docker execution remains disabled by default until the operator explicitly enables it on a trusted host.
 
-
 ## Generation-bound Docker execution identity
 
 The Docker command builder can optionally attach a typed execution identity containing the task ID, worker ID, task lease generation, and Worker Fleet registration generation. The identity factory first verifies the exact live `LeaseClaim` and `WorkerRegistration` against the shared SQLite database in one read transaction. The generated labels and sandbox fingerprint bind an invocation to those generations, so a reclaimed task or restarted worker produces a different identity. These labels are evidence for reconciliation, not authorization: a future trusted launcher must revalidate both fences immediately before container creation/start. The builder remains non-executing, and legacy invocations without an identity remain possible for compatibility; recovery must reject containers that lack all generation labels. No container cleanup or recovery action is implemented by this identity layer.
+
+## Read-only Docker-to-queue ownership reconciliation
+
+A separate read-only reconciliation layer now correlates only already-stopped Docker planner candidates with the authoritative `queued_tasks` row and `worker_presence` row from one SQLite read snapshot. It requires all four generation labels, exact task/execution ID agreement, existing task and worker rows, and container generations that do not exceed current database generations. A still-live exact task lease is rejected; an expired or superseded stopped attempt may be surfaced as a dry-run candidate with daemon ID, full container ID, creation age, task/worker IDs, both container generations, current generations, worker state/freshness evidence, and a stable plan fingerprint. Missing rows, malformed labels/timestamps, future generations, inconsistent owners, and active leases fail closed. This layer has no Docker mutation path and does not authorize cleanup.
