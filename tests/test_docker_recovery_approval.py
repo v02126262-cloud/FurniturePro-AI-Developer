@@ -104,5 +104,61 @@ class DockerRecoveryApprovalLedgerTests(unittest.TestCase):
             ledger._db.rollback()
 
 
+
+    def test_approval_can_be_consumed_once_and_replay_is_rejected(self):
+        with SQLiteDockerRecoveryApprovalLedger(self.path) as ledger:
+            approval = ledger.record_decision(
+                self.scope, "human-reviewer", True, now=self.now, validity_seconds=300,
+            )
+            consumed = ledger.consume_approval(
+                self.scope, "recovery-worker", now=self.now,
+            )
+            self.assertEqual(consumed.approval_id, approval.approval_id)
+            self.assertEqual(consumed.scope_digest, self.scope.scope_digest)
+            self.assertEqual(consumed.actor_id, "recovery-worker")
+            with self.assertRaises(DockerRecoveryApprovalError):
+                ledger.consume_approval(
+                    self.scope, "recovery-worker", now=self.now,
+                )
+
+    def test_consumption_requires_latest_unexpired_approval(self):
+        with SQLiteDockerRecoveryApprovalLedger(self.path) as ledger:
+            ledger.record_decision(
+                self.scope, "human-reviewer", True, now=self.now, validity_seconds=30,
+            )
+            expired = datetime.fromtimestamp(int(self.now.timestamp()) + 30, timezone.utc)
+            with self.assertRaises(DockerRecoveryApprovalError):
+                ledger.consume_approval(self.scope, "recovery-worker", now=expired)
+
+            later = datetime.fromtimestamp(int(self.now.timestamp()) + 1, timezone.utc)
+            ledger.record_decision(self.scope, "human-reviewer", False, now=later)
+            with self.assertRaises(DockerRecoveryApprovalError):
+                ledger.consume_approval(self.scope, "recovery-worker", now=later)
+
+    def test_new_approval_can_be_consumed_after_prior_approval_was_consumed(self):
+        with SQLiteDockerRecoveryApprovalLedger(self.path) as ledger:
+            first = ledger.record_decision(self.scope, "human-reviewer", True, now=self.now)
+            ledger.consume_approval(self.scope, "recovery-worker", now=self.now)
+            later = datetime.fromtimestamp(int(self.now.timestamp()) + 1, timezone.utc)
+            second = ledger.record_decision(self.scope, "human-reviewer", True, now=later)
+            consumed = ledger.consume_approval(self.scope, "recovery-worker", now=later)
+            self.assertGreater(second.approval_id, first.approval_id)
+            self.assertEqual(consumed.approval_id, second.approval_id)
+
+    def test_consumption_events_are_append_only(self):
+        with SQLiteDockerRecoveryApprovalLedger(self.path) as ledger:
+            ledger.record_decision(self.scope, "human-reviewer", True, now=self.now)
+            ledger.consume_approval(self.scope, "recovery-worker", now=self.now)
+            with self.assertRaises(Exception):
+                ledger._db.execute(
+                    "UPDATE docker_recovery_approval_consumptions SET actor_id='other' WHERE approval_id=1"
+                )
+            ledger._db.rollback()
+            with self.assertRaises(Exception):
+                ledger._db.execute(
+                    "DELETE FROM docker_recovery_approval_consumptions WHERE approval_id=1"
+                )
+            ledger._db.rollback()
+
 if __name__ == "__main__":
     unittest.main()
