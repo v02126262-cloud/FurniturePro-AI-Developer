@@ -11,7 +11,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from orchestrator.task_queue import QueueError, QueueStatus, SQLiteTaskQueue
+from orchestrator.task_queue import LeaseHeartbeat, QueueError, QueueStatus, SQLiteTaskQueue
 
 
 TASK = {
@@ -152,6 +152,97 @@ class SQLiteTaskQueueTests(unittest.TestCase):
                 [event.event_type for event in queue.events_for("process-generation-race")],
                 ["enqueued"],
             )
+
+
+    def test_stale_worker_generation_cannot_renew_or_complete_same_lease(self):
+        from orchestrator.worker_fleet import SQLiteWorkerFleet
+
+        fleet = SQLiteWorkerFleet(self.path, stale_after_seconds=30)
+        queue = SQLiteTaskQueue(self.path)
+        try:
+            old = fleet.register("same-worker")
+            queue.enqueue("same-worker-task", TASK)
+            claim = queue.claim_next_fenced(
+                "same-worker", worker_registration=old,
+                worker_stale_after_seconds=30,
+            )
+            stale_stamp = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat()
+            fleet._connection.execute(
+                "UPDATE worker_presence SET last_seen_at=? WHERE worker_id=?",
+                (stale_stamp, "same-worker"),
+            )
+            fleet._connection.commit()
+            replacement = fleet.register("same-worker")
+            self.assertEqual(replacement.generation, old.generation + 1)
+
+            with self.assertRaisesRegex(QueueError, "superseded or stale"):
+                queue.renew_claim(
+                    claim, worker_registration=old,
+                    worker_stale_after_seconds=30,
+                )
+            with self.assertRaisesRegex(QueueError, "superseded or stale"):
+                queue.complete_claim(
+                    claim, worker_registration=old,
+                    worker_stale_after_seconds=30,
+                )
+            self.assertEqual(queue.get("same-worker-task").status, QueueStatus.CLAIMED)
+            self.assertNotIn(
+                "completed",
+                [event.event_type for event in queue.events_for("same-worker-task")],
+            )
+        finally:
+            queue.close()
+            fleet.close()
+
+    def test_background_lease_heartbeat_stops_after_worker_generation_takeover(self):
+        from orchestrator.worker_fleet import SQLiteWorkerFleet
+
+        fleet = SQLiteWorkerFleet(self.path, stale_after_seconds=30)
+        queue = SQLiteTaskQueue(self.path)
+        heartbeat = None
+        try:
+            old = fleet.register("heartbeat-worker")
+            queue.enqueue("heartbeat-generation-task", TASK)
+            claim = queue.claim_next_fenced(
+                "heartbeat-worker", worker_registration=old,
+                worker_stale_after_seconds=30,
+            )
+            heartbeat = LeaseHeartbeat(
+                str(self.path), claim, lease_seconds=60, interval_seconds=0.05,
+                worker_registration=old, worker_stale_after_seconds=30,
+            ).start()
+            time.sleep(0.08)
+            before_takeover = len([
+                event for event in queue.events_for("heartbeat-generation-task")
+                if event.event_type == "lease_renewed"
+            ])
+            self.assertGreaterEqual(before_takeover, 1)
+
+            stale_stamp = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat()
+            fleet._connection.execute(
+                "UPDATE worker_presence SET last_seen_at=? WHERE worker_id=?",
+                (stale_stamp, "heartbeat-worker"),
+            )
+            fleet._connection.commit()
+            replacement = fleet.register("heartbeat-worker")
+            self.assertEqual(replacement.generation, old.generation + 1)
+            time.sleep(0.15)
+
+            with self.assertRaises(QueueError):
+                heartbeat.require_live()
+            after_takeover = len([
+                event for event in queue.events_for("heartbeat-generation-task")
+                if event.event_type == "lease_renewed"
+            ])
+            self.assertEqual(after_takeover, before_takeover)
+        finally:
+            if heartbeat is not None:
+                try:
+                    heartbeat.stop()
+                except QueueError:
+                    pass
+            queue.close()
+            fleet.close()
 
     def test_claim_prefers_higher_priority_then_fifo_and_keeps_legacy_default(self):
         with SQLiteTaskQueue(self.path) as queue:
