@@ -93,3 +93,46 @@ Relevant tests include `test_dispatcher_process_crash_restarts_with_durable_queu
 
 **Covered single-host concurrency, lock-failure and restart/replay safeguards:** PASS for the tested paths and supported Linux isolated-dispatch environment.  
 **Production acceptance:** NOT COMPLETE. Native platform validation, sustained contention/load tests, operational backup/restore drills and post-integration CI remain outstanding.
+
+
+## Addendum: artifact integrity and partial-result recovery audit
+
+**Addendum date:** 2026-12-29  
+**Audited code ancestry:** PR #100 → PR #101, stacked on PR #99.  
+**Latest verified evidence:** PR #101 CI #4050 — SUCCESS; 883 unit tests passed in 9.426s.
+
+### Artifact persistence and integrity
+
+| Scenario | Evidence | Assessment |
+|---|---|---|
+| Run state, execution identity and artifacts are committed transactionally | `test_identity_insert_failure_rolls_back_new_task_run`, `test_abrupt_process_exit_rolls_back_partial_run_and_artifact_save` | Pass |
+| Existing artifact content cannot be changed or removed through the RunStore API | `test_existing_artifacts_cannot_be_changed_or_removed`, `test_database_triggers_prevent_artifact_update_and_delete` | Pass |
+| Duplicate task/role/kind artifacts are rejected | `test_unique_task_role_kind_rejects_duplicate_result_identity` | Pass |
+| Handoff journal binds artifact identity and content using SHA-256 digests | `_ensure_role_handoff` recomputes canonical artifact digests and compares them with the durable handoff event | Pass for recorded handoffs |
+| Resume rejects artifact content changed after the handoff was recorded | PR #100; `test_resume_rejects_artifact_content_tampering_against_handoff_digest` | Pass in CI #4049 |
+| Process death after artifact commit but before handoff append | `test_process_crash_after_artifact_commit_before_handoff_journal_is_reconciled` | Pass; saved work is reconciled without regenerating the completed role |
+
+### Missing-journal recovery gap closed
+
+The audit found that the Worker entry path already rejected existing artifacts when the handoff journal table was absent, but direct `resume_task()` / `execute_current_phase()` could initialize a new journal and then treat those legacy artifacts as trusted. That created an inconsistent safety boundary between Worker-driven and direct resume.
+
+PR #101 adds a read-only preflight in the controller: if persisted artifact rows exist but the handoff journal table does not, resume now fails closed before a provider call. An empty run store may still initialize its journal normally. The supported crash-recovery case remains available when the journal table exists but the expected event has not yet been appended; the controller can then reconcile the saved artifact against a new idempotent event.
+
+Regression test: `test_resume_blocks_existing_artifacts_when_handoff_journal_is_missing`. CI #4050 passed with 883 tests.
+
+### Provider result identity and replay boundary
+
+The provider envelope validates that a result matches its originating request across task ID, worker ID, lease generation, attempt ID, phase, request revision, execution ID and request digest. A provider response recorded without its corresponding saved artifact remains a manual-reconciliation condition; it is not regenerated automatically.
+
+### Remaining integrity limits
+
+- The handoff journal is a local append-only SHA-256 hash chain, not a keyed signature. It detects ordinary content/journal inconsistency, but an actor able to rewrite the SQLite database and recompute the full chain is outside this protection boundary.
+- The artifact and handoff writes are sequential commits. The supported crash window is reconciled because the journal table already exists before provider execution; if the journal table itself is absent while artifacts exist, resume now blocks.
+- These results are deterministic offline tests, not production load testing, external immutable backup validation, or a guarantee against privileged database tampering.
+- No live provider API calls were made.
+
+### Updated disposition
+
+**Artifact immutability, recorded-handoff verification and partial-result recovery:** PASS for the tested local SQLite paths.  
+**Missing-journal direct-resume inconsistency:** CLOSED by PR #101, pending integration.  
+**Production acceptance:** NOT COMPLETE. External backup/restore drills, privileged-tampering controls, sustained contention/load tests and post-integration CI remain outstanding. PRs #100–#101 remain Draft and unmerged; no changes to `main` or deployment were made.
