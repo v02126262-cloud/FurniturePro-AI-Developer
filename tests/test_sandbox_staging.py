@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from orchestrator.sandbox import build_sandbox_plan
@@ -80,6 +81,56 @@ class ScopedWorkspaceStagingTests(unittest.TestCase):
         )
         with self.assertRaises(WorkspaceStagingError):
             stage_allowed_files(spec, plan, str(self.source))
+
+    def test_rejects_source_file_mutation_during_copy(self):
+        source_file = self.source / "src" / "app.py"
+        real_read = os.read
+        mutated = False
+
+        def mutate_after_first_read(fd, size):
+            nonlocal mutated
+            chunk = real_read(fd, size)
+            if chunk and not mutated:
+                mutated = True
+                with source_file.open("ab") as target:
+                    target.write(b"# concurrent mutation\\n")
+            return chunk
+
+        with mock.patch(
+            "orchestrator.sandbox_staging.os.read",
+            side_effect=mutate_after_first_read,
+        ):
+            with self.assertRaises(WorkspaceStagingError):
+                stage_allowed_files(self.spec, self.plan, str(self.source))
+
+        self.assertTrue(mutated)
+
+    def test_rejects_same_size_source_mutation_during_copy(self):
+        source_file = self.source / "src" / "app.py"
+        original_size = source_file.stat().st_size
+        real_read = os.read
+        mutated = False
+
+        def mutate_after_first_read(fd, size):
+            nonlocal mutated
+            chunk = real_read(fd, size)
+            if chunk and not mutated:
+                mutated = True
+                with source_file.open("r+b") as target:
+                    target.seek(0)
+                    target.write(b"X")
+                    target.flush()
+            return chunk
+
+        with mock.patch(
+            "orchestrator.sandbox_staging.os.read",
+            side_effect=mutate_after_first_read,
+        ):
+            with self.assertRaises(WorkspaceStagingError):
+                stage_allowed_files(self.spec, self.plan, str(self.source))
+
+        self.assertTrue(mutated)
+        self.assertEqual(source_file.stat().st_size, original_size)
 
     def test_staged_workspace_is_removed_on_context_exit(self):
         with stage_allowed_files(self.spec, self.plan, str(self.source)) as staged:
