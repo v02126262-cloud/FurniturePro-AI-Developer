@@ -6,6 +6,7 @@ workflow phases, grants approvals, executes generated code, or performs Git I/O.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import sqlite3
 import hashlib
 import json
 import time
@@ -31,6 +32,42 @@ from .handoff_anchor_runtime import verify_and_advance_handoff_anchor
 
 class ControllerError(RuntimeError):
     """Raised when a persisted run cannot safely be resumed."""
+
+
+def _require_journal_for_existing_artifacts(store) -> None:
+    """Do not silently bless legacy artifacts when their handoff journal is absent."""
+    if not isinstance(store, SQLiteRunStore):
+        return
+    path = Path(store.db_path).expanduser().resolve()
+    if not path.is_file():
+        return
+    connection = None
+    try:
+        connection = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)
+        connection.execute("PRAGMA query_only=ON")
+        tables = {
+            row[0] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+        if "artifacts" not in tables:
+            return
+        artifact_count = connection.execute(
+            "SELECT COUNT(*) FROM artifacts"
+        ).fetchone()[0]
+        if artifact_count and "agent_handoff_events" not in tables:
+            raise ControllerError(
+                "Saved artifacts have no handoff journal; refusing to trust or resume them."
+            )
+    except ControllerError:
+        raise
+    except sqlite3.Error as exc:
+        raise ControllerError(
+            "Could not verify the handoff journal before resuming saved artifacts."
+        ) from exc
+    finally:
+        if connection is not None:
+            connection.close()
 
 
 def _ensure_role_handoff(journal: SQLiteHandoffJournal, run: TaskRun, role) -> None:
@@ -172,6 +209,10 @@ def execute_current_phase(
                 raise ControllerError(
                     "The legacy queue lease could not be atomically verified with run persistence."
                 ) from exc
+
+    # A missing journal is acceptable only for a genuinely empty run store.
+    # Otherwise creating it here would silently bless legacy/unanchored artifacts.
+    _require_journal_for_existing_artifacts(store)
 
     # SQLite-backed runs always get a journal in the same durable database.
     # A crash after artifact persistence but before journal append is repaired

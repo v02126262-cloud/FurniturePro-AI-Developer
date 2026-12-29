@@ -189,6 +189,25 @@ class ResumableControllerTests(unittest.TestCase):
             [item.content for item in self.store.load(self.run.task_id).artifacts],
         )
 
+    def test_resume_blocks_existing_artifacts_when_handoff_journal_is_missing(self):
+        from orchestrator.dispatcher import record_role_outputs
+
+        saved = record_role_outputs(self.run, Role.COORDINATOR, {
+            "task_record": "Scope captured",
+            "status_report": "Ready",
+        })
+        self.store.save(saved)
+        with sqlite3.connect(self.store.db_path) as connection:
+            table = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_handoff_events'"
+            ).fetchone()
+        self.assertIsNone(table, "the test must start from a store with no handoff journal")
+
+        gateway, adapter = make_gateway([lead_output()])
+        with self.assertRaises(ControllerError):
+            resume_task(self.run.task_id, gateway, self.store)
+        self.assertEqual(adapter.calls, 0)
+
     def test_corrupt_handoff_journal_blocks_provider_call_on_resume(self):
         first_gateway, _ = make_gateway([coordinator_output()])
         first = execute_current_phase(self.run, first_gateway, self.store)
