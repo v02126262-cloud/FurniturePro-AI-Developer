@@ -121,7 +121,7 @@ def inspect_task_resume_state(
             },
             "provider_ledger": {
                 "provider_request_events": {"event_id", "attempt_id", "task_id", "phase",
-                                            "role", "event_type"},
+                                            "provider_id", "model_id", "role", "event_type"},
                 "provider_request_reconciliations": {"attempt_id", "resolution"},
             },
         }
@@ -324,10 +324,15 @@ def inspect_task_resume_state(
                 continue
             item = attempts.setdefault(attempt_id, {
                 "task_id": event["task_id"], "phase": event["phase"], "role": event["role"],
+                "provider_id": event["provider_id"], "model_id": event["model_id"],
                 "events": [], "event_types": [],
             })
-            if (item["task_id"], item["phase"], item["role"]) != (
-                event["task_id"], event["phase"], event["role"]
+            if (
+                item["task_id"], item["phase"], item["role"],
+                item["provider_id"], item["model_id"],
+            ) != (
+                event["task_id"], event["phase"], event["role"],
+                event["provider_id"], event["model_id"],
             ):
                 issues.append({"code": "provider_attempt_context_changed", "detail": attempt_id[:80]})
             item["events"].append(event)
@@ -388,6 +393,7 @@ def inspect_task_resume_state(
             for event in provider_events:
                 provider_attempts[event["attempt_id"]] = (
                     event["task_id"], event["phase"], event["role"],
+                    event["provider_id"], event["model_id"],
                 )
             invocation_events_by_attempt: dict[str, list[str]] = {}
             for event in invocation_events:
@@ -405,6 +411,7 @@ def inspect_task_resume_state(
                     issues.append({"code": "provider_execution_identity_mismatch", "detail": str(attempt_id)[:80]})
                 if provider_attempts.get(attempt_id) != (
                     task_id, dispatch["phase"], dispatch["role"],
+                    dispatch["provider_id"], dispatch["model_id"],
                 ):
                     issues.append({"code": "provider_attempt_dispatch_mismatch", "detail": str(attempt_id)[:80]})
                 try:
