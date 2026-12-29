@@ -1030,5 +1030,34 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             )
 
 
+    def test_provider_failure_cannot_schedule_retry_after_lease_expiry(self):
+        failure = ProviderFailure(
+            "rate limited", failure_class="rate_limited",
+            request_outcome="rejected", safe_to_retry=True,
+            retry_after_seconds=45,
+        )
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("expired-provider-failure", TASK, now=self.now)
+            expired = queue.claim_next_fenced(
+                "worker-expired", lease_seconds=30, now=self.now
+            )
+
+            with self.assertRaisesRegex(QueueError, "expired"):
+                queue.schedule_provider_failure(
+                    expired, failure,
+                    now=self.now + timedelta(seconds=31),
+                )
+
+            current = queue.get("expired-provider-failure")
+            self.assertEqual(current.status, QueueStatus.CLAIMED)
+            self.assertEqual(current.worker_id, "worker-expired")
+            self.assertEqual(current.lease_generation, expired.lease_generation)
+            self.assertIsNone(current.next_attempt_at)
+            self.assertEqual(
+                [event.event_type for event in queue.events_for("expired-provider-failure")],
+                ["enqueued", "claimed"],
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
