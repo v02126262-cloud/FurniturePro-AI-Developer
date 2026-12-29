@@ -322,5 +322,24 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
                 )
             journal._db.rollback()
 
+    def test_audited_preflight_rejects_reused_attempt_before_probe_or_approval(self):
+        attempt_id = "4" * 32
+        with SQLiteDockerRecoveryPreflightAuditJournal(
+            Path(self.temp.name) / "preflight-audit.sqlite"
+        ) as journal:
+            journal.record(
+                attempt_id=attempt_id, plan=self.plan, assessment=self.assessment,
+                outcome="rejected", now=self.now, reason="previous attempt rejected",
+            )
+            with self.assertRaises(DockerRecoveryPreflightAuditError):
+                run_audited_docker_recovery_preflight(
+                    self.plan, self.assessment, self.queue, self.probe, self.ledger,
+                    journal, actor_id="recovery-operator", attempt_id=attempt_id,
+                    now=self.now, worker_stale_after_seconds=90,
+                )
+            self.assertEqual(self.probe.calls, [])
+            self.assert_approval_unconsumed()
+            self.assertEqual(journal.get(attempt_id).reason, "previous attempt rejected")
+
 if __name__ == "__main__":
     unittest.main()
