@@ -136,3 +136,46 @@ The provider envelope validates that a result matches its originating request ac
 **Artifact immutability, recorded-handoff verification and partial-result recovery:** PASS for the tested local SQLite paths.  
 **Missing-journal direct-resume inconsistency:** CLOSED by PR #101, pending integration.  
 **Production acceptance:** NOT COMPLETE. External backup/restore drills, privileged-tampering controls, sustained contention/load tests and post-integration CI remain outstanding. PRs #100–#101 remain Draft and unmerged; no changes to `main` or deployment were made.
+
+
+## Addendum: provider-request provenance carried by artifacts
+
+**Addendum date:** 2026-12-29  
+**Implementation:** PR #103, stacked on PR #102.  
+**Latest verified evidence:** PR #103 corrected head `c3d4861`, CI #4053 — SUCCESS; 887 unit tests passed in 5.188s.
+
+### Provenance chain
+
+Newly generated artifacts now persist the following provenance fields alongside the immutable artifact content:
+
+- `execution_id`: the durable identity of the task execution.
+- `request_revision`: the canonical SHA-256 revision of the semantic provider request.
+- `attempt_id`: the durable provider attempt ID when the gateway's request telemetry ledger issued one.
+- `provider_id` and `model_id`: the explicit provider/model selection.
+
+The RunStore schema advances from v3 to v4 with nullable provenance columns. Historical artifacts are deliberately left unprovenanced; migration does not fabricate an attempt or request identity. Newly produced artifacts created with an execution identity carry the request revision and provider/model metadata. When durable request telemetry is configured, the attempt ID is carried through as well.
+
+The controller's handoff digest now covers the provenance fields in addition to artifact ID, task, role, kind, phase and content. Thus, changing a saved request revision or attempt reference after handoff is detected during resume just like content tampering. RunStore immutable comparisons also include the provenance columns.
+
+### Regression evidence
+
+| Scenario | Test | Result |
+|---|---|---|
+| Provider request lineage is attached to generated artifacts | `test_provider_request_provenance_is_attached_to_generated_artifacts` | Pass |
+| Durable provider attempt ID and execution/request revision are preserved | `test_artifacts_retain_provider_attempt_and_request_lineage` | Pass |
+| Provenance survives RunStore round-trip and cannot be changed by a later save | `test_artifact_provider_provenance_round_trips_immutably` | Pass |
+| Request revision tampering is detected before resume/provider work | `test_resume_rejects_artifact_request_revision_tampering_against_handoff_digest` | Pass |
+| Schema v3→v4 migration preserves existing rows without inventing lineage | v1/v2 legacy migration tests plus fresh-schema test | Pass in CI #4053 |
+
+### Remaining boundaries
+
+- Legacy artifacts remain without provenance and must not be retroactively presented as linked to a provider attempt.
+- The `attempt_id` is present when durable request telemetry issues it; test/offline adapters without such a ledger may produce artifacts with execution/request revision and provider/model metadata but no attempt ID.
+- The local handoff journal remains a SHA-256 hash chain, not a keyed signature. Privileged database rewrite/recomputation remains outside its protection boundary.
+- No live provider API calls were made. PR #103 remains Draft and unmerged; no changes to `main` or deployment were made.
+
+### Updated disposition
+
+**New artifact-to-request lineage for execution-identified runs:** PASS for the tested paths.  
+**Historical artifact provenance:** explicitly unknown, not reconstructed.  
+**Production acceptance:** NOT COMPLETE pending stacked PR integration, post-integration CI and operational validation.
