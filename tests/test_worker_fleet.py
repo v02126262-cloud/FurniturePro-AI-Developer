@@ -1,3 +1,4 @@
+import multiprocessing
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -6,6 +7,37 @@ from pathlib import Path
 from orchestrator.worker_fleet import (
     SQLiteWorkerFleet, WorkerFleetError, WorkerRegistration,
 )
+
+
+
+def _race_register_process(db_path, start_event, results):
+    fleet = SQLiteWorkerFleet(db_path, stale_after_seconds=30)
+    try:
+        if not start_event.wait(10):
+            results.put(("timeout", None))
+            return
+        try:
+            registration = fleet.register("worker-process-race")
+            results.put(("registered", registration.generation))
+        except WorkerFleetError:
+            results.put(("rejected", None))
+    finally:
+        fleet.close()
+
+
+def _race_old_heartbeat_process(db_path, registration, start_event, results):
+    fleet = SQLiteWorkerFleet(db_path, stale_after_seconds=30)
+    try:
+        if not start_event.wait(10):
+            results.put(("timeout", None))
+            return
+        try:
+            fleet.heartbeat(registration)
+            results.put(("heartbeat", registration.generation))
+        except WorkerFleetError:
+            results.put(("fenced", None))
+    finally:
+        fleet.close()
 
 
 class WorkerFleetTests(unittest.TestCase):
@@ -75,6 +107,53 @@ class WorkerFleetTests(unittest.TestCase):
             self.assertEqual(registration.worker_id, "worker-b")
         finally:
             second.close()
+
+
+    def test_two_processes_cannot_register_the_same_worker_incarnation(self):
+        context = multiprocessing.get_context("spawn")
+        start_event = context.Event()
+        results = context.Queue()
+        processes = [
+            context.Process(target=_race_register_process, args=(self.db, start_event, results))
+            for _ in range(2)
+        ]
+        for process in processes:
+            process.start()
+        start_event.set()
+        outcomes = [results.get(timeout=15) for _ in processes]
+        for process in processes:
+            process.join(timeout=15)
+            self.assertEqual(process.exitcode, 0)
+        self.assertEqual(sorted(item[0] for item in outcomes), ["registered", "rejected"])
+        self.assertEqual(self.fleet.list_workers()[0].generation, 1)
+
+    def test_old_process_heartbeat_cannot_resurrect_during_replacement_race(self):
+        old = self.fleet.register(
+            "worker-process-race",
+            now=datetime.now(timezone.utc) - timedelta(seconds=60),
+        )
+        context = multiprocessing.get_context("spawn")
+        start_event = context.Event()
+        results = context.Queue()
+        heartbeat = context.Process(
+            target=_race_old_heartbeat_process,
+            args=(self.db, old, start_event, results),
+        )
+        replacement = context.Process(
+            target=_race_register_process,
+            args=(self.db, start_event, results),
+        )
+        heartbeat.start()
+        replacement.start()
+        start_event.set()
+        outcomes = [results.get(timeout=15) for _ in range(2)]
+        for process in (heartbeat, replacement):
+            process.join(timeout=15)
+            self.assertEqual(process.exitcode, 0)
+        self.assertIn(("fenced", None), outcomes)
+        self.assertIn(("registered", 2), outcomes)
+        current = self.fleet.list_workers()[0]
+        self.assertEqual((current.generation, current.state), (2, "active"))
 
     def test_invalid_global_capacity_is_rejected(self):
         with self.assertRaises(WorkerFleetError):
