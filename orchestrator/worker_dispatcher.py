@@ -38,6 +38,7 @@ class WorkerDispatchResult:
     worker_id: str
     report: WorkerLoopReport | None
     error_code: str | None = None
+    cleanup_error_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -79,6 +80,7 @@ def run_worker_fleet_dispatch(
     idle_sleep_seconds: float = 2.0,
     max_idle_sleep_seconds: float = 30.0,
     worker_profiles: dict[str, WorkerCapabilityProfile] | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> FleetDispatchReport:
     """Run one bounded polling loop per worker, with a hard concurrency cap.
 
@@ -90,6 +92,8 @@ def run_worker_fleet_dispatch(
     ids = _validate_worker_ids(worker_ids)
     if not callable(runtime_factory):
         raise DispatcherError("runtime_factory must be callable.")
+    if should_stop is not None and not callable(should_stop):
+        raise DispatcherError("should_stop must be callable when supplied.")
     if worker_profiles is not None:
         if not isinstance(worker_profiles, dict) or set(worker_profiles) != set(ids):
             raise DispatcherError("worker_profiles must define exactly one profile for every worker ID.")
@@ -115,6 +119,8 @@ def run_worker_fleet_dispatch(
 
     def run_one(worker_id: str) -> WorkerDispatchResult:
         runtime = None
+        result: WorkerDispatchResult | None = None
+        cleanup_error_code = None
         try:
             with runtime_factory_lock:
                 runtime = runtime_factory(worker_id)
@@ -137,18 +143,25 @@ def run_worker_fleet_dispatch(
                 idle_sleep_seconds=idle_sleep_seconds,
                 max_idle_sleep_seconds=max_idle_sleep_seconds,
                 capability_profile=worker_profiles.get(worker_id) if worker_profiles else None,
+                should_stop=should_stop,
             )
-            return WorkerDispatchResult(worker_id, report)
+            result = WorkerDispatchResult(worker_id, report)
         except Exception as exc:
-            return WorkerDispatchResult(worker_id, None, type(exc).__name__)
+            result = WorkerDispatchResult(worker_id, None, type(exc).__name__)
         finally:
             if runtime is not None and callable(getattr(runtime, "close", None)):
                 try:
                     runtime.close()
-                except Exception:
-                    # Preserve the primary worker outcome; cleanup failures are
-                    # surfaced by the runtime's own logging/monitoring layer.
-                    pass
+                except Exception as exc:
+                    cleanup_error_code = type(exc).__name__
+
+        if result is None:
+            result = WorkerDispatchResult(worker_id, None, "WorkerDispatchFailed")
+        if cleanup_error_code is not None:
+            return WorkerDispatchResult(
+                worker_id, result.report, result.error_code, cleanup_error_code
+            )
+        return result
 
     results: dict[str, WorkerDispatchResult] = {}
     with ThreadPoolExecutor(
@@ -169,8 +182,14 @@ def run_worker_fleet_dispatch(
     return FleetDispatchReport(
         workers_requested=len(ids),
         workers_started=len(reports),
-        workers_succeeded=sum(item.report is not None and item.error_code is None for item in ordered),
-        workers_failed=sum(item.error_code is not None for item in ordered),
+        workers_succeeded=sum(
+            item.report is not None and item.error_code is None
+            and item.cleanup_error_code is None for item in ordered
+        ),
+        workers_failed=sum(
+            item.error_code is not None or item.cleanup_error_code is not None
+            for item in ordered
+        ),
         iterations=sum(report.iterations for report in reports),
         executed=sum(report.executed for report in reports),
         idle=sum(report.idle for report in reports),

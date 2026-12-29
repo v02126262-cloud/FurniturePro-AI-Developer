@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+import hashlib
 import json
 import sqlite3
 from urllib.parse import quote
@@ -38,6 +39,21 @@ def _tables(connection: sqlite3.Connection) -> set[str]:
 
 def _columns(connection: sqlite3.Connection, table: str) -> set[str]:
     return {row["name"] for row in connection.execute(f"PRAGMA table_info({table})")}
+
+
+def _digest_rows(*tables: tuple[str, list[sqlite3.Row]]) -> str:
+    """Fingerprint table contents, not just row counts, for cross-store consistency."""
+    digest = hashlib.sha256()
+    for table, rows in tables:
+        digest.update(table.encode("utf-8"))
+        digest.update(b"\\0")
+        for row in rows:
+            encoded = json.dumps(
+                tuple(row), ensure_ascii=False, separators=(",", ":"), default=str,
+            ).encode("utf-8")
+            digest.update(encoded)
+            digest.update(b"\\n")
+    return digest.hexdigest()
 
 
 def _fail(reason: str, issues: list[dict[str, str]]) -> dict[str, object]:
@@ -112,7 +128,7 @@ def inspect_task_resume_state(
                         "code": "missing_columns", "detail": f"{label}.{table}:{','.join(sorted(missing))}",
                     }])
 
-        snapshots: dict[str, tuple[int, int, int]] = {}
+        snapshots: dict[str, tuple[int, int, int, str]] = {}
         datasets = {}
         for label, connection, table_a, table_b in (
             ("queue", queue, "queued_tasks", "queue_events"),
@@ -129,7 +145,10 @@ def inspect_task_resume_state(
             rows_b = connection.execute(f"SELECT * FROM {table_b} ORDER BY rowid").fetchall()
             max_a = max((int(row[0]) for row in rows_a), default=0) if table_a != "queued_tasks" and table_a != "task_runs" else 0
             max_b = max((int(row[0]) for row in rows_b), default=0) if table_b not in ("artifacts", "provider_request_reconciliations") else 0
-            snapshots[label] = (count_a, count_b, max_a + max_b)
+            snapshots[label] = (
+                count_a, count_b, max_a + max_b,
+                _digest_rows((table_a, rows_a), (table_b, rows_b)),
+            )
             datasets[label] = (rows_a, rows_b)
 
         task_rows, queue_events = datasets["queue"]
@@ -331,11 +350,13 @@ def inspect_task_resume_state(
                     "run_store": ("task_runs", "artifacts"),
                     "provider_ledger": ("provider_request_events", "provider_request_reconciliations"),
                 }[label]
+                current_a = check.execute(f"SELECT * FROM {table_a} ORDER BY rowid").fetchall()
+                current_b = check.execute(f"SELECT * FROM {table_b} ORDER BY rowid").fetchall()
                 current = (
-                    int(check.execute(f"SELECT COUNT(*) FROM {table_a}").fetchone()[0]),
-                    int(check.execute(f"SELECT COUNT(*) FROM {table_b}").fetchone()[0]),
+                    len(current_a), len(current_b),
+                    _digest_rows((table_a, current_a), (table_b, current_b)),
                 )
-                if current != snapshots[label][:2]:
+                if current != (snapshots[label][0], snapshots[label][1], snapshots[label][3]):
                     return _fail("store_changed_during_inspection", [{
                         "code": "concurrent_change", "detail": label,
                     }])

@@ -9,13 +9,14 @@ from pathlib import Path
 from datetime import datetime, timezone
 import json
 import sqlite3
+import uuid
 from typing import Any
 
 from .agents import Phase, Role, WorkflowState
 from .dispatcher import Artifact, Assignment, TaskRun
 from .task_contract import TaskSpec
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 class RunStoreError(ValueError):
@@ -141,6 +142,44 @@ class SQLiteRunStore:
                     "Legacy artifacts contain duplicate task/role/kind identities; migration stopped."
                 ) from exc
 
+        # Schema v3 adds durable execution lineage. Historical rows are
+        # deliberately left without identities; only newly inserted runs get one.
+        version = self._connection.execute("PRAGMA user_version").fetchone()[0]
+        if version == 2:
+            try:
+                with self._connection:
+                    # DDL must participate in one explicit transaction so a
+                    # trigger/index failure cannot leave a partial v3 schema.
+                    self._connection.execute("BEGIN IMMEDIATE")
+                    self._connection.execute("""
+                        CREATE TABLE task_run_execution_identity (
+                            task_id TEXT PRIMARY KEY
+                                REFERENCES task_runs(task_id) ON DELETE RESTRICT,
+                            execution_id TEXT NOT NULL UNIQUE,
+                            created_at TEXT NOT NULL,
+                            identity_version INTEGER NOT NULL CHECK(identity_version = 1)
+                        )
+                    """)
+                    self._connection.execute("""
+                        CREATE TRIGGER task_run_execution_identity_no_update
+                        BEFORE UPDATE ON task_run_execution_identity
+                        BEGIN
+                            SELECT RAISE(ABORT, 'task run execution identities are immutable');
+                        END
+                    """)
+                    self._connection.execute("""
+                        CREATE TRIGGER task_run_execution_identity_no_delete
+                        BEFORE DELETE ON task_run_execution_identity
+                        BEGIN
+                            SELECT RAISE(ABORT, 'task run execution identities are immutable');
+                        END
+                    """)
+                    self._connection.execute("PRAGMA user_version = 3")
+            except sqlite3.Error as exc:
+                raise RunStoreError(
+                    f"Could not migrate run history schema from v2 to v3: {type(exc).__name__}"
+                ) from exc
+
     def save(self, run: TaskRun) -> None:
         """Atomically persist state; existing artifact rows can never be changed or removed."""
         if not isinstance(run, TaskRun):
@@ -163,6 +202,19 @@ class SQLiteRunStore:
                         "INSERT INTO task_runs VALUES (?, ?, ?, ?)",
                         (run.task_id, spec_json, workflow_json, assignments_json),
                     )
+                    execution_id = uuid.uuid4().hex
+                    created_at = datetime.now(timezone.utc).isoformat()
+                    self._connection.execute(
+                        "INSERT INTO task_run_execution_identity "
+                        "(task_id, execution_id, created_at, identity_version) VALUES (?, ?, ?, 1)",
+                        (run.task_id, execution_id, created_at),
+                    )
+                    identity = self._connection.execute(
+                        "SELECT execution_id FROM task_run_execution_identity WHERE task_id = ?",
+                        (run.task_id,),
+                    ).fetchone()
+                    if identity is None or identity["execution_id"] != execution_id:
+                        raise RunStoreError("Execution identity read-back verification failed.")
                 else:
                     if existing["spec_json"] != spec_json or existing["assignments_json"] != assignments_json:
                         raise RunStoreError("A saved task's specification and assignments are immutable.")
@@ -271,6 +323,19 @@ class SQLiteRunStore:
             if self._connection.in_transaction:
                 self._connection.rollback()
             raise
+
+    def get_execution_id(self, task_id: str) -> str | None:
+        """Return the persisted lineage ID, or None for a legacy unidentified run."""
+        try:
+            row = self._connection.execute(
+                "SELECT execution_id FROM task_run_execution_identity WHERE task_id = ?",
+                (task_id,),
+            ).fetchone()
+            return None if row is None else row["execution_id"]
+        except sqlite3.Error as exc:
+            raise RunStoreError(
+                f"Could not read task execution identity: {type(exc).__name__}"
+            ) from exc
 
     def load(self, task_id: str) -> TaskRun | None:
         """Load a run and its artifacts, returning None when the ID is unknown."""

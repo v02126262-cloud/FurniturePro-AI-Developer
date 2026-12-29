@@ -12,6 +12,7 @@ from .agents import ROLE_CATALOG, Role
 from .dispatcher import DispatchError, TaskRun, current_assignments, record_role_outputs, validate_run_snapshot
 from .providers import GenerationRequest, GenerationResult, ProviderError, ProviderGateway
 from .task_contract import TaskSpec
+from .provider_request_revision import compute_request_revision
 from .learning import CandidateLesson
 
 
@@ -85,6 +86,8 @@ def build_role_prompt(
 def execute_current_role(
     run: TaskRun, role: Role, gateway: ProviderGateway,
     approved_lessons: tuple[CandidateLesson, ...] = (),
+    *, lease_claim: object | None = None, execution_id: str | None = None,
+    lease_guard=None,
 ) -> AgentExecution:
     """Call one explicitly assigned role and accept only its exact output contract."""
     try:
@@ -92,8 +95,35 @@ def execute_current_role(
     except (EngineError, DispatchError) as exc:
         raise EngineError(str(exc)) from exc
 
+    if lease_guard is not None and not callable(lease_guard):
+        raise EngineError("lease_guard must be callable when supplied.")
+    if lease_claim is not None and (
+        getattr(lease_claim, "task_id", None) != run.task_id
+        or not isinstance(getattr(lease_claim, "worker_id", None), str)
+        or not getattr(lease_claim, "worker_id", "").strip()
+        or not isinstance(getattr(lease_claim, "lease_generation", None), int)
+        or isinstance(getattr(lease_claim, "lease_generation", None), bool)
+        or getattr(lease_claim, "lease_generation", 0) < 1
+    ):
+        raise EngineError("Provider work requires the original generation-bearing claim for this task.")
+
+    request_revision = None
+    if execution_id is not None:
+        try:
+            request_revision = compute_request_revision(
+                execution_id=execution_id, task_id=run.task_id,
+                phase=run.workflow.phase.value, role=role.value,
+                provider_id=gateway.config.provider_id,
+                model_id=gateway.config.model_id, prompt=prompt,
+                max_output_chars=gateway.config.max_output_chars,
+            )
+        except ValueError as exc:
+            raise EngineError("A canonical provider request revision could not be created.") from exc
+
     result = gateway.generate(GenerationRequest(
         role.value, prompt, task_id=run.task_id, phase=run.workflow.phase.value,
+        lease_claim=lease_claim, execution_id=execution_id,
+        request_revision=request_revision, lease_guard=lease_guard,
     ))
     try:
         outputs = json.loads(result.text, object_pairs_hook=_unique_json_object)

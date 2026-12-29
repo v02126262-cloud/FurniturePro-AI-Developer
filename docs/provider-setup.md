@@ -22,6 +22,7 @@ The adapter refuses model IDs without the `:free` suffix. It does not use OpenRo
 - The gateway enforces request, input-character, output-character, and aggregate-character limits.
 - Provider errors do not include response bodies or credentials.
 - CI tests use mocked responses and never contact a live provider.
+- Worker execution with an OpenAI-compatible network adapter is blocked unless a durable `SQLiteProviderUsageLedger` is configured; this is enforced before the worker claims a task. Offline fixture adapters may omit the network-request journal.
 
 ## Important billing boundary
 
@@ -94,7 +95,7 @@ For any long-lived worker, pass a `DailyUsageLedger` backed by durable storage t
 
 ## Ambiguous provider requests and recovery
 
-When an `SQLiteProviderUsageLedger` is supplied, the gateway durably appends a content-free `started` event before network I/O, then records either `response_received` or `transport_error_unknown`. Prompts, completions, credentials, and raw provider error messages are not stored. A process crash after `started`, or a timeout recorded as `transport_error_unknown`, remains unresolved. A transport exception is not proof that the provider never received the request. Do not automatically replay it: the provider may already have accepted and billed the request.
+For worker execution with an OpenAI-compatible network adapter, an `SQLiteProviderUsageLedger` is mandatory. The worker fails closed before claiming a task if the durable journal is absent. With that ledger configured, the gateway durably appends a content-free `started` event before network I/O, then records either `response_received` or `transport_error_unknown`. Prompts, completions, credentials, and raw provider error messages are not stored. A process crash after `started`, or a timeout recorded as `transport_error_unknown`, remains unresolved. A transport exception is not proof that the provider never received the request. Do not automatically replay it: the provider may already have accepted and billed the request.
 
 The read-only recovery audit reports both cases:
 

@@ -59,6 +59,83 @@ class WorkerDispatcherTests(unittest.TestCase):
         self.assertEqual(sorted(x[0] for x in self.created), ["worker-a", "worker-b"])
         self.assertTrue(all(closed for _, closed in self.created))
 
+    def test_dispatch_honors_graceful_stop_and_closes_runtime(self):
+        report = run_worker_fleet_dispatch(
+            ["worker-stop"], self.factory,
+            max_iterations_per_worker=5, max_parallel_workers=1,
+            heartbeat_interval_seconds=1, should_stop=lambda: True,
+        )
+        self.assertEqual(report.workers_succeeded, 1)
+        self.assertEqual(report.iterations, 0)
+        self.assertEqual(report.results[0].report.stop_reason, "stop_requested")
+        self.assertTrue(all(closed for _, closed in self.created))
+        fleet = SQLiteWorkerFleet(self.db, stale_after_seconds=30)
+        try:
+            presence = fleet.list_workers()
+        finally:
+            fleet.close()
+        self.assertEqual(len(presence), 1)
+        self.assertEqual(presence[0].state, "stopped")
+
+    def test_dispatch_rejects_non_callable_stop_signal(self):
+        with self.assertRaises(DispatcherError):
+            run_worker_fleet_dispatch(
+                ["worker-stop-invalid"], self.factory,
+                max_iterations_per_worker=1, max_parallel_workers=1,
+                should_stop=True,
+            )
+
+    def test_runtime_close_failure_is_reported_without_masking_worker_report(self):
+        def factory(worker_id):
+            runtime = self.factory(worker_id)
+            def close():
+                runtime.close()
+                raise RuntimeError("cleanup failed")
+            return WorkerRuntime(
+                runtime.gateway, runtime.queue, runtime.store, runtime.approvals,
+                runtime.fleet, close,
+            )
+
+        report = run_worker_fleet_dispatch(
+            ["worker-close-fails"], factory,
+            max_iterations_per_worker=1, max_parallel_workers=1,
+            heartbeat_interval_seconds=1, idle_sleep_seconds=0.01,
+            max_idle_sleep_seconds=0.02,
+        )
+        result = report.results[0]
+        self.assertIsNotNone(result.report)
+        self.assertIsNone(result.error_code)
+        self.assertEqual(result.cleanup_error_code, "RuntimeError")
+        self.assertEqual(report.workers_succeeded, 0)
+        self.assertEqual(report.workers_failed, 1)
+        self.assertTrue(all(closed for _, closed in self.created))
+
+    def test_runtime_cleanup_failure_is_reported_alongside_worker_failure(self):
+        def factory(worker_id):
+            runtime = self.factory(worker_id)
+            def close():
+                runtime.close()
+                raise OSError("cleanup failed")
+            return WorkerRuntime(
+                runtime.gateway, runtime.queue, runtime.store, runtime.approvals,
+                runtime.fleet, close,
+            )
+
+        def fail_stop_check():
+            raise RuntimeError("worker failed")
+
+        report = run_worker_fleet_dispatch(
+            ["worker-and-cleanup-fail"], factory,
+            max_iterations_per_worker=1, max_parallel_workers=1,
+            heartbeat_interval_seconds=1, should_stop=fail_stop_check,
+        )
+        result = report.results[0]
+        self.assertIsNone(result.report)
+        self.assertEqual(result.error_code, "RuntimeError")
+        self.assertEqual(result.cleanup_error_code, "OSError")
+        self.assertEqual(report.workers_failed, 1)
+        self.assertEqual(report.workers_succeeded, 0)
+
     def test_runtime_failure_isolated_to_one_worker(self):
         def factory(worker_id):
             if worker_id == "worker-b":

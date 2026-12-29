@@ -192,10 +192,18 @@ def execute_current_phase(
                     "The durable handoff journal or external checkpoint could not be verified; refusing provider work."
                 ) from exc
 
-        # Save the initial run before making any model call.
+        # Save the initial run before making any model call. New SQLite runs
+        # receive their immutable execution identity in this same save.
         if lease_guard is not None:
             lease_guard()
         persist_current()
+        execution_id = None
+        identity_reader = getattr(store, "get_execution_id", None)
+        if callable(identity_reader):
+            try:
+                execution_id = identity_reader(current.task_id)
+            except Exception as exc:
+                raise ControllerError("Persisted execution identity could not be read; refusing provider work.") from exc
         for role in current_assignments(current):
             if artifacts_for_role(current, role):
                 if journal is not None:
@@ -214,7 +222,9 @@ def execute_current_phase(
             if lease_guard is not None:
                 lease_guard()
             execution: AgentExecution = execute_current_role(
-                current, role, gateway, approved_lessons
+                current, role, gateway, approved_lessons,
+                lease_claim=lease_claim, execution_id=execution_id,
+                lease_guard=lease_guard,
             )
             current = execution.run
             # A provider may return after this worker's lease has expired or been
@@ -277,6 +287,10 @@ class _FencedRunStoreView:
 
     def save(self, run: TaskRun) -> None:
         raise ControllerError("Fenced execution runs must be persisted with persist_run and the active claim.")
+
+    def get_execution_id(self, task_id: str):
+        reader = getattr(self._execution_store, "get_execution_id", None)
+        return reader(task_id) if callable(reader) else None
 
 
 def resume_claimed_execution(
@@ -361,6 +375,7 @@ def resume_claimed_execution(
             saved, gateway, _FencedRunStoreView(execution_store),
             approval_ledger, learning_ledger, learning_scope,
             lease_guard=require_live_claim,
+            lease_claim=claim,
             fenced_persist=lambda current: execution_store.persist_run(current, claim),
         )
 

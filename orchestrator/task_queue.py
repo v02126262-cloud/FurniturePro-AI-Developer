@@ -199,7 +199,13 @@ class LeaseHeartbeat:
         return self.start()
 
     def __exit__(self, exc_type, exc, traceback) -> None:
-        self.stop()
+        try:
+            self.stop()
+        except QueueError:
+            # Preserve the provider/application exception already in flight.
+            # When the body succeeded, surface heartbeat failure to the caller.
+            if exc_type is None:
+                raise
 
 
 class SQLiteTaskQueue:

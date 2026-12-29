@@ -160,6 +160,44 @@ class WorkerIterationTests(unittest.TestCase):
         self.assertEqual(self.queue.get(task_id).status, QueueStatus.BLOCKED)
         self.assertEqual(self.queue.events_for(task_id)[-1].event_type, "blocked")
 
+    def test_worker_blocks_claim_when_post_claim_recovery_inspection_fails(self):
+        from unittest.mock import patch
+        from orchestrator.worker import WorkerError
+
+        task_id = "worker-post-claim-inspection-failure"
+        spec = TaskSpec("Do not start if recovery inspection becomes unavailable.", "AI Developer", ("orchestrator/worker.py",))
+        run = create_run(spec, task_id)
+        self.store.save(run)
+        self.queue.enqueue(task_id, {
+            "task": spec.task, "project": spec.project,
+            "allowed_paths": list(spec.allowed_paths),
+        })
+        self.approvals.record_decision(
+            task_id, ApprovalStage.INTAKE, "human-reviewer",
+            scope_fingerprint(spec), True,
+        )
+        ledger = SQLiteProviderUsageLedger(str(Path(self.temp.name) / "provider-post-claim.sqlite3"))
+        gateway = ProviderGateway(
+            ProviderConfig("offline", "fixture", free_tier_only=False),
+            NeverCalledGateway(), telemetry_ledger=ledger,
+        )
+        safe_report = {"ok": True, "items": [{"task_id": task_id, "provider_safety": "safe"}]}
+        try:
+            with patch(
+                "orchestrator.worker._provider_recovery_report",
+                side_effect=[safe_report, WorkerError("inspection unavailable")],
+            ):
+                result = run_one_iteration(
+                    "worker-post-claim-inspection", gateway,
+                    self.queue, self.store, self.approvals,
+                )
+            self.assertEqual(result.outcome, "BLOCKED")
+            self.assertEqual(result.reason_code, "RecoveryInspectionFailure")
+            self.assertEqual(self.queue.get(task_id).status, QueueStatus.BLOCKED)
+            self.assertEqual(self.queue.events_for(task_id)[-1].event_type, "blocked")
+        finally:
+            ledger.close()
+
     def test_worker_blocks_unresolved_provider_request_before_duplicate_call(self):
         task_id = "worker-recovery-unknown"
         spec = TaskSpec("Implement a bounded worker.", "AI Developer", ("orchestrator/worker.py",))
@@ -287,6 +325,33 @@ class WorkerIterationTests(unittest.TestCase):
         finally:
             ledger.close()
 
+    def test_network_adapter_requires_durable_request_journal_before_claim(self):
+        from orchestrator.openai_compatible import OpenAICompatibleAdapter
+        from orchestrator.worker import WorkerError
+
+        task_id = "worker-network-no-journal"
+        spec = TaskSpec("Do not start without a durable request journal.", "AI Developer", ("src/a.py",))
+        self.store.save(create_run(spec, task_id))
+        self.queue.enqueue(task_id, {
+            "task": spec.task, "project": spec.project,
+            "allowed_paths": list(spec.allowed_paths),
+        })
+        adapter = OpenAICompatibleAdapter(
+            provider_id="openai-compatible", model_id="test-model",
+            endpoint="https://api.example.test/v1/chat/completions",
+            api_key_env="TEST_PROVIDER_API_KEY",
+        )
+        gateway = ProviderGateway(
+            ProviderConfig("openai-compatible", "test-model", free_tier_only=False),
+            adapter,
+        )
+        with self.assertRaisesRegex(WorkerError, "require a durable request journal"):
+            run_one_iteration(
+                "worker-network-no-journal", gateway,
+                self.queue, self.store, self.approvals,
+            )
+        self.assertEqual(self.queue.get(task_id).status, QueueStatus.PENDING)
+
     def test_idle_worker_does_not_call_provider(self):
         result = run_one_iteration(
             "worker-a", NeverCalledGateway(), self.queue, self.store, self.approvals
@@ -368,6 +433,27 @@ class WorkerLoopTests(unittest.TestCase):
             sleeper=lambda _: self.fail("must not sleep"),
         )
         self.assertEqual(report.iterations, 0)
+        self.assertEqual(report.stop_reason, "stop_requested")
+
+    def test_stop_during_active_iteration_drains_current_iteration_before_exit(self):
+        from orchestrator.worker import WorkerIteration, run_worker_loop
+
+        stop = {"requested": False}
+        calls = []
+
+        def active_iteration(worker_id, gateway, queue, store, approvals, **kwargs):
+            calls.append(worker_id)
+            stop["requested"] = True
+            return WorkerIteration("task-active", worker_id, "PHASE_EXECUTED")
+
+        report = run_worker_loop(
+            "worker-drain", NeverCalledGateway(), self.queue, self.store, self.approvals,
+            max_iterations=5, should_stop=lambda: stop["requested"],
+            iteration_runner=active_iteration,
+        )
+        self.assertEqual(calls, ["worker-drain"])
+        self.assertEqual(report.iterations, 1)
+        self.assertEqual(report.executed, 1)
         self.assertEqual(report.stop_reason, "stop_requested")
 
     def test_idle_backoff_jitter_spreads_polling_without_exceeding_configured_cap(self):

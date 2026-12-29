@@ -201,6 +201,35 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
         self.assertEqual(report["returned_count"], 1)
         self.assertTrue(report["truncated"])
 
+    def test_inspection_detects_same_count_content_change_during_read(self):
+        from unittest.mock import patch
+        from orchestrator import task_resume_coordinator as coordinator
+
+        self.add_task()
+        self.add_run()
+        with sqlite3.connect(self.queue) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+
+        original_open = coordinator._open_readonly
+        calls = 0
+
+        def open_with_concurrent_update(path):
+            nonlocal calls
+            calls += 1
+            if calls == 4:
+                with sqlite3.connect(self.queue) as writer:
+                    writer.execute(
+                        "UPDATE queued_tasks SET status='blocked' WHERE task_id='task-1'"
+                    )
+            return original_open(path)
+
+        with patch.object(coordinator, "_open_readonly", side_effect=open_with_concurrent_update):
+            report = self.report()
+
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["reason"], "store_changed_during_inspection")
+        self.assertEqual(report["issues"][0]["detail"], "queue")
+
     def test_inspection_does_not_mutate_any_store(self):
         self.add_task()
         self.add_run()
