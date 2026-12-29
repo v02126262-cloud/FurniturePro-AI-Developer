@@ -1,0 +1,202 @@
+"""Read-only correlation of stopped Docker containers with live queue fences.
+
+This module never starts, stops, or removes containers. It only produces
+bounded dry-run candidates after matching immutable Docker labels against a
+single SQLite snapshot of the task row and Worker Fleet registration.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+import re
+from typing import Sequence
+
+from .docker_orphan_reconciliation import (
+    DockerReconciliationPlan,
+    ContainerInventoryItem,
+    EXECUTION_LABEL,
+)
+from .task_queue import QueueError, SQLiteTaskQueue
+
+APP_LABEL_PREFIX = "com.furniturepro.ai-developer."
+_TASK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_WORKER_ID = re.compile(r"^[!-~]{1,100}$")
+_GENERATION = re.compile(r"^[1-9][0-9]{0,18}$")
+
+
+class DockerExecutionReconciliationError(ValueError):
+    """Raised when reconciliation cannot be bounded or trusted."""
+
+
+@dataclass(frozen=True)
+class DockerLeaseCandidate:
+    container_id: str
+    task_id: str
+    worker_id: str
+    lease_generation: int
+    worker_registration_generation: int
+    current_task_generation: int
+    current_worker_generation: int
+    reason: str
+
+
+@dataclass(frozen=True)
+class DockerLeaseRejection:
+    container_id: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class DockerLeaseReconciliationPlan:
+    daemon_id: str
+    dry_run: bool
+    candidates: tuple[DockerLeaseCandidate, ...]
+    rejected: tuple[DockerLeaseRejection, ...]
+    plan_fingerprint: str
+    actions: tuple[str, ...] = ()
+
+
+def _generation(labels: dict[str, str], name: str) -> int:
+    value = labels.get(APP_LABEL_PREFIX + name)
+    if not isinstance(value, str) or not _GENERATION.fullmatch(value):
+        raise DockerExecutionReconciliationError("missing_or_invalid_" + name.replace("-", "_"))
+    parsed = int(value)
+    if parsed > 2**63 - 1:
+        raise DockerExecutionReconciliationError("out_of_range_" + name.replace("-", "_"))
+    return parsed
+
+
+def _timestamp(value: str | None) -> datetime:
+    if not isinstance(value, str) or not value.strip():
+        raise DockerExecutionReconciliationError("missing_or_invalid_lease_timestamp")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise DockerExecutionReconciliationError("missing_or_invalid_lease_timestamp") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise DockerExecutionReconciliationError("missing_or_invalid_lease_timestamp")
+    return parsed.astimezone(timezone.utc)
+
+
+def plan_docker_execution_reconciliation(
+    inventory: Sequence[ContainerInventoryItem],
+    stopped_plan: DockerReconciliationPlan,
+    queue: SQLiteTaskQueue,
+    *,
+    now: datetime,
+    worker_stale_after_seconds: int = 90,
+    max_candidates: int = 20,
+) -> DockerLeaseReconciliationPlan:
+    """Correlate only stopped-plan candidates with authoritative SQLite rows."""
+    if not isinstance(queue, SQLiteTaskQueue):
+        raise DockerExecutionReconciliationError("A durable SQLiteTaskQueue is required.")
+    if not isinstance(stopped_plan, DockerReconciliationPlan) or stopped_plan.dry_run is not True or stopped_plan.actions:
+        raise DockerExecutionReconciliationError("A read-only stopped-container plan is required.")
+    if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
+        raise DockerExecutionReconciliationError("A timezone-aware reconciliation time is required.")
+    if (not isinstance(worker_stale_after_seconds, int)
+            or isinstance(worker_stale_after_seconds, bool)
+            or not 15 <= worker_stale_after_seconds <= 86_400):
+        raise DockerExecutionReconciliationError("worker_stale_after_seconds is outside its permitted range.")
+    if (not isinstance(max_candidates, int) or isinstance(max_candidates, bool)
+            or not 1 <= max_candidates <= 100):
+        raise DockerExecutionReconciliationError("max_candidates is outside its permitted range.")
+    if not isinstance(inventory, Sequence) or isinstance(inventory, (str, bytes)) or len(inventory) > 100:
+        raise DockerExecutionReconciliationError("A bounded Docker inventory is required.")
+
+    by_id = {item.container_id: item for item in inventory if isinstance(item, ContainerInventoryItem)}
+    if len(by_id) != len(inventory):
+        raise DockerExecutionReconciliationError("Inventory contains duplicate or unsupported records.")
+
+    moment = now.astimezone(timezone.utc)
+    worker_cutoff = moment - timedelta(seconds=worker_stale_after_seconds)
+    candidates: list[DockerLeaseCandidate] = []
+    rejected: list[DockerLeaseRejection] = []
+    for stopped in stopped_plan.candidates:
+        item = by_id.get(stopped.container_id)
+        if item is None or item.daemon_id != stopped_plan.daemon_id:
+            rejected.append(DockerLeaseRejection(stopped.container_id, "inventory_record_missing_or_daemon_mismatch"))
+            continue
+        labels = dict(item.labels)
+        try:
+            task_id = labels.get(APP_LABEL_PREFIX + "task-id")
+            worker_id = labels.get(APP_LABEL_PREFIX + "worker-id")
+            if not isinstance(task_id, str) or not _TASK_ID.fullmatch(task_id):
+                raise DockerExecutionReconciliationError("missing_or_invalid_task_id")
+            if task_id != stopped.execution_id or labels.get(EXECUTION_LABEL) != task_id:
+                raise DockerExecutionReconciliationError("execution_id_task_id_mismatch")
+            if not isinstance(worker_id, str) or not _WORKER_ID.fullmatch(worker_id):
+                raise DockerExecutionReconciliationError("missing_or_invalid_worker_id")
+            lease_generation = _generation(labels, "lease-generation")
+            worker_generation = _generation(labels, "worker-registration-generation")
+            snapshot = queue.inspect_execution_ownership(task_id, worker_id)
+            if not snapshot.task_exists:
+                raise DockerExecutionReconciliationError("authoritative_task_row_missing")
+            if not snapshot.worker_exists:
+                raise DockerExecutionReconciliationError("authoritative_worker_row_missing")
+            if (not isinstance(snapshot.task_lease_generation, int)
+                    or isinstance(snapshot.task_lease_generation, bool)
+                    or snapshot.task_lease_generation < lease_generation):
+                raise DockerExecutionReconciliationError("container_lease_generation_is_ahead_of_queue")
+            if (not isinstance(snapshot.worker_generation, int)
+                    or isinstance(snapshot.worker_generation, bool)
+                    or snapshot.worker_generation < worker_generation):
+                raise DockerExecutionReconciliationError("container_worker_generation_is_ahead_of_registry")
+            if snapshot.worker_state not in {"active", "stopped", "stale"}:
+                raise DockerExecutionReconciliationError("invalid_worker_registry_state")
+            last_seen = _timestamp(snapshot.worker_last_seen_at)
+            if snapshot.task_status == "claimed":
+                if (snapshot.task_lease_generation == lease_generation
+                        and snapshot.task_worker_id == worker_id):
+                    expiry = _timestamp(snapshot.task_lease_until)
+                    if expiry > moment:
+                        raise DockerExecutionReconciliationError("task_lease_still_active")
+                elif snapshot.task_lease_generation == lease_generation:
+                    raise DockerExecutionReconciliationError("same_generation_has_different_worker_owner")
+            elif snapshot.task_worker_id is not None or snapshot.task_lease_until is not None:
+                raise DockerExecutionReconciliationError("non_claimed_task_retains_lease_owner")
+            # Worker freshness is recorded for audit. A stopped container is
+            # never promoted solely because the worker heartbeat is stale.
+            _ = last_seen <= worker_cutoff
+            candidates.append(DockerLeaseCandidate(
+                container_id=item.container_id, task_id=task_id, worker_id=worker_id,
+                lease_generation=lease_generation,
+                worker_registration_generation=worker_generation,
+                current_task_generation=snapshot.task_lease_generation,
+                current_worker_generation=snapshot.worker_generation,
+                reason="stopped_container_no_longer_matches_current_task_lease",
+            ))
+        except (DockerExecutionReconciliationError, QueueError) as exc:
+            reason = str(exc) if isinstance(exc, DockerExecutionReconciliationError) else "authoritative_queue_snapshot_unavailable"
+            rejected.append(DockerLeaseRejection(stopped.container_id, reason))
+        if len(candidates) >= max_candidates:
+            # Remaining plan candidates are explicitly rejected, never truncated silently.
+            remaining = stopped_plan.candidates[len(candidates) + len(rejected):]
+            for extra in remaining:
+                rejected.append(DockerLeaseRejection(extra.container_id, "candidate_limit_reached"))
+            break
+
+    canonical = {
+        "daemon_id": stopped_plan.daemon_id,
+        "candidates": [
+            {
+                "container_id": c.container_id, "task_id": c.task_id,
+                "worker_id": c.worker_id, "lease_generation": c.lease_generation,
+                "worker_registration_generation": c.worker_registration_generation,
+                "current_task_generation": c.current_task_generation,
+                "current_worker_generation": c.current_worker_generation,
+                "reason": c.reason,
+            } for c in candidates
+        ],
+        "rejected": [{"container_id": r.container_id, "reason": r.reason} for r in rejected],
+    }
+    digest = hashlib.sha256(json.dumps(
+        canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+    ).encode("utf-8")).hexdigest()
+    return DockerLeaseReconciliationPlan(
+        daemon_id=stopped_plan.daemon_id, dry_run=True,
+        candidates=tuple(candidates), rejected=tuple(rejected),
+        plan_fingerprint=digest, actions=(),
+    )
