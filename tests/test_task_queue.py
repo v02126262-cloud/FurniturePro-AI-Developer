@@ -844,6 +844,89 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             }
             self.assertIn("reason", columns)
 
+    def test_claim_waits_for_inflight_lease_renewal_before_reclaiming(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("task-lock-renewal", TASK, now=self.now)
+            first = queue.claim_next("worker-a", lease_seconds=30, now=self.now)
+
+        # Hold SQLite's writer lock while a separate connection commits a renewal.
+        # The contender's clock is beyond the old expiry but before the new expiry.
+        lock_connection = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+        started = threading.Event()
+        completed = threading.Event()
+        result = {}
+
+        try:
+            lock_connection.execute("BEGIN IMMEDIATE")
+            renewed_until = (self.now + timedelta(seconds=120)).isoformat()
+            lock_connection.execute(
+                "UPDATE queued_tasks SET lease_until=?,updated_at=? WHERE task_id=?",
+                (renewed_until, (self.now + timedelta(seconds=90)).isoformat(), first.task_id),
+            )
+
+            def reclaim():
+                try:
+                    with SQLiteTaskQueue(self.path) as contender:
+                        started.set()
+                        result["claim"] = contender.claim_next(
+                            "worker-b", lease_seconds=30,
+                            now=self.now + timedelta(seconds=31),
+                        )
+                except Exception as exc:
+                    result["error"] = exc
+                finally:
+                    completed.set()
+
+            thread = threading.Thread(target=reclaim, daemon=True)
+            thread.start()
+            self.assertTrue(started.wait(2), "reclaim contender did not start")
+            self.assertFalse(
+                completed.wait(0.1),
+                "reclaim bypassed the active SQLite writer transaction",
+            )
+            lock_connection.commit()
+            self.assertTrue(completed.wait(5), "reclaim did not resume after writer commit")
+            thread.join(timeout=1)
+            self.assertFalse(thread.is_alive())
+            self.assertNotIn("error", result)
+            self.assertIsNone(result.get("claim"))
+
+            with SQLiteTaskQueue(self.path) as verify:
+                current = verify.get(first.task_id)
+                self.assertEqual(current.worker_id, "worker-a")
+                self.assertEqual(current.lease_generation, 1)
+                self.assertEqual(current.lease_until, renewed_until)
+                self.assertEqual(
+                    [event.event_type for event in verify.events_for(first.task_id)],
+                    ["enqueued", "claimed"],
+                )
+        finally:
+            if lock_connection.in_transaction:
+                lock_connection.rollback()
+            lock_connection.close()
+
+    def test_busy_timeout_failure_rolls_back_claim_without_partial_journal(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("task-lock-timeout", TASK, now=self.now)
+            queue._connection.execute("PRAGMA busy_timeout=25")
+            blocker = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+            try:
+                blocker.execute("BEGIN IMMEDIATE")
+                with self.assertRaises(QueueError):
+                    queue.claim_next("worker-a", lease_seconds=30, now=self.now)
+                current = queue.get("task-lock-timeout")
+                self.assertEqual(current.status, QueueStatus.PENDING)
+                self.assertIsNone(current.worker_id)
+                self.assertEqual(current.attempts, 0)
+                self.assertEqual(current.lease_generation, 0)
+                self.assertEqual(
+                    [event.event_type for event in queue.events_for("task-lock-timeout")],
+                    ["enqueued"],
+                )
+            finally:
+                if blocker.in_transaction:
+                    blocker.rollback()
+                blocker.close()
 
 
 if __name__ == "__main__":
