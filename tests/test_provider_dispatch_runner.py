@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -10,6 +11,7 @@ from orchestrator.provider_dispatch_runner import (
     ProviderDispatchExecutionError,
     run_committed_provider_dispatch,
 )
+from orchestrator.provider_dispatch import ProviderDispatchPreparationError
 from orchestrator.provider_invocation_client import (
     ProviderInvocationProcessMetadata,
     ProviderInvocationRun,
@@ -128,7 +130,7 @@ class ProviderDispatchRunnerTests(unittest.TestCase):
         )
 
     def test_sqlite_writer_lock_prevents_dispatch_commit_and_child_launch(self):
-        blocker = __import__("sqlite3").connect(
+        blocker = sqlite3.connect(
             str(self.path), timeout=1, isolation_level=None,
         )
         try:
@@ -137,7 +139,7 @@ class ProviderDispatchRunnerTests(unittest.TestCase):
             with patch(
                 "orchestrator.provider_dispatch_runner.launch_provider_invocation"
             ) as launch:
-                with self.assertRaises(ProviderDispatchExecutionError):
+                with self.assertRaises(ProviderDispatchPreparationError):
                     run_committed_provider_dispatch(
                         self.request, attempt_id="attempt-locked",
                         provider_id="openrouter", model_id="openai/gpt-oss-120b:free",
