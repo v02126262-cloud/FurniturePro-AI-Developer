@@ -324,6 +324,12 @@ class SQLiteDockerRecoveryApprovalLedger:
             raise DockerRecoveryApprovalError(
                 "A current, unexpired human approval for this exact daemon/container/generation scope is required."
             )
+        consumed = self._db.execute(
+            "SELECT 1 FROM docker_recovery_approval_consumptions WHERE approval_id=?",
+            (record.approval_id,),
+        ).fetchone()
+        if consumed is not None:
+            raise DockerRecoveryApprovalError("This approval has already been consumed.")
         return record
 
     def consume_approval(
