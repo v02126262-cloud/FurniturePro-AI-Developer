@@ -53,6 +53,14 @@ class DockerRecoveryApprovalRecord:
     expires_at: int
 
 
+@dataclass(frozen=True)
+class DockerRecoveryApprovalConsumption:
+    approval_id: int
+    scope_digest: str
+    actor_id: str
+    consumed_at: int
+
+
 def _scope_payload(scope: DockerRecoveryApprovalScope) -> dict[str, object]:
     return {
         "daemon_id": scope.daemon_id,
@@ -198,6 +206,20 @@ class SQLiteDockerRecoveryApprovalLedger:
                 "ON docker_recovery_approval_events(scope_digest,approval_id)"
             )
             self._db.executescript("""
+                CREATE TABLE IF NOT EXISTS docker_recovery_approval_consumptions (
+                    approval_id INTEGER PRIMARY KEY,
+                    scope_digest TEXT NOT NULL,
+                    actor_id TEXT NOT NULL,
+                    consumed_at INTEGER NOT NULL
+                );
+                CREATE TRIGGER IF NOT EXISTS docker_recovery_consumptions_no_update
+                BEFORE UPDATE ON docker_recovery_approval_consumptions
+                BEGIN SELECT RAISE(ABORT, 'Docker recovery approval consumption is append-only'); END;
+                CREATE TRIGGER IF NOT EXISTS docker_recovery_consumptions_no_delete
+                BEFORE DELETE ON docker_recovery_approval_consumptions
+                BEGIN SELECT RAISE(ABORT, 'Docker recovery approval consumption is append-only'); END;
+            """)
+            self._db.executescript("""
                 CREATE TRIGGER IF NOT EXISTS docker_recovery_approval_no_update
                 BEFORE UPDATE ON docker_recovery_approval_events
                 BEGIN SELECT RAISE(ABORT, 'Docker recovery approval ledger is append-only'); END;
@@ -303,6 +325,68 @@ class SQLiteDockerRecoveryApprovalLedger:
                 "A current, unexpired human approval for this exact daemon/container/generation scope is required."
             )
         return record
+
+    def consume_approval(
+        self, scope: DockerRecoveryApprovalScope, actor_id: str,
+        *, now: datetime | None = None,
+    ) -> DockerRecoveryApprovalConsumption:
+        """Consume the latest exact approval once before a future action attempt.
+
+        This is a durable one-time reservation only. It does not call Docker.
+        If the process crashes after consumption, a fresh human approval is
+        required rather than replaying the old decision.
+        """
+        _validate_scope(scope)
+        if not isinstance(actor_id, str) or not _ACTOR_ID.fullmatch(actor_id):
+            raise DockerRecoveryApprovalError("A canonical action actor ID is required.")
+        moment = _epoch(now)
+        try:
+            self._db.execute("BEGIN IMMEDIATE")
+            row = self._db.execute(
+                "SELECT * FROM docker_recovery_approval_events WHERE scope_digest=? "
+                "ORDER BY approval_id DESC LIMIT 1", (scope.scope_digest,),
+            ).fetchone()
+            if row is None:
+                raise DockerRecoveryApprovalError("No approval exists for this exact recovery scope.")
+            fields_match = (
+                row["daemon_id"] == scope.daemon_id
+                and row["container_id"] == scope.container_id
+                and row["task_id"] == scope.task_id
+                and row["worker_id"] == scope.worker_id
+                and row["lease_generation"] == scope.lease_generation
+                and row["worker_registration_generation"] == scope.worker_registration_generation
+                and row["plan_fingerprint"] == scope.plan_fingerprint
+                and row["container_state"] == scope.container_state
+                and row["action"] == scope.action
+            )
+            if not fields_match:
+                raise DockerRecoveryApprovalError("Stored approval differs from the exact requested target.")
+            if not row["approved"] or row["expires_at"] <= moment:
+                raise DockerRecoveryApprovalError("A current unexpired approval is required for this recovery scope.")
+            existing = self._db.execute(
+                "SELECT 1 FROM docker_recovery_approval_consumptions WHERE approval_id=?",
+                (row["approval_id"],),
+            ).fetchone()
+            if existing is not None:
+                raise DockerRecoveryApprovalError("This approval has already been consumed.")
+            self._db.execute(
+                "INSERT INTO docker_recovery_approval_consumptions(approval_id,scope_digest,actor_id,consumed_at) "
+                "VALUES(?,?,?,?)",
+                (row["approval_id"], scope.scope_digest, actor_id, moment),
+            )
+            self._db.commit()
+            return DockerRecoveryApprovalConsumption(
+                approval_id=row["approval_id"], scope_digest=scope.scope_digest,
+                actor_id=actor_id, consumed_at=moment,
+            )
+        except DockerRecoveryApprovalError:
+            self._db.rollback()
+            raise
+        except sqlite3.Error as exc:
+            self._db.rollback()
+            raise DockerRecoveryApprovalError(
+                f"Could not consume Docker recovery approval: {type(exc).__name__}"
+            ) from exc
 
     def close(self) -> None:
         self._db.close()
