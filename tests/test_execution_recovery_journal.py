@@ -2,7 +2,7 @@ import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Lock
 from pathlib import Path
 
 from orchestrator.execution_recovery_journal import (
@@ -39,10 +39,15 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
             pass
 
         barrier = Barrier(2)
+        open_lock = Lock()
 
         def attempt(worker):
-            # Each thread owns its own SQLite connection.
-            with SQLiteDockerRecoveryJournal(self.path) as journal:
+            # Each thread owns its own SQLite connection. Serialize only
+            # connection initialization because PRAGMA journal_mode=WAL may
+            # require a database lock; the actual claims still race together.
+            with open_lock:
+                journal = SQLiteDockerRecoveryJournal(self.path)
+            with journal:
                 barrier.wait(timeout=15)
                 return journal.claim(
                     self.execution, self.container, worker, now_epoch=100,
