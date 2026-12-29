@@ -412,6 +412,51 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
             self.assertEqual(recovered.evidence_digest, committed.evidence_digest)
             self.assertIsNone(reopened.get(rejected_attempt))
 
+    def test_concurrent_journal_writers_never_create_duplicate_attempts(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        db_path = Path(self.temp.name) / "preflight-audit-concurrent.sqlite"
+        attempt_id = "8" * 32
+        journals = [
+            SQLiteDockerRecoveryPreflightAuditJournal(db_path),
+            SQLiteDockerRecoveryPreflightAuditJournal(db_path),
+        ]
+        barrier = Barrier(2)
+
+        def append(journal):
+            barrier.wait(timeout=5)
+            try:
+                return journal.record(
+                    attempt_id=attempt_id, plan=self.plan, assessment=self.assessment,
+                    outcome="rejected", now=self.now, reason="concurrent rejection",
+                )
+            except DockerRecoveryPreflightAuditError as exc:
+                return exc
+
+        try:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(append, journals))
+            successes = [item for item in results if not isinstance(item, Exception)]
+            failures = [item for item in results if isinstance(item, Exception)]
+            self.assertGreaterEqual(len(successes), 1)
+            self.assertLessEqual(len(successes), 2)
+            self.assertTrue(all(isinstance(item, DockerRecoveryPreflightAuditError) for item in failures))
+            event = journals[0].get(attempt_id) or journals[1].get(attempt_id)
+            self.assertIsNotNone(event)
+            self.assertEqual(event.outcome, "rejected")
+            self.assertEqual(event.reason, "concurrent rejection")
+            for item in successes:
+                self.assertEqual(item.event_id, event.event_id)
+            count = journals[0]._db.execute(
+                "SELECT COUNT(*) FROM docker_recovery_preflight_events WHERE attempt_id=?",
+                (attempt_id,),
+            ).fetchone()[0]
+            self.assertEqual(count, 1)
+        finally:
+            for journal in journals:
+                journal.close()
+
     def test_journal_rejects_preexisting_incompatible_table_schema(self):
         db_path = Path(self.temp.name) / "preflight-audit-incompatible.sqlite"
         import sqlite3
