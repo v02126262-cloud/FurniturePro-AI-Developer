@@ -408,12 +408,31 @@ def inspect_task_resume_state(
                         "detail": str(attempt_id)[:80],
                     })
                 lifecycle = invocation_events_by_attempt.get(attempt_id, [])
-                if not lifecycle or lifecycle[0] != "dispatch_committed" or len(lifecycle) > 3:
-                    issues.append({"code": "invalid_invocation_event_sequence", "detail": str(attempt_id)[:80]})
-                if lifecycle.count("child_started") > 1 or sum(
-                    value in {"response_received", "provider_rejected", "transport_error_unknown",
-                              "cancelled_unknown", "child_exit_unknown"} for value in lifecycle
-                ) > 1:
+                terminal_events = {
+                    "response_received", "provider_rejected", "transport_error_unknown",
+                    "cancelled_unknown", "child_exit_unknown",
+                }
+                unstarted_terminal_events = {
+                    "transport_error_unknown", "cancelled_unknown", "child_exit_unknown",
+                }
+                valid_lifecycle = (
+                    lifecycle in (
+                        ["dispatch_committed"],
+                        ["dispatch_committed", "child_started"],
+                    )
+                    or (
+                        len(lifecycle) == 2
+                        and lifecycle[0] == "dispatch_committed"
+                        and lifecycle[1] in unstarted_terminal_events
+                    )
+                    or (
+                        len(lifecycle) == 3
+                        and lifecycle[0] == "dispatch_committed"
+                        and lifecycle[1] == "child_started"
+                        and lifecycle[2] in terminal_events
+                    )
+                )
+                if not valid_lifecycle:
                     issues.append({"code": "invalid_invocation_event_sequence", "detail": str(attempt_id)[:80]})
             for attempt_id in invocation_events_by_attempt:
                 if attempt_id not in seen_invocation_attempts:

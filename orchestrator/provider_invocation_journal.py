@@ -194,7 +194,10 @@ class SQLiteProviderInvocationJournal:
                 if "child_started" in history:
                     raise ValueError("Child startup may be recorded only once.")
             elif event_type in _TERMINAL:
-                pass
+                if event_type in {"response_received", "provider_rejected"} and "child_started" not in history:
+                    raise ValueError(
+                        "A confirmed child start is required before recording a provider outcome."
+                    )
             else:
                 raise ValueError("Invalid provider invocation lifecycle transition.")
             cursor = self._connection.execute(
