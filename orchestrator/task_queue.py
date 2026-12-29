@@ -57,6 +57,20 @@ class LeaseClaim:
 
 
 @dataclass(frozen=True)
+class ExecutionOwnershipSnapshot:
+    """One read-snapshot view of the task row and its worker registration."""
+    task_exists: bool
+    task_status: str | None
+    task_worker_id: str | None
+    task_lease_generation: int | None
+    task_lease_until: str | None
+    worker_exists: bool
+    worker_generation: int | None
+    worker_state: str | None
+    worker_last_seen_at: str | None
+
+
+@dataclass(frozen=True)
 class QueueEvent:
     event_id: int
     task_id: str
@@ -595,6 +609,50 @@ class SQLiteTaskQueue:
             self._connection.rollback()
             raise QueueError(
                 f"Could not verify task and Worker Fleet generations: {type(exc).__name__}"
+            ) from exc
+
+    def inspect_execution_ownership(
+        self, task_id: str, worker_id: str,
+    ) -> ExecutionOwnershipSnapshot:
+        """Read task and worker-generation evidence from one SQLite snapshot.
+
+        This method is read-only. Missing task/worker rows are represented in
+        the snapshot so callers can reject them with precise reconciliation
+        evidence instead of treating absence as proof of cleanup.
+        """
+        if not isinstance(task_id, str) or not _TASK_ID.fullmatch(task_id):
+            raise QueueError("task_id must be a canonical task identifier.")
+        if (not isinstance(worker_id, str) or not worker_id.strip()
+                or len(worker_id) > MAX_WORKER_ID_CHARS
+                or any(ord(ch) < 33 or ord(ch) > 126 for ch in worker_id)):
+            raise QueueError("worker_id must be a canonical worker identifier.")
+        try:
+            self._connection.execute("BEGIN")
+            task = self._connection.execute(
+                "SELECT status,worker_id,lease_generation,lease_until "
+                "FROM queued_tasks WHERE task_id=?", (task_id,),
+            ).fetchone()
+            worker = self._connection.execute(
+                "SELECT generation,state,last_seen_at FROM worker_presence WHERE worker_id=?",
+                (worker_id,),
+            ).fetchone()
+            result = ExecutionOwnershipSnapshot(
+                task_exists=task is not None,
+                task_status=task["status"] if task else None,
+                task_worker_id=task["worker_id"] if task else None,
+                task_lease_generation=task["lease_generation"] if task else None,
+                task_lease_until=task["lease_until"] if task else None,
+                worker_exists=worker is not None,
+                worker_generation=worker["generation"] if worker else None,
+                worker_state=worker["state"] if worker else None,
+                worker_last_seen_at=worker["last_seen_at"] if worker else None,
+            )
+            self._connection.commit()
+            return result
+        except sqlite3.Error as exc:
+            self._connection.rollback()
+            raise QueueError(
+                f"Could not inspect execution ownership snapshot: {type(exc).__name__}"
             ) from exc
 
     def assert_claim(self, claim: LeaseClaim, *, now: datetime | None = None) -> QueuedTask:
