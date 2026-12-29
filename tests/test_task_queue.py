@@ -597,5 +597,47 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             self.assertIn("reason", columns)
 
 
+    def test_abrupt_process_exit_rolls_back_uncommitted_queue_event(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("crash-task", TASK, now=self.now)
+
+        script = """
+import os
+import sys
+from orchestrator.task_queue import SQLiteTaskQueue
+
+queue = SQLiteTaskQueue(sys.argv[1])
+queue._connection.execute("BEGIN IMMEDIATE")
+queue._connection.execute(
+    "INSERT INTO queue_events "
+    "(task_id,event_type,actor_id,occurred_at,previous_status,new_status,attempt,reason,lease_generation) "
+    "VALUES (?,?,?,?,?,?,?,?,?)",
+    ("crash-task","claimed","worker-crash","2026-12-18T12:00:01+00:00",
+     "pending","claimed",1,None,1),
+)
+os._exit(23)
+"""
+        completed = subprocess.run(
+            [sys.executable, "-c", script, str(self.path)],
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+
+        self.assertEqual(completed.returncode, 23, completed.stderr)
+        with SQLiteTaskQueue(self.path) as reopened:
+            self.assertEqual(reopened.get("crash-task").status, QueueStatus.PENDING)
+            self.assertEqual(
+                [event.event_type for event in reopened.events_for("crash-task")],
+                ["enqueued"],
+            )
+            self.assertEqual(
+                reopened._connection.execute("PRAGMA integrity_check").fetchone()[0],
+                "ok",
+            )
+
+
+
 if __name__ == "__main__":
     unittest.main()
