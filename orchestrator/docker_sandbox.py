@@ -190,6 +190,7 @@ def build_docker_invocation(
         argv=tuple(args), image=image_digest, workspace_mount=workspace_mount,
         writable_mounts=tuple(writable_mounts), workspace_root=root,
         cpu_count=cpu_count, pids_limit=pids_limit,
+        execution_identity=execution_identity,
     )
 
 
