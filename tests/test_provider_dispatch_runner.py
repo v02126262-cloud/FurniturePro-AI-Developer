@@ -148,7 +148,7 @@ class ProviderDispatchRunnerTests(unittest.TestCase):
                         lease_is_current=lambda claim: True,
                     )
             launch.assert_not_called()
-            self.assertEqual(self.journal.list_events("attempt-locked"), [])
+            self.assertEqual(self.journal.list_events("attempt-locked"), ())
         finally:
             if blocker.in_transaction:
                 blocker.rollback()
