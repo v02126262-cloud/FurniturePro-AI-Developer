@@ -1,5 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor
+import os
+import subprocess
+import sys
 import tempfile
+import textwrap
 import threading
 from unittest.mock import patch
 import unittest
@@ -225,6 +229,51 @@ class ProviderReconciliationCommandTests(unittest.TestCase):
         self.assertTrue(all(result["task_status"] == "pending" for result in results))
         with SQLiteProviderUsageLedger(self.provider_db) as ledger:
             self.assertEqual(len(ledger.list_reconciliations()), 1)
+        with SQLiteTaskQueue(self.queue_db) as queue:
+            self.assertEqual(queue.get(task_id).status, QueueStatus.PENDING)
+            self.assertEqual(
+                sum(event.event_type == "requeued" for event in queue.events_for(task_id)),
+                1,
+            )
+
+    def test_process_crash_after_attestation_commit_can_resume_queue_requeue(self):
+        task_id = "reconcile-process-crash"
+        self.make_blocked_task(task_id)
+        attempt = self.make_ambiguous_attempt(task_id)
+        script = textwrap.dedent(
+            """
+            import os
+            import sys
+            from orchestrator.provider_usage import SQLiteProviderUsageLedger
+
+            with SQLiteProviderUsageLedger(sys.argv[1]) as ledger:
+                ledger.reconcile_request(
+                    sys.argv[2], actor_id="operator-crash",
+                    resolution="confirmed_not_received",
+                    evidence_ref="provider-case-process-crash",
+                )
+            os._exit(23)
+            """
+        )
+        completed = subprocess.run(
+            [sys.executable, "-c", script, str(self.provider_db), attempt],
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(completed.returncode, 23, completed.stderr)
+        with SQLiteProviderUsageLedger(self.provider_db) as ledger:
+            self.assertEqual(len(ledger.list_reconciliations()), 1)
+        with SQLiteTaskQueue(self.queue_db) as queue:
+            self.assertEqual(queue.get(task_id).status, QueueStatus.BLOCKED)
+
+        result = reconcile_provider_attempt(
+            str(self.provider_db), str(self.queue_db), attempt,
+            "operator-crash", "confirmed_not_received", "provider-case-process-crash",
+        )
+        self.assertTrue(result["task_requeued"])
+        self.assertEqual(result["task_status"], "pending")
         with SQLiteTaskQueue(self.queue_db) as queue:
             self.assertEqual(queue.get(task_id).status, QueueStatus.PENDING)
             self.assertEqual(
