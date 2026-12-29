@@ -53,6 +53,49 @@ class DockerRecoveryApprovalRecord:
     expires_at: int
 
 
+def _scope_payload(scope: DockerRecoveryApprovalScope) -> dict[str, object]:
+    return {
+        "daemon_id": scope.daemon_id,
+        "container_id": scope.container_id,
+        "task_id": scope.task_id,
+        "worker_id": scope.worker_id,
+        "lease_generation": scope.lease_generation,
+        "worker_registration_generation": scope.worker_registration_generation,
+        "plan_fingerprint": scope.plan_fingerprint,
+        "container_state": scope.container_state,
+        "action": scope.action,
+    }
+
+
+def _validate_scope(scope: DockerRecoveryApprovalScope) -> None:
+    if not isinstance(scope, DockerRecoveryApprovalScope):
+        raise DockerRecoveryApprovalError("An exact DockerRecoveryApprovalScope is required.")
+    if (not isinstance(scope.daemon_id, str) or not scope.daemon_id.strip()
+            or len(scope.daemon_id) > 256
+            or any(ord(ch) < 33 or ord(ch) > 126 for ch in scope.daemon_id)):
+        raise DockerRecoveryApprovalError("A canonical daemon identity is required.")
+    if not isinstance(scope.container_id, str) or not _CONTAINER_ID.fullmatch(scope.container_id):
+        raise DockerRecoveryApprovalError("A canonical full container ID is required.")
+    if (not isinstance(scope.task_id, str) or not _TASK_ID.fullmatch(scope.task_id)
+            or not isinstance(scope.worker_id, str) or not _WORKER_ID.fullmatch(scope.worker_id)):
+        raise DockerRecoveryApprovalError("Canonical task and worker identities are required.")
+    for name, value in (("lease_generation", scope.lease_generation),
+                        ("worker_registration_generation", scope.worker_registration_generation)):
+        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+            raise DockerRecoveryApprovalError(f"{name} must be a positive integer.")
+    if not isinstance(scope.plan_fingerprint, str) or not _DIGEST.fullmatch(scope.plan_fingerprint):
+        raise DockerRecoveryApprovalError("A canonical recovery plan fingerprint is required.")
+    if scope.container_state not in {"created", "running", "paused", "restarting"}:
+        raise DockerRecoveryApprovalError("The recovery target is not in a supported live state.")
+    if scope.action != "stop_remove":
+        raise DockerRecoveryApprovalError("Only stop_remove approval scopes are supported.")
+    expected = hashlib.sha256(json.dumps(
+        _scope_payload(scope), sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+    ).encode("utf-8")).hexdigest()
+    if scope.scope_digest != expected:
+        raise DockerRecoveryApprovalError("Approval scope digest does not match its exact target fields.")
+
+
 def build_docker_recovery_approval_scope(
     plan: RunningContainerRecoveryPlan,
     assessment: RunningContainerAssessment,
@@ -177,8 +220,7 @@ class SQLiteDockerRecoveryApprovalLedger:
         now: datetime | None = None,
         validity_seconds: int = 300,
     ) -> DockerRecoveryApprovalRecord:
-        if not isinstance(scope, DockerRecoveryApprovalScope):
-            raise DockerRecoveryApprovalError("An exact DockerRecoveryApprovalScope is required.")
+        _validate_scope(scope)
         if not isinstance(actor_id, str) or not _ACTOR_ID.fullmatch(actor_id):
             raise DockerRecoveryApprovalError("A canonical approval actor ID is required.")
         if not isinstance(approved, bool):
@@ -224,14 +266,28 @@ class SQLiteDockerRecoveryApprovalLedger:
         )
 
     def latest(self, scope: DockerRecoveryApprovalScope) -> DockerRecoveryApprovalRecord | None:
-        if not isinstance(scope, DockerRecoveryApprovalScope):
-            raise DockerRecoveryApprovalError("An exact DockerRecoveryApprovalScope is required.")
+        _validate_scope(scope)
         try:
             row = self._db.execute(
                 "SELECT * FROM docker_recovery_approval_events WHERE scope_digest=? "
                 "ORDER BY approval_id DESC LIMIT 1", (scope.scope_digest,),
             ).fetchone()
-            return self._record(row) if row else None
+            if row is None:
+                return None
+            expected_fields = (
+                row["daemon_id"] == scope.daemon_id
+                and row["container_id"] == scope.container_id
+                and row["task_id"] == scope.task_id
+                and row["worker_id"] == scope.worker_id
+                and row["lease_generation"] == scope.lease_generation
+                and row["worker_registration_generation"] == scope.worker_registration_generation
+                and row["plan_fingerprint"] == scope.plan_fingerprint
+                and row["container_state"] == scope.container_state
+                and row["action"] == scope.action
+            )
+            if not expected_fields:
+                raise DockerRecoveryApprovalError("Stored approval fields differ from the requested exact scope.")
+            return self._record(row)
         except sqlite3.Error as exc:
             raise DockerRecoveryApprovalError(
                 f"Could not read Docker recovery approval: {type(exc).__name__}"
