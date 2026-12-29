@@ -22,6 +22,21 @@ workflow phases, completes tasks, changes approvals, executes generated code,
 merges pull requests, or deploys software. Cross-host dispatch requires a
 transactional server database and a separate deployment design.
 
+## Crash and restart recovery
+
+An abrupt dispatcher-process termination does not produce a final dispatch
+report and cannot run Python cleanup callbacks. SQLite closes the process'
+database handles at OS process exit, while queued tasks and lifecycle events
+remain durable. A task claimed before the crash stays claimed until its lease
+expires; a replacement must not execute it early.
+
+Worker presence and task ownership have separate expiry clocks. After the
+Worker Fleet stale timeout, the same worker ID may register as a new generation.
+After the task lease expires, the replacement may reclaim the task, incrementing
+the lease generation. All later lease mutations require the current claim
+generation, so the old process cannot complete or overwrite the replacement's
+claim. Restarting the dispatcher alone does not bypass either timeout.
+
 ## Task priority
 
 Task requests may include an integer `priority` from `-1000` to `1000`;
