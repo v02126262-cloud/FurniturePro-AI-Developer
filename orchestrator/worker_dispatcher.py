@@ -148,7 +148,7 @@ def run_worker_fleet_dispatch(
                 capability_profile=worker_profiles.get(worker_id) if worker_profiles else None,
                 should_stop=should_stop,
             )
-            result = WorkerDispatchResult(worker_id, report)
+            result = WorkerDispatchResult(worker_id, report, started=started)
         except Exception as exc:
             result = WorkerDispatchResult(
                 worker_id, None, type(exc).__name__, started=started
