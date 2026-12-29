@@ -1,15 +1,15 @@
 # Provider Invocation Dispatch Identity Contract
 
-Status: partially implemented contract. The additive SQLite dispatch journal and its persistence tests are present; propagation of the original lease claim into the provider request and execution identity/revision persistence remain open integration gates.
+Status: isolated provider dispatch is implemented and exercised through the standard worker path when an explicit IsolatedOpenRouterAdapter is configured. The original lease claim, persisted execution identity, canonical request revision, single gateway attempt ID, durable invocation journal, and cross-store recovery inspection are wired. Terminal-event agreement between the invocation journal and legacy provider ledger is an additional fail-closed acceptance gate tracked by the current audit.
 
 ## Why this contract is required
 
 The repository currently has two different execution paths:
 
-- The live worker path calls `ProviderGateway.generate()`, which creates an opaque `attempt_id` inside `SQLiteProviderUsageLedger.begin_request()`, appends `started`, and then invokes `adapter.generate()` in-process.
-- The isolated path calls `launch_provider_invocation()` with a v2 envelope containing `task_id`, `worker_id`, `lease_generation`, `attempt_id`, `phase`, `request_revision`, `execution_id`, provider/model/role, prompt, and a request digest.
+- The live worker path calls `ProviderGateway.generate()`. When the explicitly configured adapter is `IsolatedOpenRouterAdapter`, the gateway creates one opaque `attempt_id` in `SQLiteProviderUsageLedger.begin_request()` and passes that same ID, the original claim, persisted execution identity, canonical request revision, and lease guard to the adapter.
+- The isolated adapter commits and reads back the matching dispatch identity in `SQLiteProviderInvocationJournal` before it calls `launch_provider_invocation()` with a v2 envelope containing `task_id`, `worker_id`, `lease_generation`, `attempt_id`, `phase`, `request_revision`, `execution_id`, provider/model/role, prompt, and a request digest.
 
-The paths do not yet share a durable identity contract. The legacy request telemetry stores task and phase, but not worker identity, lease generation, execution identity, request revision, or the envelope digest. A separate `SQLiteProviderInvocationJournal` now stores the complete immutable dispatch identity and append-only lifecycle events. `TaskRun` also has no persisted execution ID or revision field. Wiring the child process into the gateway before resolving these gaps would create an invocation that cannot be reliably tied to the lease and durable request record after a crash.
+The two paths share one durable identity chain. The legacy request telemetry stores the task/phase/provider/model attempt identity, while the separate `SQLiteProviderInvocationJournal` stores the complete immutable lease, execution, revision, and envelope-digest identity. `SQLiteRunStore` schema v3 persists the execution ID, and the engine forwards the original claim and canonical revision into `GenerationRequest`. The recovery inspector reads the legacy ledger and invocation journal together; it must fail closed on any mismatch.
 
 ## Contract invariants
 
@@ -26,7 +26,7 @@ The paths do not yet share a durable identity contract. The legacy request telem
 
 ## Implemented durable record
 
-`orchestrator/provider_invocation_journal.py` implements the additive `SQLiteProviderInvocationJournal`. It creates immutable `provider_invocation_dispatches` records and append-only `provider_invocation_events`, verifies dispatch read-back before commit returns, rejects duplicate child-start and terminal events, and leaves legacy telemetry rows untouched. The journal stores the request digest rather than prompt or credentials. Lifecycle timestamps must be timezone-aware and monotonic: each appended child-start or terminal event cannot precede the previous event or the committed dispatch timestamp. The read-only recovery inspector independently revalidates the timeline and fails closed if stored timestamps are malformed or out of order. Its schema and persistence behavior have regression coverage. This implementation does not yet create dispatches from the live worker path.
+`orchestrator/provider_invocation_journal.py` implements the additive `SQLiteProviderInvocationJournal`. It creates immutable `provider_invocation_dispatches` records and append-only `provider_invocation_events`, verifies dispatch read-back before commit returns, rejects duplicate child-start and terminal events, and leaves legacy telemetry rows untouched. The journal stores the request digest rather than prompt or credentials. Lifecycle timestamps must be timezone-aware and monotonic: each appended child-start or terminal event cannot precede the previous event or the committed dispatch timestamp. The read-only recovery inspector independently revalidates the timeline and fails closed if stored timestamps are malformed or out of order. Its schema and persistence behavior have regression coverage. The isolated adapter commits dispatches from the configured live worker path; worker crash/restart tests exercise that path with offline fixtures.
 
 ## Durable record contract
 
@@ -65,10 +65,10 @@ The existing `provider_request_events` and reconciliation APIs must remain backw
 
 - `worker_dispatcher` knows the worker ID, but the current `run_worker_fleet_dispatch` / worker-loop boundary must be inspected to ensure the actual claimed `LeaseClaim` (including generation) is passed into the execution path without reconstruction.
 - `resume_claimed_task` already receives the original `LeaseClaim`, renews it, runs a heartbeat, and checks claim ownership before fenced persistence. This is the authoritative source for `worker_id` and `lease_generation`.
-- `execute_current_phase` receives `lease_claim` from `resume_claimed_task`, and `run_one_iteration` passes the original claim returned by `claim_next_fenced`. However, `execute_current_phase` currently calls `execute_current_role` without forwarding that claim; `execute_current_role` therefore cannot put `worker_id` or `lease_generation` into `GenerationRequest`. This is a concrete, bounded propagation gap.
-- `execute_current_phase` and `execute_current_role` know the task, phase, role, and exact prompt. They are the natural boundary for an invocation context, but they currently do not receive a persisted execution identity.
-- The saved `TaskRun` currently has no execution ID or monotonic request revision. `SQLiteRunStore` persists task specification, workflow state, assignments, and artifacts only; its schema version is 2. Before implementation, define a migration-safe schema and write protocol for execution lineage and request revision. Do not silently use a process-local counter or reconstruct identity after restart.
-- The gateway currently creates `attempt_id` internally. Refactor the future contract so the parent creates it once, passes it through the request context, and the ledger persists it before launch. The gateway must not replace it.
+- `execute_current_phase` receives the original `LeaseClaim` from `resume_claimed_task` and forwards it unchanged to `execute_current_role` and `GenerationRequest`. The controller renews and heartbeats that claim and checks it before fenced persistence.
+- `SQLiteRunStore` schema v3 persists an immutable execution ID in `task_run_execution_identity`; `execute_current_phase` reads that ID after the initial durable save. `execute_current_role` computes the canonical request revision from the exact prompt and provider/model policy.
+- `ProviderGateway` creates the attempt ID once in the legacy request ledger and passes that same ID to the isolated adapter. The adapter commits the complete invocation dispatch before child launch. Before implementation, define a migration-safe schema and write protocol for execution lineage and request revision. Do not silently use a process-local counter or reconstruct identity after restart.
+- The gateway creates `attempt_id` once in the parent-side legacy telemetry ledger and passes that same ID through `GenerationRequest` to the isolated adapter. The adapter uses it unchanged for the invocation journal and child envelope.
 
 ## Required transaction and acceptance sequence
 
@@ -85,9 +85,11 @@ The existing `provider_request_events` and reconciliation APIs must remain backw
 
 ## Audit result — exact current boundary
 
-The original fenced claim already survives the worker-to-controller boundary: `run_one_iteration` obtains it from `claim_next_fenced`, `resume_claimed_task` renews it, starts a heartbeat, and supplies it to `execute_current_phase`. The claim is then used by `require_live_claim` and fenced persistence. The missing hop is specifically `execute_current_phase` → `execute_current_role` → `GenerationRequest`; the claim is not forwarded beyond the phase controller today.
+The original fenced claim now survives the complete worker-to-provider-request boundary: `run_one_iteration` obtains it from `claim_next_fenced`, `resume_claimed_task` renews it and starts a heartbeat, `execute_current_phase` forwards the same object to `execute_current_role`, and `GenerationRequest` carries it unchanged. The controller checks the live claim before dispatch and before fenced persistence.
 
-The second blocker is independent: `TaskRun` has no durable execution lineage or request-revision field, and `SQLiteRunStore` schema v2 has no corresponding columns/table. Adding only `worker_id` and `lease_generation` to `GenerationRequest` would therefore create a partially identified invocation and would not satisfy the envelope contract. The next implementation should first define a transactional execution identity/revision record and its migration/recovery semantics, then propagate the already-existing claim through the engine. No provider process integration is authorized by this audit alone.
+The execution-lineage blocker is also implemented: `SQLiteRunStore` schema v3 creates an immutable execution ID in `task_run_execution_identity` in the same transaction as a new run. `execute_current_phase` reads that persisted ID, and `execute_current_role` calculates the canonical request revision from the exact semantic request. The gateway creates one attempt ID and passes it unchanged through both journals and the child envelope.
+
+PR #93 adds fail-closed comparison between the isolated invocation terminal event and the legacy provider usage terminal event, including protection against a `confirmed_not_received` attestation that contradicts an isolated response. The live provider API was not called during these tests; integration was exercised with deterministic offline fixtures.
 
 ## Required tests before integration
 
@@ -114,7 +116,7 @@ The second blocker is independent: `TaskRun` has no durable execution lineage or
 
 ## Remaining implementation gate
 
-Do not connect `ProviderGateway` to `launch_provider_invocation()` until the execution-ID/revision persistence strategy, lease-claim propagation into `GenerationRequest`, terminal-event reconciliation with the legacy request ledger, and remaining migration tests above are implemented and reviewed. The durable identity journal is implemented, but process isolation is not yet active in the standard worker path.
+The isolated adapter is wired into `ProviderGateway` and the standard worker path when explicitly configured. The recovery inspector now validates attempt identity and terminal-outcome agreement across the legacy and isolated journals. Keep ambiguous outcomes fail-closed and do not claim exactly-once provider execution. The remaining platform gate is Windows process containment; the current child launcher is POSIX-specific and unsupported platforms must fail closed.
 
 ## Proposed migration-safe execution lineage and request revision design
 
@@ -172,7 +174,7 @@ Before process isolation is enabled in the standard worker path:
 - Define and test reconciliation between the new invocation journal and legacy provider usage ledger; no double terminal classification or automatic retry.
 - Keep unsupported platforms fail-closed and retain the current Draft PR state until both CI workflows pass on the exact final commit.
 
-Until these gates pass, the existing in-process provider gateway remains the only standard worker execution route; this design does not activate the isolated child process.
+The isolated child path is active only when callers explicitly configure `IsolatedOpenRouterAdapter`; it is not an automatic fallback. Production use on Windows remains unsupported until a separately reviewed process-containment implementation is available.
 
 ## Run-store v3 implementation status
 
@@ -187,4 +189,4 @@ The proposed run identity migration is now implemented in `orchestrator/storage.
 
 Regression coverage was added for fresh schema, v1/v2 migration fixtures, stable identity across save/reopen, preservation of legacy rows, identity immutability, repeat migration, rollback when identity insertion fails, and rollback when v2 migration DDL fails.
 
-This is only the persistence foundation. It does not yet add an execution identity to `TaskRun`, calculate canonical request revisions, forward the lease claim into `GenerationRequest`, or enable isolated provider execution. Those remain explicit integration gates.
+This persistence foundation is now consumed by the controller and engine: the saved run receives an immutable execution ID, the engine derives a canonical request revision, and the original lease claim is forwarded into `GenerationRequest`. Isolated dispatch remains explicit opt-in through the configured adapter; the invocation journal stores digests and identity metadata, not prompts or credentials.
