@@ -408,8 +408,11 @@ class WorkerDispatcherTests(unittest.TestCase):
                 [event.event_type for event in reopened.events_for(task_id)],
                 ["enqueued", "claimed", "reclaimed"],
             )
-        with SQLiteWorkerFleet(self.db, stale_after_seconds=30) as reopened_fleet:
+        reopened_fleet = SQLiteWorkerFleet(self.db, stale_after_seconds=30)
+        try:
             presence = reopened_fleet.list_workers()
+        finally:
+            reopened_fleet.close()
         self.assertEqual(len(presence), 1)
         self.assertEqual(presence[0].generation, 3)
         self.assertEqual(presence[0].state, "stopped")
