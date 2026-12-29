@@ -7,9 +7,13 @@ calls do not suppress presence updates), runs the bounded loop, then stops the
 registration in a finally block.
 
 The heartbeat registry is deliberately separate from task ownership. Queue
-lease renewal and fencing remain controlled by the queue/controller. If the
-presence heartbeat is lost, the registered loop fails closed; it does not
-claim the task lease is still valid, and it does not complete or advance tasks.
+lease renewal and fencing remain controlled by the queue/controller. The exact
+process registration generation is also passed as a live guard into each worker
+iteration and the controller's provider/persistence guard. If that generation
+is superseded or its heartbeat is lost, the old process must stop before a new
+provider call or result persistence. A queue lease alone does not authorize an
+old process incarnation to continue. The old process must never stop or mutate
+the replacement registration.
 Each process must create its own SQLite queue, run-store, approval-ledger, and
 fleet connections. Use one local durable SQLite database file for this
 single-host deployment; do not treat SQLite as a cross-host coordination
