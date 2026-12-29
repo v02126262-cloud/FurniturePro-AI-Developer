@@ -929,5 +929,41 @@ class SQLiteTaskQueueTests(unittest.TestCase):
                 blocker.close()
 
 
+    def test_stale_worker_cannot_block_or_complete_reclaimed_generation(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("stale-finish-race", TASK, now=self.now)
+            original = queue.claim_next_fenced(
+                "worker-old", lease_seconds=30, now=self.now
+            )
+            replacement = queue.claim_next_fenced(
+                "worker-new", lease_seconds=30,
+                now=self.now + timedelta(seconds=31),
+            )
+
+            self.assertEqual(replacement.lease_generation, original.lease_generation + 1)
+            with self.assertRaisesRegex(QueueError, "superseded"):
+                queue.block_claim(
+                    original, reason="late stale-worker failure",
+                    now=self.now + timedelta(seconds=32),
+                )
+            with self.assertRaisesRegex(QueueError, "superseded"):
+                queue.complete_claim(
+                    original, now=self.now + timedelta(seconds=32)
+                )
+
+            current = queue.assert_claim(
+                replacement, now=self.now + timedelta(seconds=32)
+            )
+            self.assertEqual(current.worker_id, "worker-new")
+            self.assertEqual(current.status, QueueStatus.CLAIMED)
+            self.assertEqual(current.lease_generation, replacement.lease_generation)
+            events = queue.events_for("stale-finish-race")
+            self.assertEqual(
+                [event.event_type for event in events],
+                ["enqueued", "claimed", "reclaimed"],
+            )
+            self.assertEqual(events[-1].actor_id, "worker-new")
+
+
 if __name__ == "__main__":
     unittest.main()
