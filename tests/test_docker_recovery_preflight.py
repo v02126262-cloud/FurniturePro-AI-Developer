@@ -1,0 +1,212 @@
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from orchestrator.docker_execution_reconciliation import (
+    RunningContainerAssessment,
+    RunningContainerRecoveryPlan,
+)
+from orchestrator.docker_recovery_approval import (
+    DockerRecoveryApprovalError,
+    SQLiteDockerRecoveryApprovalLedger,
+    build_docker_recovery_approval_scope,
+)
+from orchestrator.docker_recovery_preflight import (
+    DockerRecoveryPreflightError,
+    consume_docker_recovery_preflight,
+)
+from orchestrator.task_queue import SQLiteTaskQueue
+from orchestrator.worker_fleet import SQLiteWorkerFleet
+
+
+TASK = {
+    "task": "Review a bounded Docker recovery candidate",
+    "project": "AI Developer",
+    "allowed_paths": ["orchestrator/recovery.py"],
+}
+
+
+class FakeReadOnlyDockerProbe:
+    def __init__(self, daemon_id, inspection):
+        self.daemon_id = daemon_id
+        self.inspection = inspection
+        self.calls = []
+
+    def daemon_info(self):
+        self.calls.append(("daemon_info",))
+        return {"ID": self.daemon_id}
+
+    def inspect_container(self, container_id):
+        self.calls.append(("inspect_container", container_id))
+        return dict(self.inspection)
+
+
+class DockerRecoveryFinalPreflightTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.path = Path(self.temp.name) / "shared.sqlite"
+        self.queue = SQLiteTaskQueue(self.path)
+        self.fleet = SQLiteWorkerFleet(self.path, stale_after_seconds=90)
+        self.ledger = SQLiteDockerRecoveryApprovalLedger(
+            Path(self.temp.name) / "approvals.sqlite"
+        )
+        self.now = datetime(2026, 12, 29, 20, 0, tzinfo=timezone.utc)
+        self.worker_id = "worker-preflight"
+        self.registration = self.fleet.register(self.worker_id, now=self.now)
+        self.task_id = "task-preflight"
+        self.queue.enqueue(self.task_id, TASK, now=self.now)
+        first = self.queue.claim_next_fenced(
+            self.worker_id, now=self.now, worker_registration=self.registration,
+            worker_stale_after_seconds=90,
+        )
+        self.queue.block_claim(
+            first, now=self.now, worker_registration=self.registration,
+            worker_stale_after_seconds=90,
+        )
+        self.queue.requeue(self.task_id, "operator", now=self.now)
+        self.current_claim = self.queue.claim_next_fenced(
+            self.worker_id, now=self.now, worker_registration=self.registration,
+            worker_stale_after_seconds=90,
+        )
+        self.old_lease_generation = first.lease_generation
+        self.container_id = "f" * 64
+        self.created_at = int(self.now.timestamp()) - 600
+        self.assessment = RunningContainerAssessment(
+            container_id=self.container_id,
+            created_at=self.created_at,
+            age_seconds=600,
+            state="running",
+            task_id=self.task_id,
+            worker_id=self.worker_id,
+            lease_generation=self.old_lease_generation,
+            worker_registration_generation=self.registration.generation,
+            current_task_generation=self.current_claim.lease_generation,
+            current_worker_generation=self.registration.generation,
+            current_worker_state="active",
+            worker_heartbeat_fresh=True,
+            reason="container_generation_is_no_longer_the_current_task_claim",
+        )
+        self.plan = RunningContainerRecoveryPlan(
+            daemon_id="daemon-preflight", dry_run=True,
+            active=(), approval_required=(self.assessment,), rejected=(),
+            plan_fingerprint="b" * 64,
+            requires_explicit_approval=True, actions=(),
+        )
+        self.scope = build_docker_recovery_approval_scope(self.plan, self.assessment)
+        self.ledger.record_decision(
+            self.scope, "human-reviewer", True, now=self.now, validity_seconds=300,
+        )
+        self.probe = FakeReadOnlyDockerProbe("daemon-preflight", self.inspection())
+
+    def tearDown(self):
+        self.ledger.close()
+        self.queue.close()
+        self.fleet.close()
+        self.temp.cleanup()
+
+    def labels(self):
+        return {
+            "com.furniturepro.ai-developer.managed": "true",
+            "com.furniturepro.ai-developer.namespace": "worker-sandbox-v1",
+            "com.furniturepro.ai-developer.execution-id": self.task_id,
+            "com.furniturepro.ai-developer.task-id": self.task_id,
+            "com.furniturepro.ai-developer.worker-id": self.worker_id,
+            "com.furniturepro.ai-developer.lease-generation": str(self.old_lease_generation),
+            "com.furniturepro.ai-developer.worker-registration-generation": str(self.registration.generation),
+        }
+
+    def inspection(self):
+        return {
+            "Id": self.container_id,
+            "Created": datetime.fromtimestamp(self.created_at, timezone.utc).isoformat(),
+            "State": {"Status": "running"},
+            "Config": {"Labels": self.labels()},
+        }
+
+    def preflight(self, *, probe=None, now=None):
+        return consume_docker_recovery_preflight(
+            self.plan, self.assessment, self.queue, probe or self.probe, self.ledger,
+            actor_id="recovery-operator", now=now or self.now,
+            worker_stale_after_seconds=90,
+        )
+
+    def assert_approval_unconsumed(self):
+        self.ledger.require_approved(self.scope, now=self.now)
+
+    def test_exact_live_evidence_consumes_one_approval_without_docker_mutation(self):
+        result = self.preflight()
+        self.assertEqual(result.container_id, self.container_id)
+        self.assertEqual(result.task_id, self.task_id)
+        self.assertEqual(result.lease_generation, self.old_lease_generation)
+        self.assertEqual(result.current_task_generation, self.current_claim.lease_generation)
+        self.assertTrue(result.read_only)
+        self.assertEqual(result.docker_actions, ())
+        self.assertEqual([call[0] for call in self.probe.calls], ["daemon_info", "inspect_container"])
+        with self.assertRaises(DockerRecoveryApprovalError):
+            self.ledger.require_approved(self.scope, now=self.now)
+
+    def test_daemon_substitution_fails_before_approval_consumption(self):
+        probe = FakeReadOnlyDockerProbe("different-daemon", self.inspection())
+        with self.assertRaises(DockerRecoveryPreflightError):
+            self.preflight(probe=probe)
+        self.assert_approval_unconsumed()
+
+    def test_container_state_or_creation_drift_fails_closed(self):
+        changed = self.inspection()
+        changed["State"] = {"Status": "paused"}
+        with self.assertRaises(DockerRecoveryPreflightError):
+            self.preflight(probe=FakeReadOnlyDockerProbe("daemon-preflight", changed))
+        self.assert_approval_unconsumed()
+
+        changed = self.inspection()
+        changed["Created"] = datetime.fromtimestamp(self.created_at - 10, timezone.utc).isoformat()
+        with self.assertRaises(DockerRecoveryPreflightError):
+            self.preflight(probe=FakeReadOnlyDockerProbe("daemon-preflight", changed))
+        self.assert_approval_unconsumed()
+
+    def test_label_or_full_container_id_drift_fails_closed(self):
+        changed = self.inspection()
+        changed["Config"]["Labels"]["com.furniturepro.ai-developer.lease-generation"] = "999"
+        with self.assertRaises(DockerRecoveryPreflightError):
+            self.preflight(probe=FakeReadOnlyDockerProbe("daemon-preflight", changed))
+        self.assert_approval_unconsumed()
+
+        changed = self.inspection()
+        changed["Id"] = "a" * 64
+        with self.assertRaises(DockerRecoveryPreflightError):
+            self.preflight(probe=FakeReadOnlyDockerProbe("daemon-preflight", changed))
+        self.assert_approval_unconsumed()
+
+    def test_task_generation_drift_after_plan_fails_closed(self):
+        self.queue.requeue(self.task_id, "operator", now=self.now)
+        self.queue.claim_next_fenced(
+            self.worker_id, now=self.now, worker_registration=self.registration,
+            worker_stale_after_seconds=90,
+        )
+        with self.assertRaises(DockerRecoveryPreflightError):
+            self.preflight()
+        self.assert_approval_unconsumed()
+
+    def test_live_lease_renewal_invalidates_old_recovery_approval(self):
+        future = (self.now + timedelta(minutes=5)).isoformat()
+        self.queue._connection.execute(
+            "UPDATE queued_tasks SET lease_until=? WHERE task_id=?",
+            (future, self.task_id),
+        )
+        self.queue._connection.commit()
+        with self.assertRaises(DockerRecoveryPreflightError):
+            self.preflight()
+        self.assert_approval_unconsumed()
+
+    def test_missing_approval_does_not_create_preflight_result(self):
+        self.ledger.record_decision(
+            self.scope, "human-reviewer", False, now=self.now,
+        )
+        with self.assertRaises(DockerRecoveryPreflightError):
+            self.preflight()
+        self.assertEqual(self.probe.calls, ["daemon_info", ("inspect_container", self.container_id)])
+
+
+if __name__ == "__main__":
+    unittest.main()
