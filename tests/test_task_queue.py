@@ -1144,6 +1144,93 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             )
 
 
+    def test_inflight_fenced_heartbeat_renewal_prevents_stale_expiry_reclaim(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("renewal-wins-reclaim-race", TASK, now=self.now)
+            original = queue.claim_next_fenced(
+                "worker-old", lease_seconds=30, now=self.now
+            )
+
+        renewal_updated = threading.Event()
+        allow_renewal_commit = threading.Event()
+        reclaim_started = threading.Event()
+        reclaim_finished = threading.Event()
+        results = {}
+
+        def renew_live_claim():
+            try:
+                with SQLiteTaskQueue(self.path) as heartbeat_queue:
+                    append_event = heartbeat_queue._append_event
+
+                    def pause_after_renewal(*args, **kwargs):
+                        append_event(*args, **kwargs)
+                        if args[1] == "lease_renewed":
+                            renewal_updated.set()
+                            if not allow_renewal_commit.wait(5):
+                                raise RuntimeError("renewal commit gate timed out")
+
+                    heartbeat_queue._append_event = pause_after_renewal
+                    results["renewed"] = heartbeat_queue.renew_claim(
+                        original, lease_seconds=120,
+                        now=self.now + timedelta(seconds=20),
+                    )
+            except Exception as exc:
+                results["renewal_error"] = exc
+
+        def reclaim_expired_snapshot():
+            try:
+                with SQLiteTaskQueue(self.path) as contender:
+                    reclaim_started.set()
+                    results["reclaimed"] = contender.claim_next_fenced(
+                        "worker-new", lease_seconds=60,
+                        now=self.now + timedelta(seconds=31),
+                    )
+            except Exception as exc:
+                results["reclaim_error"] = exc
+            finally:
+                reclaim_finished.set()
+
+        renewal_thread = threading.Thread(target=renew_live_claim, daemon=True)
+        reclaim_thread = threading.Thread(target=reclaim_expired_snapshot, daemon=True)
+        renewal_thread.start()
+        self.assertTrue(
+            renewal_updated.wait(5),
+            "heartbeat did not reach its in-transaction renewal",
+        )
+        reclaim_thread.start()
+        self.assertTrue(reclaim_started.wait(2), "reclaim contender did not start")
+        self.assertFalse(
+            reclaim_finished.wait(0.1),
+            "reclaim bypassed the in-flight heartbeat writer transaction",
+        )
+
+        allow_renewal_commit.set()
+        renewal_thread.join(timeout=5)
+        reclaim_thread.join(timeout=5)
+        self.assertFalse(renewal_thread.is_alive(), "heartbeat thread did not finish")
+        self.assertFalse(reclaim_thread.is_alive(), "reclaim thread did not finish")
+        self.assertNotIn("renewal_error", results)
+        self.assertNotIn("reclaim_error", results)
+        self.assertIsInstance(results.get("renewed"), type(original))
+        self.assertIsNone(results.get("reclaimed"))
+
+        with SQLiteTaskQueue(self.path) as verify:
+            current = verify.assert_claim(
+                results["renewed"], now=self.now + timedelta(seconds=31)
+            )
+            self.assertEqual(current.worker_id, "worker-old")
+            self.assertEqual(current.status, QueueStatus.CLAIMED)
+            self.assertEqual(current.lease_generation, original.lease_generation)
+            self.assertEqual(
+                current.lease_until,
+                (self.now + timedelta(seconds=140)).isoformat(),
+            )
+            self.assertEqual(
+                [event.event_type for event in verify.events_for("renewal-wins-reclaim-race")],
+                ["enqueued", "claimed", "lease_renewed"],
+            )
+
+
     def test_provider_failure_cannot_schedule_retry_after_lease_expiry(self):
         failure = ProviderFailure(
             "rate limited", failure_class="rate_limited",
