@@ -1,8 +1,8 @@
 # Worker Fleet Acceptance Audit
 
 **Audit date:** 2026-12-29  
-**Audited revision:** `9762f0ec65b22b2e2866d44066b928a9c04408dc`  
-**Validation:** AI Developer Foundation CI #4024 — SUCCESS; 877 unit tests passed in 4.511s.  
+**Audited revision:** `cfb0a7af7845b8487b6c57cdbc17d1708e8732c4`  
+**Validation:** AI Developer Foundation CI #4039 — SUCCESS; 877 unit tests passed in 6.681s.  
 **Disposition:** implementation-level acceptance evidence is strong; production/integration acceptance remains open.
 
 ## Scope and evidence
@@ -32,13 +32,16 @@
 
 ## Stacked integration state
 
-At the time of this audit, PRs **#79–#95** are all open, Draft, unmerged, and reported mergeable. PR #95 is linearly based on the exact current PR #94 head, so its diff contains only this audit document; it does not reintroduce the test changes already present in PR #94. The latest verified Foundation CI run for each implementation PR is successful:
+At the time of this audit, PRs **#79–#95** are all open, Draft, unmerged, and reported mergeable. PR #95 is linearly based on the exact current PR #94 head, so its diff contains only this audit document; it does not reintroduce the test changes already present in PR #94.
 
-- PRs #79–#93: CI #3987, #3990, #3991, #3997, #3998, #4002, #4000, #4001, #4005, #4007, #4008, #4010, #4013, #4014, and #4016 — all SUCCESS.
-- PR #94: CI #4024 — SUCCESS, 877 tests.
-- PR #95: CI #4028 — SUCCESS, 877 tests.
+The full ancestry audit also found PR #85 had diverged from PR #84. PR #85 was rebased onto the exact PR #84 head, then PRs #86–#95 were replayed sequentially onto their updated parents. For every adjacent transition from PR #84 through PR #95, the verified compare result is one commit ahead and zero commits behind; each PR diff contains only its own scoped files. All resulting CI runs #4030–#4040 passed. The latest verified Foundation CI run for each implementation PR is successful:
 
-CI #4023 failed because a lease-heartbeat test relied on a fixed sleep and sometimes observed zero renewals before the assertion. The test now waits for an actual renewal event and for the expected takeover failure, both with bounded deadlines; the corrected revision passed in CI #4024–#4028.
+- PRs #79–#84: CI #3987, #3990, #3991, #3997, #3998, and #4002 — all SUCCESS.
+- PRs #85–#95 after linear rebase: CI #4030–#4040 — all SUCCESS; test counts were 842, 845, 848, 854, 857, 864, 865, 866, 870, 877, and 877 respectively.
+- PR #94 exact rebased head: CI #4039 — SUCCESS, 877 tests.
+- PR #95 exact rebased head: CI #4040 — SUCCESS, 877 tests.
+
+CI #4023 failed because a lease-heartbeat test relied on a fixed sleep and sometimes observed zero renewals before the assertion. The test now waits for an actual renewal event and for the expected takeover failure, both with bounded deadlines; the corrected revision passed in CI #4024–#4040.
 
 ## Final disposition
 
