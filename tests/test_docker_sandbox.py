@@ -1,7 +1,11 @@
 import unittest
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
 
 from orchestrator.docker_sandbox import (
-    DockerSandboxError, build_docker_invocation, docker_sandbox_fingerprint,
+    DockerSandboxError, DockerExecutionIdentity, build_docker_execution_identity,
+    build_docker_invocation, docker_sandbox_fingerprint,
 )
 from orchestrator.sandbox import build_sandbox_plan
 from orchestrator.task_contract import TaskSpec
@@ -84,6 +88,93 @@ class DockerSandboxBuilderTests(unittest.TestCase):
         )
         with self.assertRaises(DockerSandboxError):
             build_docker_invocation(spec, plan, "/srv/work", self.image)
+
+
+    def test_execution_identity_is_read_from_live_queue_and_worker_generations(self):
+        from orchestrator.task_queue import SQLiteTaskQueue
+        from orchestrator.worker_fleet import SQLiteWorkerFleet
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "shared.sqlite"
+            queue = SQLiteTaskQueue(path)
+            fleet = SQLiteWorkerFleet(path, stale_after_seconds=30)
+            try:
+                now = datetime.now(timezone.utc)
+                registration = fleet.register("worker-identity", now=now)
+                queue.enqueue(self.plan.task_id, {
+                    "task": "Run scoped unit tests", "project": "AI Developer",
+                    "allowed_paths": ["src/feature.py", "tests/test_feature.py"],
+                }, now=now)
+                claim = queue.claim_next_fenced(
+                    registration.worker_id, now=now, worker_registration=registration,
+                    worker_stale_after_seconds=30,
+                )
+                identity = build_docker_execution_identity(
+                    queue, claim, registration, worker_stale_after_seconds=30, now=now,
+                )
+                self.assertEqual(identity.task_id, self.plan.task_id)
+                self.assertEqual(identity.lease_generation, claim.lease_generation)
+                invocation = build_docker_invocation(
+                    self.spec, self.plan, "/srv/work", self.image,
+                    execution_identity=identity,
+                )
+                for expected in (
+                    "com.furniturepro.ai-developer.task-id=" + identity.task_id,
+                    "com.furniturepro.ai-developer.worker-id=" + identity.worker_id,
+                    "com.furniturepro.ai-developer.lease-generation=" + str(identity.lease_generation),
+                    "com.furniturepro.ai-developer.worker-registration-generation=" + str(identity.worker_registration_generation),
+                ):
+                    self.assertIn(expected, invocation.argv)
+            finally:
+                queue.close()
+                fleet.close()
+
+    def test_execution_identity_rejects_stale_worker_generation(self):
+        from orchestrator.task_queue import SQLiteTaskQueue
+        from orchestrator.worker_fleet import SQLiteWorkerFleet
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "shared.sqlite"
+            queue = SQLiteTaskQueue(path)
+            fleet = SQLiteWorkerFleet(path, stale_after_seconds=30)
+            try:
+                now = datetime.now(timezone.utc)
+                old = fleet.register("worker-stale", now=now)
+                queue.enqueue(self.plan.task_id, {
+                    "task": "Run scoped unit tests", "project": "AI Developer",
+                    "allowed_paths": ["src/feature.py", "tests/test_feature.py"],
+                }, now=now)
+                claim = queue.claim_next_fenced(
+                    old.worker_id, now=now, worker_registration=old,
+                    worker_stale_after_seconds=30,
+                )
+                fleet.stop(old, now=now)
+                with self.assertRaises(DockerSandboxError):
+                    build_docker_execution_identity(
+                        queue, claim, old, worker_stale_after_seconds=30, now=now,
+                    )
+            finally:
+                queue.close()
+                fleet.close()
+
+    def test_execution_identity_changes_fingerprint_and_must_match_task(self):
+        first = DockerExecutionIdentity("docker-task-1", "worker-a", 1, 1)
+        second = DockerExecutionIdentity("docker-task-1", "worker-a", 2, 1)
+        invocation = build_docker_invocation(
+            self.spec, self.plan, "/srv/work", self.image, execution_identity=first,
+        )
+        changed = build_docker_invocation(
+            self.spec, self.plan, "/srv/work", self.image, execution_identity=second,
+        )
+        self.assertNotEqual(
+            docker_sandbox_fingerprint(self.spec, self.plan, invocation, "c" * 64),
+            docker_sandbox_fingerprint(self.spec, self.plan, changed, "c" * 64),
+        )
+        with self.assertRaises(DockerSandboxError):
+            build_docker_invocation(
+                self.spec, self.plan, "/srv/work", self.image,
+                execution_identity=DockerExecutionIdentity("other-task", "worker-a", 1, 1),
+            )
 
 if __name__ == "__main__":
     unittest.main()

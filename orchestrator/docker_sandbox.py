@@ -7,12 +7,15 @@ output/file-count limits, and invoke Docker in a controlled environment.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 import hashlib
 import json
 import re
 from pathlib import PurePosixPath
 
 from .sandbox import SandboxPlan, SandboxPolicyError, build_sandbox_plan
+from .task_queue import LeaseClaim, QueueError, SQLiteTaskQueue
+from .worker_fleet import WorkerRegistration
 from .task_contract import TaskSpec
 
 _IMAGE_DIGEST = re.compile(r"^[A-Za-z0-9._/-]+@sha256:[0-9a-f]{64}$")
@@ -25,6 +28,50 @@ class DockerSandboxError(ValueError):
 
 
 @dataclass(frozen=True)
+class DockerExecutionIdentity:
+    """Task and two generation fences attached to one sandbox attempt."""
+    task_id: str
+    worker_id: str
+    lease_generation: int
+    worker_registration_generation: int
+
+    def __post_init__(self):
+        if not isinstance(self.task_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", self.task_id):
+            raise DockerSandboxError("Execution identity requires a canonical task ID.")
+        if (not isinstance(self.worker_id, str) or not self.worker_id
+                or len(self.worker_id) > 100
+                or any(ord(ch) < 33 or ord(ch) > 126 for ch in self.worker_id)):
+            raise DockerSandboxError("Execution identity requires a canonical worker ID.")
+        for name, value in (("lease_generation", self.lease_generation),
+                            ("worker_registration_generation", self.worker_registration_generation)):
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise DockerSandboxError(f"{name} must be a positive integer.")
+
+
+def build_docker_execution_identity(
+    queue: SQLiteTaskQueue, claim: LeaseClaim, registration: WorkerRegistration,
+    *, worker_stale_after_seconds: int, now: datetime | None = None,
+) -> DockerExecutionIdentity:
+    """Create identity labels only after both live SQLite fences are verified."""
+    if not isinstance(queue, SQLiteTaskQueue):
+        raise DockerSandboxError("A live SQLiteTaskQueue is required to verify execution identity.")
+    if not isinstance(claim, LeaseClaim) or not isinstance(registration, WorkerRegistration):
+        raise DockerSandboxError("Exact LeaseClaim and WorkerRegistration values are required.")
+    try:
+        queue.assert_fenced_claim(
+            claim, registration,
+            worker_stale_after_seconds=worker_stale_after_seconds, now=now,
+        )
+    except QueueError as exc:
+        raise DockerSandboxError("Task or Worker Fleet generation is not currently valid.") from exc
+    return DockerExecutionIdentity(
+        task_id=claim.task_id, worker_id=claim.worker_id,
+        lease_generation=claim.lease_generation,
+        worker_registration_generation=registration.generation,
+    )
+
+
+@dataclass(frozen=True)
 class DockerSandboxInvocation:
     argv: tuple[str, ...]
     image: str
@@ -33,6 +80,7 @@ class DockerSandboxInvocation:
     workspace_root: str
     cpu_count: int
     pids_limit: int
+    execution_identity: DockerExecutionIdentity | None = None
 
 
 def _container_path(relative: str) -> str:
@@ -55,10 +103,16 @@ def build_docker_invocation(
     *,
     cpu_count: int = 1,
     pids_limit: int = 64,
+    execution_identity: DockerExecutionIdentity | None = None,
 ) -> DockerSandboxInvocation:
     """Create a hardened docker run argv tuple; never starts Docker."""
     if not isinstance(spec, TaskSpec) or not isinstance(plan, SandboxPlan):
         raise DockerSandboxError("A validated TaskSpec and SandboxPlan are required.")
+    if execution_identity is not None:
+        if not isinstance(execution_identity, DockerExecutionIdentity):
+            raise DockerSandboxError("A validated DockerExecutionIdentity is required.")
+        if execution_identity.task_id != plan.task_id:
+            raise DockerSandboxError("Execution identity task_id differs from the sandbox plan.")
     try:
         canonical = build_sandbox_plan(
             spec, plan.task_id, plan.argv, plan.write_paths,
@@ -116,6 +170,18 @@ def build_docker_invocation(
         "--tmpfs", f"/tmp:rw,noexec,nosuid,nodev,size={min(plan.memory_mb, 128)}m",
         "--mount", workspace_mount,
     ]
+    if execution_identity is not None:
+        identity_labels = (
+            ("task-id", execution_identity.task_id),
+            ("worker-id", execution_identity.worker_id),
+            ("lease-generation", str(execution_identity.lease_generation)),
+            ("worker-registration-generation", str(execution_identity.worker_registration_generation)),
+        )
+        for label_name, label_value in identity_labels:
+            args_label = "com.furniturepro.ai-developer." + label_name + "=" + label_value
+            # Insert before --workdir; labels are metadata only, never authorization.
+            workdir_index = args.index("--workdir")
+            args[workdir_index:workdir_index] = ["--label", args_label]
     for mount in writable_mounts:
         args.extend(("--mount", mount))
     args.append(image_digest)
@@ -124,6 +190,7 @@ def build_docker_invocation(
         argv=tuple(args), image=image_digest, workspace_mount=workspace_mount,
         writable_mounts=tuple(writable_mounts), workspace_root=root,
         cpu_count=cpu_count, pids_limit=pids_limit,
+        execution_identity=execution_identity,
     )
 
 
@@ -139,6 +206,7 @@ def docker_sandbox_fingerprint(
     expected = build_docker_invocation(
         spec, plan, invocation.workspace_root, invocation.image,
         cpu_count=invocation.cpu_count, pids_limit=invocation.pids_limit,
+        execution_identity=invocation.execution_identity,
     )
     if expected != invocation:
         raise DockerSandboxError("Docker invocation differs from the canonical hardened command.")
@@ -159,6 +227,12 @@ def docker_sandbox_fingerprint(
         "workspace_root": invocation.workspace_root,
         "workspace_content_digest": workspace_content_digest,
         "docker_argv": list(invocation.argv),
+        "execution_identity": (None if invocation.execution_identity is None else {
+            "task_id": invocation.execution_identity.task_id,
+            "worker_id": invocation.execution_identity.worker_id,
+            "lease_generation": invocation.execution_identity.lease_generation,
+            "worker_registration_generation": invocation.execution_identity.worker_registration_generation,
+        }),
     }
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
