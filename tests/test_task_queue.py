@@ -11,6 +11,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from orchestrator.providers import ProviderFailure
 from orchestrator.task_queue import LeaseHeartbeat, QueueError, QueueStatus, SQLiteTaskQueue
 
 
@@ -990,6 +991,41 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             self.assertEqual(current.lease_generation, replacement.lease_generation)
             self.assertEqual(
                 [event.event_type for event in queue.events_for("stale-retry-race")],
+                ["enqueued", "claimed", "reclaimed"],
+            )
+
+
+    def test_stale_worker_provider_failure_cannot_schedule_retry_after_reclaim(self):
+        failure = ProviderFailure(
+            "rate limited", failure_class="rate_limited",
+            request_outcome="rejected", safe_to_retry=True,
+            retry_after_seconds=45,
+        )
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("stale-provider-failure-race", TASK, now=self.now)
+            original = queue.claim_next_fenced(
+                "worker-old", lease_seconds=30, now=self.now
+            )
+            replacement = queue.claim_next_fenced(
+                "worker-new", lease_seconds=30,
+                now=self.now + timedelta(seconds=31),
+            )
+
+            with self.assertRaisesRegex(QueueError, "superseded"):
+                queue.schedule_provider_failure(
+                    original, failure,
+                    now=self.now + timedelta(seconds=32),
+                )
+
+            current = queue.assert_claim(
+                replacement, now=self.now + timedelta(seconds=32)
+            )
+            self.assertEqual(current.worker_id, "worker-new")
+            self.assertEqual(current.status, QueueStatus.CLAIMED)
+            self.assertEqual(current.lease_generation, replacement.lease_generation)
+            self.assertIsNone(current.next_attempt_at)
+            self.assertEqual(
+                [event.event_type for event in queue.events_for("stale-provider-failure-race")],
                 ["enqueued", "claimed", "reclaimed"],
             )
 
