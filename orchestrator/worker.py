@@ -452,17 +452,29 @@ def run_registered_worker_loop(
     except WorkerFleetError as exc:
         raise WorkerError("Worker fleet registration or heartbeat failed.") from exc
     finally:
-        try:
-            if heartbeat is not None:
+        import sys
+        primary_error_active = sys.exc_info()[0] is not None
+        cleanup_error = None
+        if heartbeat is not None:
+            try:
                 heartbeat.stop()
-        finally:
-            if registration is not None:
+            except WorkerFleetError as exc:
+                cleanup_error = exc
+        if registration is not None:
+            try:
+                fleet.stop(registration)
+            except WorkerFleetError as exc:
+                # A newer process may already own this worker ID. Never let
+                # an old generation stop or overwrite that replacement.
                 try:
-                    fleet.stop(registration)
-                except WorkerFleetError:
-                    # A newer process may already own this worker ID. Never let
-                    # an old generation stop or overwrite that replacement.
                     current = next((item for item in fleet.list_workers()
                                     if item.worker_id == registration.worker_id), None)
+                except WorkerFleetError:
+                    cleanup_error = cleanup_error or exc
+                else:
                     if current is None or current.generation == registration.generation:
-                        raise
+                        cleanup_error = cleanup_error or exc
+        # Cleanup must not hide the exception that caused the worker to exit.
+        # If the loop itself succeeded, surface an otherwise-hidden cleanup fault.
+        if cleanup_error is not None and not primary_error_active:
+            raise WorkerError("Worker fleet heartbeat or registration cleanup failed.") from cleanup_error

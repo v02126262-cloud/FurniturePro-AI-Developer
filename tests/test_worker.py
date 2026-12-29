@@ -800,6 +800,42 @@ class WorkerLoopTests(unittest.TestCase):
             )
 
 
+    def test_heartbeat_cleanup_failure_does_not_mask_primary_worker_error(self):
+        from unittest.mock import patch
+        from orchestrator.worker import WorkerError, run_registered_worker_loop
+        from orchestrator.worker_fleet import SQLiteWorkerFleet, WorkerFleetError
+
+        fleet = SQLiteWorkerFleet(self.db, stale_after_seconds=30)
+
+        class FailingHeartbeat:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def start(self):
+                return self
+
+            def require_live(self):
+                raise WorkerFleetError("registration was superseded")
+
+            def stop(self):
+                raise WorkerFleetError("heartbeat thread stopped after loss")
+
+        try:
+            with patch("orchestrator.worker_fleet._FleetHeartbeatThread", FailingHeartbeat):
+                with self.assertRaisesRegex(
+                    WorkerError, "Worker fleet registration or heartbeat failed"
+                ):
+                    run_registered_worker_loop(
+                        "worker-cleanup-error", NeverCalledGateway(),
+                        self.queue, self.store, self.approvals, fleet,
+                        max_iterations=1, heartbeat_interval_seconds=1,
+                    )
+            presence = fleet.list_workers()[0]
+            self.assertEqual(presence.state, "stopped")
+        finally:
+            fleet.close()
+
+
 class WorkerIsolatedDispatchCrashTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
