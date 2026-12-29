@@ -456,7 +456,7 @@ class ResumableControllerTests(unittest.TestCase):
         def lose_claim_after_provider_returns():
             nonlocal guard_calls
             guard_calls += 1
-            if guard_calls == 3:
+            if guard_calls == 4:
                 raise ControllerError("The queue claim was lost.")
 
         with self.assertRaises(ControllerError):
@@ -466,7 +466,7 @@ class ResumableControllerTests(unittest.TestCase):
         saved = self.store.load(self.run.task_id)
         self.assertEqual(adapter.calls, 1)
         self.assertEqual(saved.artifacts, ())
-        self.assertEqual(guard_calls, 3)
+        self.assertEqual(guard_calls, 4)
 
     def test_queued_task_requires_explicit_intake_approval_before_provider_call(self):
         queue = SQLiteTaskQueue(Path(self.store.db_path))
