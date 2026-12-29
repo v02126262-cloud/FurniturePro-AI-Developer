@@ -261,6 +261,10 @@ class SQLiteRunStore:
                         "artifact_id": row["artifact_id"], "task_id": row["task_id"],
                         "role": row["role"], "kind": row["kind"],
                         "content": row["content"], "phase": row["phase"],
+                        "execution_id": row["execution_id"],
+                        "request_revision": row["request_revision"],
+                        "attempt_id": row["attempt_id"],
+                        "provider_id": row["provider_id"], "model_id": row["model_id"],
                     }
                     for row in stored_rows
                 }
