@@ -76,7 +76,10 @@ class RegisteredWorkerLoopTests(unittest.TestCase):
                 )
             replacement = self.fleet.register(worker_id)
             observed.append(replacement.generation)
-            with self.assertRaises(WorkerFleetError):
+            # Simulate takeover in the narrow interval after the last in-process
+            # presence check but before the queue claim transaction begins.
+            kwargs["worker_presence_guard"] = lambda: None
+            with self.assertRaises(WorkerError):
                 run_one_iteration(
                     worker_id, gateway, queue, store, approvals, **kwargs
                 )
