@@ -114,6 +114,8 @@ class ProviderUsageLedgerTests(unittest.TestCase):
             new_attempt = ledger.begin_request(
                 provider_id="offline", model_id="fixture", role="QA_ENGINEER",
                 task_id="task-after-migration", phase="QA",
+                execution_id="execution-after-migration",
+                request_revision="d" * 64,
             )
             ledger.finish_request(new_attempt, "response_received")
             events = ledger.list_request_events(
@@ -121,6 +123,15 @@ class ProviderUsageLedgerTests(unittest.TestCase):
             )
             self.assertEqual(len(events), 2)
             self.assertEqual(events[0]["attempt_id"], new_attempt)
+            self.assertTrue(all(
+                event["execution_id"] == "execution-after-migration"
+                and event["request_revision"] == "d" * 64
+                for event in events
+            ))
+            legacy_events = ledger.request_attempt("legacy-attempt")
+            self.assertEqual(len(legacy_events), 1)
+            self.assertIsNone(legacy_events[0]["execution_id"])
+            self.assertIsNone(legacy_events[0]["request_revision"])
 
     def test_migrates_request_event_check_to_support_confirmed_rejections(self):
         connection = sqlite3.connect(self.path)
