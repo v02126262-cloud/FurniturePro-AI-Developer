@@ -380,6 +380,105 @@ class WorkerIterationTests(unittest.TestCase):
         self.assertIn("ControllerError", events[-1].reason)
 
 
+    def test_worker_blocks_after_crash_after_response_receipt_before_artifact_save(self):
+        from datetime import datetime, timedelta, timezone
+
+        task_id = "worker-crash-after-response-receipt"
+        spec = TaskSpec(
+            "Do not repeat a provider request after its response receipt is persisted.",
+            "AI Developer",
+            ("orchestrator/worker.py",),
+        )
+        run = create_run(spec, task_id)
+        self.store.save(run)
+        self.queue.enqueue(task_id, {
+            "task": spec.task,
+            "project": spec.project,
+            "allowed_paths": list(spec.allowed_paths),
+        })
+        self.approvals.record_decision(
+            task_id, ApprovalStage.INTAKE, "human-reviewer",
+            scope_fingerprint(spec), True,
+        )
+
+        provider_db = str(Path(self.temp.name) / "provider-response-crash.sqlite3")
+        with SQLiteProviderUsageLedger(provider_db):
+            pass
+
+        script = textwrap.dedent(
+            """
+            import os
+            import sys
+            from orchestrator.approvals import SQLiteApprovalLedger
+            from orchestrator.providers import ProviderConfig, ProviderGateway
+            from orchestrator.provider_usage import SQLiteProviderUsageLedger
+            from orchestrator.storage import SQLiteRunStore
+            from orchestrator.task_queue import SQLiteTaskQueue
+            from orchestrator.worker import run_one_iteration
+
+            class CrashAfterResponseReceipt(SQLiteProviderUsageLedger):
+                def finish_request(self, attempt_id, event_type, **kwargs):
+                    result = super().finish_request(attempt_id, event_type, **kwargs)
+                    if event_type == "response_received":
+                        os._exit(31)
+                    return result
+
+            class SuccessfulLocalAdapter:
+                provider_id = "offline"
+                model_id = "fixture"
+                def generate(self, request):
+                    return "Local fixture response; no network request."
+
+            queue = SQLiteTaskQueue(sys.argv[1])
+            store = SQLiteRunStore(sys.argv[1])
+            approvals = SQLiteApprovalLedger(sys.argv[1])
+            ledger = CrashAfterResponseReceipt(sys.argv[2])
+            gateway = ProviderGateway(
+                ProviderConfig("offline", "fixture", free_tier_only=False),
+                SuccessfulLocalAdapter(),
+                telemetry_ledger=ledger,
+            )
+            run_one_iteration(
+                "worker-crash-after-response", gateway, queue, store, approvals
+            )
+            os._exit(32)
+            """
+        )
+        completed = subprocess.run(
+            [sys.executable, "-c", script, self.db, provider_db],
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(completed.returncode, 31, completed.stderr)
+
+        recovery_ledger = SQLiteProviderUsageLedger(provider_db)
+        recovery_gateway = ProviderGateway(
+            ProviderConfig("offline", "fixture", free_tier_only=False),
+            NeverCalledGateway(),
+            telemetry_ledger=recovery_ledger,
+        )
+        try:
+            result = run_one_iteration(
+                "worker-after-response-crash", recovery_gateway,
+                self.queue, self.store, self.approvals,
+                now=datetime.now(timezone.utc) + timedelta(days=1),
+            )
+            self.assertEqual(result.outcome, "BLOCKED")
+            self.assertEqual(result.reason_code, "ProviderReconciliationRequired")
+            self.assertEqual(self.queue.get(task_id).status, QueueStatus.BLOCKED)
+            events = recovery_ledger.list_request_events(
+                task_id=task_id, phase=run.workflow.phase.value
+            )
+            self.assertEqual(
+                [event["event_type"] for event in events],
+                ["started", "response_received"],
+            )
+            self.assertEqual(self.store.load(task_id).artifacts, ())
+        finally:
+            recovery_ledger.close()
+
     def test_worker_blocks_after_process_crash_between_request_start_and_adapter_call(self):
         from datetime import datetime, timedelta, timezone
 
