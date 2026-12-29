@@ -73,7 +73,8 @@
 - [x] Add an optional generation-bound Docker invocation identity: verify the exact task lease and Worker Fleet registration from one shared-SQLite read snapshot, attach task/worker/lease/registration-generation labels, and include identity in the sandbox fingerprint. This is metadata and builder support only; it is not launch-time authorization or inventory-to-queue reconciliation.
 - [x] Bind container inventory records to the authoritative task/Worker Fleet execution identity and its lease generation; keep planner-audit reservations distinct from workload leases and never infer process termination from an audit-terminal event. (read-only correlation for stopped candidates only; no cleanup authorization).
 - [x] Persist queue-correlated Docker dry-run candidates and rejections in the append-only recovery journal using an audit key derived from task/worker IDs and both execution generations; preserve the distinction between audit reservations and workload leases. No cleanup action is implied.
-- [ ] Correlate running/paused/restarting containers with expired execution-recovery leases, then offer a separately approved stop/remove action; the current planner rejects non-stopped containers and is read-only/dry-run only.
+- [x] Add a read-only live-container assessment for created/running/paused/restarting containers, distinguishing exact active task+worker fences from expired or superseded attempts that require explicit operator approval; no Docker action is exposed.
+- [ ] Implement a separately approved stop/remove workflow for approval-required live containers, with exact daemon/container/generation/fingerprint binding and atomic queue/worker revalidation immediately before mutation.
 - [ ] Exercise the Docker lifecycle and cleanup workflow against a real, operator-controlled rootless Docker daemon.
 - [ ] Add isolated workspaces, default-deny networking, and explicit execution approval enforcement.
 
