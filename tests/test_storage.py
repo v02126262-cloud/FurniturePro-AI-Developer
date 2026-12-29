@@ -172,8 +172,12 @@ class SQLiteRunStoreTests(unittest.TestCase):
                         "SELECT name FROM sqlite_master WHERE type='table'"
                     )
                 }
-            self.assertEqual(version, 3)
+            self.assertEqual(version, 4)
             self.assertTrue({"task_runs", "artifacts", "task_run_execution_identity"}.issubset(tables))
+                columns = {row[1] for row in connection.execute("PRAGMA table_info(artifacts)")}
+                self.assertTrue({
+                    "execution_id", "request_revision", "attempt_id", "provider_id", "model_id",
+                }.issubset(columns))
 
     def test_schema_v1_is_migrated_to_database_enforced_artifact_immutability(self):
         with tempfile.TemporaryDirectory() as directory:
