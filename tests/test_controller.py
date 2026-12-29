@@ -449,6 +449,45 @@ class ResumableControllerTests(unittest.TestCase):
         finally:
             queue.close()
 
+
+    def test_worker_presence_loss_after_provider_response_prevents_artifact_persistence(self):
+        queue = SQLiteTaskQueue(Path(self.store.db_path))
+        approvals = SQLiteApprovalLedger(Path(self.store.db_path))
+        try:
+            self.store.save(self.run)
+            queue.enqueue(self.run.task_id, {
+                "task": self.run.spec.task,
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            approvals.record_decision(
+                self.run.task_id, ApprovalStage.INTAKE, "human-reviewer",
+                scope_fingerprint(self.run.spec), True,
+            )
+            claim = queue.claim_next_fenced("worker-presence-test")
+            gateway, adapter = make_gateway([coordinator_output()])
+            guard_calls = 0
+
+            def lose_worker_generation():
+                nonlocal guard_calls
+                guard_calls += 1
+                if guard_calls == 4:
+                    raise RuntimeError("Worker Fleet generation was superseded.")
+
+            with self.assertRaisesRegex(RuntimeError, "generation was superseded"):
+                resume_claimed_task(
+                    self.run.task_id, "worker-presence-test", gateway,
+                    queue, self.store, approvals, lease_claim=claim,
+                    worker_presence_guard=lose_worker_generation,
+                )
+            self.assertEqual(adapter.calls, 1)
+            self.assertEqual(self.store.load(self.run.task_id).artifacts, ())
+            self.assertEqual(queue.get(self.run.task_id).status, QueueStatus.CLAIMED)
+            self.assertEqual(guard_calls, 4)
+        finally:
+            approvals.close()
+            queue.close()
+
     def test_expired_claim_prevents_provider_output_from_being_persisted(self):
         gateway, adapter = make_gateway([coordinator_output()])
         guard_calls = 0
