@@ -230,8 +230,15 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
             (future, self.task_id),
         )
         self.queue._connection.commit()
+        exact_generation_inspection = self.inspection()
+        exact_generation_inspection["Config"]["Labels"]["com.furniturepro.ai-developer.lease-generation"] = str(
+            self.current_claim.lease_generation
+        )
         with self.assertRaises(DockerRecoveryPreflightError):
-            self.preflight(plan=same_generation_plan, assessment=same_generation_assessment)
+            self.preflight(
+                plan=same_generation_plan, assessment=same_generation_assessment,
+                probe=FakeReadOnlyDockerProbe("daemon-preflight", exact_generation_inspection),
+            )
         self.ledger.require_approved(scope, now=self.now)
 
     def test_missing_approval_does_not_create_preflight_result(self):
