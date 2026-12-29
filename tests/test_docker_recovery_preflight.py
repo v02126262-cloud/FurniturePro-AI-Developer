@@ -422,6 +422,42 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
                     with self.assertRaises(DockerRecoveryPreflightAuditError):
                         journal.get(attempt_id)
 
+    def test_journal_rejects_malformed_typed_payload_even_with_matching_digest(self):
+        import hashlib
+        import json
+        import sqlite3
+
+        db_path = Path(self.temp.name) / "preflight-audit-malformed-types.sqlite"
+        attempt_id = "f" * 32
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            journal.record(
+                attempt_id=attempt_id, plan=self.plan, assessment=self.assessment,
+                outcome="rejected", now=self.now, reason="typed payload test",
+            )
+
+        connection = sqlite3.connect(db_path)
+        connection.execute("DROP TRIGGER docker_recovery_preflight_no_update")
+        connection.execute("DROP TRIGGER docker_recovery_preflight_no_delete")
+        row = connection.execute(
+            "SELECT event_json FROM docker_recovery_preflight_events WHERE attempt_id=?",
+            (attempt_id,),
+        ).fetchone()
+        payload = json.loads(row[0])
+        payload["lease_generation"] = True
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+        connection.execute(
+            "UPDATE docker_recovery_preflight_events SET event_json=?, evidence_digest=? "
+            "WHERE attempt_id=?",
+            (encoded, digest, attempt_id),
+        )
+        connection.commit()
+        connection.close()
+
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            with self.assertRaises(DockerRecoveryPreflightAuditError):
+                journal.get(attempt_id)
+
     def test_journal_insert_failure_rolls_back_and_reopen_preserves_committed_event(self):
         import sqlite3
 
