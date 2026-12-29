@@ -15,6 +15,7 @@ from orchestrator.task_contract import TaskSpec
 from orchestrator.storage import SQLiteRunStore
 from orchestrator.task_queue import QueueStatus, SQLiteTaskQueue
 from orchestrator.provider_usage import SQLiteProviderUsageLedger
+from orchestrator.provider_invocation_journal import SQLiteProviderInvocationJournal
 from orchestrator.worker import run_one_iteration
 
 
