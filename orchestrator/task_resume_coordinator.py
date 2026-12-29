@@ -112,7 +112,8 @@ def inspect_task_resume_state(
             "queue": {
                 "queued_tasks": {"task_id", "status", "worker_id", "lease_until", "attempts",
                                  "lease_generation", "next_attempt_at"},
-                "queue_events": {"event_id", "task_id", "event_type"},
+                "queue_events": {"event_id", "task_id", "event_type", "actor_id",
+                                 "occurred_at", "new_status", "attempt", "lease_generation"},
             },
             "run_store": {
                 "task_runs": {"task_id", "workflow_json", "assignments_json"},
@@ -251,9 +252,24 @@ def inspect_task_resume_state(
                 issues.append({"code": "invalid_lease_or_retry_schedule", "detail": task_id})
             tasks[task_id] = row
 
+        queue_claims_by_task: dict[str, list[sqlite3.Row]] = {}
         for event in queue_events:
             if event["task_id"] not in tasks:
                 issues.append({"code": "orphan_queue_event", "detail": str(event["event_id"])})
+                continue
+            if event["event_type"] in ("claimed", "reclaimed"):
+                try:
+                    occurred = datetime.fromisoformat(event["occurred_at"])
+                    if (occurred.tzinfo is None or not isinstance(event["actor_id"], str)
+                            or not event["actor_id"].strip()
+                            or not isinstance(event["lease_generation"], int)
+                            or isinstance(event["lease_generation"], bool)
+                            or event["lease_generation"] <= 0
+                            or event["new_status"] != "claimed"):
+                        raise ValueError
+                    queue_claims_by_task.setdefault(event["task_id"], []).append(event)
+                except (TypeError, ValueError):
+                    issues.append({"code": "invalid_queue_claim_event", "detail": str(event["event_id"])[:80]})
         runs_by_task = {}
         for row in run_rows:
             task_id = row["task_id"]
@@ -371,6 +387,26 @@ def inspect_task_resume_state(
                     task_id, dispatch["phase"], dispatch["role"],
                 ):
                     issues.append({"code": "provider_attempt_dispatch_mismatch", "detail": str(attempt_id)[:80]})
+                try:
+                    dispatch_time = datetime.fromisoformat(dispatch["created_at"])
+                    if dispatch_time.tzinfo is None:
+                        raise ValueError
+                    matching_claim = any(
+                        claim["actor_id"] == dispatch["worker_id"]
+                        and claim["lease_generation"] == dispatch["lease_generation"]
+                        and datetime.fromisoformat(claim["occurred_at"]) <= dispatch_time
+                        for claim in queue_claims_by_task.get(task_id, ())
+                    )
+                    if not matching_claim:
+                        issues.append({
+                            "code": "provider_dispatch_lease_mismatch",
+                            "detail": str(attempt_id)[:80],
+                        })
+                except (TypeError, ValueError):
+                    issues.append({
+                        "code": "invalid_provider_dispatch_lease_identity",
+                        "detail": str(attempt_id)[:80],
+                    })
                 lifecycle = invocation_events_by_attempt.get(attempt_id, [])
                 if not lifecycle or lifecycle[0] != "dispatch_committed" or len(lifecycle) > 3:
                     issues.append({"code": "invalid_invocation_event_sequence", "detail": str(attempt_id)[:80]})
