@@ -55,3 +55,6 @@ A separate read-only assessment now classifies `created`, `running`, `paused`, a
 ## Exact-target Docker recovery approval ledger
 
 A separate append-only approval ledger can record a human decision for one `stop_remove` scope. The scope digest binds the pinned daemon ID, full container ID, task ID, worker ID, both execution generations, live container state, and the complete dry-run plan fingerprint. Approval expires after a bounded interval (30–900 seconds); a later rejection supersedes an earlier approval, and any changed target or generation produces a different digest. The ledger only records and verifies decisions. It does not revalidate live queue ownership, issue a Docker command, or authorize a caller to skip the mandatory final revalidation immediately before a future mutation.
+
+
+The approval ledger also supports a single-use consumption reservation. Consumption is atomic against the latest approval, rejects expired/rejected/already-consumed decisions, and is itself append-only. A later fresh human approval can be consumed independently. A crash after consumption intentionally burns that approval and requires a new decision. This remains a reservation primitive only; the future action path must still revalidate the daemon, exact container state/labels, task lease, and Worker Fleet registration immediately before any mutation.
