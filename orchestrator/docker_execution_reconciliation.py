@@ -39,6 +39,8 @@ class DockerLeaseCandidate:
     worker_registration_generation: int
     current_task_generation: int
     current_worker_generation: int
+    current_worker_state: str
+    worker_heartbeat_fresh: bool
     reason: str
 
 
@@ -147,6 +149,8 @@ def plan_docker_execution_reconciliation(
             if snapshot.worker_state not in {"active", "stopped", "stale"}:
                 raise DockerExecutionReconciliationError("invalid_worker_registry_state")
             last_seen = _timestamp(snapshot.worker_last_seen_at)
+            if last_seen > moment:
+                raise DockerExecutionReconciliationError("worker_heartbeat_timestamp_is_in_future")
             if snapshot.task_status == "claimed":
                 if (snapshot.task_lease_generation == lease_generation
                         and snapshot.task_worker_id == worker_id):
@@ -157,15 +161,17 @@ def plan_docker_execution_reconciliation(
                     raise DockerExecutionReconciliationError("same_generation_has_different_worker_owner")
             elif snapshot.task_worker_id is not None or snapshot.task_lease_until is not None:
                 raise DockerExecutionReconciliationError("non_claimed_task_retains_lease_owner")
-            # Worker freshness is recorded for audit. A stopped container is
-            # never promoted solely because the worker heartbeat is stale.
-            _ = last_seen <= worker_cutoff
+            # Worker freshness is audit evidence only. A stopped container is
+            # not promoted solely because the worker heartbeat is stale.
+            heartbeat_fresh = last_seen > worker_cutoff
             candidates.append(DockerLeaseCandidate(
                 container_id=item.container_id, task_id=task_id, worker_id=worker_id,
                 lease_generation=lease_generation,
                 worker_registration_generation=worker_generation,
                 current_task_generation=snapshot.task_lease_generation,
                 current_worker_generation=snapshot.worker_generation,
+                current_worker_state=snapshot.worker_state,
+                worker_heartbeat_fresh=heartbeat_fresh,
                 reason="stopped_container_no_longer_matches_current_task_lease",
             ))
         except (DockerExecutionReconciliationError, QueueError) as exc:
@@ -187,6 +193,8 @@ def plan_docker_execution_reconciliation(
                 "worker_registration_generation": c.worker_registration_generation,
                 "current_task_generation": c.current_task_generation,
                 "current_worker_generation": c.current_worker_generation,
+                "current_worker_state": c.current_worker_state,
+                "worker_heartbeat_fresh": c.worker_heartbeat_fresh,
                 "reason": c.reason,
             } for c in candidates
         ],
