@@ -1,4 +1,7 @@
+from concurrent.futures import ThreadPoolExecutor
 import tempfile
+import threading
+from unittest.mock import patch
 import unittest
 from pathlib import Path
 
@@ -192,6 +195,42 @@ class ProviderReconciliationCommandTests(unittest.TestCase):
         self.assertEqual(result["task_status"], "blocked")
         with SQLiteTaskQueue(self.queue_db) as queue:
             self.assertEqual(queue.get(task_id).status, QueueStatus.BLOCKED)
+
+    def test_concurrent_identical_reconciliation_replays_append_one_queue_event(self):
+        task_id = "reconcile-concurrent"
+        self.make_blocked_task(task_id)
+        attempt = self.make_ambiguous_attempt(task_id)
+        barrier = threading.Barrier(2)
+        thread_state = threading.local()
+        original_events_for = SQLiteTaskQueue.events_for
+
+        def synchronized_events_for(queue, current_task_id):
+            events = original_events_for(queue, current_task_id)
+            if current_task_id == task_id and not getattr(thread_state, "waited", False):
+                thread_state.waited = True
+                barrier.wait(timeout=5)
+            return events
+
+        def reconcile():
+            return reconcile_provider_attempt(
+                str(self.provider_db), str(self.queue_db), attempt,
+                "operator-1", "confirmed_not_received", "provider-case-concurrent",
+            )
+
+        with patch.object(SQLiteTaskQueue, "events_for", synchronized_events_for):
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                results = list(executor.map(lambda _: reconcile(), range(2)))
+
+        self.assertTrue(all(result["task_requeued"] for result in results))
+        self.assertTrue(all(result["task_status"] == "pending" for result in results))
+        with SQLiteProviderUsageLedger(self.provider_db) as ledger:
+            self.assertEqual(len(ledger.list_reconciliations()), 1)
+        with SQLiteTaskQueue(self.queue_db) as queue:
+            self.assertEqual(queue.get(task_id).status, QueueStatus.PENDING)
+            self.assertEqual(
+                sum(event.event_type == "requeued" for event in queue.events_for(task_id)),
+                1,
+            )
 
     def test_confirmed_received_never_requeues_or_reissues(self):
         task_id = "reconcile-received"

@@ -115,9 +115,25 @@ def reconcile_provider_attempt(
                         and events[-1].event_type == "blocked"
                         and events[-1].reason == blocked_reason
                     ):
-                        queue.requeue(task_id, actor_id, reason=requeue_reason)
-                        requeued = True
-                        task_status = "pending"
+                        try:
+                            queue.requeue(task_id, actor_id, reason=requeue_reason)
+                            requeued = True
+                            task_status = "pending"
+                        except QueueError:
+                            # A concurrent identical reconciliation may have won
+                            # the queue transition after our initial read.
+                            refreshed_task = queue.get(task_id)
+                            refreshed_events = queue.events_for(task_id)
+                            if any(
+                                event.event_type == "requeued"
+                                and event.actor_id == actor_id
+                                and event.reason == requeue_reason
+                                for event in refreshed_events
+                            ):
+                                requeued = True
+                                task_status = refreshed_task.status.value
+                            else:
+                                raise
                     else:
                         task_status = task.status.value
         except QueueError as exc:
