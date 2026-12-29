@@ -186,6 +186,15 @@ class WorkerDispatcherTests(unittest.TestCase):
         self.assertEqual([item.worker_id for item in presence], ["worker-a", "worker-b"])
         self.assertTrue(all(item.state == "stopped" for item in presence))
 
+        replacement_fleet = SQLiteWorkerFleet(self.db, stale_after_seconds=30)
+        try:
+            replacement = replacement_fleet.register(
+                "worker-after-failures", max_active_workers=2,
+            )
+            replacement_fleet.stop(replacement)
+        finally:
+            replacement_fleet.close()
+
     def test_runtime_failure_isolated_to_one_worker(self):
         def factory(worker_id):
             if worker_id == "worker-b":
