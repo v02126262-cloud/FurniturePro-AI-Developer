@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -10,6 +11,7 @@ from orchestrator.provider_dispatch_runner import (
     ProviderDispatchExecutionError,
     run_committed_provider_dispatch,
 )
+from orchestrator.provider_dispatch import ProviderDispatchPreparationError
 from orchestrator.provider_invocation_client import (
     ProviderInvocationProcessMetadata,
     ProviderInvocationRun,
@@ -126,6 +128,31 @@ class ProviderDispatchRunnerTests(unittest.TestCase):
             [e["event_type"] for e in self.journal.list_events("attempt-001")],
             ["dispatch_committed"],
         )
+
+    def test_sqlite_writer_lock_prevents_dispatch_commit_and_child_launch(self):
+        blocker = sqlite3.connect(
+            str(self.path), timeout=1, isolation_level=None,
+        )
+        try:
+            blocker.execute("BEGIN IMMEDIATE")
+            self.journal._connection.execute("PRAGMA busy_timeout=25")
+            with patch(
+                "orchestrator.provider_dispatch_runner.launch_provider_invocation"
+            ) as launch:
+                with self.assertRaises(ProviderDispatchPreparationError):
+                    run_committed_provider_dispatch(
+                        self.request, attempt_id="attempt-locked",
+                        provider_id="openrouter", model_id="openai/gpt-oss-120b:free",
+                        max_output_chars=2048, journal=self.journal,
+                        api_key="fixture-secret", cwd="/trusted/project",
+                        lease_is_current=lambda claim: True,
+                    )
+            launch.assert_not_called()
+            self.assertEqual(self.journal.list_events("attempt-locked"), ())
+        finally:
+            if blocker.in_transaction:
+                blocker.rollback()
+            blocker.close()
 
     def test_start_callback_failure_prevents_provider_launch_handoff(self):
         # A journal write failure is injected before child_started can be persisted.
