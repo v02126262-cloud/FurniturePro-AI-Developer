@@ -89,14 +89,32 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
             "event_id", "attempt_id", "outcome", "scope_digest",
             "evidence_digest", "event_json", "reason", "recorded_at",
         }
-        columns = {
-            row["name"] for row in self._db.execute(
-                "PRAGMA table_info(docker_recovery_preflight_events)"
-            ).fetchall()
-        }
+        column_rows = self._db.execute(
+            "PRAGMA table_info(docker_recovery_preflight_events)"
+        ).fetchall()
+        columns = {row["name"] for row in column_rows}
         if columns != expected_columns:
             raise DockerRecoveryPreflightAuditError(
                 "Existing preflight audit table has an incompatible schema."
+            )
+
+        expected_specs = {
+            "event_id": ("INTEGER", 0, 1),
+            "attempt_id": ("TEXT", 1, 0),
+            "outcome": ("TEXT", 1, 0),
+            "scope_digest": ("TEXT", 1, 0),
+            "evidence_digest": ("TEXT", 1, 0),
+            "event_json": ("TEXT", 1, 0),
+            "reason": ("TEXT", 0, 0),
+            "recorded_at": ("INTEGER", 1, 0),
+        }
+        actual_specs = {
+            row["name"]: (row["type"].upper(), row["notnull"], row["pk"])
+            for row in column_rows
+        }
+        if actual_specs != expected_specs:
+            raise DockerRecoveryPreflightAuditError(
+                "Existing preflight audit table has incompatible column types or nullability."
             )
 
         table = self._db.execute(

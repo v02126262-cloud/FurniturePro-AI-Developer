@@ -478,6 +478,29 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
         with self.assertRaises(DockerRecoveryPreflightAuditError):
             SQLiteDockerRecoveryPreflightAuditJournal(db_path)
 
+    def test_journal_rejects_nullable_required_columns_in_preexisting_schema(self):
+        import sqlite3
+
+        db_path = Path(self.temp.name) / "preflight-audit-nullable.sqlite"
+        connection = sqlite3.connect(db_path)
+        connection.executescript("""
+            CREATE TABLE docker_recovery_preflight_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                attempt_id TEXT UNIQUE CHECK(length(attempt_id)=32),
+                outcome TEXT NOT NULL CHECK(outcome IN ('success','rejected')),
+                scope_digest TEXT NOT NULL CHECK(length(scope_digest)=64),
+                evidence_digest TEXT NOT NULL CHECK(length(evidence_digest)=64),
+                event_json TEXT NOT NULL,
+                reason TEXT,
+                recorded_at INTEGER NOT NULL
+            );
+        """)
+        connection.commit()
+        connection.close()
+
+        with self.assertRaises(DockerRecoveryPreflightAuditError):
+            SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+
     def test_journal_rejects_preexisting_incompatible_append_only_trigger(self):
         db_path = Path(self.temp.name) / "preflight-audit-trigger.sqlite"
         import sqlite3
