@@ -270,7 +270,6 @@ class ProviderGateway:
                         "The worker lease or process registration was lost; provider dispatch refused."
                     ) from exc
 
-        require_live_request()
         self.budget.reserve(request.prompt)
         if self.config.free_tier_only or self.config.require_verified_free_tier:
             try:
