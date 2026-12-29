@@ -179,8 +179,12 @@ def inspect_task_resume_state(
                 }])
             rows_a = connection.execute(f"SELECT * FROM {table_a} ORDER BY rowid").fetchall()
             rows_b = connection.execute(f"SELECT * FROM {table_b} ORDER BY rowid").fetchall()
-            max_a = max((int(row[0]) for row in rows_a), default=0) if table_a != "queued_tasks" and table_a != "task_runs" else 0
-            max_b = max((int(row[0]) for row in rows_b), default=0) if table_b not in ("artifacts", "provider_request_reconciliations") else 0
+            max_a = max((int(row[0]) for row in rows_a), default=0) if table_a not in (
+                "queued_tasks", "task_runs", "provider_invocation_dispatches"
+            ) else 0
+            max_b = max((int(row[0]) for row in rows_b), default=0) if table_b not in (
+                "artifacts", "provider_request_reconciliations"
+            ) else 0
             digest_tables = [(table_a, rows_a), (table_b, rows_b)]
             if label == "run_store" and "task_run_execution_identity" in _tables(connection):
                 identity_snapshot = connection.execute(
