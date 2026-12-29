@@ -1173,6 +1173,30 @@ class WorkerIsolatedDispatchCrashTests(unittest.TestCase):
         finally:
             fleet.close()
 
+    def test_registered_worker_stops_registration_when_os_rejects_heartbeat_thread_start(self):
+        from unittest.mock import patch
+        from orchestrator.worker import WorkerError, run_registered_worker_loop
+        from orchestrator.worker_fleet import SQLiteWorkerFleet
+
+        fleet = SQLiteWorkerFleet(self.db, stale_after_seconds=15)
+        try:
+            with patch(
+                "threading.Thread.start",
+                side_effect=RuntimeError("simulated thread resource exhaustion"),
+            ):
+                with self.assertRaises(WorkerError):
+                    run_registered_worker_loop(
+                        "worker-thread-start-rejected",
+                        None, self.queue, self.store, self.approvals, fleet,
+                        max_iterations=1,
+                    )
+
+            workers = fleet.list_workers()
+            self.assertEqual(len(workers), 1)
+            self.assertEqual(workers[0].state, "stopped")
+        finally:
+            fleet.close()
+
     def test_registered_worker_restart_after_isolated_response_crash_reclaims_presence_and_blocks_reissue(self):
         from datetime import datetime, timedelta, timezone
         from orchestrator.worker_fleet import SQLiteWorkerFleet

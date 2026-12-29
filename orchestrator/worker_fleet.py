@@ -239,7 +239,12 @@ class _FleetHeartbeatThread:
         )
 
     def start(self) -> "_FleetHeartbeatThread":
-        self._thread.start()
+        try:
+            self._thread.start()
+        except RuntimeError as exc:
+            self._error = exc
+            self._stop.set()
+            raise WorkerFleetError("Fleet heartbeat thread could not be started.") from exc
         if not self._ready.wait(timeout=5):
             self._stop.set()
             self._thread.join(timeout=max(5.0, self.interval_seconds + 1.0))
@@ -288,8 +293,13 @@ class _FleetHeartbeatThread:
 
     def stop(self) -> None:
         self._stop.set()
-        self._thread.join(timeout=max(5.0, self.interval_seconds + 1.0))
-        if self._thread.is_alive():
-            raise WorkerFleetError("Fleet heartbeat thread did not stop cleanly.")
+        # Thread.join() raises RuntimeError when start() never succeeded.
+        # In that case there is no background connection to wait for, but
+        # preserve the startup error so the owner can report it and continue
+        # cleaning up the durable worker registration.
+        if self._thread.ident is not None:
+            self._thread.join(timeout=max(5.0, self.interval_seconds + 1.0))
+            if self._thread.is_alive():
+                raise WorkerFleetError("Fleet heartbeat thread did not stop cleanly.")
         if self._error is not None:
             raise WorkerFleetError("Fleet heartbeat was lost.") from self._error
