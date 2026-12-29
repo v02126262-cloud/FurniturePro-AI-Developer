@@ -112,6 +112,76 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             )
 
 
+    def test_worker_process_death_before_dispatch_allows_fenced_lease_reclaim(self):
+        from orchestrator.worker_fleet import SQLiteWorkerFleet
+
+        worker_id = "worker-pre-dispatch-crash"
+        task_id = "lease-reclaim-before-dispatch"
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue(task_id, TASK, now=self.now)
+
+        script = textwrap.dedent(
+            """
+            import os
+            import sys
+            from datetime import datetime, timezone
+            from orchestrator.task_queue import SQLiteTaskQueue
+            from orchestrator.worker_fleet import SQLiteWorkerFleet
+
+            db_path, worker_id, task_id = sys.argv[1:]
+            now = datetime.now(timezone.utc)
+            fleet = SQLiteWorkerFleet(db_path, stale_after_seconds=30)
+            queue = SQLiteTaskQueue(db_path)
+            registration = fleet.register(worker_id, now=now)
+            claim = queue.claim_next_fenced(
+                worker_id,
+                lease_seconds=10,
+                now=now,
+                worker_registration=registration,
+                worker_stale_after_seconds=30,
+            )
+            assert claim is not None and claim.task_id == task_id
+            # Simulate abrupt process death after claim but before provider dispatch.
+            os._exit(26)
+            """
+        )
+        completed = subprocess.run(
+            [sys.executable, "-c", script, str(self.path), worker_id, task_id],
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(completed.returncode, 26, completed.stderr)
+
+        future = datetime.now(timezone.utc) + timedelta(days=1)
+        fleet = SQLiteWorkerFleet(self.path, stale_after_seconds=30)
+        queue = SQLiteTaskQueue(self.path)
+        try:
+            self.assertEqual(fleet.mark_stale(now=future), 1)
+            replacement = fleet.register(worker_id, now=future)
+            reclaimed = queue.claim_next_fenced(
+                worker_id,
+                lease_seconds=30,
+                now=future,
+                worker_registration=replacement,
+                worker_stale_after_seconds=30,
+            )
+            self.assertIsNotNone(reclaimed)
+            self.assertEqual(reclaimed.task_id, task_id)
+            self.assertEqual(reclaimed.worker_id, worker_id)
+            self.assertEqual(reclaimed.lease_generation, 2)
+            self.assertEqual(reclaimed.attempts, 2)
+            self.assertEqual(
+                [event.event_type for event in queue.events_for(task_id)],
+                ["enqueued", "claimed", "reclaimed"],
+            )
+            self.assertEqual(queue.assert_claim(reclaimed, now=future).lease_generation, 2)
+        finally:
+            queue.close()
+            fleet.close()
+
+
     def test_old_generation_cannot_claim_during_cross_process_registration_race(self):
         from orchestrator.worker_fleet import SQLiteWorkerFleet, WorkerRegistration
 
