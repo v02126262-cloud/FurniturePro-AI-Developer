@@ -116,6 +116,7 @@ class LeaseHeartbeat:
     def __init__(
         self, db_path: str, task_id: str | LeaseClaim, worker_id: str | None = None,
         lease_seconds: int = 900, interval_seconds: float | None = None,
+        worker_registration=None, worker_stale_after_seconds: int | None = None,
     ):
         if not isinstance(lease_seconds, int) or isinstance(lease_seconds, bool) or not 30 <= lease_seconds <= 86_400:
             raise QueueError("lease_seconds must be between 30 and 86400.")
@@ -135,6 +136,16 @@ class LeaseHeartbeat:
             self.task_id = task_id
             self.worker_id = worker_id
         self.lease_seconds = lease_seconds
+        self.worker_registration = worker_registration
+        self.worker_stale_after_seconds = worker_stale_after_seconds
+        if worker_registration is not None and (self.claim is None
+                or getattr(worker_registration, "worker_id", None) != self.worker_id
+                or not isinstance(getattr(worker_registration, "generation", None), int)
+                or isinstance(getattr(worker_registration, "generation", None), bool)
+                or not isinstance(worker_stale_after_seconds, int)
+                or isinstance(worker_stale_after_seconds, bool)
+                or not 15 <= worker_stale_after_seconds <= 86_400):
+            raise QueueError("A valid worker registration is required for generation-fenced lease heartbeats.")
         self.interval_seconds = float(interval)
         self._stop = threading.Event()
         self._ready = threading.Event()
@@ -164,7 +175,9 @@ class LeaseHeartbeat:
                 try:
                     if self.claim is not None:
                         self.claim = queue.renew_claim(
-                            self.claim, lease_seconds=self.lease_seconds
+                            self.claim, lease_seconds=self.lease_seconds,
+                            worker_registration=self.worker_registration,
+                            worker_stale_after_seconds=self.worker_stale_after_seconds,
                         )
                     else:
                         queue.renew_lease(
@@ -515,6 +528,27 @@ class SQLiteTaskQueue:
             raise QueueError("The task lease expired; this worker must stop.")
         return row
 
+    def _require_worker_registration(
+        self, worker_id: str, registration, stale_after_seconds: int | None,
+    ) -> None:
+        if registration is None:
+            return
+        generation = getattr(registration, "generation", None)
+        if (getattr(registration, "worker_id", None) != worker_id
+                or not isinstance(generation, int) or isinstance(generation, bool)
+                or generation < 1 or not isinstance(stale_after_seconds, int)
+                or isinstance(stale_after_seconds, bool)
+                or not 15 <= stale_after_seconds <= 86_400):
+            raise QueueError("A valid Worker Fleet registration is required.")
+        row = self._connection.execute(
+            "SELECT generation,state,last_seen_at FROM worker_presence WHERE worker_id=?",
+            (worker_id,),
+        ).fetchone()
+        cutoff = (datetime.now(timezone.utc) - timedelta(seconds=stale_after_seconds)).isoformat()
+        if (row is None or row["generation"] != generation
+                or row["state"] != "active" or row["last_seen_at"] <= cutoff):
+            raise QueueError("Worker Fleet registration was superseded or stale; lease mutation refused.")
+
     def assert_claim(self, claim: LeaseClaim, *, now: datetime | None = None) -> QueuedTask:
         stamp = _utc(now).isoformat()
         try:
@@ -524,7 +558,11 @@ class SQLiteTaskQueue:
         except sqlite3.Error as exc:
             raise QueueError(f"Could not verify fenced claim: {type(exc).__name__}") from exc
 
-    def renew_claim(self, claim: LeaseClaim, *, lease_seconds: int = 900, now: datetime | None = None) -> LeaseClaim:
+    def renew_claim(
+        self, claim: LeaseClaim, *, lease_seconds: int = 900,
+        now: datetime | None = None, worker_registration=None,
+        worker_stale_after_seconds: int | None = None,
+    ) -> LeaseClaim:
         if not isinstance(lease_seconds, int) or isinstance(lease_seconds, bool) or not 30 <= lease_seconds <= 86_400:
             raise QueueError("lease_seconds must be between 30 and 86400.")
         moment = _utc(now); stamp = moment.isoformat()
@@ -532,6 +570,9 @@ class SQLiteTaskQueue:
         try:
             self._connection.execute("BEGIN IMMEDIATE")
             row = self._require_claim_row(claim, stamp)
+            self._require_worker_registration(
+                claim.worker_id, worker_registration, worker_stale_after_seconds,
+            )
             self._connection.execute(
                 "UPDATE queued_tasks SET lease_until=?,updated_at=? WHERE task_id=? AND lease_generation=?",
                 (lease, stamp, claim.task_id, claim.lease_generation),
