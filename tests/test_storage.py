@@ -224,7 +224,7 @@ class SQLiteRunStoreTests(unittest.TestCase):
             with SQLiteRunStore(path) as migrated:
                 self.assertEqual(migrated.load(run.task_id), run)
             with sqlite3.connect(path) as connection:
-                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
                 with self.assertRaises(sqlite3.IntegrityError):
                     connection.execute(
                         "UPDATE artifacts SET content='tampered' WHERE artifact_id=?",
@@ -249,7 +249,7 @@ class SQLiteRunStoreTests(unittest.TestCase):
             with SQLiteRunStore(path):
                 pass
             with sqlite3.connect(path) as connection:
-                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
 
 
     def test_new_run_gets_stable_execution_identity_atomically(self):
@@ -284,7 +284,7 @@ class SQLiteRunStoreTests(unittest.TestCase):
                 migrated.save(run)
                 self.assertIsNone(migrated.get_execution_id(run.task_id))
             with sqlite3.connect(path) as connection:
-                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
 
     def test_execution_identity_is_immutable_at_database_level(self):
         with tempfile.TemporaryDirectory() as directory:
