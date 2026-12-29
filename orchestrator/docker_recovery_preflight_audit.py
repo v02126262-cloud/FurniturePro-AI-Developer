@@ -1,0 +1,242 @@
+"""Append-only audit records for Docker recovery preflight attempts."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import re
+import sqlite3
+
+from .docker_execution_reconciliation import (
+    RunningContainerAssessment,
+    RunningContainerRecoveryPlan,
+)
+from .docker_recovery_approval import build_docker_recovery_approval_scope
+from .docker_recovery_preflight import (
+    DockerRecoveryPreflightError,
+    DockerRecoveryPreflightResult,
+    consume_docker_recovery_preflight,
+)
+from .task_queue import SQLiteTaskQueue
+
+
+_ATTEMPT_ID = re.compile(r"^[0-9a-f]{32}$")
+
+
+class DockerRecoveryPreflightAuditError(RuntimeError):
+    """Raised when a preflight attempt cannot be durably audited."""
+
+
+@dataclass(frozen=True)
+class DockerRecoveryPreflightAuditEvent:
+    event_id: int
+    attempt_id: str
+    outcome: str
+    scope_digest: str
+    evidence_digest: str
+    reason: str | None
+    recorded_at: int
+
+
+class SQLiteDockerRecoveryPreflightAuditJournal:
+    """Append-only journal for both successful and rejected preflight attempts."""
+
+    def __init__(self, db_path: str | Path):
+        if not isinstance(db_path, (str, Path)) or not str(db_path).strip():
+            raise DockerRecoveryPreflightAuditError("An explicit preflight audit database path is required.")
+        try:
+            self._db = sqlite3.connect(str(db_path), timeout=10)
+            self._db.row_factory = sqlite3.Row
+            self._db.execute("PRAGMA busy_timeout=10000")
+            self._db.execute("PRAGMA journal_mode=WAL")
+            self._db.executescript("""
+                CREATE TABLE IF NOT EXISTS docker_recovery_preflight_events (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    attempt_id TEXT NOT NULL UNIQUE CHECK(length(attempt_id)=32),
+                    outcome TEXT NOT NULL CHECK(outcome IN ('success','rejected')),
+                    scope_digest TEXT NOT NULL CHECK(length(scope_digest)=64),
+                    evidence_digest TEXT NOT NULL CHECK(length(evidence_digest)=64),
+                    event_json TEXT NOT NULL,
+                    reason TEXT,
+                    recorded_at INTEGER NOT NULL
+                );
+                CREATE TRIGGER IF NOT EXISTS docker_recovery_preflight_no_update
+                BEFORE UPDATE ON docker_recovery_preflight_events
+                BEGIN SELECT RAISE(ABORT, 'Docker recovery preflight journal is append-only'); END;
+                CREATE TRIGGER IF NOT EXISTS docker_recovery_preflight_no_delete
+                BEFORE DELETE ON docker_recovery_preflight_events
+                BEGIN SELECT RAISE(ABORT, 'Docker recovery preflight journal is append-only'); END;
+            """)
+            self._db.commit()
+        except (sqlite3.Error, OSError) as exc:
+            raise DockerRecoveryPreflightAuditError(
+                f"Could not initialize Docker recovery preflight journal: {type(exc).__name__}"
+            ) from exc
+
+    @staticmethod
+    def _event(row: sqlite3.Row) -> DockerRecoveryPreflightAuditEvent:
+        return DockerRecoveryPreflightAuditEvent(
+            event_id=row["event_id"], attempt_id=row["attempt_id"],
+            outcome=row["outcome"], scope_digest=row["scope_digest"],
+            evidence_digest=row["evidence_digest"], reason=row["reason"],
+            recorded_at=row["recorded_at"],
+        )
+
+    def record(
+        self,
+        *,
+        attempt_id: str,
+        plan: RunningContainerRecoveryPlan,
+        assessment: RunningContainerAssessment,
+        outcome: str,
+        now: datetime,
+        result: DockerRecoveryPreflightResult | None = None,
+        reason: str | None = None,
+    ) -> DockerRecoveryPreflightAuditEvent:
+        if not isinstance(attempt_id, str) or not _ATTEMPT_ID.fullmatch(attempt_id):
+            raise DockerRecoveryPreflightAuditError("attempt_id must be 32 lowercase hexadecimal characters.")
+        if outcome not in {"success", "rejected"}:
+            raise DockerRecoveryPreflightAuditError("Unsupported preflight audit outcome.")
+        if not isinstance(plan, RunningContainerRecoveryPlan) or not isinstance(assessment, RunningContainerAssessment):
+            raise DockerRecoveryPreflightAuditError("A canonical plan and assessment are required.")
+        if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
+            raise DockerRecoveryPreflightAuditError("Audit timestamps must be timezone-aware.")
+        if outcome == "success":
+            if (not isinstance(result, DockerRecoveryPreflightResult)
+                    or result.read_only is not True or result.docker_actions
+                    or reason is not None
+                    or result.daemon_id != plan.daemon_id
+                    or result.container_id != assessment.container_id
+                    or result.task_id != assessment.task_id
+                    or result.worker_id != assessment.worker_id
+                    or result.lease_generation != assessment.lease_generation
+                    or result.worker_registration_generation != assessment.worker_registration_generation):
+                raise DockerRecoveryPreflightAuditError("Successful preflight evidence does not match the approved target.")
+            approval_id = result.approval_consumption.approval_id
+            recorded_reason = None
+            result_payload = {
+                "approval_id": approval_id,
+                "current_task_generation": result.current_task_generation,
+                "current_worker_generation": result.current_worker_generation,
+                "container_state": result.container_state,
+                "preflight_at": result.preflight_at,
+            }
+        else:
+            if result is not None or not isinstance(reason, str) or not reason.strip() or len(reason) > 512:
+                raise DockerRecoveryPreflightAuditError("A bounded rejection reason is required.")
+            approval_id = None
+            recorded_reason = reason.replace("\n", " ").replace("\r", " ")
+            result_payload = None
+
+        scope = build_docker_recovery_approval_scope(plan, assessment)
+        payload = {
+            "attempt_id": attempt_id,
+            "outcome": outcome,
+            "daemon_id": plan.daemon_id,
+            "container_id": assessment.container_id,
+            "task_id": assessment.task_id,
+            "worker_id": assessment.worker_id,
+            "lease_generation": assessment.lease_generation,
+            "worker_registration_generation": assessment.worker_registration_generation,
+            "plan_fingerprint": plan.plan_fingerprint,
+            "scope_digest": scope.scope_digest,
+            "approval_id": approval_id,
+            "result": result_payload,
+            "reason": recorded_reason,
+        }
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+        stamp = int(now.astimezone(timezone.utc).timestamp())
+        try:
+            with self._db:
+                existing = self._db.execute(
+                    "SELECT * FROM docker_recovery_preflight_events WHERE attempt_id=?",
+                    (attempt_id,),
+                ).fetchone()
+                if existing is not None:
+                    if existing["evidence_digest"] != digest:
+                        raise DockerRecoveryPreflightAuditError(
+                            "attempt_id already exists with different preflight evidence."
+                        )
+                    return self._event(existing)
+                cursor = self._db.execute(
+                    """INSERT INTO docker_recovery_preflight_events(
+                        attempt_id,outcome,scope_digest,evidence_digest,event_json,reason,recorded_at
+                    ) VALUES(?,?,?,?,?,?,?)""",
+                    (attempt_id, outcome, scope.scope_digest, digest, encoded, recorded_reason, stamp),
+                )
+                row = self._db.execute(
+                    "SELECT * FROM docker_recovery_preflight_events WHERE event_id=?",
+                    (cursor.lastrowid,),
+                ).fetchone()
+            return self._event(row)
+        except DockerRecoveryPreflightAuditError:
+            raise
+        except sqlite3.Error as exc:
+            raise DockerRecoveryPreflightAuditError(
+                f"Could not append Docker recovery preflight evidence: {type(exc).__name__}"
+            ) from exc
+
+    def get(self, attempt_id: str) -> DockerRecoveryPreflightAuditEvent | None:
+        if not isinstance(attempt_id, str) or not _ATTEMPT_ID.fullmatch(attempt_id):
+            raise DockerRecoveryPreflightAuditError("attempt_id must be 32 lowercase hexadecimal characters.")
+        try:
+            row = self._db.execute(
+                "SELECT * FROM docker_recovery_preflight_events WHERE attempt_id=?",
+                (attempt_id,),
+            ).fetchone()
+            return self._event(row) if row else None
+        except sqlite3.Error as exc:
+            raise DockerRecoveryPreflightAuditError(
+                f"Could not read Docker recovery preflight evidence: {type(exc).__name__}"
+            ) from exc
+
+    def close(self) -> None:
+        self._db.close()
+
+    def __enter__(self) -> "SQLiteDockerRecoveryPreflightAuditJournal":
+        return self
+
+    def __exit__(self, exc_type, exc, traceback) -> None:
+        self.close()
+
+
+def run_audited_docker_recovery_preflight(
+    plan: RunningContainerRecoveryPlan,
+    assessment: RunningContainerAssessment,
+    queue: SQLiteTaskQueue,
+    probe,
+    approval_ledger,
+    audit_journal: SQLiteDockerRecoveryPreflightAuditJournal,
+    *,
+    actor_id: str,
+    attempt_id: str,
+    now: datetime,
+    worker_stale_after_seconds: int = 90,
+) -> tuple[DockerRecoveryPreflightResult, DockerRecoveryPreflightAuditEvent]:
+    """Run preflight and durably record either success or rejection.
+
+    If a successful preflight consumes approval but the audit append fails, the
+    caller receives an audit error and must obtain a fresh human approval.
+    """
+    if not isinstance(audit_journal, SQLiteDockerRecoveryPreflightAuditJournal):
+        raise DockerRecoveryPreflightAuditError("A durable preflight audit journal is required.")
+    try:
+        result = consume_docker_recovery_preflight(
+            plan, assessment, queue, probe, approval_ledger,
+            actor_id=actor_id, now=now,
+            worker_stale_after_seconds=worker_stale_after_seconds,
+        )
+    except DockerRecoveryPreflightError as exc:
+        audit_journal.record(
+            attempt_id=attempt_id, plan=plan, assessment=assessment,
+            outcome="rejected", now=now, reason=str(exc),
+        )
+        raise
+    event = audit_journal.record(
+        attempt_id=attempt_id, plan=plan, assessment=assessment,
+        outcome="success", now=now, result=result,
+    )
+    return result, event
