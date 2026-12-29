@@ -47,7 +47,7 @@ def _assignments_data(assignments: tuple[Assignment, ...]) -> list[dict[str, str
     return [{"role": item.role.value, "phase": item.phase.value} for item in assignments]
 
 
-def _artifact_data(item: Artifact) -> dict[str, str]:
+def _artifact_data(item: Artifact) -> dict[str, str | None]:
     return {
         "artifact_id": item.artifact_id,
         "task_id": item.task_id,
@@ -145,33 +145,6 @@ class SQLiteRunStore:
             except sqlite3.IntegrityError as exc:
                 raise RunStoreError(
                     "Legacy artifacts contain duplicate task/role/kind identities; migration stopped."
-                ) from exc
-
-        # Schema v4 binds each newly generated artifact to the provider
-        # request identity that produced it. Legacy artifacts remain explicitly
-        # unprovenanced; they are never assigned invented request metadata.
-        version = self._connection.execute("PRAGMA user_version").fetchone()[0]
-        if version == 3:
-            try:
-                with self._connection:
-                    self._connection.execute("BEGIN IMMEDIATE")
-                    columns = {
-                        row["name"] for row in self._connection.execute(
-                            "PRAGMA table_info(artifacts)"
-                        )
-                    }
-                    for name in (
-                        "execution_id", "request_revision", "attempt_id",
-                        "provider_id", "model_id",
-                    ):
-                        if name not in columns:
-                            self._connection.execute(
-                                f"ALTER TABLE artifacts ADD COLUMN {name} TEXT"
-                            )
-                    self._connection.execute("PRAGMA user_version = 4")
-            except sqlite3.Error as exc:
-                raise RunStoreError(
-                    f"Could not migrate run history schema from v3 to v4: {type(exc).__name__}"
                 ) from exc
 
         # Schema v3 adds durable execution lineage. Historical rows are
