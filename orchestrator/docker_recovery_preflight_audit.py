@@ -162,7 +162,8 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
             if index["unique"]:
                 names = [
                     row["name"] for row in self._db.execute(
-                        f"PRAGMA index_info({index['name']})"
+                        "SELECT name FROM pragma_index_info(?)",
+                        (index["name"],),
                     ).fetchall()
                 ]
                 if names == ["attempt_id"]:
