@@ -162,5 +162,40 @@ class DockerRecoveryApprovalLedgerTests(unittest.TestCase):
                 )
             ledger._db.rollback()
 
+
+    def test_two_connections_cannot_consume_the_same_approval_concurrently(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        with SQLiteDockerRecoveryApprovalLedger(self.path) as setup_ledger:
+            approval = setup_ledger.record_decision(
+                self.scope, "human-reviewer", True, now=self.now, validity_seconds=300,
+            )
+        barrier = threading.Barrier(2)
+
+        def consume(actor):
+            with SQLiteDockerRecoveryApprovalLedger(self.path) as ledger:
+                barrier.wait(timeout=5)
+                try:
+                    result = ledger.consume_approval(
+                        self.scope, actor, now=self.now,
+                    )
+                    return ("success", result.approval_id)
+                except DockerRecoveryApprovalError:
+                    return ("rejected", None)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(consume, ("recovery-a", "recovery-b")))
+
+        self.assertEqual(sum(outcome[0] == "success" for outcome in outcomes), 1)
+        self.assertEqual(sum(outcome[0] == "rejected" for outcome in outcomes), 1)
+        self.assertEqual(
+            [value for kind, value in outcomes if kind == "success"],
+            [approval.approval_id],
+        )
+        with SQLiteDockerRecoveryApprovalLedger(self.path) as verify:
+            with self.assertRaises(DockerRecoveryApprovalError):
+                verify.require_approved(self.scope, now=self.now)
+
 if __name__ == "__main__":
     unittest.main()
