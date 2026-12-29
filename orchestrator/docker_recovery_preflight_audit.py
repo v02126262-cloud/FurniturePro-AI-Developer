@@ -223,6 +223,13 @@ def run_audited_docker_recovery_preflight(
     """
     if not isinstance(audit_journal, SQLiteDockerRecoveryPreflightAuditJournal):
         raise DockerRecoveryPreflightAuditError("A durable preflight audit journal is required.")
+    # Never re-run Docker inspection or consume a second approval for an
+    # attempt ID that already has a durable outcome. The lower-level record()
+    # method remains evidence-digest idempotent for safe persistence retries.
+    if audit_journal.get(attempt_id) is not None:
+        raise DockerRecoveryPreflightAuditError(
+            "This preflight attempt ID already has a durable outcome; use a new attempt ID."
+        )
     try:
         result = consume_docker_recovery_preflight(
             plan, assessment, queue, probe, approval_ledger,
