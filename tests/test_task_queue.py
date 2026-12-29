@@ -1320,6 +1320,94 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             )
 
 
+    def test_concurrent_reclaim_fences_stale_provider_failure(self):
+        failure = ProviderFailure(
+            "rate limited", failure_class="rate_limited",
+            request_outcome="rejected", safe_to_retry=True,
+            retry_after_seconds=45,
+        )
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("concurrent-stale-provider-failure", TASK, now=self.now)
+            original = queue.claim_next_fenced(
+                "worker-old", lease_seconds=30, now=self.now
+            )
+
+        reclaim_updated = threading.Event()
+        allow_reclaim_commit = threading.Event()
+        failure_started = threading.Event()
+        failure_finished = threading.Event()
+        results = {}
+
+        def reclaim_task():
+            try:
+                with SQLiteTaskQueue(self.path) as contender:
+                    append_event = contender._append_event
+
+                    def pause_after_reclaim(*args, **kwargs):
+                        append_event(*args, **kwargs)
+                        if args[1] == "reclaimed":
+                            reclaim_updated.set()
+                            if not allow_reclaim_commit.wait(5):
+                                raise RuntimeError("reclaim commit gate timed out")
+
+                    contender._append_event = pause_after_reclaim
+                    results["replacement"] = contender.claim_next_fenced(
+                        "worker-new", lease_seconds=60,
+                        now=self.now + timedelta(seconds=31),
+                    )
+            except Exception as exc:
+                results["reclaim_error"] = exc
+
+        def apply_late_provider_failure():
+            try:
+                with SQLiteTaskQueue(self.path) as provider_queue:
+                    failure_started.set()
+                    results["decision"] = provider_queue.schedule_provider_failure(
+                        original, failure, now=self.now + timedelta(seconds=32)
+                    )
+            except Exception as exc:
+                results["failure_error"] = exc
+            finally:
+                failure_finished.set()
+
+        reclaim_thread = threading.Thread(target=reclaim_task, daemon=True)
+        failure_thread = threading.Thread(target=apply_late_provider_failure, daemon=True)
+        reclaim_thread.start()
+        self.assertTrue(
+            reclaim_updated.wait(5),
+            "reclaim did not reach its in-transaction update",
+        )
+        failure_thread.start()
+        self.assertTrue(failure_started.wait(2), "provider failure contender did not start")
+        self.assertFalse(
+            failure_finished.wait(0.1),
+            "stale provider failure bypassed the reclaim writer transaction",
+        )
+
+        allow_reclaim_commit.set()
+        reclaim_thread.join(timeout=5)
+        failure_thread.join(timeout=5)
+        self.assertFalse(reclaim_thread.is_alive(), "reclaim thread did not finish")
+        self.assertFalse(failure_thread.is_alive(), "provider failure thread did not finish")
+        self.assertNotIn("reclaim_error", results)
+        self.assertIsInstance(results.get("failure_error"), QueueError)
+        self.assertRegex(str(results["failure_error"]), "superseded")
+
+        replacement = results["replacement"]
+        with SQLiteTaskQueue(self.path) as verify:
+            current = verify.assert_claim(
+                replacement, now=self.now + timedelta(seconds=32)
+            )
+            self.assertEqual(current.worker_id, "worker-new")
+            self.assertEqual(current.status, QueueStatus.CLAIMED)
+            self.assertEqual(current.lease_generation, original.lease_generation + 1)
+            self.assertIsNone(current.next_attempt_at)
+            self.assertEqual(
+                [event.event_type for event in verify.events_for("concurrent-stale-provider-failure")],
+                ["enqueued", "claimed", "reclaimed"],
+            )
+
+
     def test_provider_failure_cannot_schedule_retry_after_lease_expiry(self):
         failure = ProviderFailure(
             "rate limited", failure_class="rate_limited",
