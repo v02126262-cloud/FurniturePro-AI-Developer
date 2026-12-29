@@ -343,6 +343,19 @@ class SQLiteProviderUsageLedger:
         stamp = moment.astimezone(timezone.utc).isoformat()
         try:
             self._connection.execute("BEGIN IMMEDIATE")
+            existing = self._connection.execute(
+                "SELECT * FROM provider_request_reconciliations WHERE attempt_id=?",
+                (attempt_id,),
+            ).fetchone()
+            if existing is not None:
+                if (
+                    existing["actor_id"] != actor_id
+                    or existing["resolution"] != resolution
+                    or existing["evidence_ref"] != evidence_ref
+                ):
+                    raise ValueError("This provider request already has a different reconciliation attestation.")
+                self._connection.commit()
+                return dict(existing)
             started = self._connection.execute(
                 "SELECT 1 FROM provider_request_events WHERE attempt_id=? AND event_type='started' LIMIT 1",
                 (attempt_id,),

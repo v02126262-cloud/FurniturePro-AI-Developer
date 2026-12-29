@@ -42,32 +42,84 @@ def reconcile_provider_attempt(
         if not events or events[0]["event_type"] != "started":
             raise ValueError("Unknown or invalid provider attempt.")
         started = events[0]
-        if len(events) > 2:
+        event_types = [event["event_type"] for event in events]
+        if (
+            len(events) > 2
+            or any(value not in (
+                "started", "response_received", "transport_error_unknown", "provider_rejected"
+            ) for value in event_types)
+            or (len(event_types) == 2 and event_types[1] == "started")
+        ):
             raise ValueError("Provider attempt has an invalid event history.")
-        record = ledger.reconcile_request(
-            attempt_id, actor_id=actor_id,
-            resolution=resolution, evidence_ref=evidence_ref,
+        if resolution == "confirmed_not_received" and any(
+            value in ("response_received", "provider_rejected") for value in event_types
+        ):
+            raise ValueError("A confirmed provider outcome contradicts confirmed_not_received.")
+        latest_attempt_id = None
+        if isinstance(started["task_id"], str) and isinstance(started["phase"], str):
+            related_events = ledger.list_request_events(
+                task_id=started["task_id"], phase=started["phase"],
+            )
+            latest_started = next(
+                (event for event in reversed(related_events)
+                 if event["event_type"] == "started"),
+                None,
+            )
+            latest_attempt_id = latest_started["attempt_id"] if latest_started else None
+        existing = next(
+            (item for item in ledger.list_reconciliations()
+             if item["attempt_id"] == attempt_id),
+            None,
         )
+        if existing is not None:
+            if (
+                existing["actor_id"] != actor_id
+                or existing["resolution"] != resolution
+                or existing["evidence_ref"] != evidence_ref
+            ):
+                raise ValueError("Provider attempt already has a different reconciliation attestation.")
+            record = existing
+        else:
+            record = ledger.reconcile_request(
+                attempt_id, actor_id=actor_id,
+                resolution=resolution, evidence_ref=evidence_ref,
+            )
 
     task_id = started["task_id"]
     requeued = False
     task_status = "unscoped" if task_id is None else "not_checked"
     if resolution == "confirmed_not_received" and isinstance(task_id, str):
+        requeue_reason = "Provider attempt " + attempt_id + " was manually reconciled as not received."
+        blocked_reason = "Provider request outcome requires manual reconciliation; no duplicate request was sent."
         try:
             with SQLiteTaskQueue(queue_database) as queue:
                 task = queue.get(task_id)
                 if task is None:
                     task_status = "missing"
-                elif task.status == QueueStatus.BLOCKED:
-                    queue.requeue(
-                        task_id, actor_id,
-                        reason="Provider attempt " + attempt_id
-                        + " was manually reconciled as not received.",
-                    )
-                    requeued = True
-                    task_status = "pending"
                 else:
-                    task_status = task.status.value
+                    events = queue.events_for(task_id)
+                    already_requeued = any(
+                        event.event_type == "requeued"
+                        and event.actor_id == actor_id
+                        and event.reason == requeue_reason
+                        for event in events
+                    )
+                    if already_requeued:
+                        requeued = True
+                        task_status = task.status.value
+                    elif latest_attempt_id != attempt_id:
+                        task_status = "superseded_attempt"
+                    elif (
+                        task.status == QueueStatus.BLOCKED
+                        and events
+                        and events[-1].event_type == "blocked"
+                        and events[-1].reason == blocked_reason
+                    ):
+                        queue.requeue(task_id, actor_id, reason=requeue_reason)
+                        requeued = True
+                        task_status = "pending"
+                    else:
+                        task_status = task.status.value
         except QueueError as exc:
             task_status = "requeue_failed:" + type(exc).__name__
 
