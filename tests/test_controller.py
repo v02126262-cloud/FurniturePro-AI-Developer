@@ -268,16 +268,23 @@ class ResumableControllerTests(unittest.TestCase):
             self.assertEqual(journal.events(self.run.task_id), ())
         self.assertTrue(verify_handoff_journal(self.store.db_path)["ok"])
 
-        recovery_gateway, adapter = make_gateway([coordinator_output()])
-        recovered = execute_current_phase(saved, recovery_gateway, self.store)
-        self.assertEqual(adapter.calls, 0)
-        self.assertEqual(recovered.completed_roles, ())
-        self.assertEqual(recovered.skipped_roles, (Role.COORDINATOR.value,))
+        # Advance after the crash, before the old phase's journal event is repaired.
+        planned = advance_run(saved, Phase.PLANNING)
+        self.store.save(planned)
+        recovery_gateway, adapter = make_gateway([lead_output()])
+        recovered = execute_current_phase(planned, recovery_gateway, self.store)
+        self.assertEqual(adapter.calls, 1)
+        self.assertEqual(recovered.completed_roles, (Role.TECHNICAL_LEAD.value,))
+        self.assertEqual(recovered.skipped_roles, ())
         with SQLiteHandoffJournal(self.store.db_path) as journal:
             events = journal.events(self.run.task_id)
-        self.assertEqual(len(events), 1)
-        self.assertEqual(events[0]["to_agent"], Role.COORDINATOR.value)
-        self.assertEqual(len(self.store.load(self.run.task_id).artifacts), 2)
+        self.assertEqual(len(events), 2)
+        self.assertEqual(
+            [(event["to_agent"], event["phase"]) for event in events],
+            [(Role.COORDINATOR.value, Phase.INTAKE.value),
+             (Role.TECHNICAL_LEAD.value, Phase.PLANNING.value)],
+        )
+        self.assertEqual(len(self.store.load(self.run.task_id).artifacts), 4)
 
     def test_resume_claimed_queue_task_renews_lease_and_resumes_saved_run(self):
         self.store.save(self.run)
