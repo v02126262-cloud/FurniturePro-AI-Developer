@@ -1,0 +1,108 @@
+import tempfile
+import unittest
+from dataclasses import replace
+from datetime import datetime, timezone
+from pathlib import Path
+
+from orchestrator.docker_execution_reconciliation import (
+    RunningContainerAssessment, RunningContainerRecoveryPlan,
+)
+from orchestrator.docker_recovery_approval import (
+    DockerRecoveryApprovalError,
+    SQLiteDockerRecoveryApprovalLedger,
+    build_docker_recovery_approval_scope,
+)
+
+
+class DockerRecoveryApprovalLedgerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.path = Path(self.temp.name) / "approval.sqlite"
+        self.now = datetime(2026, 12, 29, 20, 0, tzinfo=timezone.utc)
+        self.assessment = RunningContainerAssessment(
+            container_id="e" * 64,
+            created_at=int(self.now.timestamp()) - 600,
+            age_seconds=600,
+            state="running",
+            task_id="task-approval",
+            worker_id="worker-approval",
+            lease_generation=2,
+            worker_registration_generation=3,
+            current_task_generation=3,
+            current_worker_generation=4,
+            current_worker_state="stale",
+            worker_heartbeat_fresh=False,
+            reason="task_or_worker_fence_is_expired_or_superseded",
+        )
+        self.plan = RunningContainerRecoveryPlan(
+            daemon_id="daemon-approval", dry_run=True,
+            active=(), approval_required=(self.assessment,), rejected=(),
+            plan_fingerprint="a" * 64,
+            requires_explicit_approval=True, actions=(),
+        )
+        self.scope = build_docker_recovery_approval_scope(self.plan, self.assessment)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_exact_target_approval_is_persisted_and_required(self):
+        with SQLiteDockerRecoveryApprovalLedger(self.path) as ledger:
+            record = ledger.record_decision(
+                self.scope, "human-reviewer", True, now=self.now, validity_seconds=300,
+            )
+            self.assertTrue(record.approved)
+            self.assertEqual(record.scope_digest, self.scope.scope_digest)
+            current = ledger.require_approved(self.scope, now=self.now)
+            self.assertEqual(current.approval_id, record.approval_id)
+            self.assertEqual(current.actor_id, "human-reviewer")
+            self.assertEqual(current.expires_at, int(self.now.timestamp()) + 300)
+
+    def test_approval_expires_and_cannot_be_reused(self):
+        with SQLiteDockerRecoveryApprovalLedger(self.path) as ledger:
+            ledger.record_decision(
+                self.scope, "human-reviewer", True, now=self.now, validity_seconds=30,
+            )
+            later = datetime.fromtimestamp(int(self.now.timestamp()) + 30, timezone.utc)
+            with self.assertRaises(DockerRecoveryApprovalError):
+                ledger.require_approved(self.scope, now=later)
+
+    def test_later_rejection_supersedes_an_earlier_approval(self):
+        with SQLiteDockerRecoveryApprovalLedger(self.path) as ledger:
+            ledger.record_decision(self.scope, "human-reviewer", True, now=self.now)
+            later = datetime.fromtimestamp(int(self.now.timestamp()) + 1, timezone.utc)
+            ledger.record_decision(self.scope, "human-reviewer", False, now=later)
+            with self.assertRaises(DockerRecoveryApprovalError):
+                ledger.require_approved(self.scope, now=later)
+
+    def test_scope_is_bound_to_plan_fingerprint_container_and_generations(self):
+        changed_plan = replace(self.plan, plan_fingerprint="b" * 64)
+        changed_scope = build_docker_recovery_approval_scope(changed_plan, self.assessment)
+        self.assertNotEqual(self.scope.scope_digest, changed_scope.scope_digest)
+        forged = replace(self.scope, container_id="f" * 64)
+        with SQLiteDockerRecoveryApprovalLedger(self.path) as ledger:
+            ledger.record_decision(self.scope, "human-reviewer", True, now=self.now)
+            with self.assertRaises(DockerRecoveryApprovalError):
+                ledger.require_approved(forged, now=self.now)
+
+    def test_active_or_unlisted_assessment_cannot_be_approved(self):
+        active_plan = replace(self.plan, active=(self.assessment,), approval_required=())
+        with self.assertRaises(DockerRecoveryApprovalError):
+            build_docker_recovery_approval_scope(active_plan, self.assessment)
+
+    def test_approval_events_are_append_only(self):
+        with SQLiteDockerRecoveryApprovalLedger(self.path) as ledger:
+            ledger.record_decision(self.scope, "human-reviewer", True, now=self.now)
+            with self.assertRaises(Exception):
+                ledger._db.execute(
+                    "UPDATE docker_recovery_approval_events SET approved=0 WHERE approval_id=1"
+                )
+            ledger._db.rollback()
+            with self.assertRaises(Exception):
+                ledger._db.execute(
+                    "DELETE FROM docker_recovery_approval_events WHERE approval_id=1"
+                )
+            ledger._db.rollback()
+
+
+if __name__ == "__main__":
+    unittest.main()
