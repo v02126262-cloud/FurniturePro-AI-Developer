@@ -10,7 +10,11 @@ from datetime import datetime
 import re
 from typing import Mapping, Protocol, Sequence
 
-from .docker_orphan_reconciliation import (\n    ContainerInventoryItem,\n    DockerReconciliationPlan,\n    plan_orphan_reconciliation,\n)
+from .docker_orphan_reconciliation import (
+    ContainerInventoryItem,
+    DockerReconciliationPlan,
+    plan_orphan_reconciliation,
+)
 
 _CONTAINER_ID = re.compile(r"^[0-9a-f]{64}$")
 
