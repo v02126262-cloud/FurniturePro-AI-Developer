@@ -91,6 +91,16 @@ class ProviderInvocationClientTests(unittest.TestCase):
         self.assertEqual(handle.max_bytes, MAX_ENVELOPE_BYTES + 4)
         self.assertEqual(int.from_bytes(handle.payload[:4], "big"), len(handle.payload) - 4)
 
+    def test_rejects_control_characters_in_credential_before_process_creation(self):
+        req = request()
+        cwd = str(Path(__file__).resolve().parents[1])
+        for invalid_key in ("test\\rsecret", "test\\nsecret", "test\\x00secret"):
+            with self.subTest(invalid_key=repr(invalid_key)):
+                with patch("orchestrator.provider_invocation_client.PosixSubprocessLauncher") as launcher:
+                    with self.assertRaises(ProviderInvocationLaunchError):
+                        launch_provider_invocation(req, invalid_key, cwd=cwd)
+                launcher.assert_not_called()
+
     def test_rejects_non_allowlisted_provider_before_process_creation(self):
         req = request()
         invalid = ProviderInvocationRequest(
