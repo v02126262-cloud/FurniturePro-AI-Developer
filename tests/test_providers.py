@@ -96,6 +96,20 @@ class ProviderGatewayTests(unittest.TestCase):
     def config(self, **kwargs):
         return ProviderConfig("offline-test", "deterministic-v1", free_tier_only=False, **kwargs)
 
+
+    def test_gateway_refuses_provider_dispatch_when_worker_guard_is_lost(self):
+        adapter = FakeAdapter()
+        gateway = ProviderGateway(self.config(), adapter)
+
+        def lost_registration():
+            raise RuntimeError("worker generation was superseded")
+
+        with self.assertRaisesRegex(ProviderError, "provider dispatch refused"):
+            gateway.generate(GenerationRequest(
+                "qa", "must not reach adapter", lease_guard=lost_registration,
+            ))
+        self.assertEqual(adapter.calls, 0)
+
     def test_gateway_accepts_duck_typed_non_sqlite_stores(self):
         adapter = FakeAdapter(AdapterResponse("answer", 12, 7))
         quota = FakeRequestQuotaStore()
