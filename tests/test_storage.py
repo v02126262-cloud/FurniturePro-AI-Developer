@@ -1,4 +1,8 @@
 from dataclasses import replace
+import os
+import subprocess
+import sys
+import textwrap
 import sqlite3
 import tempfile
 from datetime import datetime, timedelta, timezone
@@ -328,6 +332,79 @@ class SQLiteRunStoreTests(unittest.TestCase):
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_run_execution_identity'"
                 ).fetchone()
                 self.assertIsNone(table)
+
+
+    def test_abrupt_process_exit_rolls_back_partial_run_and_artifact_save(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "crash-run.sqlite3"
+            with SQLiteRunStore(path):
+                pass
+
+            script = textwrap.dedent(
+                """
+                import os
+                import sys
+                from orchestrator.agents import Phase, Role
+                from orchestrator.dispatcher import advance_run, create_run, record_role_outputs
+                from orchestrator.storage import SQLiteRunStore
+                from orchestrator.task_contract import TaskSpec
+
+                spec = TaskSpec("Build safe storage", "Demo", ("src/storage.py",))
+                run = create_run(spec, "crash-run-001")
+                run = record_role_outputs(run, Role.COORDINATOR, {
+                    "task_record": "Task accepted",
+                    "status_report": "Ready for planning",
+                })
+                run = advance_run(run, Phase.PLANNING)
+                run = record_role_outputs(run, Role.TECHNICAL_LEAD, {
+                    "technical_plan": "Use transactional storage",
+                    "acceptance_criteria": "Crash recovery is atomic",
+                })
+
+                store = SQLiteRunStore(sys.argv[1])
+                def crash_after_artifact_insert():
+                    os._exit(25)
+
+                store._connection.create_function(
+                    "crash_after_artifact_insert", 0, crash_after_artifact_insert
+                )
+                store._connection.execute(
+                    "CREATE TEMP TRIGGER crash_after_artifact_insert "
+                    "AFTER INSERT ON main.artifacts "
+                    "BEGIN SELECT crash_after_artifact_insert(); END"
+                )
+                store.save(run)
+                os._exit(26)
+                """
+            )
+            completed = subprocess.run(
+                [sys.executable, "-c", script, str(path)],
+                cwd=Path(__file__).resolve().parents[1],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+
+            self.assertEqual(completed.returncode, 25, completed.stderr)
+            with SQLiteRunStore(path) as reopened:
+                self.assertIsNone(reopened.load("crash-run-001"))
+                self.assertIsNone(reopened.get_execution_id("crash-run-001"))
+                counts = {
+                    table: reopened._connection.execute(
+                        f"SELECT COUNT(*) FROM {table}"
+                    ).fetchone()[0]
+                    for table in ("task_runs", "artifacts", "task_run_execution_identity")
+                }
+                self.assertEqual(counts, {
+                    "task_runs": 0,
+                    "artifacts": 0,
+                    "task_run_execution_identity": 0,
+                })
+                self.assertEqual(
+                    reopened._connection.execute("PRAGMA integrity_check").fetchone()[0],
+                    "ok",
+                )
+
 
 
 if __name__ == "__main__":
