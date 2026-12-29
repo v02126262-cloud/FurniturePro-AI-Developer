@@ -381,6 +381,8 @@ class WorkerIterationTests(unittest.TestCase):
 
 
     def test_worker_blocks_after_process_crash_between_request_start_and_adapter_call(self):
+        from datetime import datetime, timedelta, timezone
+
         task_id = "worker-process-crash-after-journal"
         spec = TaskSpec(
             "Recover safely after a worker process exits.",
@@ -454,6 +456,7 @@ class WorkerIterationTests(unittest.TestCase):
             result = run_one_iteration(
                 "worker-after-crash", recovery_gateway,
                 self.queue, self.store, self.approvals,
+                now=datetime.now(timezone.utc) + timedelta(days=1),
             )
             self.assertEqual(result.outcome, "BLOCKED")
             self.assertEqual(result.reason_code, "ProviderReconciliationRequired")
