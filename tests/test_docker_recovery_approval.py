@@ -117,6 +117,8 @@ class DockerRecoveryApprovalLedgerTests(unittest.TestCase):
             self.assertEqual(consumed.scope_digest, self.scope.scope_digest)
             self.assertEqual(consumed.actor_id, "recovery-worker")
             with self.assertRaises(DockerRecoveryApprovalError):
+                ledger.require_approved(self.scope, now=self.now)
+            with self.assertRaises(DockerRecoveryApprovalError):
                 ledger.consume_approval(
                     self.scope, "recovery-worker", now=self.now,
                 )
