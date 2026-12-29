@@ -69,7 +69,7 @@
 - [ ] Close host path TOCTOU races through private workspace staging or a trusted exclusive workspace lock.
 - [x] Implement the POSIX subprocess adapter and Docker container lifecycle controller with bounded process supervision, rootless-daemon/image preflight, container-ID tracking, and offline fake-backend tests.
 - [ ] Add OS-owned parent-death containment/reaping for host processes; POSIX process groups do not terminate automatically when their supervisor exits unexpectedly.
-- [ ] Connect the bounded GET-only Docker Engine probe to the orphan planner: verify daemon identity, list a bounded inventory, inspect every exact full container ID, validate response identity/labels/state/timestamps, and fail closed on partial or inconsistent results.
+- [x] Connect the bounded GET-only Docker Engine probe to the dry-run orphan planner with pinned daemon rechecks, a bounded complete inventory, exact full-ID inspection, list/inspect identity-state-time-label cross-checks, and fail-closed handling of partial/inconsistent responses; reject inventories at the configured ceiling because truncation cannot be excluded.
 - [ ] Bind container inventory records to the authoritative task/Worker Fleet execution identity and its lease generation; keep planner-audit reservations distinct from workload leases and never infer process termination from an audit-terminal event.
 - [ ] Correlate running/paused/restarting containers with expired execution-recovery leases, then offer a separately approved stop/remove action; the current planner rejects non-stopped containers and is read-only/dry-run only.
 - [ ] Exercise the Docker lifecycle and cleanup workflow against a real, operator-controlled rootless Docker daemon.
