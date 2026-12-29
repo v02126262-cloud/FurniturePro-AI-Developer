@@ -696,3 +696,146 @@ class WorkerLoopTests(unittest.TestCase):
                 "worker-invalid", NeverCalledGateway(), self.queue, self.store, self.approvals,
                 max_iterations=0,
             )
+
+
+class WorkerIsolatedDispatchCrashTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = str(Path(self.temp.name) / "worker-isolated.sqlite3")
+        self.provider_db = str(Path(self.temp.name) / "provider-ledger.sqlite3")
+        self.invocation_db = str(Path(self.temp.name) / "provider-invocation.sqlite3")
+        self.queue = SQLiteTaskQueue(self.db)
+        self.store = SQLiteRunStore(self.db)
+        self.approvals = SQLiteApprovalLedger(self.db)
+
+    def tearDown(self):
+        self.approvals.close()
+        self.store.close()
+        self.queue.close()
+        self.temp.cleanup()
+
+    def test_worker_crash_after_isolated_child_start_is_blocked_without_reissue(self):
+        from datetime import datetime, timedelta, timezone
+
+        task_id = "worker-isolated-child-crash"
+        spec = TaskSpec(
+            "Verify the worker and isolated invocation journals stay correlated after a crash.",
+            "AI Developer",
+            ("orchestrator/worker.py",),
+        )
+        run = create_run(spec, task_id)
+        self.store.save(run)
+        self.queue.enqueue(task_id, {
+            "task": spec.task,
+            "project": spec.project,
+            "allowed_paths": list(spec.allowed_paths),
+        })
+        self.approvals.record_decision(
+            task_id, ApprovalStage.INTAKE, "human-reviewer",
+            scope_fingerprint(spec), True,
+        )
+
+        with SQLiteProviderUsageLedger(self.provider_db):
+            pass
+
+        script = textwrap.dedent(
+            """
+            import os
+            import sys
+            from orchestrator.approvals import SQLiteApprovalLedger
+            from orchestrator.isolated_provider_adapter import IsolatedOpenRouterAdapter
+            from orchestrator.provider_invocation_journal import SQLiteProviderInvocationJournal
+            from orchestrator.provider_usage import SQLiteProviderUsageLedger
+            from orchestrator.providers import ProviderConfig, ProviderGateway
+            from orchestrator.storage import SQLiteRunStore
+            from orchestrator.task_queue import SQLiteTaskQueue
+            import orchestrator.provider_dispatch_runner as dispatch_runner
+            from orchestrator.worker import run_one_iteration
+
+            def crash_after_child_started(request, api_key, **kwargs):
+                kwargs["on_started"]()
+                os._exit(35)
+
+            dispatch_runner.launch_provider_invocation = crash_after_child_started
+
+            queue = SQLiteTaskQueue(sys.argv[1])
+            store = SQLiteRunStore(sys.argv[1])
+            approvals = SQLiteApprovalLedger(sys.argv[1])
+            provider_ledger = SQLiteProviderUsageLedger(sys.argv[2])
+            invocation_journal = SQLiteProviderInvocationJournal(sys.argv[3])
+            adapter = IsolatedOpenRouterAdapter(
+                "openai/gpt-oss-120b:free",
+                invocation_journal,
+                cwd=os.getcwd(),
+            )
+            gateway = ProviderGateway(
+                ProviderConfig(
+                    "openrouter", "openai/gpt-oss-120b:free",
+                    free_tier_only=False,
+                ),
+                adapter,
+                telemetry_ledger=provider_ledger,
+            )
+            run_one_iteration(
+                "worker-isolated-crash", gateway, queue, store, approvals
+            )
+            os._exit(36)
+            """
+        )
+        env = dict(__import__("os").environ)
+        env["OPENROUTER_API_KEY"] = "test-only-not-a-real-credential"
+        completed = subprocess.run(
+            [sys.executable, "-c", script, self.db, self.provider_db, self.invocation_db],
+            cwd=Path(__file__).resolve().parents[1],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(completed.returncode, 35, completed.stderr)
+
+        recovery_ledger = SQLiteProviderUsageLedger(self.provider_db)
+        invocation_journal = SQLiteProviderInvocationJournal(self.invocation_db)
+        recovery_gateway = ProviderGateway(
+            ProviderConfig("offline", "fixture", free_tier_only=False),
+            NeverCalledGateway(),
+            telemetry_ledger=recovery_ledger,
+        )
+        try:
+            request_events = recovery_ledger.list_request_events(
+                task_id=task_id, phase=run.workflow.phase.value
+            )
+            self.assertEqual(
+                [event["event_type"] for event in request_events],
+                ["started"],
+            )
+            attempt_id = request_events[0]["attempt_id"]
+            self.assertEqual(
+                [event["event_type"] for event in invocation_journal.list_events(attempt_id)],
+                ["dispatch_committed", "child_started"],
+            )
+
+            result = run_one_iteration(
+                "worker-after-isolated-crash",
+                recovery_gateway,
+                self.queue,
+                self.store,
+                self.approvals,
+                now=datetime.now(timezone.utc) + timedelta(days=1),
+            )
+            self.assertEqual(result.outcome, "BLOCKED")
+            self.assertEqual(result.reason_code, "ProviderReconciliationRequired")
+            self.assertEqual(self.queue.get(task_id).status, QueueStatus.BLOCKED)
+            self.assertEqual(
+                [event["event_type"] for event in recovery_ledger.list_request_events(
+                    task_id=task_id, phase=run.workflow.phase.value
+                )],
+                ["started"],
+            )
+            self.assertEqual(
+                [event["event_type"] for event in invocation_journal.list_events(attempt_id)],
+                ["dispatch_committed", "child_started"],
+            )
+        finally:
+            invocation_journal.close()
+            recovery_ledger.close()
