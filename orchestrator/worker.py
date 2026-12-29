@@ -431,7 +431,8 @@ def run_registered_worker_loop(
         heartbeat = _FleetHeartbeatThread(
             fleet.db_path, registration, fleet.stale_after_seconds,
             heartbeat_interval_seconds,
-        ).start()
+        )
+        heartbeat.start()
         def combined_should_stop() -> bool:
             heartbeat.require_live()
             return bool(should_stop()) if should_stop is not None else False
