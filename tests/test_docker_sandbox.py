@@ -130,7 +130,7 @@ class DockerSandboxBuilderTests(unittest.TestCase):
                 fleet.close()
 
     def test_execution_identity_rejects_stale_worker_generation(self):
-        from orchestrator.task_queue import QueueError, SQLiteTaskQueue
+        from orchestrator.task_queue import SQLiteTaskQueue
         from orchestrator.worker_fleet import SQLiteWorkerFleet
 
         with tempfile.TemporaryDirectory() as temp:
