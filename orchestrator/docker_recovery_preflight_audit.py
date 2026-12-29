@@ -103,21 +103,48 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
             "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
             ("docker_recovery_preflight_events",),
         ).fetchone()
-        table_sql = "".join((table["sql"] or "").lower().split()) if table else ""
-        required_constraints = (
-            "event_idintegerprimarykeyautoincrement",
-            "attempt_idtextnotnulluniquecheck(length(attempt_id)=32)",
-            "outcometextnotnullcheck(outcomein('success','rejected'))",
-            "scopedigesttextnotnullcheck(length(scope_digest)=64)",
-            "evidencedigesttextnotnullcheck(length(evidence_digest)=64)",
+        table_sql = "".join(
+            ch for ch in ((table["sql"] or "").lower() if table else "")
+            if not ch.isspace() and ch not in '"`[]'
         )
-        if any(fragment not in table_sql for fragment in required_constraints):
+        if "event_idintegerprimarykeyautoincrement" not in table_sql:
             raise DockerRecoveryPreflightAuditError(
-                "Existing preflight audit table is missing required integrity constraints."
+                "Existing preflight audit table is missing its autoincrement primary key."
+            )
+        required_checks = (
+            r"check\(length\(attempt_id\)=32\)",
+            r"check\(outcomein\('success','rejected'\)\)",
+            r"check\(length\(scope_digest\)=64\)",
+            r"check\(length\(evidence_digest\)=64\)",
+        )
+        if any(re.search(pattern, table_sql) is None for pattern in required_checks):
+            raise DockerRecoveryPreflightAuditError(
+                "Existing preflight audit table is missing required integrity checks."
+            )
+
+        unique_attempt_index = False
+        for index in self._db.execute(
+            "PRAGMA index_list(docker_recovery_preflight_events)"
+        ).fetchall():
+            if index["unique"]:
+                names = [
+                    row["name"] for row in self._db.execute(
+                        f"PRAGMA index_info({index['name']})"
+                    ).fetchall()
+                ]
+                if names == ["attempt_id"]:
+                    unique_attempt_index = True
+                    break
+        if not unique_attempt_index:
+            raise DockerRecoveryPreflightAuditError(
+                "Existing preflight audit table must enforce unique attempt IDs."
             )
 
         triggers = {
-            row["name"]: "".join((row["sql"] or "").lower().split())
+            row["name"]: "".join(
+                ch for ch in (row["sql"] or "").lower()
+                if not ch.isspace() and ch not in '"`[]'
+            )
             for row in self._db.execute(
                 "SELECT name,sql FROM sqlite_master WHERE type='trigger' "
                 "AND tbl_name='docker_recovery_preflight_events'"
@@ -129,7 +156,8 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
         }
         for name, prefix in required_triggers.items():
             sql = triggers.get(name, "")
-            if not sql.startswith(f"createtrigger{name}") or prefix not in sql or "raise(abort," not in sql:
+            if (not sql.startswith(f"createtrigger{name}")
+                    or prefix not in sql or "raise(abort," not in sql):
                 raise DockerRecoveryPreflightAuditError(
                     "Preflight audit append-only trigger is missing or incompatible."
                 )
