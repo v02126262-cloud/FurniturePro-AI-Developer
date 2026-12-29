@@ -171,7 +171,7 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             self.assertEqual(reclaimed.task_id, task_id)
             self.assertEqual(reclaimed.worker_id, worker_id)
             self.assertEqual(reclaimed.lease_generation, 2)
-            self.assertEqual(reclaimed.attempts, 2)
+            self.assertEqual(queue.get(task_id).attempts, 2)
             self.assertEqual(
                 [event.event_type for event in queue.events_for(task_id)],
                 ["enqueued", "claimed", "reclaimed"],
