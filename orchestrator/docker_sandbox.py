@@ -141,18 +141,6 @@ def build_docker_invocation(
     if any(path not in spec.allowed_paths for path in plan.write_paths):
         raise DockerSandboxError("Every writable path must belong to the approved task scope.")
 
-    if execution_identity is not None:
-        identity_labels = (
-            ("task-id", execution_identity.task_id),
-            ("worker-id", execution_identity.worker_id),
-            ("lease-generation", str(execution_identity.lease_generation)),
-            ("worker-registration-generation", str(execution_identity.worker_registration_generation)),
-        )
-        for label_name, label_value in identity_labels:
-            args_label = "com.furniturepro.ai-developer." + label_name + "=" + label_value
-            # Insert before --workdir; labels are metadata only, never authorization.
-            args[args.index("--workdir"):args.index("--workdir")] = ["--label", args_label]
-
     root = workspace_root.rstrip("/") or "/"
     workspace_mount = f"type=bind,src={root},dst=/workspace,readonly"
     writable_mounts: list[str] = []
@@ -182,6 +170,18 @@ def build_docker_invocation(
         "--tmpfs", f"/tmp:rw,noexec,nosuid,nodev,size={min(plan.memory_mb, 128)}m",
         "--mount", workspace_mount,
     ]
+    if execution_identity is not None:
+        identity_labels = (
+            ("task-id", execution_identity.task_id),
+            ("worker-id", execution_identity.worker_id),
+            ("lease-generation", str(execution_identity.lease_generation)),
+            ("worker-registration-generation", str(execution_identity.worker_registration_generation)),
+        )
+        for label_name, label_value in identity_labels:
+            args_label = "com.furniturepro.ai-developer." + label_name + "=" + label_value
+            # Insert before --workdir; labels are metadata only, never authorization.
+            workdir_index = args.index("--workdir")
+            args[workdir_index:workdir_index] = ["--label", args_label]
     for mount in writable_mounts:
         args.extend(("--mount", mount))
     args.append(image_digest)
