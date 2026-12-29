@@ -134,6 +134,7 @@ def run_one_iteration(
     lease_seconds: int = 900,
     now: datetime | None = None,
     capability_profile: WorkerCapabilityProfile | None = None,
+    worker_presence_guard: Callable[[], None] | None = None,
 ) -> WorkerIteration:
     """Claim and execute at most one eligible task phase; never auto-approve."""
     if not isinstance(worker_id, str) or not worker_id.strip() or len(worker_id) > 100:
@@ -144,11 +145,17 @@ def run_one_iteration(
         raise WorkerError("An explicit SQLiteRunStore is required.")
     if not isinstance(approvals, SQLiteApprovalLedger):
         raise WorkerError("An explicit SQLiteApprovalLedger is required.")
+    if worker_presence_guard is not None:
+        if not callable(worker_presence_guard):
+            raise WorkerError("worker_presence_guard must be callable when supplied.")
+        worker_presence_guard()
     _handoff_recovery_check(store)
     recovery_report = _provider_recovery_report(gateway, queue, store)
     try:
         if capability_profile is not None and (not isinstance(capability_profile, WorkerCapabilityProfile) or capability_profile.worker_id != worker_id):
             raise WorkerError("capability_profile must belong to this worker.")
+        if worker_presence_guard is not None:
+            worker_presence_guard()
         claim = queue.claim_next_fenced(worker_id, lease_seconds=lease_seconds, now=now,
             capabilities=capability_profile.capabilities if capability_profile else (),
             roles=capability_profile.roles if capability_profile else ())
@@ -159,6 +166,8 @@ def run_one_iteration(
 
     # Re-read after the atomic claim to close the pre-claim inspection race.
     try:
+        if worker_presence_guard is not None:
+            worker_presence_guard()
         _handoff_recovery_check(store)
     except WorkerError:
         try:
@@ -216,6 +225,7 @@ def run_one_iteration(
             claim.task_id, worker_id, gateway, queue, store, approvals,
             learning_ledger, learning_scope, lease_seconds=lease_seconds,
             now=now, lease_claim=claim,
+            worker_presence_guard=worker_presence_guard,
         )
         return WorkerIteration(
             claim.task_id, worker_id, "PHASE_EXECUTED", phase_execution=execution
@@ -272,6 +282,7 @@ def run_worker_loop(
     learning_scope: str | None = None,
     lease_seconds: int = 900,
     capability_profile: WorkerCapabilityProfile | None = None,
+    worker_presence_guard: Callable[[], None] | None = None,
 ) -> WorkerLoopReport:
     """Poll a shared SQLite queue for a bounded number of iterations.
 
@@ -312,6 +323,8 @@ def run_worker_loop(
         iteration_kwargs = {"learning_ledger": learning_ledger, "learning_scope": learning_scope, "lease_seconds": lease_seconds}
         if capability_profile is not None:
             iteration_kwargs["capability_profile"] = capability_profile
+        if worker_presence_guard is not None:
+            iteration_kwargs["worker_presence_guard"] = worker_presence_guard
         result = iteration_runner(worker_id, gateway, queue, store, approvals, **iteration_kwargs)
         iterations += 1
         if result.outcome == "IDLE":
@@ -393,6 +406,7 @@ def run_registered_worker_loop(
             sleeper=sleeper, iteration_runner=iteration_runner,
             learning_ledger=learning_ledger, learning_scope=learning_scope,
             lease_seconds=lease_seconds, capability_profile=capability_profile,
+            worker_presence_guard=heartbeat.require_live,
         )
         return report
     except WorkerFleetError as exc:
@@ -403,4 +417,12 @@ def run_registered_worker_loop(
                 heartbeat.stop()
         finally:
             if registration is not None:
-                fleet.stop(registration)
+                try:
+                    fleet.stop(registration)
+                except WorkerFleetError:
+                    # A newer process may already own this worker ID. Never let
+                    # an old generation stop or overwrite that replacement.
+                    current = next((item for item in fleet.list_workers()
+                                    if item.worker_id == registration.worker_id), None)
+                    if current is None or current.generation == registration.generation:
+                        raise
