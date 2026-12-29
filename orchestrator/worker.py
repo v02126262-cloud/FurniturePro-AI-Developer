@@ -77,7 +77,16 @@ def _provider_recovery_report(gateway, queue, store):
     from .task_resume_coordinator import inspect_task_resume_state
     if Path(queue.db_path).expanduser().resolve() != Path(store.db_path).expanduser().resolve():
         raise WorkerError("Queue and run store must share one SQLite database for recovery inspection.")
-    report = inspect_task_resume_state(queue.db_path, store.db_path, provider_db)
+    invocation_journal = getattr(adapter, "journal", None)
+    invocation_db = getattr(invocation_journal, "db_path", None)
+    if getattr(adapter, "requires_durable_request_journal", False) and (
+        not isinstance(invocation_db, (str, Path)) or not str(invocation_db).strip()
+    ):
+        raise WorkerError("Isolated provider invocation journal has no inspectable database path.")
+    report = inspect_task_resume_state(
+        queue.db_path, store.db_path, provider_db,
+        invocation_db=invocation_db,
+    )
     if not report.get("ok"):
         raise WorkerError("Provider recovery inspection failed closed; no task was claimed.")
     return report
@@ -125,6 +134,9 @@ def run_one_iteration(
     lease_seconds: int = 900,
     now: datetime | None = None,
     capability_profile: WorkerCapabilityProfile | None = None,
+    worker_presence_guard: Callable[[], None] | None = None,
+    worker_registration=None,
+    worker_stale_after_seconds: int | None = None,
 ) -> WorkerIteration:
     """Claim and execute at most one eligible task phase; never auto-approve."""
     if not isinstance(worker_id, str) or not worker_id.strip() or len(worker_id) > 100:
@@ -135,14 +147,24 @@ def run_one_iteration(
         raise WorkerError("An explicit SQLiteRunStore is required.")
     if not isinstance(approvals, SQLiteApprovalLedger):
         raise WorkerError("An explicit SQLiteApprovalLedger is required.")
+    if worker_presence_guard is not None:
+        if not callable(worker_presence_guard):
+            raise WorkerError("worker_presence_guard must be callable when supplied.")
+        worker_presence_guard()
     _handoff_recovery_check(store)
     recovery_report = _provider_recovery_report(gateway, queue, store)
     try:
         if capability_profile is not None and (not isinstance(capability_profile, WorkerCapabilityProfile) or capability_profile.worker_id != worker_id):
             raise WorkerError("capability_profile must belong to this worker.")
-        claim = queue.claim_next_fenced(worker_id, lease_seconds=lease_seconds, now=now,
+        if worker_presence_guard is not None:
+            worker_presence_guard()
+        claim = queue.claim_next_fenced(
+            worker_id, lease_seconds=lease_seconds, now=now,
             capabilities=capability_profile.capabilities if capability_profile else (),
-            roles=capability_profile.roles if capability_profile else ())
+            roles=capability_profile.roles if capability_profile else (),
+            worker_registration=worker_registration,
+            worker_stale_after_seconds=worker_stale_after_seconds,
+        )
     except QueueError as exc:
         raise WorkerError("Could not claim the next task.") from exc
     if claim is None:
@@ -150,10 +172,12 @@ def run_one_iteration(
 
     # Re-read after the atomic claim to close the pre-claim inspection race.
     try:
+        if worker_presence_guard is not None:
+            worker_presence_guard()
         _handoff_recovery_check(store)
     except WorkerError:
         try:
-            queue.block_claim(claim, reason="Handoff journal verification failed after claim.")
+            queue.block_claim(claim, reason="Handoff journal verification failed after claim.", worker_registration=worker_registration, worker_stale_after_seconds=worker_stale_after_seconds)
         except QueueError:
             pass
         return WorkerIteration(
@@ -172,6 +196,8 @@ def run_one_iteration(
                 queue.block_claim(
                     claim,
                     reason="Post-claim recovery inspection failed; manual inspection is required.",
+                    worker_registration=worker_registration,
+                    worker_stale_after_seconds=worker_stale_after_seconds,
                 )
             except QueueError:
                 pass
@@ -182,7 +208,7 @@ def run_one_iteration(
         item = _recovery_item(recovery_report, claim.task_id)
         if item is None:
             try:
-                queue.block_claim(claim, reason="Recovery inspection did not find the claimed task.")
+                queue.block_claim(claim, reason="Recovery inspection did not find the claimed task.", worker_registration=worker_registration, worker_stale_after_seconds=worker_stale_after_seconds)
             except QueueError:
                 pass
             return WorkerIteration(
@@ -194,6 +220,8 @@ def run_one_iteration(
                 queue.block_claim(
                     claim,
                     reason="Provider request outcome requires manual reconciliation; no duplicate request was sent.",
+                    worker_registration=worker_registration,
+                    worker_stale_after_seconds=worker_stale_after_seconds,
                 )
             except QueueError:
                 pass
@@ -207,17 +235,31 @@ def run_one_iteration(
             claim.task_id, worker_id, gateway, queue, store, approvals,
             learning_ledger, learning_scope, lease_seconds=lease_seconds,
             now=now, lease_claim=claim,
+            worker_presence_guard=worker_presence_guard,
+            worker_registration=worker_registration,
+            worker_stale_after_seconds=worker_stale_after_seconds,
         )
         return WorkerIteration(
             claim.task_id, worker_id, "PHASE_EXECUTED", phase_execution=execution
         )
     except ProviderFailure as exc:
+        if worker_presence_guard is not None:
+            try:
+                worker_presence_guard()
+            except Exception:
+                return WorkerIteration(
+                    claim.task_id, worker_id, "BLOCKED",
+                    reason_code="WorkerPresenceLost",
+                )
         # Only a typed, confirmed provider rejection can enter bounded retry.
         try:
-            decision = queue.schedule_provider_failure(claim, exc)
+            decision = queue.schedule_provider_failure(
+                claim, exc, worker_registration=worker_registration,
+                worker_stale_after_seconds=worker_stale_after_seconds,
+            )
         except QueueError:
             try:
-                queue.block_claim(claim, reason="Provider failure scheduling failed.")
+                queue.block_claim(claim, reason="Provider failure scheduling failed.", worker_registration=worker_registration, worker_stale_after_seconds=worker_stale_after_seconds)
             except QueueError:
                 pass
             return WorkerIteration(
@@ -234,9 +276,17 @@ def run_one_iteration(
             reason_code=decision.reason,
         )
     except Exception as exc:
+        if worker_presence_guard is not None:
+            try:
+                worker_presence_guard()
+            except Exception:
+                return WorkerIteration(
+                    claim.task_id, worker_id, "BLOCKED",
+                    reason_code="WorkerPresenceLost",
+                )
         # Exact claim fencing prevents a stale worker from blocking a reclaimed task.
         try:
-            queue.block_claim(claim, reason="Worker iteration failed: " + type(exc).__name__)
+            queue.block_claim(claim, reason="Worker iteration failed: " + type(exc).__name__, worker_registration=worker_registration, worker_stale_after_seconds=worker_stale_after_seconds)
         except QueueError:
             pass
         return WorkerIteration(
@@ -263,6 +313,9 @@ def run_worker_loop(
     learning_scope: str | None = None,
     lease_seconds: int = 900,
     capability_profile: WorkerCapabilityProfile | None = None,
+    worker_presence_guard: Callable[[], None] | None = None,
+    worker_registration=None,
+    worker_stale_after_seconds: int | None = None,
 ) -> WorkerLoopReport:
     """Poll a shared SQLite queue for a bounded number of iterations.
 
@@ -303,6 +356,11 @@ def run_worker_loop(
         iteration_kwargs = {"learning_ledger": learning_ledger, "learning_scope": learning_scope, "lease_seconds": lease_seconds}
         if capability_profile is not None:
             iteration_kwargs["capability_profile"] = capability_profile
+        if worker_presence_guard is not None:
+            iteration_kwargs["worker_presence_guard"] = worker_presence_guard
+        if worker_registration is not None:
+            iteration_kwargs["worker_registration"] = worker_registration
+            iteration_kwargs["worker_stale_after_seconds"] = worker_stale_after_seconds
         result = iteration_runner(worker_id, gateway, queue, store, approvals, **iteration_kwargs)
         iterations += 1
         if result.outcome == "IDLE":
@@ -364,6 +422,8 @@ def run_registered_worker_loop(
 
     if not isinstance(fleet, SQLiteWorkerFleet):
         raise WorkerError("An explicit SQLiteWorkerFleet is required.")
+    if Path(fleet.db_path).expanduser().resolve() != Path(queue.db_path).expanduser().resolve():
+        raise WorkerError("Worker Fleet registry and task queue must share one SQLite database for atomic generation fencing.")
     registration = None
     heartbeat = None
     try:
@@ -384,6 +444,9 @@ def run_registered_worker_loop(
             sleeper=sleeper, iteration_runner=iteration_runner,
             learning_ledger=learning_ledger, learning_scope=learning_scope,
             lease_seconds=lease_seconds, capability_profile=capability_profile,
+            worker_presence_guard=heartbeat.require_live,
+            worker_registration=registration,
+            worker_stale_after_seconds=fleet.stale_after_seconds,
         )
         return report
     except WorkerFleetError as exc:
@@ -394,4 +457,12 @@ def run_registered_worker_loop(
                 heartbeat.stop()
         finally:
             if registration is not None:
-                fleet.stop(registration)
+                try:
+                    fleet.stop(registration)
+                except WorkerFleetError:
+                    # A newer process may already own this worker ID. Never let
+                    # an old generation stop or overwrite that replacement.
+                    current = next((item for item in fleet.list_workers()
+                                    if item.worker_id == registration.worker_id), None)
+                    if current is None or current.generation == registration.generation:
+                        raise

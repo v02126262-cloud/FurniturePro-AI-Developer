@@ -15,6 +15,7 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
         self.queue = root / "queue.sqlite"
         self.runs = root / "runs.sqlite"
         self.provider = root / "provider.sqlite"
+        self.invocation = root / "invocation.sqlite"
         self._create_stores()
 
     def tearDown(self):
@@ -29,7 +30,10 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
                     lease_generation INTEGER NOT NULL, next_attempt_at TEXT
                 );
                 CREATE TABLE queue_events(
-                    event_id INTEGER PRIMARY KEY, task_id TEXT NOT NULL, event_type TEXT NOT NULL
+                    event_id INTEGER PRIMARY KEY, task_id TEXT NOT NULL, event_type TEXT NOT NULL,
+                    actor_id TEXT NOT NULL, occurred_at TEXT NOT NULL,
+                    previous_status TEXT, new_status TEXT NOT NULL, attempt INTEGER NOT NULL,
+                    reason TEXT, lease_generation INTEGER NOT NULL
                 );
             """)
         with sqlite3.connect(self.runs) as db:
@@ -41,6 +45,24 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
                 CREATE TABLE artifacts(
                     artifact_id TEXT PRIMARY KEY, task_id TEXT NOT NULL,
                     role TEXT NOT NULL, kind TEXT NOT NULL, phase TEXT NOT NULL
+                );
+                CREATE TABLE task_run_execution_identity(
+                    task_id TEXT PRIMARY KEY, execution_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL, identity_version INTEGER NOT NULL
+                );
+            """)
+        with sqlite3.connect(self.invocation) as db:
+            db.executescript("""
+                CREATE TABLE provider_invocation_dispatches(
+                    attempt_id TEXT PRIMARY KEY, task_id TEXT NOT NULL,
+                    worker_id TEXT NOT NULL, lease_generation INTEGER NOT NULL,
+                    execution_id TEXT NOT NULL, request_revision TEXT NOT NULL,
+                    phase TEXT NOT NULL, provider_id TEXT NOT NULL, model_id TEXT NOT NULL,
+                    role TEXT NOT NULL, request_digest TEXT NOT NULL, created_at TEXT NOT NULL
+                );
+                CREATE TABLE provider_invocation_events(
+                    event_id INTEGER PRIMARY KEY, attempt_id TEXT NOT NULL,
+                    occurred_at TEXT NOT NULL, event_type TEXT NOT NULL
                 );
             """)
         with sqlite3.connect(self.provider) as db:
@@ -61,7 +83,10 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
                 (task_id, status, worker, lease, 0, 0, retry),
             )
             db.execute(
-                "INSERT INTO queue_events(task_id,event_type) VALUES(?, 'enqueued')",
+                """INSERT INTO queue_events(
+                    task_id,event_type,actor_id,occurred_at,previous_status,new_status,
+                    attempt,reason,lease_generation
+                ) VALUES(?, 'enqueued','system','2026-12-29T00:00:00+00:00',NULL,'pending',0,NULL,0)""",
                 (task_id,),
             )
 
@@ -70,6 +95,10 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
             db.execute(
                 "INSERT INTO task_runs VALUES(?,?,?)",
                 (task_id, json.dumps({"phase": phase}), "[]"),
+            )
+            db.execute(
+                "INSERT INTO task_run_execution_identity VALUES(?,?,?,1)",
+                (task_id, "execution-" + task_id, "2026-12-29T00:00:00+00:00"),
             )
 
     def add_artifact(self, artifact_id="a1", task_id="task-1", role="SPECIALIST_ENGINEER",
@@ -98,9 +127,133 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
 
     def report(self, **kwargs):
         return inspect_task_resume_state(
-            self.queue, self.runs, self.provider,
+            self.queue, self.runs, self.provider, invocation_db=self.invocation,
             now=datetime(2026, 12, 19, tzinfo=timezone.utc), **kwargs,
         )
+
+
+    def add_invocation(self, attempt="attempt-1", task="task-1",
+                       execution_id="execution-task-1", phase="SPECIALIST_WORK",
+                       role="SPECIALIST_ENGINEER"):
+        with sqlite3.connect(self.queue) as db:
+            db.execute(
+                """UPDATE queued_tasks SET status='claimed',worker_id='worker-1',
+                   lease_until='2026-12-29T00:15:00+00:00',attempts=1,lease_generation=1
+                   WHERE task_id=?""", (task,),
+            )
+            db.execute(
+                """INSERT INTO queue_events(
+                    task_id,event_type,actor_id,occurred_at,previous_status,new_status,
+                    attempt,reason,lease_generation
+                ) VALUES(?,'claimed','worker-1','2026-12-29T00:00:00+00:00',
+                         'pending','claimed',1,NULL,1)""", (task,),
+            )
+        with sqlite3.connect(self.invocation) as db:
+            db.execute(
+                """INSERT INTO provider_invocation_dispatches
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (attempt, task, "worker-1", 1, execution_id, "a" * 64,
+                 phase, "fixture-provider", "fixture-model", role, "b" * 64,
+                 "2026-12-29T00:00:01+00:00"),
+            )
+            db.execute(
+                "INSERT INTO provider_invocation_events VALUES(1,?,?,?)",
+                (attempt, "2026-12-29T00:00:01+00:00", "dispatch_committed"),
+            )
+
+    def test_execution_identity_is_required_for_new_provider_dispatch(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider()
+        self.add_invocation()
+        with sqlite3.connect(self.runs) as db:
+            db.execute("DELETE FROM task_run_execution_identity WHERE task_id='task-1'")
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("provider_execution_identity_mismatch",
+                      {item["code"] for item in report["issues"]})
+
+    def test_provider_invocation_execution_identity_must_match_saved_run(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider()
+        self.add_invocation(execution_id="execution-from-another-run")
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["reason"], "cross_store_validation_failed")
+        self.assertIn("provider_execution_identity_mismatch",
+                      {item["code"] for item in report["issues"]})
+
+    def test_duplicate_execution_identity_across_runs_fails_closed(self):
+        self.add_task("task-1")
+        self.add_run("task-1")
+        self.add_task("task-2")
+        self.add_run("task-2")
+        with sqlite3.connect(self.runs) as db:
+            db.execute(
+                "UPDATE task_run_execution_identity SET execution_id='shared-execution' "
+                "WHERE task_id='task-1'"
+            )
+            db.execute(
+                "UPDATE task_run_execution_identity SET execution_id='shared-execution' "
+                "WHERE task_id='task-2'"
+            )
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("invalid_or_duplicate_execution_identity",
+                      {item["code"] for item in report["issues"]})
+
+
+    def test_provider_dispatch_worker_must_match_historical_queue_claim(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider()
+        self.add_invocation()
+        with sqlite3.connect(self.invocation) as db:
+            db.execute(
+                "UPDATE provider_invocation_dispatches SET worker_id='worker-other' "
+                "WHERE attempt_id='attempt-1'"
+            )
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("provider_dispatch_lease_mismatch",
+                      {item["code"] for item in report["issues"]})
+
+    def test_provider_dispatch_lease_generation_must_match_queue_claim(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider()
+        self.add_invocation()
+        with sqlite3.connect(self.invocation) as db:
+            db.execute(
+                "UPDATE provider_invocation_dispatches SET lease_generation=2 "
+                "WHERE attempt_id='attempt-1'"
+            )
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("provider_dispatch_lease_mismatch",
+                      {item["code"] for item in report["issues"]})
+
+    def test_historical_dispatch_remains_bound_to_original_lease_after_reclaim(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider()
+        self.add_invocation()
+        with sqlite3.connect(self.queue) as db:
+            db.execute(
+                """UPDATE queued_tasks SET worker_id='worker-2',
+                   lease_until='2026-12-29T00:30:00+00:00',attempts=2,lease_generation=2
+                   WHERE task_id='task-1'"""
+            )
+            db.execute(
+                """INSERT INTO queue_events(
+                    task_id,event_type,actor_id,occurred_at,previous_status,new_status,
+                    attempt,reason,lease_generation
+                ) VALUES('task-1','reclaimed','worker-2','2026-12-29T00:10:00+00:00',
+                         'claimed','claimed',2,NULL,2)"""
+            )
+        report = self.report()
+        self.assertTrue(report["ok"], report.get("issues"))
 
     def test_pending_without_provider_attempt_is_dispatchable(self):
         self.add_task()
@@ -253,7 +406,7 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
         def open_with_concurrent_update(path):
             nonlocal calls
             calls += 1
-            if calls == 4:
+            if calls == 5:
                 with sqlite3.connect(self.queue) as writer:
                     writer.execute(
                         "UPDATE queued_tasks SET status='blocked' WHERE task_id='task-1'"

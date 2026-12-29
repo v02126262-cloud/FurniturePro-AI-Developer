@@ -116,6 +116,7 @@ class LeaseHeartbeat:
     def __init__(
         self, db_path: str, task_id: str | LeaseClaim, worker_id: str | None = None,
         lease_seconds: int = 900, interval_seconds: float | None = None,
+        worker_registration=None, worker_stale_after_seconds: int | None = None,
     ):
         if not isinstance(lease_seconds, int) or isinstance(lease_seconds, bool) or not 30 <= lease_seconds <= 86_400:
             raise QueueError("lease_seconds must be between 30 and 86400.")
@@ -135,6 +136,16 @@ class LeaseHeartbeat:
             self.task_id = task_id
             self.worker_id = worker_id
         self.lease_seconds = lease_seconds
+        self.worker_registration = worker_registration
+        self.worker_stale_after_seconds = worker_stale_after_seconds
+        if worker_registration is not None and (self.claim is None
+                or getattr(worker_registration, "worker_id", None) != self.worker_id
+                or not isinstance(getattr(worker_registration, "generation", None), int)
+                or isinstance(getattr(worker_registration, "generation", None), bool)
+                or not isinstance(worker_stale_after_seconds, int)
+                or isinstance(worker_stale_after_seconds, bool)
+                or not 15 <= worker_stale_after_seconds <= 86_400):
+            raise QueueError("A valid worker registration is required for generation-fenced lease heartbeats.")
         self.interval_seconds = float(interval)
         self._stop = threading.Event()
         self._ready = threading.Event()
@@ -164,7 +175,9 @@ class LeaseHeartbeat:
                 try:
                     if self.claim is not None:
                         self.claim = queue.renew_claim(
-                            self.claim, lease_seconds=self.lease_seconds
+                            self.claim, lease_seconds=self.lease_seconds,
+                            worker_registration=self.worker_registration,
+                            worker_stale_after_seconds=self.worker_stale_after_seconds,
                         )
                     else:
                         queue.renew_lease(
@@ -395,6 +408,7 @@ class SQLiteTaskQueue:
         now: datetime | None = None,
         capabilities: tuple[str, ...] | frozenset[str] | list[str] | set[str] = (),
         roles: tuple[str, ...] | frozenset[str] | list[str] | set[str] = (),
+        worker_registration=None, worker_stale_after_seconds: int | None = None,
     ) -> QueuedTask | None:
         """Atomically claim oldest pending or expired task eligible for this worker."""
         if not isinstance(worker_id, str) or not worker_id.strip() or len(worker_id) > MAX_WORKER_ID_CHARS:
@@ -406,6 +420,27 @@ class SQLiteTaskQueue:
         lease = (moment + timedelta(seconds=lease_seconds)).isoformat()
         try:
             self._connection.execute("BEGIN IMMEDIATE")
+            if worker_registration is not None:
+                registered_id = getattr(worker_registration, "worker_id", None)
+                generation = getattr(worker_registration, "generation", None)
+                if (registered_id != worker_id or not isinstance(generation, int)
+                        or isinstance(generation, bool) or generation < 1
+                        or not isinstance(worker_stale_after_seconds, int)
+                        or isinstance(worker_stale_after_seconds, bool)
+                        or not 15 <= worker_stale_after_seconds <= 86_400):
+                    raise QueueError("A valid worker registration and stale timeout are required for fenced claiming.")
+                presence = self._connection.execute(
+                    "SELECT generation,state,last_seen_at FROM worker_presence WHERE worker_id=?",
+                    (worker_id,),
+                ).fetchone()
+                # Queue `now` may be a deterministic test/replay timestamp; process
+                # presence freshness must use the actual wall clock independently.
+                presence_now = datetime.now(timezone.utc)
+                cutoff = (presence_now - timedelta(seconds=worker_stale_after_seconds)).isoformat()
+                if (presence is None or presence["state"] != "active"
+                        or presence["generation"] != generation
+                        or presence["last_seen_at"] <= cutoff):
+                    raise QueueError("Worker Fleet registration was superseded or stale; task claim refused.")
             if (isinstance(capabilities, (str, bytes)) or isinstance(roles, (str, bytes))
                     or not isinstance(capabilities, (tuple, list, set, frozenset))
                     or not isinstance(roles, (tuple, list, set, frozenset))):
@@ -462,8 +497,17 @@ class SQLiteTaskQueue:
             self._connection.rollback()
             raise QueueError(f"Could not claim queued task: {type(exc).__name__}") from exc
 
-    def claim_next_fenced(self, worker_id: str, *, lease_seconds: int = 900, now: datetime | None = None, capabilities=(), roles=()) -> LeaseClaim | None:
-        task = self.claim_next(worker_id, lease_seconds=lease_seconds, now=now, capabilities=capabilities, roles=roles)
+    def claim_next_fenced(
+        self, worker_id: str, *, lease_seconds: int = 900,
+        now: datetime | None = None, capabilities=(), roles=(),
+        worker_registration=None, worker_stale_after_seconds: int | None = None,
+    ) -> LeaseClaim | None:
+        task = self.claim_next(
+            worker_id, lease_seconds=lease_seconds, now=now,
+            capabilities=capabilities, roles=roles,
+            worker_registration=worker_registration,
+            worker_stale_after_seconds=worker_stale_after_seconds,
+        )
         if task is None:
             return None
         return LeaseClaim(task.task_id, worker_id, task.lease_generation, task.lease_until)
@@ -484,6 +528,27 @@ class SQLiteTaskQueue:
             raise QueueError("The task lease expired; this worker must stop.")
         return row
 
+    def _require_worker_registration(
+        self, worker_id: str, registration, stale_after_seconds: int | None,
+    ) -> None:
+        if registration is None:
+            return
+        generation = getattr(registration, "generation", None)
+        if (getattr(registration, "worker_id", None) != worker_id
+                or not isinstance(generation, int) or isinstance(generation, bool)
+                or generation < 1 or not isinstance(stale_after_seconds, int)
+                or isinstance(stale_after_seconds, bool)
+                or not 15 <= stale_after_seconds <= 86_400):
+            raise QueueError("A valid Worker Fleet registration is required.")
+        row = self._connection.execute(
+            "SELECT generation,state,last_seen_at FROM worker_presence WHERE worker_id=?",
+            (worker_id,),
+        ).fetchone()
+        cutoff = (datetime.now(timezone.utc) - timedelta(seconds=stale_after_seconds)).isoformat()
+        if (row is None or row["generation"] != generation
+                or row["state"] != "active" or row["last_seen_at"] <= cutoff):
+            raise QueueError("Worker Fleet registration was superseded or stale; lease mutation refused.")
+
     def assert_claim(self, claim: LeaseClaim, *, now: datetime | None = None) -> QueuedTask:
         stamp = _utc(now).isoformat()
         try:
@@ -493,7 +558,11 @@ class SQLiteTaskQueue:
         except sqlite3.Error as exc:
             raise QueueError(f"Could not verify fenced claim: {type(exc).__name__}") from exc
 
-    def renew_claim(self, claim: LeaseClaim, *, lease_seconds: int = 900, now: datetime | None = None) -> LeaseClaim:
+    def renew_claim(
+        self, claim: LeaseClaim, *, lease_seconds: int = 900,
+        now: datetime | None = None, worker_registration=None,
+        worker_stale_after_seconds: int | None = None,
+    ) -> LeaseClaim:
         if not isinstance(lease_seconds, int) or isinstance(lease_seconds, bool) or not 30 <= lease_seconds <= 86_400:
             raise QueueError("lease_seconds must be between 30 and 86400.")
         moment = _utc(now); stamp = moment.isoformat()
@@ -501,6 +570,9 @@ class SQLiteTaskQueue:
         try:
             self._connection.execute("BEGIN IMMEDIATE")
             row = self._require_claim_row(claim, stamp)
+            self._require_worker_registration(
+                claim.worker_id, worker_registration, worker_stale_after_seconds,
+            )
             self._connection.execute(
                 "UPDATE queued_tasks SET lease_until=?,updated_at=? WHERE task_id=? AND lease_generation=?",
                 (lease, stamp, claim.task_id, claim.lease_generation),
@@ -514,13 +586,20 @@ class SQLiteTaskQueue:
             self._connection.rollback()
             raise QueueError(f"Could not renew fenced claim: {type(exc).__name__}") from exc
 
-    def finish_claim(self, claim: LeaseClaim, *, blocked: bool = False, reason: str | None = None, now: datetime | None = None) -> QueuedTask:
+    def finish_claim(
+        self, claim: LeaseClaim, *, blocked: bool = False,
+        reason: str | None = None, now: datetime | None = None,
+        worker_registration=None, worker_stale_after_seconds: int | None = None,
+    ) -> QueuedTask:
         status = QueueStatus.BLOCKED if blocked else QueueStatus.COMPLETED
         if reason is not None and (not isinstance(reason, str) or not reason.strip() or len(reason) > 1000):
             raise QueueError("reason must be non-empty text within 1000 characters when supplied.")
         stamp = _utc(now).isoformat()
         try:
             self._connection.execute("BEGIN IMMEDIATE")
+            self._require_worker_registration(
+                claim.worker_id, worker_registration, worker_stale_after_seconds,
+            )
             row = self._require_claim_row(claim, stamp)
             self._connection.execute(
                 "UPDATE queued_tasks SET status=?,updated_at=?,worker_id=NULL,lease_until=NULL WHERE task_id=? AND lease_generation=?",
@@ -539,6 +618,7 @@ class SQLiteTaskQueue:
         self, claim: LeaseClaim, *, failure_class: str,
         policy=None, now: datetime | None = None,
         minimum_delay_seconds: int = 0,
+        worker_registration=None, worker_stale_after_seconds: int | None = None,
     ):
         """Persist a fenced retry schedule or block a task requiring review."""
         from .retry_policy import RetryPolicy, decide_retry
@@ -549,6 +629,9 @@ class SQLiteTaskQueue:
             raise QueueError("policy must be a RetryPolicy.")
         try:
             self._connection.execute("BEGIN IMMEDIATE")
+            self._require_worker_registration(
+                claim.worker_id, worker_registration, worker_stale_after_seconds,
+            )
             row = self._require_claim_row(claim, stamp)
             try:
                 decision = decide_retry(
@@ -604,6 +687,7 @@ class SQLiteTaskQueue:
     def schedule_provider_failure(
         self, claim: LeaseClaim, failure, *,
         policy=None, now: datetime | None = None,
+        worker_registration=None, worker_stale_after_seconds: int | None = None,
     ):
         """Apply a provider failure only when its typed metadata proves retry safety."""
         from .providers import ProviderFailure
@@ -616,20 +700,26 @@ class SQLiteTaskQueue:
             return self.schedule_retry(
                 claim, failure_class="rate_limited", policy=policy, now=now,
                 minimum_delay_seconds=failure.retry_after_seconds or 0,
+                worker_registration=worker_registration,
+                worker_stale_after_seconds=worker_stale_after_seconds,
             )
         # A transport error can be labelled transient by a provider but still be
         # ambiguous. Never pass such a label to the retry policy as retryable.
         return self.schedule_retry(
             claim, failure_class="unknown", policy=policy, now=now,
+            worker_registration=worker_registration,
+            worker_stale_after_seconds=worker_stale_after_seconds,
         )
 
     def heartbeat(
         self, task_id: str, worker_id: str, *, lease_seconds: int = 900,
         interval_seconds: float | None = None,
+        worker_registration=None, worker_stale_after_seconds: int | None = None,
     ) -> LeaseHeartbeat:
         """Create a background renewer; use it as a context manager around provider work."""
         return LeaseHeartbeat(
-            self.db_path, task_id, worker_id, lease_seconds, interval_seconds
+            self.db_path, task_id, worker_id, lease_seconds, interval_seconds,
+            worker_registration, worker_stale_after_seconds,
         )
 
     def assert_lease(
@@ -730,16 +820,27 @@ class SQLiteTaskQueue:
             self._connection.rollback()
             raise QueueError(f"Could not update queued task: {type(exc).__name__}") from exc
 
-    def complete_claim(self, claim: LeaseClaim, *, now: datetime | None = None) -> QueuedTask:
-        """Complete a task only for the exact live claim generation."""
-        return self.finish_claim(claim, now=now)
+    def complete_claim(
+        self, claim: LeaseClaim, *, now: datetime | None = None,
+        worker_registration=None, worker_stale_after_seconds: int | None = None,
+    ) -> QueuedTask:
+        """Complete a task only for the exact live claim and worker generation."""
+        return self.finish_claim(
+            claim, now=now, worker_registration=worker_registration,
+            worker_stale_after_seconds=worker_stale_after_seconds,
+        )
 
     def block_claim(
         self, claim: LeaseClaim, *, reason: str | None = None,
-        now: datetime | None = None,
+        now: datetime | None = None, worker_registration=None,
+        worker_stale_after_seconds: int | None = None,
     ) -> QueuedTask:
-        """Block a task only for the exact live claim generation."""
-        return self.finish_claim(claim, blocked=True, reason=reason, now=now)
+        """Block a task only for the exact live claim and worker generation."""
+        return self.finish_claim(
+            claim, blocked=True, reason=reason, now=now,
+            worker_registration=worker_registration,
+            worker_stale_after_seconds=worker_stale_after_seconds,
+        )
 
     def requeue(
         self, task_id: str, actor_id: str, *, now: datetime | None = None,

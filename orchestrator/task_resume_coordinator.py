@@ -66,7 +66,8 @@ def _fail(reason: str, issues: list[dict[str, str]]) -> dict[str, object]:
 
 def inspect_task_resume_state(
     queue_db: str | Path, run_db: str | Path, provider_db: str | Path,
-    *, now: datetime | None = None, max_rows: int = 20_000,
+    *, invocation_db: str | Path | None = None,
+    now: datetime | None = None, max_rows: int = 20_000,
     max_items: int = 500,
 ) -> dict[str, object]:
     """Cross-check durable task, artifact, and provider histories without mutation."""
@@ -87,12 +88,20 @@ def inspect_task_resume_state(
         connections.append(runs)
         provider = _open_readonly(provider_db)
         connections.append(provider)
+        invocation = _open_readonly(invocation_db) if invocation_db is not None else None
+        if invocation is not None:
+            connections.append(invocation)
 
-        for label, connection, required in (
+        required_stores = [
             ("queue", queue, _QUEUE_TABLES),
             ("run_store", runs, _RUN_TABLES),
             ("provider_ledger", provider, _PROVIDER_TABLES),
-        ):
+        ]
+        if invocation is not None:
+            required_stores.append(("provider_invocation", invocation, {
+                "provider_invocation_dispatches", "provider_invocation_events",
+            }))
+        for label, connection, required in required_stores:
             if not required.issubset(_tables(connection)):
                 return _fail("missing_required_tables", [{
                     "code": "missing_tables",
@@ -103,7 +112,8 @@ def inspect_task_resume_state(
             "queue": {
                 "queued_tasks": {"task_id", "status", "worker_id", "lease_until", "attempts",
                                  "lease_generation", "next_attempt_at"},
-                "queue_events": {"event_id", "task_id", "event_type"},
+                "queue_events": {"event_id", "task_id", "event_type", "actor_id",
+                                 "occurred_at", "new_status", "attempt", "lease_generation"},
             },
             "run_store": {
                 "task_runs": {"task_id", "workflow_json", "assignments_json"},
@@ -115,7 +125,22 @@ def inspect_task_resume_state(
                 "provider_request_reconciliations": {"attempt_id", "resolution"},
             },
         }
-        for label, connection in (("queue", queue), ("run_store", runs), ("provider_ledger", provider)):
+        if "task_run_execution_identity" in _tables(runs):
+            required_columns["run_store"]["task_run_execution_identity"] = {
+                "task_id", "execution_id", "created_at", "identity_version",
+            }
+        if invocation is not None:
+            required_columns["provider_invocation"] = {
+                "provider_invocation_dispatches": {
+                    "attempt_id", "task_id", "lease_generation", "execution_id",
+                    "request_revision", "phase", "role",
+                },
+                "provider_invocation_events": {"event_id", "attempt_id", "event_type"},
+            }
+        integrity_stores = [("queue", queue), ("run_store", runs), ("provider_ledger", provider)]
+        if invocation is not None:
+            integrity_stores.append(("provider_invocation", invocation))
+        for label, connection in integrity_stores:
             integrity = [str(row[0]) for row in connection.execute("PRAGMA integrity_check")]
             if integrity != ["ok"]:
                 return _fail("sqlite_integrity_failed", [{
@@ -136,11 +161,17 @@ def inspect_task_resume_state(
 
         snapshots: dict[str, tuple[int, int, int, str]] = {}
         datasets = {}
-        for label, connection, table_a, table_b in (
+        snapshot_stores = [
             ("queue", queue, "queued_tasks", "queue_events"),
             ("run_store", runs, "task_runs", "artifacts"),
             ("provider_ledger", provider, "provider_request_events", "provider_request_reconciliations"),
-        ):
+        ]
+        if invocation is not None:
+            snapshot_stores.append((
+                "provider_invocation", invocation,
+                "provider_invocation_dispatches", "provider_invocation_events",
+            ))
+        for label, connection, table_a, table_b in snapshot_stores:
             count_a = int(connection.execute(f"SELECT COUNT(*) FROM {table_a}").fetchone()[0])
             count_b = int(connection.execute(f"SELECT COUNT(*) FROM {table_b}").fetchone()[0])
             if count_a + count_b > max_rows:
@@ -149,17 +180,49 @@ def inspect_task_resume_state(
                 }])
             rows_a = connection.execute(f"SELECT * FROM {table_a} ORDER BY rowid").fetchall()
             rows_b = connection.execute(f"SELECT * FROM {table_b} ORDER BY rowid").fetchall()
-            max_a = max((int(row[0]) for row in rows_a), default=0) if table_a != "queued_tasks" and table_a != "task_runs" else 0
-            max_b = max((int(row[0]) for row in rows_b), default=0) if table_b not in ("artifacts", "provider_request_reconciliations") else 0
+            max_a = max((int(row[0]) for row in rows_a), default=0) if table_a not in (
+                "queued_tasks", "task_runs", "provider_invocation_dispatches"
+            ) else 0
+            max_b = max((int(row[0]) for row in rows_b), default=0) if table_b not in (
+                "artifacts", "provider_request_reconciliations"
+            ) else 0
+            digest_tables = [(table_a, rows_a), (table_b, rows_b)]
+            if label == "run_store" and "task_run_execution_identity" in _tables(connection):
+                identity_snapshot = connection.execute(
+                    "SELECT task_id, execution_id, created_at, identity_version "
+                    "FROM task_run_execution_identity ORDER BY task_id"
+                ).fetchall()
+                digest_tables.append(("task_run_execution_identity", identity_snapshot))
             snapshots[label] = (
                 count_a, count_b, max_a + max_b,
-                _digest_rows((table_a, rows_a), (table_b, rows_b)),
+                _digest_rows(*digest_tables),
             )
             datasets[label] = (rows_a, rows_b)
 
         task_rows, queue_events = datasets["queue"]
         run_rows, artifact_rows = datasets["run_store"]
         provider_events, reconciliations = datasets["provider_ledger"]
+        identity_rows = []
+        identity_table_present = "task_run_execution_identity" in _tables(runs)
+        run_schema_version = int(runs.execute("PRAGMA user_version").fetchone()[0])
+        if run_schema_version >= 3 and not identity_table_present:
+            return _fail("execution_identity_schema_missing", [{
+                "code": "missing_execution_identity_table", "detail": "run_store",
+            }])
+        if identity_table_present:
+            identity_rows = runs.execute(
+                "SELECT task_id, execution_id, created_at, identity_version "
+                "FROM task_run_execution_identity ORDER BY task_id"
+            ).fetchall()
+        invocation_dispatches = []
+        invocation_events = []
+        if invocation is not None:
+            invocation_dispatches = invocation.execute(
+                "SELECT * FROM provider_invocation_dispatches ORDER BY attempt_id"
+            ).fetchall()
+            invocation_events = invocation.execute(
+                "SELECT * FROM provider_invocation_events ORDER BY event_id"
+            ).fetchall()
 
         issues: list[dict[str, str]] = []
         tasks: dict[str, sqlite3.Row] = {}
@@ -189,15 +252,47 @@ def inspect_task_resume_state(
                 issues.append({"code": "invalid_lease_or_retry_schedule", "detail": task_id})
             tasks[task_id] = row
 
+        queue_claims_by_task: dict[str, list[sqlite3.Row]] = {}
         for event in queue_events:
             if event["task_id"] not in tasks:
                 issues.append({"code": "orphan_queue_event", "detail": str(event["event_id"])})
+                continue
+            if event["event_type"] in ("claimed", "reclaimed"):
+                try:
+                    occurred = datetime.fromisoformat(event["occurred_at"])
+                    if (occurred.tzinfo is None or not isinstance(event["actor_id"], str)
+                            or not event["actor_id"].strip()
+                            or not isinstance(event["lease_generation"], int)
+                            or isinstance(event["lease_generation"], bool)
+                            or event["lease_generation"] <= 0
+                            or event["new_status"] != "claimed"):
+                        raise ValueError
+                    queue_claims_by_task.setdefault(event["task_id"], []).append(event)
+                except (TypeError, ValueError):
+                    issues.append({"code": "invalid_queue_claim_event", "detail": str(event["event_id"])[:80]})
         runs_by_task = {}
         for row in run_rows:
             task_id = row["task_id"]
             if task_id in runs_by_task or task_id not in tasks:
                 issues.append({"code": "orphan_or_duplicate_run", "detail": str(task_id)[:80]})
             runs_by_task[task_id] = row
+
+        identities_by_task: dict[str, str] = {}
+        seen_execution_ids: set[str] = set()
+        for row in identity_rows:
+            task_id, execution_id = row["task_id"], row["execution_id"]
+            if (not isinstance(task_id, str) or task_id not in runs_by_task
+                    or task_id in identities_by_task):
+                issues.append({"code": "orphan_or_duplicate_execution_identity", "detail": str(task_id)[:80]})
+                continue
+            if (not isinstance(execution_id, str) or not execution_id.strip()
+                    or execution_id in seen_execution_ids
+                    or row["identity_version"] != 1
+                    or not isinstance(row["created_at"], str) or not row["created_at"].strip()):
+                issues.append({"code": "invalid_or_duplicate_execution_identity", "detail": task_id[:80]})
+                continue
+            identities_by_task[task_id] = execution_id
+            seen_execution_ids.add(execution_id)
 
         artifacts_by_task: dict[str, list[sqlite3.Row]] = {}
         artifact_keys = set()
@@ -267,6 +362,62 @@ def inspect_task_resume_state(
                 "resolution": reconciliation_by_attempt.get(attempt_id)["resolution"]
                     if attempt_id in reconciliation_by_attempt else None,
             })
+
+        if invocation is not None:
+            provider_attempts: dict[str, tuple[str | None, str | None, str | None]] = {}
+            for event in provider_events:
+                provider_attempts[event["attempt_id"]] = (
+                    event["task_id"], event["phase"], event["role"],
+                )
+            invocation_events_by_attempt: dict[str, list[str]] = {}
+            for event in invocation_events:
+                invocation_events_by_attempt.setdefault(event["attempt_id"], []).append(event["event_type"])
+            seen_invocation_attempts: set[str] = set()
+            for dispatch in invocation_dispatches:
+                attempt_id = dispatch["attempt_id"]
+                task_id = dispatch["task_id"]
+                if attempt_id in seen_invocation_attempts or task_id not in tasks:
+                    issues.append({"code": "orphan_or_duplicate_invocation_dispatch", "detail": str(attempt_id)[:80]})
+                    continue
+                seen_invocation_attempts.add(attempt_id)
+                expected_execution = identities_by_task.get(task_id)
+                if expected_execution is None or dispatch["execution_id"] != expected_execution:
+                    issues.append({"code": "provider_execution_identity_mismatch", "detail": str(attempt_id)[:80]})
+                if provider_attempts.get(attempt_id) != (
+                    task_id, dispatch["phase"], dispatch["role"],
+                ):
+                    issues.append({"code": "provider_attempt_dispatch_mismatch", "detail": str(attempt_id)[:80]})
+                try:
+                    dispatch_time = datetime.fromisoformat(dispatch["created_at"])
+                    if dispatch_time.tzinfo is None:
+                        raise ValueError
+                    matching_claim = any(
+                        claim["actor_id"] == dispatch["worker_id"]
+                        and claim["lease_generation"] == dispatch["lease_generation"]
+                        and datetime.fromisoformat(claim["occurred_at"]) <= dispatch_time
+                        for claim in queue_claims_by_task.get(task_id, ())
+                    )
+                    if not matching_claim:
+                        issues.append({
+                            "code": "provider_dispatch_lease_mismatch",
+                            "detail": str(attempt_id)[:80],
+                        })
+                except (TypeError, ValueError):
+                    issues.append({
+                        "code": "invalid_provider_dispatch_lease_identity",
+                        "detail": str(attempt_id)[:80],
+                    })
+                lifecycle = invocation_events_by_attempt.get(attempt_id, [])
+                if not lifecycle or lifecycle[0] != "dispatch_committed" or len(lifecycle) > 3:
+                    issues.append({"code": "invalid_invocation_event_sequence", "detail": str(attempt_id)[:80]})
+                if lifecycle.count("child_started") > 1 or sum(
+                    value in {"response_received", "provider_rejected", "transport_error_unknown",
+                              "cancelled_unknown", "child_exit_unknown"} for value in lifecycle
+                ) > 1:
+                    issues.append({"code": "invalid_invocation_event_sequence", "detail": str(attempt_id)[:80]})
+            for attempt_id in invocation_events_by_attempt:
+                if attempt_id not in seen_invocation_attempts:
+                    issues.append({"code": "orphan_invocation_event", "detail": str(attempt_id)[:80]})
 
         if issues:
             return _fail("cross_store_validation_failed", issues)
@@ -353,19 +504,31 @@ def inspect_task_resume_state(
             })
 
         # Ensure none of the three stores changed while the independent snapshots were read.
-        for label, path in (("queue", queue_db), ("run_store", run_db), ("provider_ledger", provider_db)):
+        recheck_stores = [
+            ("queue", queue_db, ("queued_tasks", "queue_events")),
+            ("run_store", run_db, ("task_runs", "artifacts")),
+            ("provider_ledger", provider_db, ("provider_request_events", "provider_request_reconciliations")),
+        ]
+        if invocation_db is not None:
+            recheck_stores.append(("provider_invocation", invocation_db, (
+                "provider_invocation_dispatches", "provider_invocation_events",
+            )))
+        for label, path, tables in recheck_stores:
             check = _open_readonly(path)
             try:
-                table_a, table_b = {
-                    "queue": ("queued_tasks", "queue_events"),
-                    "run_store": ("task_runs", "artifacts"),
-                    "provider_ledger": ("provider_request_events", "provider_request_reconciliations"),
-                }[label]
+                table_a, table_b = tables
                 current_a = check.execute(f"SELECT * FROM {table_a} ORDER BY rowid").fetchall()
                 current_b = check.execute(f"SELECT * FROM {table_b} ORDER BY rowid").fetchall()
+                digest_tables = [(table_a, current_a), (table_b, current_b)]
+                if label == "run_store" and identity_table_present:
+                    identity_check = check.execute(
+                        "SELECT task_id, execution_id, created_at, identity_version "
+                        "FROM task_run_execution_identity ORDER BY task_id"
+                    ).fetchall()
+                    digest_tables.append(("task_run_execution_identity", identity_check))
                 current = (
                     len(current_a), len(current_b),
-                    _digest_rows((table_a, current_a), (table_b, current_b)),
+                    _digest_rows(*digest_tables),
                 )
                 if current != (snapshots[label][0], snapshots[label][1], snapshots[label][3]):
                     return _fail("store_changed_during_inspection", [{

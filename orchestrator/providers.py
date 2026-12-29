@@ -260,6 +260,16 @@ class ProviderGateway:
             raise ProviderError("A GenerationRequest is required.")
         if not isinstance(request.role, str) or not request.role.strip():
             raise ProviderError("Request role must be non-empty text.")
+
+        def require_live_request() -> None:
+            if request.lease_guard is not None:
+                try:
+                    request.lease_guard()
+                except Exception as exc:
+                    raise ProviderError(
+                        "The worker lease or process registration was lost; provider dispatch refused."
+                    ) from exc
+
         self.budget.reserve(request.prompt)
         if self.config.free_tier_only or self.config.require_verified_free_tier:
             try:
@@ -301,6 +311,7 @@ class ProviderGateway:
             )
             if request_attempt_id is not None else request
         )
+        require_live_request()
         try:
             raw_output = self.adapter.generate(adapter_request)
         except Exception as exc:

@@ -1,6 +1,9 @@
 import json
 import sqlite3
 import tempfile
+import subprocess
+import sys
+import textwrap
 from dataclasses import replace
 import unittest
 from pathlib import Path
@@ -211,6 +214,78 @@ class ResumableControllerTests(unittest.TestCase):
         self.assertEqual(resumed.completed_roles, (Role.TECHNICAL_LEAD.value,))
         self.assertEqual(next_adapter.calls, 1)
 
+    def test_process_crash_after_artifact_commit_before_handoff_journal_is_reconciled(self):
+        script = textwrap.dedent(
+            """
+            import json
+            import os
+            import sys
+            from orchestrator.agents import Role
+            from orchestrator.controller import execute_current_phase
+            import orchestrator.controller as controller
+            from orchestrator.dispatcher import create_run
+            from orchestrator.providers import ProviderConfig, ProviderGateway
+            from orchestrator.storage import SQLiteRunStore
+            from orchestrator.task_contract import TaskSpec
+
+            class LocalAdapter:
+                provider_id = "offline"
+                model_id = "fixture"
+                def generate(self, request):
+                    return json.dumps({
+                        "task_record": "Scope captured",
+                        "status_report": "Ready",
+                    })
+
+            store = SQLiteRunStore(sys.argv[1])
+            run = create_run(
+                TaskSpec("Create a bounded feature", "Demo", ("src/feature.py",)),
+                "resume-run-001",
+            )
+            controller._ensure_role_handoff = lambda *args: os._exit(41)
+            gateway = ProviderGateway(
+                ProviderConfig("offline", "fixture", free_tier_only=False),
+                LocalAdapter(),
+            )
+            execute_current_phase(run, gateway, store)
+            os._exit(42)
+            """
+        )
+        completed = subprocess.run(
+            [sys.executable, "-c", script, str(self.store.db_path)],
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(completed.returncode, 41, completed.stderr)
+
+        saved = self.store.load(self.run.task_id)
+        self.assertIsNotNone(saved)
+        self.assertEqual(len(saved.artifacts), 2)
+        from orchestrator.handoff_journal import SQLiteHandoffJournal, verify_handoff_journal
+        with SQLiteHandoffJournal(self.store.db_path) as journal:
+            self.assertEqual(journal.events(self.run.task_id), ())
+        self.assertTrue(verify_handoff_journal(self.store.db_path)["ok"])
+
+        # Advance after the crash, before the old phase's journal event is repaired.
+        planned = advance_run(saved, Phase.PLANNING)
+        self.store.save(planned)
+        recovery_gateway, adapter = make_gateway([lead_output()])
+        recovered = execute_current_phase(planned, recovery_gateway, self.store)
+        self.assertEqual(adapter.calls, 1)
+        self.assertEqual(recovered.completed_roles, (Role.TECHNICAL_LEAD.value,))
+        self.assertEqual(recovered.skipped_roles, ())
+        with SQLiteHandoffJournal(self.store.db_path) as journal:
+            events = journal.events(self.run.task_id)
+        self.assertEqual(len(events), 2)
+        self.assertEqual(
+            [(event["to_agent"], event["phase"]) for event in events],
+            [(Role.COORDINATOR.value, Phase.INTAKE.value),
+             (Role.TECHNICAL_LEAD.value, Phase.PLANNING.value)],
+        )
+        self.assertEqual(len(self.store.load(self.run.task_id).artifacts), 4)
+
     def test_resume_claimed_queue_task_renews_lease_and_resumes_saved_run(self):
         self.store.save(self.run)
         queue = SQLiteTaskQueue(Path(self.store.db_path))
@@ -374,6 +449,45 @@ class ResumableControllerTests(unittest.TestCase):
         finally:
             queue.close()
 
+
+    def test_worker_presence_loss_after_provider_response_prevents_artifact_persistence(self):
+        queue = SQLiteTaskQueue(Path(self.store.db_path))
+        approvals = SQLiteApprovalLedger(Path(self.store.db_path))
+        try:
+            self.store.save(self.run)
+            queue.enqueue(self.run.task_id, {
+                "task": self.run.spec.task,
+                "project": self.run.spec.project,
+                "allowed_paths": list(self.run.spec.allowed_paths),
+            })
+            approvals.record_decision(
+                self.run.task_id, ApprovalStage.INTAKE, "human-reviewer",
+                scope_fingerprint(self.run.spec), True,
+            )
+            claim = queue.claim_next_fenced("worker-presence-test")
+            gateway, adapter = make_gateway([coordinator_output()])
+            guard_calls = 0
+
+            def lose_worker_generation():
+                nonlocal guard_calls
+                guard_calls += 1
+                if guard_calls == 4:
+                    raise RuntimeError("Worker Fleet generation was superseded.")
+
+            with self.assertRaisesRegex(RuntimeError, "generation was superseded"):
+                resume_claimed_task(
+                    self.run.task_id, "worker-presence-test", gateway,
+                    queue, self.store, approvals, lease_claim=claim,
+                    worker_presence_guard=lose_worker_generation,
+                )
+            self.assertEqual(adapter.calls, 1)
+            self.assertEqual(self.store.load(self.run.task_id).artifacts, ())
+            self.assertEqual(queue.get(self.run.task_id).status, QueueStatus.CLAIMED)
+            self.assertEqual(guard_calls, 4)
+        finally:
+            approvals.close()
+            queue.close()
+
     def test_expired_claim_prevents_provider_output_from_being_persisted(self):
         gateway, adapter = make_gateway([coordinator_output()])
         guard_calls = 0
@@ -381,7 +495,7 @@ class ResumableControllerTests(unittest.TestCase):
         def lose_claim_after_provider_returns():
             nonlocal guard_calls
             guard_calls += 1
-            if guard_calls == 3:
+            if guard_calls == 4:
                 raise ControllerError("The queue claim was lost.")
 
         with self.assertRaises(ControllerError):
@@ -391,7 +505,7 @@ class ResumableControllerTests(unittest.TestCase):
         saved = self.store.load(self.run.task_id)
         self.assertEqual(adapter.calls, 1)
         self.assertEqual(saved.artifacts, ())
-        self.assertEqual(guard_calls, 3)
+        self.assertEqual(guard_calls, 4)
 
     def test_queued_task_requires_explicit_intake_approval_before_provider_call(self):
         queue = SQLiteTaskQueue(Path(self.store.db_path))

@@ -1,3 +1,4 @@
+import multiprocessing
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -10,7 +11,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from orchestrator.task_queue import QueueError, QueueStatus, SQLiteTaskQueue
+from orchestrator.task_queue import LeaseHeartbeat, QueueError, QueueStatus, SQLiteTaskQueue
 
 
 TASK = {
@@ -18,6 +19,40 @@ TASK = {
     "project": "AI Developer",
     "allowed_paths": ["orchestrator/feature.py", "tests/test_feature.py"],
 }
+
+
+
+def _claim_old_generation_process(db_path, registration, start_event, results):
+    from orchestrator.worker_fleet import WorkerRegistration
+    queue = SQLiteTaskQueue(db_path)
+    try:
+        if not start_event.wait(10):
+            results.put(("timeout", None))
+            return
+        try:
+            claim = queue.claim_next_fenced(
+                registration.worker_id,
+                worker_registration=registration,
+                worker_stale_after_seconds=30,
+            )
+            results.put(("claimed" if claim else "empty", claim.lease_generation if claim else None))
+        except QueueError:
+            results.put(("fenced", None))
+    finally:
+        queue.close()
+
+
+def _replace_worker_process(db_path, start_event, results):
+    from orchestrator.worker_fleet import SQLiteWorkerFleet
+    fleet = SQLiteWorkerFleet(db_path, stale_after_seconds=30)
+    try:
+        if not start_event.wait(10):
+            results.put(("timeout", None))
+            return
+        registration = fleet.register("worker-queue-race")
+        results.put(("registered", registration.generation))
+    finally:
+        fleet.close()
 
 
 class SQLiteTaskQueueTests(unittest.TestCase):
@@ -75,6 +110,139 @@ class SQLiteTaskQueueTests(unittest.TestCase):
                 reopened._connection.execute("PRAGMA integrity_check").fetchone()[0],
                 "ok",
             )
+
+
+    def test_old_generation_cannot_claim_during_cross_process_registration_race(self):
+        from orchestrator.worker_fleet import SQLiteWorkerFleet, WorkerRegistration
+
+        stale_time = datetime.now(timezone.utc) - timedelta(seconds=60)
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("process-generation-race", TASK)
+        fleet = SQLiteWorkerFleet(self.path, stale_after_seconds=30)
+        try:
+            old = fleet.register("worker-queue-race", now=stale_time)
+        finally:
+            fleet.close()
+
+        context = multiprocessing.get_context("spawn")
+        start_event = context.Event()
+        results = context.Queue()
+        old_claim = context.Process(
+            target=_claim_old_generation_process,
+            args=(str(self.path), old, start_event, results),
+        )
+        replacement = context.Process(
+            target=_replace_worker_process,
+            args=(str(self.path), start_event, results),
+        )
+        old_claim.start()
+        replacement.start()
+        start_event.set()
+        outcomes = [results.get(timeout=15) for _ in range(2)]
+        for process in (old_claim, replacement):
+            process.join(timeout=15)
+            self.assertEqual(process.exitcode, 0)
+        self.assertIn(("fenced", None), outcomes)
+        self.assertIn(("registered", 2), outcomes)
+        with SQLiteTaskQueue(self.path) as queue:
+            task = queue.get("process-generation-race")
+            self.assertEqual(task.status, QueueStatus.PENDING)
+            self.assertEqual(task.lease_generation, 0)
+            self.assertEqual(
+                [event.event_type for event in queue.events_for("process-generation-race")],
+                ["enqueued"],
+            )
+
+
+    def test_stale_worker_generation_cannot_renew_or_complete_same_lease(self):
+        from orchestrator.worker_fleet import SQLiteWorkerFleet
+
+        fleet = SQLiteWorkerFleet(self.path, stale_after_seconds=30)
+        queue = SQLiteTaskQueue(self.path)
+        try:
+            old = fleet.register("same-worker")
+            queue.enqueue("same-worker-task", TASK)
+            claim = queue.claim_next_fenced(
+                "same-worker", worker_registration=old,
+                worker_stale_after_seconds=30,
+            )
+            stale_stamp = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat()
+            fleet._connection.execute(
+                "UPDATE worker_presence SET last_seen_at=? WHERE worker_id=?",
+                (stale_stamp, "same-worker"),
+            )
+            fleet._connection.commit()
+            replacement = fleet.register("same-worker")
+            self.assertEqual(replacement.generation, old.generation + 1)
+
+            with self.assertRaisesRegex(QueueError, "superseded or stale"):
+                queue.renew_claim(
+                    claim, worker_registration=old,
+                    worker_stale_after_seconds=30,
+                )
+            with self.assertRaisesRegex(QueueError, "superseded or stale"):
+                queue.complete_claim(
+                    claim, worker_registration=old,
+                    worker_stale_after_seconds=30,
+                )
+            self.assertEqual(queue.get("same-worker-task").status, QueueStatus.CLAIMED)
+            self.assertNotIn(
+                "completed",
+                [event.event_type for event in queue.events_for("same-worker-task")],
+            )
+        finally:
+            queue.close()
+            fleet.close()
+
+    def test_background_lease_heartbeat_stops_after_worker_generation_takeover(self):
+        from orchestrator.worker_fleet import SQLiteWorkerFleet
+
+        fleet = SQLiteWorkerFleet(self.path, stale_after_seconds=30)
+        queue = SQLiteTaskQueue(self.path)
+        heartbeat = None
+        try:
+            old = fleet.register("heartbeat-worker")
+            queue.enqueue("heartbeat-generation-task", TASK)
+            claim = queue.claim_next_fenced(
+                "heartbeat-worker", worker_registration=old,
+                worker_stale_after_seconds=30,
+            )
+            heartbeat = LeaseHeartbeat(
+                str(self.path), claim, lease_seconds=60, interval_seconds=0.05,
+                worker_registration=old, worker_stale_after_seconds=30,
+            ).start()
+            time.sleep(0.08)
+            before_takeover = len([
+                event for event in queue.events_for("heartbeat-generation-task")
+                if event.event_type == "lease_renewed"
+            ])
+            self.assertGreaterEqual(before_takeover, 1)
+
+            stale_stamp = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat()
+            fleet._connection.execute(
+                "UPDATE worker_presence SET last_seen_at=? WHERE worker_id=?",
+                (stale_stamp, "heartbeat-worker"),
+            )
+            fleet._connection.commit()
+            replacement = fleet.register("heartbeat-worker")
+            self.assertEqual(replacement.generation, old.generation + 1)
+            time.sleep(0.15)
+
+            with self.assertRaises(QueueError):
+                heartbeat.require_live()
+            after_takeover = len([
+                event for event in queue.events_for("heartbeat-generation-task")
+                if event.event_type == "lease_renewed"
+            ])
+            self.assertEqual(after_takeover, before_takeover)
+        finally:
+            if heartbeat is not None:
+                try:
+                    heartbeat.stop()
+                except QueueError:
+                    pass
+            queue.close()
+            fleet.close()
 
     def test_claim_prefers_higher_priority_then_fifo_and_keeps_legacy_default(self):
         with SQLiteTaskQueue(self.path) as queue:

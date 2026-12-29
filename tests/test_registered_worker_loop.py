@@ -53,6 +53,53 @@ class RegisteredWorkerLoopTests(unittest.TestCase):
                 max_active_workers=1,
             )
 
+
+
+    def test_registered_loop_requires_shared_fleet_and_queue_database(self):
+        other_db = str(Path(self.temp.name) / "separate-fleet.sqlite3")
+        other_fleet = SQLiteWorkerFleet(other_db, stale_after_seconds=30)
+        try:
+            with self.assertRaisesRegex(WorkerError, "must share one SQLite database"):
+                run_registered_worker_loop(
+                    "worker-separate-db", NeverCalledGateway(), self.queue,
+                    self.store, self.approvals, other_fleet, max_iterations=1,
+                )
+            self.assertEqual(other_fleet.list_workers(), ())
+        finally:
+            other_fleet.close()
+
+    def test_registered_loop_passes_generation_guard_into_active_iteration(self):
+        from orchestrator.worker_fleet import WorkerFleetError
+
+        from orchestrator.worker import run_one_iteration
+        observed = []
+
+        self.queue.enqueue("generation-guard-task", {
+            "task": "Do not claim after process registration is superseded.",
+            "project": "AI Developer",
+            "allowed_paths": ["orchestrator/worker.py"],
+        })
+
+        def stale_runner(worker_id, gateway, queue, store, approvals, **kwargs):
+            guard = kwargs.get("worker_presence_guard")
+            self.assertTrue(callable(guard))
+            with self.fleet._connection:
+                self.fleet._connection.execute(
+                    "UPDATE worker_presence SET last_seen_at=? WHERE worker_id=?",
+                    ("2000-01-01T00:00:00+00:00", worker_id),
+                )
+            replacement = self.fleet.register(worker_id)
+            observed.append(replacement.generation)
+            # Simulate takeover in the narrow interval after the last in-process
+            # presence check but before the queue claim transaction begins.
+            kwargs["worker_presence_guard"] = lambda: None
+            with self.assertRaises(WorkerError):
+                run_one_iteration(
+                    worker_id, gateway, queue, store, approvals, **kwargs
+                )
+            self.assertEqual(queue.get("generation-guard-task").status.value, "pending")
+            raise WorkerError("stale worker fenced")
+
     def test_registered_loop_rejects_duplicate_live_worker_id(self):
         self.fleet.register("worker-duplicate")
         with self.assertRaises(WorkerError):

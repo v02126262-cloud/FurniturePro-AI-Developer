@@ -51,7 +51,10 @@ def _ensure_role_handoff(journal: SQLiteHandoffJournal, run: TaskRun, role) -> N
         }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
         for item in artifacts
     )
-    key = f"role:{run.task_id}:{run.workflow.phase.value}:{role.value}"
+    phase = artifacts[0].phase
+    if any(item.phase != phase for item in artifacts):
+        raise ControllerError("Saved role artifacts span multiple workflow phases.")
+    key = f"role:{run.task_id}:{phase.value}:{role.value}"
     existing = next(
         (item for item in journal.events(run.task_id)
          if item["idempotency_key"] == key),
@@ -60,7 +63,7 @@ def _ensure_role_handoff(journal: SQLiteHandoffJournal, run: TaskRun, role) -> N
     if existing is not None:
         if (existing["from_agent"] != "orchestrator"
                 or existing["to_agent"] != role.value
-                or existing["phase"] != run.workflow.phase.value
+                or existing["phase"] != phase.value
                 or tuple(existing["artifact_digests"]) != digests):
             raise ControllerError("Saved role handoff conflicts with its durable journal entry.")
         return
@@ -69,7 +72,7 @@ def _ensure_role_handoff(journal: SQLiteHandoffJournal, run: TaskRun, role) -> N
             task_id=run.task_id,
             from_agent="orchestrator",
             to_agent=role.value,
-            phase=run.workflow.phase.value,
+            phase=phase.value,
             artifact_digests=digests,
             idempotency_key=key,
             occurred_at=int(time.time()),
@@ -204,19 +207,26 @@ def execute_current_phase(
                 execution_id = identity_reader(current.task_id)
             except Exception as exc:
                 raise ControllerError("Persisted execution identity could not be read; refusing provider work.") from exc
+        # Reconcile every persisted role, including earlier phases, before
+        # any new provider call. A crash may have committed artifacts while
+        # leaving their handoff event absent; phase advancement must not hide it.
+        if journal is not None:
+            for assignment in current.assignments:
+                if not artifacts_for_role(current, assignment.role):
+                    continue
+                _ensure_role_handoff(journal, current, assignment.role)
+                if handoff_anchor is not None:
+                    try:
+                        verify_and_advance_handoff_anchor(
+                            handoff_anchor, store.db_path, anchor_journal_id,
+                        )
+                    except Exception as exc:
+                        raise ControllerError(
+                            "The external handoff checkpoint could not be advanced; refusing further provider work."
+                        ) from exc
+
         for role in current_assignments(current):
             if artifacts_for_role(current, role):
-                if journal is not None:
-                    _ensure_role_handoff(journal, current, role)
-                    if handoff_anchor is not None:
-                        try:
-                            verify_and_advance_handoff_anchor(
-                                handoff_anchor, store.db_path, anchor_journal_id,
-                            )
-                        except Exception as exc:
-                            raise ControllerError(
-                                "The external handoff checkpoint could not be advanced; refusing further provider work."
-                            ) from exc
                 skipped.append(role.value)
                 continue
             if lease_guard is not None:
@@ -393,6 +403,9 @@ def resume_claimed_task(
     lease_seconds: int = 900,
     now: datetime | None = None,
     lease_claim: LeaseClaim | None = None,
+    worker_presence_guard: Callable[[], None] | None = None,
+    worker_registration=None,
+    worker_stale_after_seconds: int | None = None,
     handoff_anchor: SignedHandoffAnchor | None = None,
     anchor_journal_id: str | None = None,
 ) -> PhaseExecution:
@@ -440,12 +453,19 @@ def resume_claimed_task(
     try:
         claim = queue.renew_claim(
             lease_claim, lease_seconds=lease_seconds, now=now,
+            worker_registration=worker_registration,
+            worker_stale_after_seconds=worker_stale_after_seconds,
         )
     except (QueueError, ValueError) as exc:
         raise ControllerError("The exact queue claim could not be renewed; provider work was not started.") from exc
 
+    if worker_presence_guard is not None and not callable(worker_presence_guard):
+        raise ControllerError("worker_presence_guard must be callable when supplied.")
+
     def require_live_claim() -> None:
         try:
+            if worker_presence_guard is not None:
+                worker_presence_guard()
             heartbeat.require_live()
             queue.assert_claim(claim)
         except QueueError as exc:
@@ -454,7 +474,9 @@ def resume_claimed_task(
             ) from exc
 
     with LeaseHeartbeat(
-        queue.db_path, claim, lease_seconds=lease_seconds
+        queue.db_path, claim, lease_seconds=lease_seconds,
+        worker_registration=worker_registration,
+        worker_stale_after_seconds=worker_stale_after_seconds,
     ) as heartbeat:
         return execute_current_phase(
             saved, gateway, store, approval_ledger, learning_ledger, learning_scope,
