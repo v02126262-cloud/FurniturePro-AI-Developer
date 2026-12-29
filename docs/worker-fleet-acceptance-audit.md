@@ -179,3 +179,46 @@ The controller's handoff digest now covers the provenance fields in addition to 
 **New artifact-to-request lineage for execution-identified runs:** PASS for the tested paths.  
 **Historical artifact provenance:** explicitly unknown, not reconstructed.  
 **Production acceptance:** NOT COMPLETE pending stacked PR integration, post-integration CI and operational validation.
+
+
+## Addendum: read-only cross-store verification of artifact provenance
+
+**Addendum date:** 2026-12-29  
+**Implementation:** PR #105, stacked on PR #104.  
+**Latest verified evidence:** corrected PR #105 head `3c681da`, CI #4056 — SUCCESS; 890 unit tests passed in 7.356s.
+
+### Recovery inspector checks
+
+For RunStore schema v4, the read-only recovery inspector now validates each provenance-bearing artifact against the durable execution identity and provider history:
+
+- Artifact `execution_id` must match the immutable execution identity for its task.
+- Artifact `request_revision` must be a lowercase SHA-256 digest.
+- When `attempt_id` is present, the provider usage ledger must contain that attempt with matching task, phase, role, provider and model context, and a `response_received` receipt.
+- When the same attempt also has an isolated invocation dispatch record, the inspector additionally compares execution ID, request revision, phase, role, provider and model.
+- Legacy artifacts whose provenance columns are all NULL remain explicitly unprovenanced. The inspector does not invent an attempt link for them.
+- Inspection remains read-only: it does not claim queue work, mutate artifacts, repair journals, resume tasks or retry providers.
+
+### Regression evidence
+
+| Scenario | Test | Result |
+|---|---|---|
+| Matching artifact, provider ledger and isolated invocation lineage | `test_artifact_provenance_is_cross_checked_against_provider_and_invocation` | Pass |
+| Artifact request revision differs from committed invocation | `test_artifact_request_revision_must_match_invocation_dispatch` | Pass; inspection fails closed |
+| Artifact references a missing provider attempt | `test_artifact_attempt_must_exist_in_provider_ledger` | Pass; inspection fails closed |
+| Legacy artifact without provenance remains readable | Existing saved-artifact and legacy fixture tests | Pass |
+
+CI #4056 passed all 890 tests. The initial CI #4055 failure was limited to legacy test fixture inserts still assuming the pre-v4 five-column artifact table and an eager assertion message; those fixtures were corrected and the full suite passed on the updated head.
+
+### Remaining boundaries
+
+- This cross-store check is available when the read-only inspector is given the relevant provider stores. It does not convert the separate SQLite databases into one atomic transaction.
+- Legacy artifacts remain historically unlinked. Their provenance is unknown and cannot be reconstructed from a content digest alone.
+- Provider telemetry is content-free; the inspector verifies identity and receipt metadata, not semantic correctness of the provider's text.
+- The local SHA-256 handoff chain is not a keyed signature. Privileged database rewrite/recomputation remains outside the protection boundary.
+- No live provider API calls were made. PR #105 remains Draft and unmerged; no changes to `main` or deployment were made.
+
+### Updated disposition
+
+**Artifact-to-provider lineage validation:** PASS for the tested schema-v4 and invocation-journal paths.  
+**Legacy provenance:** explicitly unknown.  
+**Production acceptance:** NOT COMPLETE pending stacked PR integration, post-integration CI and operational validation.
