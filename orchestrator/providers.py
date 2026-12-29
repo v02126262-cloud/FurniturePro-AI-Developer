@@ -154,6 +154,9 @@ class GenerationResult:
     output_chars: int
     input_tokens: int | None = None
     output_tokens: int | None = None
+    attempt_id: str | None = None
+    execution_id: str | None = None
+    request_revision: str | None = None
 
 
 class ModelAdapter(Protocol):
@@ -390,4 +393,7 @@ class ProviderGateway:
             output_chars=len(output),
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            attempt_id=request_attempt_id,
+            execution_id=request.execution_id,
+            request_revision=request.request_revision,
         )
