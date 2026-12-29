@@ -222,3 +222,39 @@ CI #4056 passed all 890 tests. The initial CI #4055 failure was limited to legac
 **Artifact-to-provider lineage validation:** PASS for the tested schema-v4 and invocation-journal paths.  
 **Legacy provenance:** explicitly unknown.  
 **Production acceptance:** NOT COMPLETE pending stacked PR integration, post-integration CI and operational validation.
+
+## Addendum: fenced lease, heartbeat, retry and completion race audit
+
+**Addendum date:** 2026-12-29  
+**Implementation:** PRs #114–#116 and #119–#121, stacked after the provider-failure/lease-expiry regressions.  
+**Latest verified evidence:** PR #121 Foundation CI #4078 — SUCCESS; 907 unit tests passed in 5.629s.
+
+### Concurrent transaction outcomes
+
+| Race ordering | Regression evidence | Expected/verified outcome |
+|---|---|---|
+| Reclaim commits before old heartbeat renewal | PR #114; test_stale_worker_heartbeat_cannot_renew_reclaimed_lease; PR #115; test_concurrent_reclaim_commits_before_stale_heartbeat_renewal | Old generation is rejected as superseded; replacement lease and journal remain unchanged |
+| Live heartbeat renewal commits before expiry reclaim | PR #116; test_inflight_fenced_heartbeat_renewal_prevents_stale_expiry_reclaim | Reclaim waits for the writer transaction, then observes the extended lease and does not steal it |
+| Safe provider retry commits before reclaim | PR #119; test_provider_retry_commit_prevents_reclaim_during_retry_delay | Reclaim waits, then respects next_attempt_at; task remains pending and is not claimed early |
+| Reclaim commits before stale provider failure | PR #120; test_concurrent_reclaim_fences_stale_provider_failure | Old claim is rejected; no retry timestamp or retry event is written |
+| Fenced completion commits before expiry reclaim | PR #121; test_inflight_fenced_completion_prevents_expired_lease_reclaim | Reclaim observes the terminal completed state and cannot reacquire the task |
+
+These tests deliberately pause the first operation after its in-transaction state/event update while it still owns SQLite's writer lock. The competing operation starts against the opposite wall-clock condition and must wait for commit before evaluating the authoritative row. This covers both relevant lock orderings for heartbeat/reclaim, plus provider retry/reclaim and completion/reclaim.
+
+### CI evidence and correction
+
+- PR #114 Foundation CI #4071 — SUCCESS.
+- PR #115 Foundation CI #4072 — SUCCESS.
+- PR #116 Foundation CI #4073 — SUCCESS.
+- An initial provider-retry race fixture in PR #117 failed CI #4074 because it attempted to schedule a retry after the original lease had already expired. The fixture violated the production lease contract; it was not treated as a production-code defect.
+- PR #117 was closed as superseded. The test was corrected in PR #119: provider failure is recorded while the lease is live (+20s), reclaim checks after the old expiry (+31s), and the retry remains delayed until at least +65s. Corrected CI #4076 — SUCCESS; 905 tests passed.
+- PR #118 was closed as superseded by the equivalent regression recreated on the corrected ancestry in PR #120. CI #4077 — SUCCESS; 906 tests passed.
+- PR #121 CI #4078 — SUCCESS; 907 tests passed.
+
+All regression cases use local SQLite fixtures and typed local provider-failure values; no live provider API calls are made. Each active PR in this addendum is a one-commit, one-file test change, stacked on the immediately preceding branch. PRs remain Draft and unmerged.
+
+### Updated disposition
+
+**Fenced single-host lease/heartbeat/retry/completion race coverage:** PASS for the tested transaction orderings and deterministic SQLite fixtures.  
+**Production acceptance:** NOT COMPLETE. This evidence does not establish multi-host SQLite safety, sustained contention/load behavior, or platform-native process containment outside the documented Linux boundary. Stacked PR review/integration, post-integration CI, operational backup/restore drills and deployment-environment validation remain outstanding. No changes to main or deployment were made.
+
