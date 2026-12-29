@@ -47,11 +47,25 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
         self._closed = False
         if not isinstance(db_path, (str, Path)) or not str(db_path).strip():
             raise DockerRecoveryPreflightAuditError("An explicit preflight audit database path is required.")
+        if str(db_path).strip().lower() == ":memory:":
+            raise DockerRecoveryPreflightAuditError(
+                "The Docker recovery preflight audit journal requires a durable file-backed database."
+            )
         try:
             self._db = sqlite3.connect(str(db_path), timeout=10)
             self._db.row_factory = sqlite3.Row
             self._db.execute("PRAGMA busy_timeout=10000")
-            self._db.execute("PRAGMA journal_mode=WAL")
+            journal_mode = self._db.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+            if str(journal_mode).lower() != "wal":
+                raise DockerRecoveryPreflightAuditError(
+                    "The Docker recovery preflight audit database must support WAL mode."
+                )
+            self._db.execute("PRAGMA synchronous=FULL")
+            synchronous = self._db.execute("PRAGMA synchronous").fetchone()[0]
+            if synchronous != 2:
+                raise DockerRecoveryPreflightAuditError(
+                    "The Docker recovery preflight audit database must use FULL synchronous durability."
+                )
             self._db.executescript("""
                 CREATE TABLE IF NOT EXISTS docker_recovery_preflight_events (
                     event_id INTEGER PRIMARY KEY AUTOINCREMENT,

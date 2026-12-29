@@ -455,6 +455,22 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
             ).fetchone()[0]
             self.assertEqual(count, 1)
 
+    def test_journal_rejects_in_memory_database_as_non_durable(self):
+        with self.assertRaisesRegex(DockerRecoveryPreflightAuditError, "file-backed"):
+            SQLiteDockerRecoveryPreflightAuditJournal(":memory:")
+
+    def test_journal_enforces_wal_and_full_synchronous_durability(self):
+        db_path = Path(self.temp.name) / "preflight-audit-durability.sqlite"
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            self.assertEqual(
+                journal._db.execute("PRAGMA journal_mode").fetchone()[0].lower(),
+                "wal",
+            )
+            self.assertEqual(
+                journal._db.execute("PRAGMA synchronous").fetchone()[0],
+                2,
+            )
+
     def test_journal_startup_fails_closed_on_non_sqlite_file_without_overwriting_it(self):
         db_path = Path(self.temp.name) / "preflight-audit-corrupt.sqlite"
         damaged = b"not-a-valid-sqlite-database\\x00\\xff"
