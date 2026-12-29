@@ -45,3 +45,8 @@ A separate read-only reconciliation layer now correlates only already-stopped Do
 ## Durable audit for queue-correlated Docker plans
 
 Queue-correlated dry-run plans can be persisted through a separate journal bridge. Candidate audit execution keys are derived from task ID, worker ID, task lease generation, and Worker Fleet registration generation, so separate attempts for the same task cannot collide. The append-only journal records the exact daemon/container identity, creation age, both observed generations, current database generations, worker-state/freshness evidence, reason, and stable plan fingerprint. Rejections are also recorded with deterministic synthetic audit identities. Journal reservation generations remain audit-only and are not task leases or Worker Fleet registrations; a terminal journal record means only that the evidence was persisted. No Docker action is invoked.
+
+
+## Live-container recovery assessment (no actions)
+
+A separate read-only assessment now classifies `created`, `running`, `paused`, and `restarting` app-owned containers against task and Worker Fleet generations. An exact, unexpired task lease plus the exact active/fresh worker registration is reported as currently owned. Expired, superseded, or stale fences are surfaced only as `approval_required` recommendations with exact daemon/container identity, both observed generations, current database generations, state, heartbeat evidence, and a stable fingerprint. Missing rows, malformed or future generations, inconsistent owners, and future timestamps fail closed. The plan always carries `requires_explicit_approval`, contains no actions, and never invokes Docker. This is not a stop/remove implementation or approval token.

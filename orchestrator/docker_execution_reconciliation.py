@@ -16,7 +16,10 @@ from typing import Mapping, Sequence
 from .docker_orphan_reconciliation import (
     DockerReconciliationPlan,
     ContainerInventoryItem,
+    APP_LABEL,
+    APP_NAMESPACE,
     EXECUTION_LABEL,
+    NAMESPACE_LABEL,
 )
 from .task_queue import QueueError, SQLiteTaskQueue
 
@@ -226,3 +229,188 @@ def plan_docker_execution_reconciliation(
         candidates=tuple(candidates), rejected=tuple(rejected),
         plan_fingerprint=digest, actions=(),
     )
+
+@dataclass(frozen=True)
+class RunningContainerAssessment:
+    container_id: str
+    created_at: int
+    age_seconds: int
+    state: str
+    task_id: str
+    worker_id: str
+    lease_generation: int
+    worker_registration_generation: int
+    current_task_generation: int
+    current_worker_generation: int
+    current_worker_state: str
+    worker_heartbeat_fresh: bool
+    reason: str
+
+
+@dataclass(frozen=True)
+class RunningContainerRejection:
+    container_id: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class RunningContainerRecoveryPlan:
+    daemon_id: str
+    dry_run: bool
+    active: tuple[RunningContainerAssessment, ...]
+    approval_required: tuple[RunningContainerAssessment, ...]
+    rejected: tuple[RunningContainerRejection, ...]
+    plan_fingerprint: str
+    requires_explicit_approval: bool = True
+    actions: tuple[str, ...] = ()
+
+
+def inspect_running_docker_execution_recovery(
+    inventory: Sequence[ContainerInventoryItem],
+    queue: SQLiteTaskQueue,
+    *,
+    expected_daemon_id: str,
+    now: datetime,
+    worker_stale_after_seconds: int = 90,
+    max_inventory: int = 100,
+    max_recommendations: int = 20,
+) -> RunningContainerRecoveryPlan:
+    """Classify live Docker containers; never stops, removes, or authorizes them."""
+    if not isinstance(queue, SQLiteTaskQueue):
+        raise DockerExecutionReconciliationError("A durable SQLiteTaskQueue is required.")
+    if not isinstance(expected_daemon_id, str) or not expected_daemon_id.strip():
+        raise DockerExecutionReconciliationError("A pinned Docker daemon identity is required.")
+    if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
+        raise DockerExecutionReconciliationError("A timezone-aware reconciliation time is required.")
+    if (not isinstance(worker_stale_after_seconds, int)
+            or isinstance(worker_stale_after_seconds, bool)
+            or not 15 <= worker_stale_after_seconds <= 86_400):
+        raise DockerExecutionReconciliationError("worker_stale_after_seconds is outside its permitted range.")
+    if (not isinstance(max_inventory, int) or isinstance(max_inventory, bool)
+            or not 1 <= max_inventory <= 100):
+        raise DockerExecutionReconciliationError("max_inventory is outside its permitted range.")
+    if (not isinstance(max_recommendations, int) or isinstance(max_recommendations, bool)
+            or not 1 <= max_recommendations <= 100):
+        raise DockerExecutionReconciliationError("max_recommendations is outside its permitted range.")
+    if not isinstance(inventory, Sequence) or isinstance(inventory, (str, bytes)) or len(inventory) > max_inventory:
+        raise DockerExecutionReconciliationError("A bounded Docker inventory is required.")
+    if any(not isinstance(item, ContainerInventoryItem) for item in inventory):
+        raise DockerExecutionReconciliationError("Inventory contains an unsupported record.")
+    if len({item.container_id for item in inventory}) != len(inventory):
+        raise DockerExecutionReconciliationError("Inventory contains duplicate container IDs.")
+
+    moment = now.astimezone(timezone.utc)
+    worker_cutoff = moment - timedelta(seconds=worker_stale_after_seconds)
+    active: list[RunningContainerAssessment] = []
+    approval_required: list[RunningContainerAssessment] = []
+    rejected: list[RunningContainerRejection] = []
+    live_states = {"created", "running", "paused", "restarting"}
+
+    for item in inventory:
+        if item.state not in live_states:
+            continue
+        cid = item.container_id
+        try:
+            if (not isinstance(cid, str) or not re.fullmatch(r"[0-9a-f]{64}", cid)
+                    or item.daemon_id != expected_daemon_id):
+                raise DockerExecutionReconciliationError("invalid_container_or_daemon_identity")
+            if not isinstance(item.labels, Mapping):
+                raise DockerExecutionReconciliationError("container_labels_invalid")
+            labels = dict(item.labels)
+            if labels.get(APP_LABEL) != "true" or labels.get(NAMESPACE_LABEL) != APP_NAMESPACE:
+                raise DockerExecutionReconciliationError("container_not_owned_by_application")
+            task_id = labels.get(APP_LABEL_PREFIX + "task-id")
+            worker_id = labels.get(APP_LABEL_PREFIX + "worker-id")
+            if not isinstance(task_id, str) or not _TASK_ID.fullmatch(task_id):
+                raise DockerExecutionReconciliationError("missing_or_invalid_task_id")
+            if labels.get(EXECUTION_LABEL) != task_id:
+                raise DockerExecutionReconciliationError("execution_id_task_id_mismatch")
+            if not isinstance(worker_id, str) or not _WORKER_ID.fullmatch(worker_id):
+                raise DockerExecutionReconciliationError("missing_or_invalid_worker_id")
+            lease_generation = _generation(labels, "lease-generation")
+            worker_generation = _generation(labels, "worker-registration-generation")
+            if isinstance(item.created_at, bool) or not isinstance(item.created_at, int):
+                raise DockerExecutionReconciliationError("invalid_container_creation_time")
+            age_seconds = int(moment.timestamp()) - item.created_at
+            if age_seconds < 0:
+                raise DockerExecutionReconciliationError("container_creation_time_is_in_future")
+
+            snapshot = queue.inspect_execution_ownership(task_id, worker_id)
+            if not snapshot.task_exists:
+                raise DockerExecutionReconciliationError("authoritative_task_row_missing")
+            if not snapshot.worker_exists:
+                raise DockerExecutionReconciliationError("authoritative_worker_row_missing")
+            if (not isinstance(snapshot.task_lease_generation, int)
+                    or isinstance(snapshot.task_lease_generation, bool)
+                    or snapshot.task_lease_generation < lease_generation):
+                raise DockerExecutionReconciliationError("container_lease_generation_is_ahead_of_queue")
+            if (not isinstance(snapshot.worker_generation, int)
+                    or isinstance(snapshot.worker_generation, bool)
+                    or snapshot.worker_generation < worker_generation):
+                raise DockerExecutionReconciliationError("container_worker_generation_is_ahead_of_registry")
+            if snapshot.worker_state not in {"active", "stopped", "stale"}:
+                raise DockerExecutionReconciliationError("invalid_worker_registry_state")
+            last_seen = _timestamp(snapshot.worker_last_seen_at)
+            if last_seen > moment:
+                raise DockerExecutionReconciliationError("worker_heartbeat_timestamp_is_in_future")
+            heartbeat_fresh = last_seen > worker_cutoff
+
+            exact_claim = (
+                snapshot.task_status == "claimed"
+                and snapshot.task_worker_id == worker_id
+                and snapshot.task_lease_generation == lease_generation
+            )
+            if snapshot.task_status == "claimed" and snapshot.task_lease_generation == lease_generation and snapshot.task_worker_id != worker_id:
+                raise DockerExecutionReconciliationError("same_generation_has_different_worker_owner")
+            if snapshot.task_status != "claimed" and (
+                snapshot.task_worker_id is not None or snapshot.task_lease_until is not None
+            ):
+                raise DockerExecutionReconciliationError("non_claimed_task_retains_lease_owner")
+
+            if exact_claim:
+                expiry = _timestamp(snapshot.task_lease_until)
+                if (expiry > moment and snapshot.worker_generation == worker_generation
+                        and snapshot.worker_state == "active" and heartbeat_fresh):
+                    reason = "exact_task_and_worker_generations_are_live"
+                    target = active
+                else:
+                    reason = "task_or_worker_fence_is_expired_or_superseded"
+                    target = approval_required
+            else:
+                reason = "container_generation_is_no_longer_the_current_task_claim"
+                target = approval_required
+
+            assessment = RunningContainerAssessment(
+                container_id=cid, created_at=item.created_at, age_seconds=age_seconds,
+                state=item.state, task_id=task_id, worker_id=worker_id,
+                lease_generation=lease_generation,
+                worker_registration_generation=worker_generation,
+                current_task_generation=snapshot.task_lease_generation,
+                current_worker_generation=snapshot.worker_generation,
+                current_worker_state=snapshot.worker_state,
+                worker_heartbeat_fresh=heartbeat_fresh, reason=reason,
+            )
+            if len(active) + len(approval_required) >= max_recommendations:
+                rejected.append(RunningContainerRejection(cid, "recommendation_limit_reached"))
+            else:
+                target.append(assessment)
+        except (DockerExecutionReconciliationError, QueueError) as exc:
+            reason = str(exc) if isinstance(exc, DockerExecutionReconciliationError) else "authoritative_queue_snapshot_unavailable"
+            rejected.append(RunningContainerRejection(cid if isinstance(cid, str) else "<invalid>", reason))
+
+    canonical = {
+        "daemon_id": expected_daemon_id,
+        "active": [assessment.__dict__ for assessment in active],
+        "approval_required": [assessment.__dict__ for assessment in approval_required],
+        "rejected": [rejection.__dict__ for rejection in rejected],
+    }
+    digest = hashlib.sha256(json.dumps(
+        canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+    ).encode("utf-8")).hexdigest()
+    return RunningContainerRecoveryPlan(
+        daemon_id=expected_daemon_id, dry_run=True,
+        active=tuple(active), approval_required=tuple(approval_required),
+        rejected=tuple(rejected), plan_fingerprint=digest,
+        requires_explicit_approval=True, actions=(),
+    )
+
