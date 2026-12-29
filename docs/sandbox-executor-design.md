@@ -58,3 +58,10 @@ A separate append-only approval ledger can record a human decision for one `stop
 
 
 The approval ledger also supports a single-use consumption reservation. Consumption is atomic against the latest approval, rejects expired/rejected/already-consumed decisions, and is itself append-only. A later fresh human approval can be consumed independently. A crash after consumption intentionally burns that approval and requires a new decision. This remains a reservation primitive only; the future action path must still revalidate the daemon, exact container state/labels, task lease, and Worker Fleet registration immediately before any mutation.
+
+
+## Final read-only Docker recovery preflight
+
+Before a future separately approved recovery action, the preflight bridge re-reads the pinned daemon identity and inspects the exact full container ID. It verifies the immutable creation timestamp, current live state, application namespace/ownership labels, task/worker IDs, and both generation labels against the approved assessment. It then obtains a fresh task+Worker Fleet ownership snapshot from SQLite, rejecting missing rows, generation/state/freshness drift, a renewed same-generation lease, ambiguous ownership, and malformed timestamps. Only after these checks does it consume the exact single-use approval. The result is an immutable evidence record with no Docker actions.
+
+This preflight does not create an atomic transaction across Docker Engine, the task queue, and the approval ledger. Queue ownership or container state can change immediately after the read. Therefore the result is not a reusable authorization token and cannot be treated as permission to mutate. Any future stop/remove path must perform a new final daemon/container/label/queue/worker/approval revalidation immediately before its Docker mutation, with the approval consumption bound to that exact attempt. No such mutation path is implemented here.
