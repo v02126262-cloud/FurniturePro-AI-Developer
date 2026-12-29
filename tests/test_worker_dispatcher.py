@@ -78,6 +78,41 @@ class WorkerDispatcherTests(unittest.TestCase):
         self.assertEqual(len(presence), 1)
         self.assertEqual(presence[0].state, "stopped")
 
+    def test_parallel_workers_honor_graceful_stop_and_release_registrations(self):
+        stop_barrier = threading.Barrier(2, timeout=10)
+
+        def stop_together():
+            stop_barrier.wait()
+            return True
+
+        report = run_worker_fleet_dispatch(
+            ["worker-a", "worker-b"], self.factory,
+            max_iterations_per_worker=3, max_parallel_workers=2,
+            heartbeat_interval_seconds=1, should_stop=stop_together,
+        )
+
+        self.assertEqual(report.workers_requested, 2)
+        self.assertEqual(report.workers_started, 2)
+        self.assertEqual(report.workers_succeeded, 2)
+        self.assertEqual(report.workers_failed, 0)
+        self.assertEqual(report.iterations, 0)
+        self.assertEqual(len(report.results), 2)
+        self.assertTrue(all(
+            result.report is not None
+            and result.report.stop_reason == "stop_requested"
+            and result.report.iterations == 0
+            for result in report.results
+        ))
+        self.assertTrue(all(closed for _, closed in self.created))
+
+        fleet = SQLiteWorkerFleet(self.db, stale_after_seconds=30)
+        try:
+            presence = sorted(fleet.list_workers(), key=lambda item: item.worker_id)
+        finally:
+            fleet.close()
+        self.assertEqual([item.worker_id for item in presence], ["worker-a", "worker-b"])
+        self.assertTrue(all(item.state == "stopped" for item in presence))
+
     def test_dispatch_rejects_non_callable_stop_signal(self):
         with self.assertRaises(DispatcherError):
             run_worker_fleet_dispatch(
