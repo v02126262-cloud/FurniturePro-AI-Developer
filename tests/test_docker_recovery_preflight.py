@@ -16,6 +16,11 @@ from orchestrator.docker_recovery_preflight import (
     DockerRecoveryPreflightError,
     consume_docker_recovery_preflight,
 )
+from orchestrator.docker_recovery_preflight_audit import (
+    DockerRecoveryPreflightAuditError,
+    SQLiteDockerRecoveryPreflightAuditJournal,
+    run_audited_docker_recovery_preflight,
+)
 from orchestrator.task_queue import SQLiteTaskQueue
 from orchestrator.worker_fleet import SQLiteWorkerFleet
 
@@ -249,6 +254,73 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
             self.preflight()
         self.assertEqual(self.probe.calls, [("daemon_info",), ("inspect_container", self.container_id)])
 
+
+
+    def test_audited_preflight_persists_success_and_is_idempotent(self):
+        attempt_id = "1" * 32
+        with SQLiteDockerRecoveryPreflightAuditJournal(
+            Path(self.temp.name) / "preflight-audit.sqlite"
+        ) as journal:
+            result, event = run_audited_docker_recovery_preflight(
+                self.plan, self.assessment, self.queue, self.probe, self.ledger,
+                journal, actor_id="recovery-operator", attempt_id=attempt_id,
+                now=self.now, worker_stale_after_seconds=90,
+            )
+            self.assertEqual(event.outcome, "success")
+            self.assertIsNone(event.reason)
+            self.assertEqual(event.scope_digest, self.scope.scope_digest)
+            self.assertEqual(journal.get(attempt_id), event)
+            replay = journal.record(
+                attempt_id=attempt_id, plan=self.plan, assessment=self.assessment,
+                outcome="success", now=self.now, result=result,
+            )
+            self.assertEqual(replay.event_id, event.event_id)
+            with self.assertRaises(DockerRecoveryPreflightAuditError):
+                journal.record(
+                    attempt_id=attempt_id, plan=self.plan, assessment=self.assessment,
+                    outcome="rejected", now=self.now, reason="different outcome",
+                )
+
+    def test_audited_preflight_persists_rejection_without_consuming_approval(self):
+        attempt_id = "2" * 32
+        changed_probe = FakeReadOnlyDockerProbe("substituted-daemon", self.inspection())
+        with SQLiteDockerRecoveryPreflightAuditJournal(
+            Path(self.temp.name) / "preflight-audit.sqlite"
+        ) as journal:
+            with self.assertRaises(DockerRecoveryPreflightError):
+                run_audited_docker_recovery_preflight(
+                    self.plan, self.assessment, self.queue, changed_probe, self.ledger,
+                    journal, actor_id="recovery-operator", attempt_id=attempt_id,
+                    now=self.now, worker_stale_after_seconds=90,
+                )
+            event = journal.get(attempt_id)
+            self.assertEqual(event.outcome, "rejected")
+            self.assertIn("daemon identity changed", event.reason)
+            self.assertEqual(event.scope_digest, self.scope.scope_digest)
+            self.assert_approval_unconsumed()
+
+    def test_preflight_audit_events_are_append_only(self):
+        attempt_id = "3" * 32
+        with SQLiteDockerRecoveryPreflightAuditJournal(
+            Path(self.temp.name) / "preflight-audit.sqlite"
+        ) as journal:
+            _, event = run_audited_docker_recovery_preflight(
+                self.plan, self.assessment, self.queue, self.probe, self.ledger,
+                journal, actor_id="recovery-operator", attempt_id=attempt_id,
+                now=self.now, worker_stale_after_seconds=90,
+            )
+            with self.assertRaises(Exception):
+                journal._db.execute(
+                    "UPDATE docker_recovery_preflight_events SET outcome='rejected' WHERE event_id=?",
+                    (event.event_id,),
+                )
+            journal._db.rollback()
+            with self.assertRaises(Exception):
+                journal._db.execute(
+                    "DELETE FROM docker_recovery_preflight_events WHERE event_id=?",
+                    (event.event_id,),
+                )
+            journal._db.rollback()
 
 if __name__ == "__main__":
     unittest.main()
