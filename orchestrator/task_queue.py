@@ -563,6 +563,9 @@ class SQLiteTaskQueue:
         if not isinstance(worker_registration, WorkerRegistration):
             raise QueueError("An exact WorkerRegistration is required.")
         if (worker_registration.worker_id != claim.worker_id
+                or not isinstance(worker_registration.generation, int)
+                or isinstance(worker_registration.generation, bool)
+                or worker_registration.generation < 1
                 or not isinstance(worker_stale_after_seconds, int)
                 or isinstance(worker_stale_after_seconds, bool)
                 or not 15 <= worker_stale_after_seconds <= 86_400):
