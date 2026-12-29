@@ -1156,7 +1156,7 @@ class WorkerIsolatedDispatchCrashTests(unittest.TestCase):
         heartbeat = FailedHeartbeat()
         try:
             with patch(
-                "orchestrator.worker._FleetHeartbeatThread",
+                "orchestrator.worker_fleet._FleetHeartbeatThread",
                 return_value=heartbeat,
             ):
                 with self.assertRaises(WorkerError):
