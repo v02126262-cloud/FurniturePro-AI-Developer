@@ -374,6 +374,40 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
         item = self.report()["items"][0]
         self.assertEqual(item["classification"], "scheduled_wait")
 
+    def test_orphan_provider_reconciliation_fails_closed(self):
+        self.add_task()
+        self.add_reconciliation(attempt="missing-attempt")
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "orphan_provider_reconciliation",
+            {item["code"] for item in report["issues"]},
+        )
+
+    def test_confirmed_not_received_conflicts_with_provider_response(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider(events=("started", "response_received"))
+        self.add_reconciliation(resolution="confirmed_not_received")
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "contradictory_provider_reconciliation",
+            {item["code"] for item in report["issues"]},
+        )
+
+    def test_confirmed_not_received_conflicts_with_provider_rejection(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider(events=("started", "provider_rejected"))
+        self.add_reconciliation(resolution="confirmed_not_received")
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "contradictory_provider_reconciliation",
+            {item["code"] for item in report["issues"]},
+        )
+
     def test_operator_confirmed_not_received_clears_ambiguous_attempt(self):
         self.add_task()
         self.add_run()
