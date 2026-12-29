@@ -220,6 +220,17 @@ class ProviderInvocationJournalTests(unittest.TestCase):
             "child_exit_unknown",
         )
 
+    def test_confirmed_provider_outcome_requires_child_start(self):
+        self.commit()
+        for event_type in ("response_received", "provider_rejected"):
+            with self.subTest(event_type=event_type):
+                with self.assertRaises(ValueError):
+                    self.journal.record_event("attempt-001", event_type)
+        self.assertEqual(
+            [row["event_type"] for row in self.journal.list_events("attempt-001")],
+            ["dispatch_committed"],
+        )
+
     def test_child_start_is_single_assignment(self):
         self.commit()
         self.journal.record_event("attempt-001", "child_started")

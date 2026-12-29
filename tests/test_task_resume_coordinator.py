@@ -255,6 +255,43 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
         report = self.report()
         self.assertTrue(report["ok"], report.get("issues"))
 
+    def test_inspector_rejects_provider_response_without_child_start(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider(events=("started", "response_received"))
+        self.add_invocation()
+        with sqlite3.connect(self.invocation) as db:
+            db.execute(
+                "INSERT INTO provider_invocation_events VALUES(2,?,?,?)",
+                ("attempt-1", "2026-12-29T00:00:02+00:00", "response_received"),
+            )
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "invalid_invocation_event_sequence",
+            {item["code"] for item in report["issues"]},
+        )
+
+    def test_inspector_rejects_child_start_recorded_after_terminal_event(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider(events=("started", "response_received"))
+        self.add_invocation()
+        with sqlite3.connect(self.invocation) as db:
+            db.executemany(
+                "INSERT INTO provider_invocation_events VALUES(?,?,?,?)",
+                [
+                    (2, "attempt-1", "2026-12-29T00:00:02+00:00", "response_received"),
+                    (3, "attempt-1", "2026-12-29T00:00:03+00:00", "child_started"),
+                ],
+            )
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "invalid_invocation_event_sequence",
+            {item["code"] for item in report["issues"]},
+        )
+
     def test_pending_without_provider_attempt_is_dispatchable(self):
         self.add_task()
         self.add_run()
