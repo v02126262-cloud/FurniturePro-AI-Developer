@@ -202,6 +202,32 @@ class WorkerFleetTests(unittest.TestCase):
             (current[0].generation, current[0].state), (2, "active")
         )
 
+    def test_stopped_worker_can_restart_with_new_generation_and_old_handle_is_fenced(self):
+        old = self.fleet.register("worker-restart", now=self.now)
+        self.fleet.stop(old, now=self.now + timedelta(seconds=1))
+
+        replacement = self.fleet.register(
+            "worker-restart", now=self.now + timedelta(seconds=2)
+        )
+        self.assertEqual(replacement.generation, old.generation + 1)
+
+        with self.assertRaises(WorkerFleetError):
+            self.fleet.heartbeat(old, now=self.now + timedelta(seconds=3))
+        with self.assertRaises(WorkerFleetError):
+            self.fleet.stop(old, now=self.now + timedelta(seconds=3))
+
+        presence = self.fleet.heartbeat(
+            replacement, now=self.now + timedelta(seconds=4)
+        )
+        self.assertEqual(
+            (presence.worker_id, presence.generation, presence.state),
+            ("worker-restart", replacement.generation, "active"),
+        )
+        current = self.fleet.list_workers(now=self.now + timedelta(seconds=4))
+        self.assertEqual(len(current), 1)
+        self.assertEqual(current[0].generation, replacement.generation)
+        self.assertEqual(current[0].state, "active")
+
     def test_invalid_global_capacity_is_rejected(self):
         with self.assertRaises(WorkerFleetError):
             self.fleet.register("worker-a", max_active_workers=True)
