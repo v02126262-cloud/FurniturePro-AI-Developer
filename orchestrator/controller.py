@@ -404,6 +404,8 @@ def resume_claimed_task(
     now: datetime | None = None,
     lease_claim: LeaseClaim | None = None,
     worker_presence_guard: Callable[[], None] | None = None,
+    worker_registration=None,
+    worker_stale_after_seconds: int | None = None,
     handoff_anchor: SignedHandoffAnchor | None = None,
     anchor_journal_id: str | None = None,
 ) -> PhaseExecution:
@@ -451,6 +453,8 @@ def resume_claimed_task(
     try:
         claim = queue.renew_claim(
             lease_claim, lease_seconds=lease_seconds, now=now,
+            worker_registration=worker_registration,
+            worker_stale_after_seconds=worker_stale_after_seconds,
         )
     except (QueueError, ValueError) as exc:
         raise ControllerError("The exact queue claim could not be renewed; provider work was not started.") from exc
@@ -470,7 +474,9 @@ def resume_claimed_task(
             ) from exc
 
     with LeaseHeartbeat(
-        queue.db_path, claim, lease_seconds=lease_seconds
+        queue.db_path, claim, lease_seconds=lease_seconds,
+        worker_registration=worker_registration,
+        worker_stale_after_seconds=worker_stale_after_seconds,
     ) as heartbeat:
         return execute_current_phase(
             saved, gateway, store, approval_ledger, learning_ledger, learning_scope,
