@@ -145,7 +145,16 @@ def execute_current_role(
     if any(not isinstance(value, str) or not value.strip() for value in outputs.values()):
         raise EngineError("Every agent output value must be non-empty text.")
     try:
-        updated = record_role_outputs(run, role, outputs)
+        updated = record_role_outputs(
+            run, role, outputs,
+            provenance={
+                "execution_id": result.execution_id,
+                "request_revision": result.request_revision,
+                "attempt_id": result.attempt_id,
+                "provider_id": result.provider_id,
+                "model_id": result.model_id,
+            },
+        )
     except DispatchError as exc:
         raise EngineError(str(exc)) from exc
     return AgentExecution(run=updated, result=result, role=role)
