@@ -67,7 +67,10 @@
 - [x] Write the trusted executor security contract and failure semantics.
 - [x] Add a bounded process supervisor with aggregate output accounting, wall-clock deadline, terminate/kill escalation, and fake-adapter tests.
 - [ ] Close host path TOCTOU races through private workspace staging or a trusted exclusive workspace lock.
-- [ ] Add a trusted OS process adapter and Docker launcher with rootless-daemon/image preflight, container-ID tracking, and independently enforced limits.
+- [x] Implement the POSIX subprocess adapter and Docker container lifecycle controller with bounded process supervision, rootless-daemon/image preflight, container-ID tracking, and offline fake-backend tests.
+- [ ] Add OS-owned parent-death containment/reaping for host processes; POSIX process groups do not terminate automatically when their supervisor exits unexpectedly.
+- [ ] Add restart-time Docker orphan reconciliation with an explicitly approved cleanup action; the current inventory planner is read-only and dry-run only.
+- [ ] Exercise the Docker lifecycle and cleanup workflow against a real, operator-controlled rootless Docker daemon.
 - [ ] Add isolated workspaces, default-deny networking, and explicit execution approval enforcement.
 
 ## Stage 5 — quality and evaluation
