@@ -1,12 +1,14 @@
 import multiprocessing
 import sqlite3
 import tempfile
+import threading
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from orchestrator.worker_fleet import (
-    SQLiteWorkerFleet, WorkerFleetError, WorkerRegistration,
+    SQLiteWorkerFleet, WorkerFleetError, WorkerRegistration, _FleetHeartbeatThread,
 )
 
 
@@ -368,6 +370,52 @@ class WorkerFleetTests(unittest.TestCase):
             )
         finally:
             blocker.close()
+
+    def test_heartbeat_shutdown_waits_for_inflight_heartbeat_and_closes_registry(self):
+        heartbeat_entered = threading.Event()
+        release_heartbeat = threading.Event()
+        registry_closed = threading.Event()
+
+        class BlockingRegistry:
+            def __init__(self, db_path, *, stale_after_seconds):
+                self.db_path = db_path
+                self.stale_after_seconds = stale_after_seconds
+
+            def heartbeat(self, registration):
+                heartbeat_entered.set()
+                if not release_heartbeat.wait(timeout=5):
+                    raise AssertionError("test did not release in-flight heartbeat")
+
+            def close(self):
+                registry_closed.set()
+
+        heartbeat = _FleetHeartbeatThread(
+            self.db, WorkerRegistration("worker-shutdown", 1),
+            stale_after_seconds=30, interval_seconds=0.01,
+        )
+        stop_started = threading.Event()
+        stop_errors = []
+
+        def stop_heartbeat():
+            stop_started.set()
+            try:
+                heartbeat.stop()
+            except Exception as exc:
+                stop_errors.append(exc)
+
+        with patch("orchestrator.worker_fleet.SQLiteWorkerFleet", BlockingRegistry):
+            heartbeat.start()
+            self.assertTrue(heartbeat_entered.wait(timeout=2))
+            stopper = threading.Thread(target=stop_heartbeat)
+            stopper.start()
+            self.assertTrue(stop_started.wait(timeout=2))
+            release_heartbeat.set()
+            stopper.join(timeout=5)
+
+        self.assertFalse(stopper.is_alive())
+        self.assertEqual(stop_errors, [])
+        self.assertTrue(registry_closed.is_set())
+        self.assertFalse(heartbeat._thread.is_alive())
 
     def test_invalid_global_capacity_is_rejected(self):
         with self.assertRaises(WorkerFleetError):
