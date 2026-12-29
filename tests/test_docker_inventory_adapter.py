@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from orchestrator.docker_inventory_adapter import (
     DockerInventoryAdapterError,
     build_docker_inventory,
+    build_docker_reconciliation_plan,
 )
 
 
@@ -164,6 +165,33 @@ class DockerInventoryAdapterTests(unittest.TestCase):
                 build_docker_inventory(
                     probe, expected_daemon_id="daemon-A", max_inventory=limit
                 )
+
+
+    def test_composes_inventory_with_stopped_only_dry_run_planner(self):
+        probe = self.probe()
+        plan = build_docker_reconciliation_plan(
+            probe, expected_daemon_id="daemon-A",
+            now_epoch=self.created + 7200,
+        )
+        self.assertEqual(len(plan.candidates), 1)
+        self.assertEqual(plan.candidates[0].container_id, self.container_id)
+        self.assertEqual(plan.candidates[0].execution_id, "exec-123")
+        self.assertTrue(plan.dry_run)
+        self.assertEqual(plan.actions, ())
+
+    def test_composed_plan_rejects_running_container_without_actions(self):
+        probe = self.probe()
+        probe.summary = dict(self.summary, State="running")
+        probe.summaries = [probe.summary]
+        probe.inspect = dict(self.inspect, State={"Status": "running"})
+        probe.inspected[self.container_id] = probe.inspect
+        plan = build_docker_reconciliation_plan(
+            probe, expected_daemon_id="daemon-A",
+            now_epoch=self.created + 7200,
+        )
+        self.assertEqual(plan.candidates, ())
+        self.assertEqual(plan.rejected[0].reason, "container_not_stopped")
+        self.assertEqual(plan.actions, ())
 
 
 if __name__ == "__main__":
