@@ -570,6 +570,10 @@ def resume_claimed_task(
             saved, gateway, store, approval_ledger, learning_ledger, learning_scope,
             lease_guard=require_live_claim,
             lease_owner=(queue.db_path, worker_id), lease_claim=claim,
+            fenced_persist=lambda current: store.save_if_claim_owned(
+                current, queue.db_path, claim, worker_registration=worker_registration,
+                worker_stale_after_seconds=worker_stale_after_seconds,
+            ),
             handoff_anchor=handoff_anchor, anchor_journal_id=anchor_journal_id,
         )
 
