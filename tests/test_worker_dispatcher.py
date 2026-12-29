@@ -1,11 +1,13 @@
+import multiprocessing
 import tempfile
 import threading
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from orchestrator.approvals import SQLiteApprovalLedger
 from orchestrator.storage import SQLiteRunStore
-from orchestrator.task_queue import SQLiteTaskQueue
+from orchestrator.task_queue import LeaseClaim, QueueError, SQLiteTaskQueue
 from orchestrator.worker import WorkerIteration
 from orchestrator.worker_dispatcher import (
     DispatcherError, WorkerRuntime, run_worker_fleet_dispatch,
@@ -16,6 +18,65 @@ from orchestrator.worker_fleet import SQLiteWorkerFleet
 class NeverCalledGateway:
     def generate(self, request):
         raise AssertionError("Idle workers must not call providers.")
+
+
+def _crash_dispatcher_after_claim(db_path, marker_path):
+    """Run the real dispatcher, claim one task, then die without cleanup."""
+    import os
+    import orchestrator.worker_dispatcher as dispatcher
+    from orchestrator.approvals import SQLiteApprovalLedger
+    from orchestrator.storage import SQLiteRunStore
+    from orchestrator.task_queue import SQLiteTaskQueue
+    from orchestrator.worker import run_registered_worker_loop
+    from orchestrator.worker_dispatcher import WorkerRuntime
+    from orchestrator.worker_fleet import SQLiteWorkerFleet
+
+    def runtime_factory(worker_id):
+        queue = SQLiteTaskQueue(db_path)
+        store = SQLiteRunStore(db_path)
+        approvals = SQLiteApprovalLedger(db_path)
+        fleet = SQLiteWorkerFleet(db_path, stale_after_seconds=30)
+
+        def close():
+            fleet.close()
+            approvals.close()
+            store.close()
+            queue.close()
+
+        return WorkerRuntime(
+            NeverCalledGateway(), queue, store, approvals, fleet, close
+        )
+
+    def crash_iteration(worker_id, gateway, queue, store, approvals, **kwargs):
+        claim = queue.claim_next_fenced(
+            worker_id,
+            lease_seconds=60,
+            worker_registration=kwargs["worker_registration"],
+            worker_stale_after_seconds=kwargs["worker_stale_after_seconds"],
+        )
+        if claim is None:
+            os._exit(25)
+        stamp = datetime.now(timezone.utc).isoformat()
+        with open(marker_path, "w", encoding="ascii") as marker:
+            marker.write(
+                f"{claim.task_id} {claim.worker_id} {claim.lease_generation} "
+                f"{claim.lease_until} {stamp}"
+            )
+            marker.flush()
+            os.fsync(marker.fileno())
+        os._exit(26)
+
+    def crash_registered_loop(*args, **kwargs):
+        kwargs["iteration_runner"] = crash_iteration
+        return run_registered_worker_loop(*args, **kwargs)
+
+    dispatcher.run_registered_worker_loop = crash_registered_loop
+    dispatcher.run_worker_fleet_dispatch(
+        ["worker-dispatcher-crash"], runtime_factory,
+        max_iterations_per_worker=1,
+        max_parallel_workers=1,
+        heartbeat_interval_seconds=1,
+    )
 
 
 class WorkerDispatcherTests(unittest.TestCase):
@@ -269,6 +330,108 @@ class WorkerDispatcherTests(unittest.TestCase):
                 max_iterations_per_worker=1, max_parallel_workers=1,
                 worker_profiles={"worker-a": WorkerCapabilityProfile("other", frozenset())},
             )
+
+    def test_dispatcher_process_crash_restarts_with_durable_queue_and_fenced_reclaim(self):
+        queue = SQLiteTaskQueue(self.db)
+        task_data = {
+            "task": "Implement a bounded feature",
+            "project": "AI Developer",
+            "allowed_paths": ["orchestrator/feature.py", "tests/test_feature.py"],
+        }
+        queue.enqueue("dispatcher-crash-task", task_data)
+        queue.close()
+
+        marker = str(Path(self.temp.name) / "dispatcher-crash.txt")
+        context = multiprocessing.get_context("spawn")
+        process = context.Process(
+            target=_crash_dispatcher_after_claim,
+            args=(self.db, marker),
+        )
+        process.start()
+        process.join(timeout=20)
+        self.assertFalse(process.is_alive(), "crashed dispatcher subprocess did not exit")
+        self.assertEqual(process.exitcode, 26)
+
+        with open(marker, encoding="ascii") as source:
+            task_id, worker_id, generation_text, lease_until, crashed_at_text = source.read().split()
+        crashed_at = datetime.fromisoformat(crashed_at_text)
+        old_claim = LeaseClaim(task_id, worker_id, int(generation_text), lease_until)
+        self.assertEqual((task_id, worker_id, old_claim.lease_generation),
+                         ("dispatcher-crash-task", "worker-dispatcher-crash", 1))
+
+        fleet = SQLiteWorkerFleet(self.db, stale_after_seconds=30)
+        queue = SQLiteTaskQueue(self.db)
+        try:
+            # Advance the durable clocks deterministically rather than sleeping.
+            replacement = fleet.register(
+                worker_id, now=crashed_at + timedelta(seconds=31),
+            )
+            # Worker presence expires first (30s), but the original task lease
+            # remains live for 60s. A replacement registration alone cannot reclaim it.
+            early_claim = queue.claim_next_fenced(
+                worker_id, lease_seconds=30,
+                now=crashed_at + timedelta(seconds=31),
+                worker_registration=replacement,
+                worker_stale_after_seconds=30,
+            )
+            self.assertIsNone(early_claim)
+            self.assertEqual(queue.get(task_id).lease_generation, 1)
+            self.assertEqual(queue.get(task_id).attempts, 1)
+
+            # Keep the replacement process registration live while the separate
+            # task-lease clock reaches its expiry.
+            fleet.heartbeat(replacement, now=crashed_at + timedelta(seconds=60))
+            reclaimed = queue.claim_next_fenced(
+                worker_id, lease_seconds=30,
+                now=crashed_at + timedelta(seconds=61),
+                worker_registration=replacement,
+                worker_stale_after_seconds=30,
+            )
+            self.assertIsNotNone(reclaimed)
+            self.assertEqual(reclaimed.task_id, task_id)
+            self.assertEqual(reclaimed.lease_generation, 2)
+            self.assertEqual(queue.get(task_id).attempts, 2)
+            with self.assertRaises(QueueError):
+                queue.finish_claim(old_claim, now=crashed_at + timedelta(seconds=62))
+            self.assertEqual(
+                [event.event_type for event in queue.events_for(task_id)],
+                ["enqueued", "claimed", "reclaimed"],
+            )
+            fleet.stop(replacement, now=crashed_at + timedelta(seconds=62))
+        finally:
+            queue.close()
+            fleet.close()
+
+        # The real dispatcher can now restart under the same ID. The reclaimed
+        # lease is still live, so it must not execute the task a second time.
+        report = run_worker_fleet_dispatch(
+            [worker_id], self.factory,
+            max_iterations_per_worker=1, max_parallel_workers=1,
+            heartbeat_interval_seconds=1,
+            idle_sleep_seconds=0.01, max_idle_sleep_seconds=0.02,
+        )
+        self.assertEqual(report.workers_started, 1)
+        self.assertEqual(report.workers_succeeded, 1)
+        self.assertEqual(report.workers_failed, 0)
+        self.assertEqual(report.iterations, 1)
+        self.assertEqual(report.idle, 1)
+        self.assertTrue(all(closed for _, closed in self.created))
+        with SQLiteTaskQueue(self.db) as reopened:
+            self.assertEqual(reopened.get(task_id).lease_generation, 2)
+            self.assertEqual(reopened.get(task_id).attempts, 2)
+            self.assertEqual(
+                [event.event_type for event in reopened.events_for(task_id)],
+                ["enqueued", "claimed", "reclaimed"],
+            )
+        reopened_fleet = SQLiteWorkerFleet(self.db, stale_after_seconds=30)
+        try:
+            presence = reopened_fleet.list_workers()
+        finally:
+            reopened_fleet.close()
+        self.assertEqual(len(presence), 1)
+        self.assertEqual(presence[0].generation, 3)
+        self.assertEqual(presence[0].state, "stopped")
+
 
 if __name__ == "__main__":
     unittest.main()
