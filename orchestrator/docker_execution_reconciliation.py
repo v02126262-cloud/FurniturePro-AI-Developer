@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import re
-from typing import Sequence
+from typing import Mapping, Sequence
 
 from .docker_orphan_reconciliation import (
     DockerReconciliationPlan,
@@ -122,7 +122,9 @@ def plan_docker_execution_reconciliation(
     rejected: list[DockerLeaseRejection] = []
     for stopped in stopped_plan.candidates:
         item = by_id.get(stopped.container_id)
-        if item is None or item.daemon_id != stopped_plan.daemon_id:
+        if (item is None or item.daemon_id != stopped_plan.daemon_id
+                or not isinstance(item.container_id, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", item.container_id)):
             rejected.append(DockerLeaseRejection(stopped.container_id, "inventory_record_missing_or_daemon_mismatch"))
             continue
         if item.state not in {"exited", "dead"}:
@@ -131,6 +133,9 @@ def plan_docker_execution_reconciliation(
         actual_age = int(moment.timestamp()) - item.created_at
         if item.created_at > int(moment.timestamp()) or actual_age != stopped.age_seconds:
             rejected.append(DockerLeaseRejection(stopped.container_id, "container_age_evidence_mismatch"))
+            continue
+        if not isinstance(item.labels, Mapping):
+            rejected.append(DockerLeaseRejection(stopped.container_id, "container_labels_invalid"))
             continue
         labels = dict(item.labels)
         try:
