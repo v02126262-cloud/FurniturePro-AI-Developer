@@ -16,7 +16,7 @@ from .agents import Phase, Role, WorkflowState
 from .dispatcher import Artifact, Assignment, TaskRun
 from .task_contract import TaskSpec
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 class RunStoreError(ValueError):
@@ -55,6 +55,11 @@ def _artifact_data(item: Artifact) -> dict[str, str]:
         "kind": item.kind,
         "content": item.content,
         "phase": item.phase.value,
+        "execution_id": item.execution_id,
+        "request_revision": item.request_revision,
+        "attempt_id": item.attempt_id,
+        "provider_id": item.provider_id,
+        "model_id": item.model_id,
     }
 
 
@@ -142,6 +147,33 @@ class SQLiteRunStore:
                     "Legacy artifacts contain duplicate task/role/kind identities; migration stopped."
                 ) from exc
 
+        # Schema v4 binds each newly generated artifact to the provider
+        # request identity that produced it. Legacy artifacts remain explicitly
+        # unprovenanced; they are never assigned invented request metadata.
+        version = self._connection.execute("PRAGMA user_version").fetchone()[0]
+        if version == 3:
+            try:
+                with self._connection:
+                    self._connection.execute("BEGIN IMMEDIATE")
+                    columns = {
+                        row["name"] for row in self._connection.execute(
+                            "PRAGMA table_info(artifacts)"
+                        )
+                    }
+                    for name in (
+                        "execution_id", "request_revision", "attempt_id",
+                        "provider_id", "model_id",
+                    ):
+                        if name not in columns:
+                            self._connection.execute(
+                                f"ALTER TABLE artifacts ADD COLUMN {name} TEXT"
+                            )
+                    self._connection.execute("PRAGMA user_version = 4")
+            except sqlite3.Error as exc:
+                raise RunStoreError(
+                    f"Could not migrate run history schema from v3 to v4: {type(exc).__name__}"
+                ) from exc
+
         # Schema v3 adds durable execution lineage. Historical rows are
         # deliberately left without identities; only newly inserted runs get one.
         version = self._connection.execute("PRAGMA user_version").fetchone()[0]
@@ -178,6 +210,30 @@ class SQLiteRunStore:
             except sqlite3.Error as exc:
                 raise RunStoreError(
                     f"Could not migrate run history schema from v2 to v3: {type(exc).__name__}"
+                ) from exc
+
+        version = self._connection.execute("PRAGMA user_version").fetchone()[0]
+        if version == 3:
+            try:
+                with self._connection:
+                    self._connection.execute("BEGIN IMMEDIATE")
+                    columns = {
+                        row["name"] for row in self._connection.execute(
+                            "PRAGMA table_info(artifacts)"
+                        )
+                    }
+                    for name in (
+                        "execution_id", "request_revision", "attempt_id",
+                        "provider_id", "model_id",
+                    ):
+                        if name not in columns:
+                            self._connection.execute(
+                                f"ALTER TABLE artifacts ADD COLUMN {name} TEXT"
+                            )
+                    self._connection.execute("PRAGMA user_version = 4")
+            except sqlite3.Error as exc:
+                raise RunStoreError(
+                    f"Could not migrate run history schema from v3 to v4: {type(exc).__name__}"
                 ) from exc
 
     def save(self, run: TaskRun) -> None:
@@ -224,7 +280,7 @@ class SQLiteRunStore:
                     )
 
                 stored_rows = self._connection.execute(
-                    "SELECT artifact_id, task_id, role, kind, content, phase FROM artifacts WHERE task_id = ?",
+                    "SELECT artifact_id, task_id, role, kind, content, phase, execution_id, request_revision, attempt_id, provider_id, model_id FROM artifacts WHERE task_id = ?",
                     (run.task_id,),
                 ).fetchall()
                 stored = {
@@ -243,9 +299,14 @@ class SQLiteRunStore:
                 for artifact_id, data in incoming.items():
                     if artifact_id not in stored:
                         self._connection.execute(
-                            "INSERT INTO artifacts VALUES (?, ?, ?, ?, ?, ?)",
+                            """INSERT INTO artifacts
+                            (artifact_id,task_id,role,kind,content,phase,execution_id,
+                             request_revision,attempt_id,provider_id,model_id)
+                            VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                             (data["artifact_id"], data["task_id"], data["role"],
-                             data["kind"], data["content"], data["phase"]),
+                             data["kind"], data["content"], data["phase"],
+                             data["execution_id"], data["request_revision"],
+                             data["attempt_id"], data["provider_id"], data["model_id"]),
                         )
         except sqlite3.Error as exc:
             raise RunStoreError(f"Could not save task run: {exc}") from exc
@@ -393,6 +454,11 @@ class SQLiteRunStore:
                     artifact_id=item["artifact_id"], task_id=item["task_id"],
                     role=Role(item["role"]), kind=item["kind"], content=item["content"],
                     phase=Phase(item["phase"]),
+                    execution_id=item["execution_id"],
+                    request_revision=item["request_revision"],
+                    attempt_id=item["attempt_id"],
+                    provider_id=item["provider_id"],
+                    model_id=item["model_id"],
                 )
                 for item in artifact_rows
             )
