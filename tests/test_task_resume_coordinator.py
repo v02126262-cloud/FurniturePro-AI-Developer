@@ -44,8 +44,11 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
                 );
                 CREATE TABLE artifacts(
                     artifact_id TEXT PRIMARY KEY, task_id TEXT NOT NULL,
-                    role TEXT NOT NULL, kind TEXT NOT NULL, phase TEXT NOT NULL
+                    role TEXT NOT NULL, kind TEXT NOT NULL, phase TEXT NOT NULL,
+                    execution_id TEXT, request_revision TEXT, attempt_id TEXT,
+                    provider_id TEXT, model_id TEXT
                 );
+                PRAGMA user_version = 4;
                 CREATE TABLE task_run_execution_identity(
                     task_id TEXT PRIMARY KEY, execution_id TEXT NOT NULL,
                     created_at TEXT NOT NULL, identity_version INTEGER NOT NULL
@@ -104,11 +107,17 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
             )
 
     def add_artifact(self, artifact_id="a1", task_id="task-1", role="SPECIALIST_ENGINEER",
-                     kind="implementation", phase="SPECIALIST_WORK"):
+                     kind="implementation", phase="SPECIALIST_WORK", *,
+                     execution_id=None, request_revision=None, attempt_id=None,
+                     provider_id=None, model_id=None):
         with sqlite3.connect(self.runs) as db:
             db.execute(
-                "INSERT INTO artifacts VALUES(?,?,?,?,?)",
-                (artifact_id, task_id, role, kind, phase),
+                """INSERT INTO artifacts
+                   (artifact_id,task_id,role,kind,phase,execution_id,request_revision,
+                    attempt_id,provider_id,model_id)
+                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (artifact_id, task_id, role, kind, phase, execution_id,
+                 request_revision, attempt_id, provider_id, model_id),
             )
 
     def add_provider(self, attempt="attempt-1", task="task-1", phase="SPECIALIST_WORK",
@@ -175,6 +184,56 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
                     "INSERT INTO provider_invocation_events VALUES(?,?,?,?)",
                     (event_id, attempt, occurred_at, event_type),
                 )
+
+    def test_artifact_provenance_is_cross_checked_against_provider_and_invocation(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider(events=("started", "response_received"))
+        self.add_invocation()
+        self.add_invocation_events(events=(
+            ("2026-12-29T00:00:02+00:00", "child_started"),
+            ("2026-12-29T00:00:03+00:00", "response_received"),
+        ))
+        self.add_artifact(
+            execution_id="execution-task-1", request_revision="a" * 64,
+            attempt_id="attempt-1", provider_id="fixture-provider",
+            model_id="fixture-model",
+        )
+        report = self.report()
+        self.assertTrue(report["ok"], str(report))
+
+    def test_artifact_request_revision_must_match_invocation_dispatch(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider(events=("started", "response_received"))
+        self.add_invocation()
+        self.add_invocation_events(events=(
+            ("2026-12-29T00:00:02+00:00", "child_started"),
+            ("2026-12-29T00:00:03+00:00", "response_received"),
+        ))
+        self.add_artifact(
+            execution_id="execution-task-1", request_revision="c" * 64,
+            attempt_id="attempt-1", provider_id="fixture-provider",
+            model_id="fixture-model",
+        )
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("artifact_invocation_provenance_mismatch",
+                      {item["code"] for item in report["issues"]})
+
+    def test_artifact_attempt_must_exist_in_provider_ledger(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider(events=("started", "response_received"))
+        self.add_artifact(
+            execution_id="execution-task-1", request_revision="a" * 64,
+            attempt_id="missing-attempt", provider_id="fixture-provider",
+            model_id="fixture-model",
+        )
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("artifact_provider_attempt_missing",
+                      {item["code"] for item in report["issues"]})
 
     def test_execution_identity_is_required_for_new_provider_dispatch(self):
         self.add_task()
@@ -507,7 +566,9 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
         self.add_run()
         with sqlite3.connect(self.runs) as db:
             db.execute(
-                "INSERT INTO artifacts VALUES('a1','task-1','SPECIALIST_ENGINEER','implementation','SPECIALIST_WORK')"
+                """INSERT INTO artifacts
+                   (artifact_id,task_id,role,kind,phase)
+                   VALUES('a1','task-1','SPECIALIST_ENGINEER','implementation','SPECIALIST_WORK')"""
             )
         item = self.report()["items"][0]
         self.assertEqual(item["classification"], "saved_artifacts_available")
@@ -617,7 +678,9 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
         self.add_provider(events=("started", "response_received"))
         with sqlite3.connect(self.runs) as db:
             db.execute(
-                "INSERT INTO artifacts VALUES('a1','task-1','QA_ENGINEER','qa_report','SPECIALIST_WORK')"
+                """INSERT INTO artifacts
+                   (artifact_id,task_id,role,kind,phase)
+                   VALUES('a1','task-1','QA_ENGINEER','qa_report','SPECIALIST_WORK')"""
             )
         item = self.report()["items"][0]
         self.assertEqual(item["classification"], "provider_response_without_artifact")

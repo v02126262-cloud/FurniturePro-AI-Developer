@@ -108,6 +108,7 @@ def inspect_task_resume_state(
                     "detail": f"{label}:{','.join(sorted(required - _tables(connection)))}",
                 }])
 
+        run_schema_version = int(runs.execute("PRAGMA user_version").fetchone()[0])
         required_columns = {
             "queue": {
                 "queued_tasks": {"task_id", "status", "worker_id", "lease_until", "attempts",
@@ -129,6 +130,10 @@ def inspect_task_resume_state(
             required_columns["run_store"]["task_run_execution_identity"] = {
                 "task_id", "execution_id", "created_at", "identity_version",
             }
+        if run_schema_version >= 4:
+            required_columns["run_store"]["artifacts"].update({
+                "execution_id", "request_revision", "attempt_id", "provider_id", "model_id",
+            })
         if invocation is not None:
             required_columns["provider_invocation"] = {
                 "provider_invocation_dispatches": {
@@ -207,7 +212,6 @@ def inspect_task_resume_state(
         provider_events, reconciliations = datasets["provider_ledger"]
         identity_rows = []
         identity_table_present = "task_run_execution_identity" in _tables(runs)
-        run_schema_version = int(runs.execute("PRAGMA user_version").fetchone()[0])
         if run_schema_version >= 3 and not identity_table_present:
             return _fail("execution_identity_schema_missing", [{
                 "code": "missing_execution_identity_table", "detail": "run_store",
@@ -547,6 +551,80 @@ def inspect_task_resume_state(
             for attempt_id in invocation_events_by_attempt:
                 if attempt_id not in seen_invocation_attempts:
                     issues.append({"code": "orphan_invocation_event", "detail": str(attempt_id)[:80]})
+
+        # In schema v4, a generated artifact carries the identity of the provider
+        # request that produced it. Cross-check that link against durable request
+        # telemetry and, when present, the isolated invocation journal.
+        if run_schema_version >= 4:
+            dispatch_by_attempt = {row["attempt_id"]: row for row in invocation_dispatches}
+            for artifact in artifact_rows:
+                artifact_id = str(artifact["artifact_id"])[:80]
+                fields = (
+                    artifact["execution_id"], artifact["request_revision"],
+                    artifact["provider_id"], artifact["model_id"],
+                )
+                if all(value is None for value in fields) and artifact["attempt_id"] is None:
+                    # Historical v3 artifacts intentionally remain unprovenanced.
+                    continue
+                if any(not isinstance(value, str) or not value.strip() for value in fields):
+                    issues.append({
+                        "code": "incomplete_artifact_provider_provenance",
+                        "detail": artifact_id,
+                    })
+                    continue
+                if (len(artifact["request_revision"]) != 64
+                        or any(ch not in "0123456789abcdef" for ch in artifact["request_revision"])):
+                    issues.append({
+                        "code": "invalid_artifact_request_revision",
+                        "detail": artifact_id,
+                    })
+                    continue
+                if artifact["execution_id"] != identities_by_task.get(artifact["task_id"]):
+                    issues.append({
+                        "code": "artifact_execution_identity_mismatch",
+                        "detail": artifact_id,
+                    })
+                attempt_id = artifact["attempt_id"]
+                if attempt_id is None:
+                    continue
+                attempt = attempts.get(attempt_id)
+                if attempt is None:
+                    issues.append({
+                        "code": "artifact_provider_attempt_missing",
+                        "detail": artifact_id,
+                    })
+                    continue
+                expected_context = (
+                    artifact["task_id"], artifact["phase"], artifact["role"],
+                    artifact["provider_id"], artifact["model_id"],
+                )
+                actual_context = (
+                    attempt["task_id"], attempt["phase"], attempt["role"],
+                    attempt["provider_id"], attempt["model_id"],
+                )
+                if expected_context != actual_context:
+                    issues.append({
+                        "code": "artifact_provider_attempt_context_mismatch",
+                        "detail": artifact_id,
+                    })
+                if "response_received" not in attempt["event_types"]:
+                    issues.append({
+                        "code": "artifact_provider_attempt_without_receipt",
+                        "detail": artifact_id,
+                    })
+                dispatch = dispatch_by_attempt.get(attempt_id)
+                if dispatch is not None and (
+                    dispatch["execution_id"] != artifact["execution_id"]
+                    or dispatch["request_revision"] != artifact["request_revision"]
+                    or dispatch["phase"] != artifact["phase"]
+                    or dispatch["role"] != artifact["role"]
+                    or dispatch["provider_id"] != artifact["provider_id"]
+                    or dispatch["model_id"] != artifact["model_id"]
+                ):
+                    issues.append({
+                        "code": "artifact_invocation_provenance_mismatch",
+                        "detail": artifact_id,
+                    })
 
         if issues:
             return _fail("cross_store_validation_failed", issues)
