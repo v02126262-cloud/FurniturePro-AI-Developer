@@ -374,6 +374,44 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
                     with self.assertRaises(DockerRecoveryPreflightAuditError):
                         journal.get(attempt_id)
 
+    def test_journal_insert_failure_rolls_back_and_reopen_preserves_committed_event(self):
+        import sqlite3
+
+        db_path = Path(self.temp.name) / "preflight-audit-atomic.sqlite"
+        rejected_attempt = "6" * 32
+        committed_attempt = "7" * 32
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            journal._db.execute("""
+                CREATE TRIGGER reject_test_audit_insert
+                BEFORE INSERT ON docker_recovery_preflight_events
+                BEGIN SELECT RAISE(ABORT, 'injected audit write failure'); END;
+            """)
+            journal._db.commit()
+            with self.assertRaises(DockerRecoveryPreflightAuditError):
+                journal.record(
+                    attempt_id=rejected_attempt, plan=self.plan, assessment=self.assessment,
+                    outcome="rejected", now=self.now, reason="must roll back",
+                )
+            self.assertIsNone(journal.get(rejected_attempt))
+            count = journal._db.execute(
+                "SELECT COUNT(*) FROM docker_recovery_preflight_events"
+            ).fetchone()[0]
+            self.assertEqual(count, 0)
+            journal._db.execute("DROP TRIGGER reject_test_audit_insert")
+            journal._db.commit()
+            committed = journal.record(
+                attempt_id=committed_attempt, plan=self.plan, assessment=self.assessment,
+                outcome="rejected", now=self.now, reason="durably committed",
+            )
+            self.assertEqual(committed.reason, "durably committed")
+
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as reopened:
+            recovered = reopened.get(committed_attempt)
+            self.assertIsNotNone(recovered)
+            self.assertEqual(recovered.attempt_id, committed_attempt)
+            self.assertEqual(recovered.evidence_digest, committed.evidence_digest)
+            self.assertIsNone(reopened.get(rejected_attempt))
+
     def test_journal_rejects_preexisting_incompatible_table_schema(self):
         db_path = Path(self.temp.name) / "preflight-audit-incompatible.sqlite"
         import sqlite3
