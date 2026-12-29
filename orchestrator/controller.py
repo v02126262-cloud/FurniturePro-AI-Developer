@@ -274,22 +274,30 @@ def execute_current_phase(
                     "The durable handoff journal or external checkpoint could not be verified; refusing provider work."
                 ) from exc
 
-        # Save the initial run before making any model call. New SQLite runs
-        # receive their immutable execution identity in this same save.
+        # Validate existing artifact lineage before writing workflow state. A
+        # fresh run has no execution identity until its first durable save.
         if lease_guard is not None:
             lease_guard()
-        persist_current()
         execution_id = None
         identity_reader = getattr(store, "get_execution_id", None)
-        if callable(identity_reader):
+        if current.artifacts and callable(identity_reader):
             try:
                 execution_id = identity_reader(current.task_id)
             except Exception as exc:
                 raise ControllerError("Persisted execution identity could not be read; refusing provider work.") from exc
+        _verify_artifact_execution_lineage(current, execution_id)
+        # New SQLite runs receive their immutable execution identity atomically
+        # with this initial save; existing artifacts were checked beforehand.
+        persist_current()
+        if execution_id is None and callable(identity_reader):
+            try:
+                execution_id = identity_reader(current.task_id)
+            except Exception as exc:
+                raise ControllerError("Persisted execution identity could not be read; refusing provider work.") from exc
+        _verify_artifact_execution_lineage(current, execution_id)
         # Reconcile every persisted role, including earlier phases, before
         # any new provider call. A crash may have committed artifacts while
         # leaving their handoff event absent; phase advancement must not hide it.
-        _verify_artifact_execution_lineage(current, execution_id)
         if journal is not None:
             for assignment in current.assignments:
                 if not artifacts_for_role(current, assignment.role):
