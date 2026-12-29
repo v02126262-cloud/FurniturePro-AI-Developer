@@ -332,6 +332,7 @@ def inspect_task_resume_state(
             item = attempts.setdefault(attempt_id, {
                 "task_id": event["task_id"], "phase": event["phase"], "role": event["role"],
                 "provider_id": event["provider_id"], "model_id": event["model_id"],
+                "execution_id": event["execution_id"], "request_revision": event["request_revision"],
                 "events": [], "event_types": [], "last_event_at": None,
             })
             try:
@@ -347,9 +348,11 @@ def inspect_task_resume_state(
             if (
                 item["task_id"], item["phase"], item["role"],
                 item["provider_id"], item["model_id"],
+                item["execution_id"], item["request_revision"],
             ) != (
                 event["task_id"], event["phase"], event["role"],
                 event["provider_id"], event["model_id"],
+                event["execution_id"], event["request_revision"],
             ):
                 issues.append({"code": "provider_attempt_context_changed", "detail": attempt_id[:80]})
             item["events"].append(event)
@@ -381,6 +384,8 @@ def inspect_task_resume_state(
             attempts_by_task_phase.setdefault((item["task_id"], item["phase"]), []).append({
                 "attempt_id": attempt_id, "event_types": types,
                 "role": item["role"], "phase": item["phase"],
+                "execution_id": item["execution_id"],
+                "request_revision": item["request_revision"],
                 "resolution": reconciliation_by_attempt.get(attempt_id)["resolution"]
                     if attempt_id in reconciliation_by_attempt else None,
             })
@@ -605,6 +610,17 @@ def inspect_task_resume_state(
                 if expected_context != actual_context:
                     issues.append({
                         "code": "artifact_provider_attempt_context_mismatch",
+                        "detail": artifact_id,
+                    })
+                if (
+                    attempt["execution_id"] is not None
+                    and attempt["execution_id"] != artifact["execution_id"]
+                ) or (
+                    attempt["request_revision"] is not None
+                    and attempt["request_revision"] != artifact["request_revision"]
+                ):
+                    issues.append({
+                        "code": "artifact_provider_attempt_lineage_mismatch",
                         "detail": artifact_id,
                     })
                 if "response_received" not in attempt["event_types"]:
