@@ -33,6 +33,8 @@ class DockerExecutionReconciliationError(ValueError):
 @dataclass(frozen=True)
 class DockerLeaseCandidate:
     container_id: str
+    created_at: int
+    age_seconds: int
     task_id: str
     worker_id: str
     lease_generation: int
@@ -112,6 +114,8 @@ def plan_docker_execution_reconciliation(
     if len(by_id) != len(inventory):
         raise DockerExecutionReconciliationError("Inventory contains duplicate or unsupported records.")
 
+    if len({candidate.container_id for candidate in stopped_plan.candidates}) != len(stopped_plan.candidates):
+        raise DockerExecutionReconciliationError("Stopped plan contains duplicate container candidates.")
     moment = now.astimezone(timezone.utc)
     worker_cutoff = moment - timedelta(seconds=worker_stale_after_seconds)
     candidates: list[DockerLeaseCandidate] = []
@@ -120,6 +124,13 @@ def plan_docker_execution_reconciliation(
         item = by_id.get(stopped.container_id)
         if item is None or item.daemon_id != stopped_plan.daemon_id:
             rejected.append(DockerLeaseRejection(stopped.container_id, "inventory_record_missing_or_daemon_mismatch"))
+            continue
+        if item.state not in {"exited", "dead"}:
+            rejected.append(DockerLeaseRejection(stopped.container_id, "container_not_stopped"))
+            continue
+        actual_age = int(moment.timestamp()) - item.created_at
+        if item.created_at > int(moment.timestamp()) or actual_age != stopped.age_seconds:
+            rejected.append(DockerLeaseRejection(stopped.container_id, "container_age_evidence_mismatch"))
             continue
         labels = dict(item.labels)
         try:
@@ -165,7 +176,8 @@ def plan_docker_execution_reconciliation(
             # not promoted solely because the worker heartbeat is stale.
             heartbeat_fresh = last_seen > worker_cutoff
             candidates.append(DockerLeaseCandidate(
-                container_id=item.container_id, task_id=task_id, worker_id=worker_id,
+                container_id=item.container_id, created_at=item.created_at,
+                age_seconds=actual_age, task_id=task_id, worker_id=worker_id,
                 lease_generation=lease_generation,
                 worker_registration_generation=worker_generation,
                 current_task_generation=snapshot.task_lease_generation,
@@ -188,7 +200,8 @@ def plan_docker_execution_reconciliation(
         "daemon_id": stopped_plan.daemon_id,
         "candidates": [
             {
-                "container_id": c.container_id, "task_id": c.task_id,
+                "container_id": c.container_id, "created_at": c.created_at,
+                "age_seconds": c.age_seconds, "task_id": c.task_id,
                 "worker_id": c.worker_id, "lease_generation": c.lease_generation,
                 "worker_registration_generation": c.worker_registration_generation,
                 "current_task_generation": c.current_task_generation,
