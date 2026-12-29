@@ -118,3 +118,116 @@ def journal_reconciliation_plan(
         tuple(recorded_candidates), tuple(recorded_rejections),
         tuple(skipped), tuple(blocked), fingerprint,
     )
+
+def journal_docker_lease_reconciliation_plan(
+    journal: SQLiteDockerRecoveryJournal,
+    plan,
+    *,
+    worker_id: str,
+    now_epoch: int,
+    lease_seconds: int = 300,
+) -> JournalSyncResult:
+    """Persist queue-correlated Docker dry-run evidence under generation keys.
+
+    The journal execution key is derived from task ID, worker ID, and both
+    execution generations. This avoids conflating a reclaimed task's old
+    stopped container with a later attempt that reuses the same task ID.
+    """
+    from orchestrator.docker_execution_reconciliation import (
+        DockerLeaseReconciliationPlan,
+    )
+
+    if not isinstance(journal, SQLiteDockerRecoveryJournal):
+        raise RecoveryJournalError("A SQLite recovery journal is required.")
+    if (not isinstance(plan, DockerLeaseReconciliationPlan)
+            or plan.dry_run is not True or plan.actions):
+        raise RecoveryJournalError("Only an action-free queue-correlated dry-run plan can be journaled.")
+    if not isinstance(plan.plan_fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", plan.plan_fingerprint):
+        raise RecoveryJournalError("A canonical reconciliation plan fingerprint is required.")
+    if not isinstance(now_epoch, int) or isinstance(now_epoch, bool) or now_epoch < 0:
+        raise RecoveryJournalError("now_epoch must be a non-negative integer.")
+    if not isinstance(lease_seconds, int) or isinstance(lease_seconds, bool) or not 30 <= lease_seconds <= 3600:
+        raise RecoveryJournalError("lease_seconds must be between 30 and 3600.")
+
+    recorded_candidates: list[str] = []
+    recorded_rejections: list[str] = []
+    skipped: list[str] = []
+    blocked: list[str] = []
+
+    records = []
+    for candidate in plan.candidates:
+        identity = (
+            f"{candidate.task_id}\0{candidate.worker_id}\0"
+            f"{candidate.lease_generation}\0{candidate.worker_registration_generation}"
+        )
+        execution_key = "docker-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        payload = {
+            "daemon_id": plan.daemon_id,
+            "plan_fingerprint": plan.plan_fingerprint,
+            "container_id": candidate.container_id,
+            "container_created_at": candidate.created_at,
+            "container_age_seconds": candidate.age_seconds,
+            "task_id": candidate.task_id,
+            "worker_id": candidate.worker_id,
+            "container_lease_generation": candidate.lease_generation,
+            "container_worker_registration_generation": candidate.worker_registration_generation,
+            "current_task_generation": candidate.current_task_generation,
+            "current_worker_generation": candidate.current_worker_generation,
+            "current_worker_state": candidate.current_worker_state,
+            "worker_heartbeat_fresh": candidate.worker_heartbeat_fresh,
+            "reason": candidate.reason,
+        }
+        records.append((execution_key, candidate.container_id, "candidate_recorded", payload, candidate.task_id))
+
+    for rejection in plan.rejected:
+        raw_id = rejection.container_id
+        safe_id = (
+            raw_id if isinstance(raw_id, str) and re.fullmatch(r"[0-9a-f]{64}", raw_id)
+            else hashlib.sha256(("untrusted-container-id:" + repr(raw_id)).encode("utf-8")).hexdigest()
+        )
+        execution_key = "rejected-" + hashlib.sha256(
+            f"{plan.daemon_id}:{raw_id}:{rejection.reason}:{plan.plan_fingerprint}".encode("utf-8")
+        ).hexdigest()
+        payload = {
+            "daemon_id": plan.daemon_id,
+            "plan_fingerprint": plan.plan_fingerprint,
+            "reported_container_id": str(raw_id)[:256],
+            "reason": rejection.reason,
+        }
+        records.append((execution_key, safe_id, "rejected_recorded", payload, str(raw_id)[:256]))
+
+    for execution_key, container_id, event_type, payload, reported_id in records:
+        claim = None
+        try:
+            claim = journal.claim(
+                execution_key, container_id, worker_id,
+                now_epoch=now_epoch, lease_seconds=lease_seconds,
+            )
+            if claim is None:
+                skipped.append(execution_key)
+                continue
+            journal.record(claim, event_type, payload=payload, now_epoch=now_epoch)
+            journal.finish(
+                claim, outcome="completed", now_epoch=now_epoch,
+                reason="queue-correlated dry-run evidence persisted",
+            )
+            if event_type == "candidate_recorded":
+                recorded_candidates.append(reported_id)
+            else:
+                recorded_rejections.append(reported_id)
+        except Exception:
+            blocked.append(execution_key)
+            if claim is not None:
+                try:
+                    journal.finish(
+                        claim, outcome="blocked", now_epoch=now_epoch,
+                        reason="queue-correlated journal synchronization failed",
+                    )
+                except Exception:
+                    pass
+
+    return JournalSyncResult(
+        tuple(recorded_candidates), tuple(recorded_rejections),
+        tuple(skipped), tuple(blocked), plan.plan_fingerprint,
+    )
+

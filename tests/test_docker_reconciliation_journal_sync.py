@@ -1,0 +1,116 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from orchestrator.docker_execution_reconciliation import (
+    DockerLeaseCandidate, DockerLeaseReconciliationPlan, DockerLeaseRejection,
+)
+from orchestrator.execution_recovery_journal import SQLiteDockerRecoveryJournal
+from orchestrator.reconciliation_journal_sync import journal_docker_lease_reconciliation_plan
+
+
+class DockerReconciliationJournalSyncTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.path = Path(self.temp.name) / "recovery.sqlite"
+        self.now_epoch = 1_798_500_000
+        self.container_id = "a" * 64
+        self.rejected_id = "b" * 64
+        self.candidate = DockerLeaseCandidate(
+            container_id=self.container_id,
+            created_at=self.now_epoch - 7200,
+            age_seconds=7200,
+            task_id="task-audit-sync",
+            worker_id="worker-old",
+            lease_generation=3,
+            worker_registration_generation=2,
+            current_task_generation=4,
+            current_worker_generation=3,
+            current_worker_state="stopped",
+            worker_heartbeat_fresh=False,
+            reason="stopped_container_no_longer_matches_current_task_lease",
+        )
+        self.plan = DockerLeaseReconciliationPlan(
+            daemon_id="daemon-A", dry_run=True,
+            candidates=(self.candidate,),
+            rejected=(DockerLeaseRejection(self.rejected_id, "active_lease"),),
+            plan_fingerprint="c" * 64, actions=(),
+        )
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_persists_candidate_and_rejection_with_generation_bound_execution_key(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            result = journal_docker_lease_reconciliation_plan(
+                journal, self.plan, worker_id="journal-worker", now_epoch=self.now_epoch,
+            )
+            self.assertEqual(result.recorded_candidates, (self.candidate.task_id,))
+            self.assertEqual(result.recorded_rejections, (self.rejected_id,))
+            self.assertEqual(result.skipped, ())
+            self.assertEqual(result.blocked, ())
+            self.assertEqual(result.plan_fingerprint, self.plan.plan_fingerprint)
+
+            import hashlib
+            raw = (
+                f"{self.candidate.task_id}\0{self.candidate.worker_id}\0"
+                f"{self.candidate.lease_generation}\0{self.candidate.worker_registration_generation}"
+            )
+            execution_key = "docker-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
+            events = journal.events(execution_key)
+            self.assertEqual(
+                [event.event_type for event in events],
+                ["reserved", "candidate_recorded", "completed"],
+            )
+            payload = events[1].payload
+            self.assertEqual(payload["container_lease_generation"], 3)
+            self.assertEqual(payload["container_worker_registration_generation"], 2)
+            self.assertEqual(payload["current_task_generation"], 4)
+            self.assertEqual(payload["current_worker_generation"], 3)
+
+    def test_replay_is_idempotently_skipped_after_terminal_audit(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            first = journal_docker_lease_reconciliation_plan(
+                journal, self.plan, worker_id="journal-worker", now_epoch=self.now_epoch,
+            )
+            second = journal_docker_lease_reconciliation_plan(
+                journal, self.plan, worker_id="journal-worker", now_epoch=self.now_epoch + 1,
+            )
+            self.assertEqual(len(first.recorded_candidates), 1)
+            self.assertEqual(len(first.recorded_rejections), 1)
+            self.assertEqual(len(second.skipped), 2)
+            self.assertEqual(second.recorded_candidates, ())
+            self.assertEqual(second.recorded_rejections, ())
+
+    def test_new_execution_generation_uses_a_distinct_journal_identity(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal_docker_lease_reconciliation_plan(
+                journal, self.plan, worker_id="journal-worker", now_epoch=self.now_epoch,
+            )
+            newer = DockerLeaseCandidate(
+                **{**self.candidate.__dict__, "lease_generation": 4}
+            )
+            changed = DockerLeaseReconciliationPlan(
+                daemon_id=self.plan.daemon_id, dry_run=True,
+                candidates=(newer,), rejected=(), plan_fingerprint="d" * 64, actions=(),
+            )
+            result = journal_docker_lease_reconciliation_plan(
+                journal, changed, worker_id="journal-worker", now_epoch=self.now_epoch + 2,
+            )
+            self.assertEqual(result.recorded_candidates, (self.candidate.task_id,))
+            self.assertEqual(result.skipped, ())
+
+    def test_rejects_noncanonical_plan_before_writing(self):
+        invalid = DockerLeaseReconciliationPlan(
+            daemon_id="daemon-A", dry_run=True, candidates=(), rejected=(),
+            plan_fingerprint="not-a-digest", actions=(),
+        )
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            with self.assertRaises(Exception):
+                journal_docker_lease_reconciliation_plan(
+                    journal, invalid, worker_id="journal-worker", now_epoch=self.now_epoch,
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()
