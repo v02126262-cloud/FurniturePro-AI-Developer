@@ -34,14 +34,14 @@
 
 At the time of this audit, PRs **#79–#95** are all open, Draft, unmerged, and reported mergeable. PR #95 is linearly based on the exact current PR #94 head, so its diff contains only this audit document; it does not reintroduce the test changes already present in PR #94.
 
-The full ancestry audit also found PR #85 had diverged from PR #84. PR #85 was rebased onto the exact PR #84 head, then PRs #86–#95 were replayed sequentially onto their updated parents. For every adjacent transition from PR #84 through PR #95, the verified compare result is one commit ahead and zero commits behind; each PR diff contains only its own scoped files. All resulting CI runs #4030–#4040 passed. The latest verified Foundation CI run for each implementation PR is successful:
+The full ancestry audit also found PR #85 had diverged from PR #84. PR #85 was rebased onto the exact PR #84 head, then PRs #86–#95 were replayed sequentially onto their updated parents. For each adjacent transition from PR #84 through PR #94, the verified compare result is one commit ahead and zero commits behind; each implementation PR diff contains only its own scoped files. PR #95 is directly based on the exact PR #94 head and its diff contains only this audit document (two documentation-only commits). All resulting implementation CI runs #4030–#4039 passed. The latest verified Foundation CI run for each implementation PR is successful:
 
 - PRs #79–#84: CI #3987, #3990, #3991, #3997, #3998, and #4002 — all SUCCESS.
 - PRs #85–#95 after linear rebase: CI #4030–#4040 — all SUCCESS; test counts were 842, 845, 848, 854, 857, 864, 865, 866, 870, 877, and 877 respectively.
 - PR #94 exact rebased head: CI #4039 — SUCCESS, 877 tests.
-- PR #95 exact rebased head: CI #4040 — SUCCESS, 877 tests.
+- PR #95 rebased audit revision: CI #4041 — SUCCESS, 877 tests. The immediately preceding documentation revision also passed CI #4040.
 
-CI #4023 failed because a lease-heartbeat test relied on a fixed sleep and sometimes observed zero renewals before the assertion. The test now waits for an actual renewal event and for the expected takeover failure, both with bounded deadlines; the corrected revision passed in CI #4024–#4040.
+CI #4023 failed because a lease-heartbeat test relied on a fixed sleep and sometimes observed zero renewals before the assertion. The test now waits for an actual renewal event and for the expected takeover failure, both with bounded deadlines; the corrected revision passed in CI #4024–#4041.
 
 ## Final disposition
 
