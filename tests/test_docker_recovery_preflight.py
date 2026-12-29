@@ -341,6 +341,38 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
             self.assert_approval_unconsumed()
             self.assertEqual(journal.get(attempt_id).reason, "previous attempt rejected")
 
+    def test_journal_read_fails_closed_on_corrupt_payload_digest_or_columns(self):
+        import sqlite3
+
+        cases = (
+            ("event_json", "{not-json"),
+            ("evidence_digest", "0" * 64),
+            ("outcome", "success"),
+        )
+        for offset, (column, replacement) in enumerate(cases, start=5):
+            with self.subTest(column=column):
+                db_path = Path(self.temp.name) / f"preflight-audit-tamper-{column}.sqlite"
+                attempt_id = str(offset) * 32
+                with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+                    journal.record(
+                        attempt_id=attempt_id, plan=self.plan, assessment=self.assessment,
+                        outcome="rejected", now=self.now, reason="test rejection",
+                    )
+                connection = sqlite3.connect(db_path)
+                connection.executescript("""
+                    DROP TRIGGER docker_recovery_preflight_no_update;
+                    DROP TRIGGER docker_recovery_preflight_no_delete;
+                """)
+                connection.execute(
+                    f"UPDATE docker_recovery_preflight_events SET {column}=? WHERE attempt_id=?",
+                    (replacement, attempt_id),
+                )
+                connection.commit()
+                connection.close()
+                with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+                    with self.assertRaises(DockerRecoveryPreflightAuditError):
+                        journal.get(attempt_id)
+
     def test_journal_rejects_preexisting_incompatible_table_schema(self):
         db_path = Path(self.temp.name) / "preflight-audit-incompatible.sqlite"
         import sqlite3

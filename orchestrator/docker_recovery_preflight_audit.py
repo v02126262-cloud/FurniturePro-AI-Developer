@@ -164,12 +164,47 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
 
     @staticmethod
     def _event(row: sqlite3.Row) -> DockerRecoveryPreflightAuditEvent:
-        return DockerRecoveryPreflightAuditEvent(
-            event_id=row["event_id"], attempt_id=row["attempt_id"],
-            outcome=row["outcome"], scope_digest=row["scope_digest"],
-            evidence_digest=row["evidence_digest"], reason=row["reason"],
-            recorded_at=row["recorded_at"],
-        )
+        try:
+            payload = json.loads(row["event_json"])
+            if not isinstance(payload, dict):
+                raise ValueError("event payload must be an object")
+            canonical = json.dumps(
+                payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+            )
+            digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+            expected_keys = {
+                "attempt_id", "outcome", "daemon_id", "container_id", "task_id",
+                "worker_id", "lease_generation", "worker_registration_generation",
+                "plan_fingerprint", "scope_digest", "approval_id", "result", "reason",
+            }
+            if (set(payload) != expected_keys
+                    or canonical != row["event_json"]
+                    or digest != row["evidence_digest"]
+                    or payload["attempt_id"] != row["attempt_id"]
+                    or payload["outcome"] != row["outcome"]
+                    or payload["scope_digest"] != row["scope_digest"]
+                    or payload["reason"] != row["reason"]
+                    or payload["outcome"] not in {"success", "rejected"}
+                    or (payload["outcome"] == "success"
+                        and (payload["reason"] is not None
+                             or not isinstance(payload["result"], dict)
+                             or not payload["approval_id"]))
+                    or (payload["outcome"] == "rejected"
+                        and (not isinstance(payload["reason"], str)
+                             or not payload["reason"].strip()
+                             or payload["result"] is not None
+                             or payload["approval_id"] is not None))):
+                raise ValueError("event payload does not match its durable columns or digest")
+            return DockerRecoveryPreflightAuditEvent(
+                event_id=row["event_id"], attempt_id=row["attempt_id"],
+                outcome=row["outcome"], scope_digest=row["scope_digest"],
+                evidence_digest=row["evidence_digest"], reason=row["reason"],
+                recorded_at=row["recorded_at"],
+            )
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise DockerRecoveryPreflightAuditError(
+                "Stored Docker recovery preflight audit evidence failed integrity validation."
+            ) from exc
 
     def record(
         self,
