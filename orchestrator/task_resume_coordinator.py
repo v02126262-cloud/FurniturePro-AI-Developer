@@ -124,6 +124,10 @@ def inspect_task_resume_state(
                 "provider_request_reconciliations": {"attempt_id", "resolution"},
             },
         }
+        if "task_run_execution_identity" in _tables(runs):
+            required_columns["run_store"]["task_run_execution_identity"] = {
+                "task_id", "execution_id", "created_at", "identity_version",
+            }
         if invocation is not None:
             required_columns["provider_invocation"] = {
                 "provider_invocation_dispatches": {
@@ -156,11 +160,17 @@ def inspect_task_resume_state(
 
         snapshots: dict[str, tuple[int, int, int, str]] = {}
         datasets = {}
-        for label, connection, table_a, table_b in (
+        snapshot_stores = [
             ("queue", queue, "queued_tasks", "queue_events"),
             ("run_store", runs, "task_runs", "artifacts"),
             ("provider_ledger", provider, "provider_request_events", "provider_request_reconciliations"),
-        ):
+        ]
+        if invocation is not None:
+            snapshot_stores.append((
+                "provider_invocation", invocation,
+                "provider_invocation_dispatches", "provider_invocation_events",
+            ))
+        for label, connection, table_a, table_b in snapshot_stores:
             count_a = int(connection.execute(f"SELECT COUNT(*) FROM {table_a}").fetchone()[0])
             count_b = int(connection.execute(f"SELECT COUNT(*) FROM {table_b}").fetchone()[0])
             if count_a + count_b > max_rows:
