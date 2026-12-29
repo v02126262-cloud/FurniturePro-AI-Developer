@@ -335,7 +335,7 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
         def open_with_concurrent_update(path):
             nonlocal calls
             calls += 1
-            if calls == 4:
+            if calls == 5:
                 with sqlite3.connect(self.queue) as writer:
                     writer.execute(
                         "UPDATE queued_tasks SET status='blocked' WHERE task_id='task-1'"
