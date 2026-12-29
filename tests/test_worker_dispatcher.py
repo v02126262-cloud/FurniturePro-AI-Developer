@@ -1,4 +1,5 @@
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -136,6 +137,64 @@ class WorkerDispatcherTests(unittest.TestCase):
         self.assertEqual(report.workers_failed, 1)
         self.assertEqual(report.workers_succeeded, 0)
 
+
+    def test_parallel_worker_failures_preserve_each_execution_and_cleanup_error(self):
+        barrier = threading.Barrier(2, timeout=10)
+
+        def factory(worker_id):
+            runtime = self.factory(worker_id)
+
+            def close():
+                runtime.close()
+                raise OSError("cleanup failed")
+
+            return WorkerRuntime(
+                runtime.gateway, runtime.queue, runtime.store, runtime.approvals,
+                runtime.fleet, close,
+            )
+
+        def fail_together():
+            barrier.wait()
+            raise RuntimeError("worker failed")
+
+        report = run_worker_fleet_dispatch(
+            ["worker-a", "worker-b"], factory,
+            max_iterations_per_worker=1, max_parallel_workers=2,
+            heartbeat_interval_seconds=1, should_stop=fail_together,
+        )
+
+        self.assertEqual(report.workers_requested, 2)
+        self.assertEqual(report.workers_started, 2)
+        self.assertEqual(report.workers_succeeded, 0)
+        self.assertEqual(report.workers_failed, 2)
+        self.assertEqual(len(report.results), 2)
+        for result in report.results:
+            self.assertIsNone(result.report)
+            self.assertEqual(result.error_code, "RuntimeError")
+            self.assertEqual(result.cleanup_error_code, "OSError")
+        self.assertEqual(
+            sorted(worker_id for worker_id, _ in self.created),
+            ["worker-a", "worker-b"],
+        )
+        self.assertTrue(all(closed for _, closed in self.created))
+
+        fleet = SQLiteWorkerFleet(self.db, stale_after_seconds=30)
+        try:
+            presence = sorted(fleet.list_workers(), key=lambda item: item.worker_id)
+        finally:
+            fleet.close()
+        self.assertEqual([item.worker_id for item in presence], ["worker-a", "worker-b"])
+        self.assertTrue(all(item.state == "stopped" for item in presence))
+
+        replacement_fleet = SQLiteWorkerFleet(self.db, stale_after_seconds=30)
+        try:
+            replacement = replacement_fleet.register(
+                "worker-after-failures", max_active_workers=2,
+            )
+            replacement_fleet.stop(replacement)
+        finally:
+            replacement_fleet.close()
+
     def test_runtime_failure_isolated_to_one_worker(self):
         def factory(worker_id):
             if worker_id == "worker-b":
@@ -147,6 +206,7 @@ class WorkerDispatcherTests(unittest.TestCase):
             heartbeat_interval_seconds=1, idle_sleep_seconds=0.01,
             max_idle_sleep_seconds=0.02,
         )
+        self.assertEqual(report.workers_started, 1)
         self.assertEqual(report.workers_succeeded, 1)
         self.assertEqual(report.workers_failed, 1)
         self.assertEqual(report.results[1].error_code, "RuntimeError")

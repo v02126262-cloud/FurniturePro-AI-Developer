@@ -9,8 +9,12 @@ connection objects must never be shared across threads.
 
 The dispatcher returns a deterministic report in the caller's worker-ID order,
 including worker-level failures by exception class, total iterations, executed
-phases, idle polls, and blocked tasks. It does not expose prompts, task content,
-provider credentials, or exception messages.
+phases, idle polls, and blocked tasks. `workers_started` counts runtimes that
+passed validation and entered the registered worker-loop call, including loops
+that then fail; `workers_succeeded` excludes execution and cleanup failures,
+while `workers_failed` counts each worker once even when both occur. Per-worker
+results retain execution and cleanup error codes independently. It does not
+expose prompts, task content, provider credentials, or exception messages.
 
 This is a bounded single-host dispatcher, not a persistent service. Queue
 claim leases remain the source of truth for task ownership. It never advances
