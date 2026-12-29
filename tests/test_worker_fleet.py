@@ -40,6 +40,19 @@ def _race_old_heartbeat_process(db_path, registration, start_event, results):
         fleet.close()
 
 
+def _crash_after_worker_registration(db_path, marker_path):
+    """Persist a registration, then terminate without registry cleanup."""
+    import os
+    fleet = SQLiteWorkerFleet(db_path, stale_after_seconds=30)
+    registration = fleet.register("worker-crash-restart")
+    stamp = datetime.now(timezone.utc).isoformat()
+    with open(marker_path, "w", encoding="ascii") as marker:
+        marker.write(f"{registration.generation} {stamp}")
+        marker.flush()
+        os.fsync(marker.fileno())
+    os._exit(23)
+
+
 class WorkerFleetTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -154,6 +167,40 @@ class WorkerFleetTests(unittest.TestCase):
         self.assertIn(("registered", 2), outcomes)
         current = self.fleet.list_workers()[0]
         self.assertEqual((current.generation, current.state), (2, "active"))
+
+    def test_abrupt_process_death_allows_same_worker_id_restart_after_stale_timeout(self):
+        context = multiprocessing.get_context("spawn")
+        marker = str(Path(self.temp.name) / "crashed-worker.txt")
+        process = context.Process(
+            target=_crash_after_worker_registration,
+            args=(self.db, marker),
+        )
+        process.start()
+        process.join(timeout=15)
+        self.assertFalse(process.is_alive(), "crashed worker subprocess did not exit")
+        self.assertEqual(process.exitcode, 23)
+        with open(marker, encoding="ascii") as source:
+            generation_text, timestamp_text = source.read().split()
+        self.assertEqual(int(generation_text), 1)
+        crashed_at = datetime.fromisoformat(timestamp_text)
+
+        # No finally/stop cleanup ran in the child. The replacement relies only
+        # on the durable heartbeat timeout and must receive a new generation.
+        replacement = self.fleet.register(
+            "worker-crash-restart", now=crashed_at + timedelta(seconds=31)
+        )
+        self.assertEqual(replacement.generation, 2)
+        with self.assertRaises(WorkerFleetError):
+            self.fleet.heartbeat(
+                WorkerRegistration("worker-crash-restart", 1),
+                now=crashed_at + timedelta(seconds=32),
+            )
+        current = self.fleet.list_workers(
+            now=crashed_at + timedelta(seconds=32)
+        )
+        self.assertEqual(
+            (current[0].generation, current[0].state), (2, "active")
+        )
 
     def test_invalid_global_capacity_is_rejected(self):
         with self.assertRaises(WorkerFleetError):
