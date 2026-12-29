@@ -561,6 +561,18 @@ def resume_claimed_task(
                 "The queue claim was lost or expired; refusing to persist provider output."
             ) from exc
 
+    def persist_fenced_run(current) -> None:
+        try:
+            store.save_if_claim_owned(
+                current, queue.db_path, claim,
+                worker_registration=worker_registration,
+                worker_stale_after_seconds=worker_stale_after_seconds,
+            )
+        except RunStoreError as exc:
+            raise ControllerError(
+                "The queue lease and Worker Fleet registration could not be atomically verified with run persistence."
+            ) from exc
+
     with LeaseHeartbeat(
         queue.db_path, claim, lease_seconds=lease_seconds,
         worker_registration=worker_registration,
@@ -570,6 +582,7 @@ def resume_claimed_task(
             saved, gateway, store, approval_ledger, learning_ledger, learning_scope,
             lease_guard=require_live_claim,
             lease_owner=(queue.db_path, worker_id), lease_claim=claim,
+            fenced_persist=persist_fenced_run,
             handoff_anchor=handoff_anchor, anchor_journal_id=anchor_journal_id,
         )
 

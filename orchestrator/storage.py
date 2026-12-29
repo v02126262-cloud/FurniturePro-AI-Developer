@@ -6,7 +6,7 @@ with an explicit path and close it when finished.
 from __future__ import annotations
 
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import sqlite3
 import uuid
@@ -288,8 +288,12 @@ class SQLiteRunStore:
         except sqlite3.Error as exc:
             raise RunStoreError(f"Could not save task run: {exc}") from exc
 
-    def save_if_claim_owned(self, run: TaskRun, queue_database: str | Path, claim, *, now: datetime | None = None) -> None:
-        """Atomically persist only while the exact fencing generation remains current."""
+    def save_if_claim_owned(
+        self, run: TaskRun, queue_database: str | Path, claim, *,
+        now: datetime | None = None, worker_registration=None,
+        worker_stale_after_seconds: int | None = None,
+    ) -> None:
+        """Atomically persist only while the exact lease and optional worker generation remain current."""
         from .task_queue import LeaseClaim
         if not isinstance(run, TaskRun) or not isinstance(claim, LeaseClaim):
             raise RunStoreError("A TaskRun and LeaseClaim are required.")
@@ -315,6 +319,30 @@ class SQLiteRunStore:
                 raise RunStoreError("The queue lease timestamp is invalid; run state was not saved.") from exc
             if lease is None or lease.tzinfo is None or lease.astimezone(timezone.utc) <= stamp:
                 raise RunStoreError("The queue lease expired; run state was not saved.")
+            if worker_registration is not None:
+                worker_id = getattr(worker_registration, "worker_id", None)
+                generation = getattr(worker_registration, "generation", None)
+                if (worker_id != claim.worker_id
+                        or not isinstance(generation, int)
+                        or isinstance(generation, bool) or generation < 1
+                        or not isinstance(worker_stale_after_seconds, int)
+                        or isinstance(worker_stale_after_seconds, bool)
+                        or not 15 <= worker_stale_after_seconds <= 86_400):
+                    raise RunStoreError("A valid Worker Fleet registration and stale timeout are required for fenced persistence.")
+                presence = self._connection.execute(
+                    "SELECT generation,state,last_seen_at FROM worker_presence WHERE worker_id=?",
+                    (worker_id,),
+                ).fetchone()
+                cutoff = (
+                    datetime.now(timezone.utc)
+                    - timedelta(seconds=worker_stale_after_seconds)
+                ).isoformat()
+                if (presence is None or presence["generation"] != generation
+                        or presence["state"] != "active"
+                        or presence["last_seen_at"] <= cutoff):
+                    raise RunStoreError(
+                        "Worker Fleet registration was superseded or stale; run state was not saved."
+                    )
             self.save(run)
         except RunStoreError:
             if self._connection.in_transaction:
