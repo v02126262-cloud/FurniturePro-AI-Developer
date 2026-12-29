@@ -1,6 +1,7 @@
 """Regression tests for the durable provider invocation identity journal."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -199,6 +200,30 @@ class ProviderInvocationJournalTests(unittest.TestCase):
         with self.assertRaises(sqlite3.IntegrityError):
             self.journal._connection.execute(
                 "DELETE FROM provider_invocation_events WHERE attempt_id='attempt-001'"
+            )
+
+    def test_lifecycle_event_timestamp_cannot_precede_dispatch(self):
+        self.commit(now=datetime(2026, 12, 29, 0, 0, 10, tzinfo=timezone.utc))
+        with self.assertRaisesRegex(ValueError, "cannot precede"):
+            self.journal.record_event(
+                "attempt-001", "child_started",
+                now=datetime(2026, 12, 29, 0, 0, 9, tzinfo=timezone.utc),
+            )
+        self.assertEqual(
+            [row["event_type"] for row in self.journal.list_events("attempt-001")],
+            ["dispatch_committed"],
+        )
+
+    def test_terminal_timestamp_cannot_precede_child_start(self):
+        self.commit(now=datetime(2026, 12, 29, 0, 0, 10, tzinfo=timezone.utc))
+        self.journal.record_event(
+            "attempt-001", "child_started",
+            now=datetime(2026, 12, 29, 0, 0, 11, tzinfo=timezone.utc),
+        )
+        with self.assertRaisesRegex(ValueError, "cannot precede"):
+            self.journal.record_event(
+                "attempt-001", "response_received",
+                now=datetime(2026, 12, 29, 0, 0, 10, tzinfo=timezone.utc),
             )
 
     def test_only_one_terminal_event_can_be_recorded(self):

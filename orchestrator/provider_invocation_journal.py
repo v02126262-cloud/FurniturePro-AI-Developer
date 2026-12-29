@@ -182,12 +182,16 @@ class SQLiteProviderInvocationJournal:
                 (attempt_id,),
             ).fetchone()
             rows = self._connection.execute(
-                "SELECT event_type FROM provider_invocation_events WHERE attempt_id=? ORDER BY event_id",
+                "SELECT event_type, occurred_at FROM provider_invocation_events "
+                "WHERE attempt_id=? ORDER BY event_id",
                 (attempt_id,),
             ).fetchall()
             history = [row["event_type"] for row in rows]
             if exists is None or not history or history[0] != "dispatch_committed":
                 raise ValueError("Unknown or uncommitted provider invocation dispatch.")
+            previous_time = datetime.fromisoformat(rows[-1]["occurred_at"])
+            if previous_time.tzinfo is None or moment.astimezone(timezone.utc) < previous_time.astimezone(timezone.utc):
+                raise ValueError("Provider invocation event time cannot precede the previous lifecycle event.")
             if any(item in _TERMINAL for item in history):
                 raise ValueError("Provider invocation dispatch already has a terminal event.")
             if event_type == "child_started":

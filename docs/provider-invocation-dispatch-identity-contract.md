@@ -26,7 +26,7 @@ The paths do not yet share a durable identity contract. The legacy request telem
 
 ## Implemented durable record
 
-`orchestrator/provider_invocation_journal.py` implements the additive `SQLiteProviderInvocationJournal`. It creates immutable `provider_invocation_dispatches` records and append-only `provider_invocation_events`, verifies dispatch read-back before commit returns, rejects duplicate child-start and terminal events, and leaves legacy telemetry rows untouched. The journal stores the request digest rather than prompt or credentials. Its schema and persistence behavior have regression coverage. This implementation does not yet create dispatches from the live worker path.
+`orchestrator/provider_invocation_journal.py` implements the additive `SQLiteProviderInvocationJournal`. It creates immutable `provider_invocation_dispatches` records and append-only `provider_invocation_events`, verifies dispatch read-back before commit returns, rejects duplicate child-start and terminal events, and leaves legacy telemetry rows untouched. The journal stores the request digest rather than prompt or credentials. Lifecycle timestamps must be timezone-aware and monotonic: each appended child-start or terminal event cannot precede the previous event or the committed dispatch timestamp. The read-only recovery inspector independently revalidates the timeline and fails closed if stored timestamps are malformed or out of order. Its schema and persistence behavior have regression coverage. This implementation does not yet create dispatches from the live worker path.
 
 ## Durable record contract
 

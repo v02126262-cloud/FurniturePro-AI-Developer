@@ -69,7 +69,7 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
             db.executescript("""
                 CREATE TABLE provider_request_events(
                     event_id INTEGER PRIMARY KEY, attempt_id TEXT NOT NULL,
-                    provider_id TEXT NOT NULL, model_id TEXT NOT NULL,
+                    occurred_at TEXT NOT NULL, provider_id TEXT NOT NULL, model_id TEXT NOT NULL,
                     task_id TEXT, phase TEXT, role TEXT NOT NULL, event_type TEXT NOT NULL
                 );
                 CREATE TABLE provider_request_reconciliations(
@@ -114,11 +114,12 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
                      role="SPECIALIST_ENGINEER", provider_id="fixture-provider",
                      model_id="fixture-model", events=("started",)):
         with sqlite3.connect(self.provider) as db:
-            for event in events:
+            for index, event in enumerate(events):
+                occurred_at = datetime(2026, 12, 29, 0, 0, 2 + index, tzinfo=timezone.utc).isoformat()
                 db.execute(
-                    "INSERT INTO provider_request_events(attempt_id,provider_id,model_id,task_id,phase,role,event_type) "
-                    "VALUES(?,?,?,?,?,?,?)",
-                    (attempt, provider_id, model_id, task, phase, role, event),
+                    "INSERT INTO provider_request_events(attempt_id,occurred_at,provider_id,model_id,task_id,phase,role,event_type) "
+                    "VALUES(?,?,?,?,?,?,?,?)",
+                    (attempt, occurred_at, provider_id, model_id, task, phase, role, event),
                 )
 
     def add_reconciliation(self, attempt="attempt-1", resolution="confirmed_not_received"):
@@ -208,6 +209,68 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
                       {item["code"] for item in report["issues"]})
 
 
+    def test_provider_ledger_rejects_non_monotonic_event_timestamps(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider(events=("started", "response_received"))
+        with sqlite3.connect(self.provider) as db:
+            db.execute(
+                "UPDATE provider_request_events SET occurred_at='2026-12-29T00:00:01+00:00' "
+                "WHERE event_id=2"
+            )
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("invalid_provider_event_timeline",
+                      {item["code"] for item in report["issues"]})
+
+    def test_invocation_terminal_timestamp_cannot_precede_child_start(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider(events=("started", "response_received"))
+        self.add_invocation()
+        with sqlite3.connect(self.invocation) as db:
+            db.executemany(
+                "INSERT INTO provider_invocation_events VALUES(?,?,?,?)",
+                [
+                    (2, "attempt-1", "2026-12-29T00:00:03+00:00", "child_started"),
+                    (3, "attempt-1", "2026-12-29T00:00:02+00:00", "response_received"),
+                ],
+            )
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("invalid_invocation_event_timeline",
+                      {item["code"] for item in report["issues"]})
+
+    def test_malformed_dispatch_timestamp_fails_closed_without_crashing(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider()
+        self.add_invocation()
+        with sqlite3.connect(self.invocation) as db:
+            db.execute(
+                "UPDATE provider_invocation_dispatches SET created_at='not-a-timestamp' "
+                "WHERE attempt_id='attempt-1'"
+            )
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("invalid_provider_dispatch_lease_identity",
+                      {item["code"] for item in report["issues"]})
+
+    def test_invocation_lifecycle_timestamp_must_follow_dispatch_commit(self):
+        self.add_task()
+        self.add_run()
+        self.add_provider()
+        self.add_invocation()
+        with sqlite3.connect(self.invocation) as db:
+            db.execute(
+                "INSERT INTO provider_invocation_events VALUES(2,'attempt-1',"
+                "'2026-12-29T00:00:00+00:00','child_started')"
+            )
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertIn("invalid_invocation_event_timeline",
+                      {item["code"] for item in report["issues"]})
+
     def test_provider_attempt_cannot_change_provider_or_model_mid_attempt(self):
         self.add_task()
         self.add_run()
@@ -215,8 +278,8 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
         self.add_invocation()
         with sqlite3.connect(self.provider) as db:
             db.execute(
-                "INSERT INTO provider_request_events(attempt_id,provider_id,model_id,task_id,phase,role,event_type) "
-                "VALUES('attempt-1','other-provider','fixture-model','task-1','SPECIALIST_WORK','SPECIALIST_ENGINEER','response_received')"
+                "INSERT INTO provider_request_events(attempt_id,occurred_at,provider_id,model_id,task_id,phase,role,event_type) "
+                "VALUES('attempt-1','2026-12-29T00:00:03+00:00','other-provider','fixture-model','task-1','SPECIALIST_WORK','SPECIALIST_ENGINEER','response_received')"
             )
         report = self.report()
         self.assertFalse(report["ok"])
@@ -488,8 +551,8 @@ class TaskResumeCoordinatorTests(unittest.TestCase):
         self.add_task()
         with sqlite3.connect(self.provider) as db:
             db.execute(
-                "INSERT INTO provider_request_events(attempt_id,provider_id,model_id,task_id,phase,role,event_type) "
-                "VALUES('bad','fixture-provider','fixture-model','task-1',NULL,'QA_ENGINEER','started')"
+                "INSERT INTO provider_request_events(attempt_id,occurred_at,provider_id,model_id,task_id,phase,role,event_type) "
+                "VALUES('bad','2026-12-29T00:00:02+00:00','fixture-provider','fixture-model','task-1',NULL,'QA_ENGINEER','started')"
             )
         report = self.report()
         self.assertFalse(report["ok"])

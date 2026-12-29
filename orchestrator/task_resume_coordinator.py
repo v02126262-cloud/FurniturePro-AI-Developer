@@ -120,7 +120,7 @@ def inspect_task_resume_state(
                 "artifacts": {"artifact_id", "task_id", "role", "kind", "phase"},
             },
             "provider_ledger": {
-                "provider_request_events": {"event_id", "attempt_id", "task_id", "phase",
+                "provider_request_events": {"event_id", "attempt_id", "occurred_at", "task_id", "phase",
                                             "provider_id", "model_id", "role", "event_type"},
                 "provider_request_reconciliations": {"attempt_id", "resolution"},
             },
@@ -132,10 +132,13 @@ def inspect_task_resume_state(
         if invocation is not None:
             required_columns["provider_invocation"] = {
                 "provider_invocation_dispatches": {
-                    "attempt_id", "task_id", "lease_generation", "execution_id",
-                    "request_revision", "phase", "role",
+                    "attempt_id", "task_id", "worker_id", "lease_generation", "execution_id",
+                    "request_revision", "phase", "provider_id", "model_id", "role",
+                    "request_digest", "created_at",
                 },
-                "provider_invocation_events": {"event_id", "attempt_id", "event_type"},
+                "provider_invocation_events": {
+                    "event_id", "attempt_id", "occurred_at", "event_type",
+                },
             }
         integrity_stores = [("queue", queue), ("run_store", runs), ("provider_ledger", provider)]
         if invocation is not None:
@@ -325,8 +328,18 @@ def inspect_task_resume_state(
             item = attempts.setdefault(attempt_id, {
                 "task_id": event["task_id"], "phase": event["phase"], "role": event["role"],
                 "provider_id": event["provider_id"], "model_id": event["model_id"],
-                "events": [], "event_types": [],
+                "events": [], "event_types": [], "last_event_at": None,
             })
+            try:
+                event_time = datetime.fromisoformat(event["occurred_at"])
+                if event_time.tzinfo is None:
+                    raise ValueError
+                event_time = event_time.astimezone(timezone.utc)
+                if item["last_event_at"] is not None and event_time < item["last_event_at"]:
+                    raise ValueError
+                item["last_event_at"] = event_time
+            except (TypeError, ValueError):
+                issues.append({"code": "invalid_provider_event_timeline", "detail": attempt_id[:80]})
             if (
                 item["task_id"], item["phase"], item["role"],
                 item["provider_id"], item["model_id"],
@@ -395,9 +408,9 @@ def inspect_task_resume_state(
                     event["task_id"], event["phase"], event["role"],
                     event["provider_id"], event["model_id"],
                 )
-            invocation_events_by_attempt: dict[str, list[str]] = {}
+            invocation_events_by_attempt: dict[str, list[sqlite3.Row]] = {}
             for event in invocation_events:
-                invocation_events_by_attempt.setdefault(event["attempt_id"], []).append(event["event_type"])
+                invocation_events_by_attempt.setdefault(event["attempt_id"], []).append(event)
             seen_invocation_attempts: set[str] = set()
             for dispatch in invocation_dispatches:
                 attempt_id = dispatch["attempt_id"]
@@ -414,10 +427,12 @@ def inspect_task_resume_state(
                     dispatch["provider_id"], dispatch["model_id"],
                 ):
                     issues.append({"code": "provider_attempt_dispatch_mismatch", "detail": str(attempt_id)[:80]})
+                dispatch_time = None
                 try:
                     dispatch_time = datetime.fromisoformat(dispatch["created_at"])
                     if dispatch_time.tzinfo is None:
                         raise ValueError
+                    dispatch_time = dispatch_time.astimezone(timezone.utc)
                     matching_claim = any(
                         claim["actor_id"] == dispatch["worker_id"]
                         and claim["lease_generation"] == dispatch["lease_generation"]
@@ -434,7 +449,24 @@ def inspect_task_resume_state(
                         "code": "invalid_provider_dispatch_lease_identity",
                         "detail": str(attempt_id)[:80],
                     })
-                lifecycle = invocation_events_by_attempt.get(attempt_id, [])
+                lifecycle_rows = invocation_events_by_attempt.get(attempt_id, [])
+                lifecycle = [event["event_type"] for event in lifecycle_rows]
+                if dispatch_time is not None:
+                    try:
+                        previous_time = dispatch_time
+                        for event in lifecycle_rows:
+                            event_time = datetime.fromisoformat(event["occurred_at"])
+                            if event_time.tzinfo is None:
+                                raise ValueError
+                            event_time = event_time.astimezone(timezone.utc)
+                            if event_time < previous_time:
+                                raise ValueError
+                            previous_time = event_time
+                    except (TypeError, ValueError):
+                        issues.append({
+                            "code": "invalid_invocation_event_timeline",
+                            "detail": str(attempt_id)[:80],
+                        })
                 terminal_events = {
                     "response_received", "provider_rejected", "transport_error_unknown",
                     "cancelled_unknown", "child_exit_unknown",
