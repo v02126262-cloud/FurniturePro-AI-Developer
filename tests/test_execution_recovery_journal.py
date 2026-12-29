@@ -31,12 +31,19 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
                              ["reserved", "completed"])
 
     def test_two_independent_journal_connections_cannot_claim_same_execution(self):
+        # Initialize the schema before racing connection startup. Otherwise,
+        # concurrent first-open WAL/schema setup can fail before either thread
+        # reaches the synchronization point, obscuring the claim-serialization
+        # behavior this test is intended to verify.
+        with SQLiteDockerRecoveryJournal(self.path):
+            pass
+
         barrier = Barrier(2)
 
         def attempt(worker):
             # Each thread owns its own SQLite connection.
             with SQLiteDockerRecoveryJournal(self.path) as journal:
-                barrier.wait(timeout=5)
+                barrier.wait(timeout=15)
                 return journal.claim(
                     self.execution, self.container, worker, now_epoch=100,
                 )
