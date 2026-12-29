@@ -403,6 +403,7 @@ def resume_claimed_task(
     lease_seconds: int = 900,
     now: datetime | None = None,
     lease_claim: LeaseClaim | None = None,
+    worker_presence_guard: Callable[[], None] | None = None,
     handoff_anchor: SignedHandoffAnchor | None = None,
     anchor_journal_id: str | None = None,
 ) -> PhaseExecution:
@@ -454,8 +455,13 @@ def resume_claimed_task(
     except (QueueError, ValueError) as exc:
         raise ControllerError("The exact queue claim could not be renewed; provider work was not started.") from exc
 
+    if worker_presence_guard is not None and not callable(worker_presence_guard):
+        raise ControllerError("worker_presence_guard must be callable when supplied.")
+
     def require_live_claim() -> None:
         try:
+            if worker_presence_guard is not None:
+                worker_presence_guard()
             heartbeat.require_live()
             queue.assert_claim(claim)
         except QueueError as exc:
