@@ -95,7 +95,7 @@ class ProviderInvocationClientTests(unittest.TestCase):
     def test_rejects_control_characters_in_credential_before_process_creation(self):
         req = request()
         cwd = str(Path(__file__).resolve().parents[1])
-        for invalid_key in ("test\\rsecret", "test\\nsecret", "test\\x00secret"):
+        for invalid_key in ("test" + chr(13) + "secret", "test" + chr(10) + "secret", "test" + chr(0) + "secret"):
             with self.subTest(invalid_key=repr(invalid_key)):
                 with patch("orchestrator.provider_invocation_client.PosixSubprocessLauncher") as launcher:
                     with self.assertRaises(ProviderInvocationLaunchError):
