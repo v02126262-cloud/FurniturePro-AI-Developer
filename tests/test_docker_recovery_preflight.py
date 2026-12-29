@@ -348,6 +348,7 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
             ("event_json", "{not-json"),
             ("evidence_digest", "0" * 64),
             ("outcome", "success"),
+            ("recorded_at", int(self.now.timestamp()) + 1),
         )
         for offset, (column, replacement) in enumerate(cases, start=5):
             with self.subTest(column=column):

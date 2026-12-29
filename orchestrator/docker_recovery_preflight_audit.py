@@ -176,6 +176,7 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                 "attempt_id", "outcome", "daemon_id", "container_id", "task_id",
                 "worker_id", "lease_generation", "worker_registration_generation",
                 "plan_fingerprint", "scope_digest", "approval_id", "result", "reason",
+                "recorded_at",
             }
             if (set(payload) != expected_keys
                     or canonical != row["event_json"]
@@ -184,6 +185,7 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                     or payload["outcome"] != row["outcome"]
                     or payload["scope_digest"] != row["scope_digest"]
                     or payload["reason"] != row["reason"]
+                    or payload["recorded_at"] != row["recorded_at"]
                     or payload["outcome"] not in {"success", "rejected"}
                     or (payload["outcome"] == "success"
                         and (payload["reason"] is not None
@@ -268,9 +270,10 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
             "result": result_payload,
             "reason": recorded_reason,
         }
+        stamp = int(now.astimezone(timezone.utc).timestamp())
+        payload["recorded_at"] = stamp
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
         digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-        stamp = int(now.astimezone(timezone.utc).timestamp())
         try:
             with self._db:
                 existing = self._db.execute(
