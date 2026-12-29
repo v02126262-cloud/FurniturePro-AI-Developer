@@ -241,8 +241,9 @@ class WorkerFleetTests(unittest.TestCase):
             self.assertFalse(process.is_alive(), "worker race subprocess did not exit")
             self.assertEqual(process.exitcode, 0)
 
-        self.assertIn(outcomes[0][0], ("stopped", "fenced"))
-        self.assertIn(outcomes[1][0], ("registered", "rejected"))
+        statuses = {status for status, _ in outcomes}
+        self.assertEqual(len(outcomes), 2)
+        self.assertTrue(statuses.intersection({"stopped", "fenced"}))
         self.assertIn(("registered", old.generation + 1), outcomes)
         current = self.fleet.list_workers(now=race_now + timedelta(seconds=1))
         self.assertEqual(len(current), 1)
