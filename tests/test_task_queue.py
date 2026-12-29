@@ -1030,6 +1030,36 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             )
 
 
+    def test_stale_worker_heartbeat_cannot_renew_reclaimed_lease(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("stale-heartbeat-reclaim", TASK, now=self.now)
+            original = queue.claim_next_fenced(
+                "worker-old", lease_seconds=30, now=self.now
+            )
+            replacement = queue.claim_next_fenced(
+                "worker-new", lease_seconds=60,
+                now=self.now + timedelta(seconds=31),
+            )
+
+            with self.assertRaisesRegex(QueueError, "superseded"):
+                queue.renew_claim(
+                    original, lease_seconds=120,
+                    now=self.now + timedelta(seconds=32),
+                )
+
+            current = queue.assert_claim(
+                replacement, now=self.now + timedelta(seconds=32)
+            )
+            self.assertEqual(current.worker_id, "worker-new")
+            self.assertEqual(current.status, QueueStatus.CLAIMED)
+            self.assertEqual(current.lease_generation, replacement.lease_generation)
+            self.assertEqual(current.lease_until, replacement.lease_until)
+            self.assertEqual(
+                [event.event_type for event in queue.events_for("stale-heartbeat-reclaim")],
+                ["enqueued", "claimed", "reclaimed"],
+            )
+
+
     def test_provider_failure_cannot_schedule_retry_after_lease_expiry(self):
         failure = ProviderFailure(
             "rate limited", failure_class="rate_limited",
