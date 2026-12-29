@@ -89,6 +89,34 @@ class SQLiteRunStoreTests(unittest.TestCase):
             with SQLiteRunStore(Path(directory) / "runs.sqlite3") as store:
                 self.assertIsNone(store.load("missing"))
 
+    def test_artifact_provider_provenance_round_trips_immutably(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "provenance.sqlite3"
+            run = create_run(
+                TaskSpec("Build safe storage", "Demo", ("src/storage.py",)),
+                "provenance-001",
+            )
+            run = record_role_outputs(
+                run, Role.COORDINATOR,
+                {"task_record": "Accepted", "status_report": "Ready"},
+                provenance={
+                    "execution_id": "execution-001",
+                    "request_revision": "a" * 64,
+                    "attempt_id": "attempt-001",
+                    "provider_id": "offline",
+                    "model_id": "fixture",
+                },
+            )
+            with SQLiteRunStore(path) as store:
+                store.save(run)
+                self.assertEqual(store.load(run.task_id), run)
+                altered = replace(
+                    run,
+                    artifacts=(replace(run.artifacts[0], attempt_id="attempt-other"), run.artifacts[1]),
+                )
+                with self.assertRaises(RunStoreError):
+                    store.save(altered)
+
     def test_existing_artifacts_cannot_be_changed_or_removed(self):
         with tempfile.TemporaryDirectory() as directory:
             with SQLiteRunStore(Path(directory) / "runs.sqlite3") as store:
@@ -172,12 +200,12 @@ class SQLiteRunStoreTests(unittest.TestCase):
                         "SELECT name FROM sqlite_master WHERE type='table'"
                     )
                 }
+                columns = {row[1] for row in connection.execute("PRAGMA table_info(artifacts)")}
             self.assertEqual(version, 4)
             self.assertTrue({"task_runs", "artifacts", "task_run_execution_identity"}.issubset(tables))
-                columns = {row[1] for row in connection.execute("PRAGMA table_info(artifacts)")}
-                self.assertTrue({
-                    "execution_id", "request_revision", "attempt_id", "provider_id", "model_id",
-                }.issubset(columns))
+            self.assertTrue({
+                "execution_id", "request_revision", "attempt_id", "provider_id", "model_id",
+            }.issubset(columns))
 
     def test_schema_v1_is_migrated_to_database_enforced_artifact_immutability(self):
         with tempfile.TemporaryDirectory() as directory:
