@@ -233,5 +233,40 @@ class WorkerFleetTests(unittest.TestCase):
             self.fleet.register("worker-a", max_active_workers=True)
 
 
+    def test_stale_reclaim_racing_old_generation_stop_preserves_new_registration(self):
+        old = self.fleet.register(
+            "worker-stop-reclaim-race",
+            now=datetime.now(timezone.utc) - timedelta(seconds=60),
+        )
+        context = multiprocessing.get_context("spawn")
+        start_event = context.Event()
+        results = context.Queue()
+        replacement = context.Process(
+            target=_race_register_process,
+            args=(self.db, start_event, results),
+        )
+        old_stop = context.Process(
+            target=_race_old_stop_process,
+            args=(self.db, old, start_event, results),
+        )
+        replacement.start()
+        old_stop.start()
+        start_event.set()
+        outcomes = [results.get(timeout=15) for _ in range(2)]
+        for process in (replacement, old_stop):
+            process.join(timeout=15)
+            self.assertEqual(process.exitcode, 0)
+        self.assertIn(("registered", old.generation + 1), outcomes)
+        self.assertTrue(
+            ("stopped", old.generation) in outcomes
+            or ("fenced", None) in outcomes
+        )
+        current = self.fleet.list_workers()[0]
+        self.assertEqual(
+            (current.generation, current.state),
+            (old.generation + 1, "active"),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
