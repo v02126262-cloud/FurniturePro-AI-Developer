@@ -343,7 +343,6 @@ class SQLiteRunStoreTests(unittest.TestCase):
             script = textwrap.dedent(
                 """
                 import os
-                import sqlite3
                 import sys
                 from orchestrator.agents import Phase, Role
                 from orchestrator.dispatcher import advance_run, create_run, record_role_outputs
@@ -363,15 +362,17 @@ class SQLiteRunStoreTests(unittest.TestCase):
                 })
 
                 store = SQLiteRunStore(sys.argv[1])
-                artifact_inserts = [0]
-                def crash_during_artifact_save(action, arg1, arg2, database, trigger):
-                    if action == sqlite3.SQLITE_INSERT and arg1 == "artifacts":
-                        artifact_inserts[0] += 1
-                        if artifact_inserts[0] == 2:
-                            os._exit(25)
-                    return sqlite3.SQLITE_OK
+                def crash_after_artifact_insert():
+                    os._exit(25)
 
-                store._connection.set_authorizer(crash_during_artifact_save)
+                store._connection.create_function(
+                    "crash_after_artifact_insert", 0, crash_after_artifact_insert
+                )
+                store._connection.execute(
+                    "CREATE TEMP TRIGGER crash_after_artifact_insert "
+                    "AFTER INSERT ON main.artifacts "
+                    "BEGIN SELECT crash_after_artifact_insert(); END"
+                )
                 store.save(run)
                 os._exit(26)
                 """
