@@ -363,12 +363,11 @@ class SQLiteRunStoreTests(unittest.TestCase):
                 })
 
                 store = SQLiteRunStore(sys.argv[1])
-                artifact_inserts = 0
+                artifact_inserts = [0]
                 def crash_during_artifact_save(action, arg1, arg2, database, trigger):
-                    nonlocal artifact_inserts
                     if action == sqlite3.SQLITE_INSERT and arg1 == "artifacts":
-                        artifact_inserts += 1
-                        if artifact_inserts == 2:
+                        artifact_inserts[0] += 1
+                        if artifact_inserts[0] == 2:
                             os._exit(25)
                     return sqlite3.SQLITE_OK
 
