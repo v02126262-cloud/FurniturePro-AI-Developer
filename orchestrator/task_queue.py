@@ -549,6 +549,51 @@ class SQLiteTaskQueue:
                 or row["state"] != "active" or row["last_seen_at"] <= cutoff):
             raise QueueError("Worker Fleet registration was superseded or stale; lease mutation refused.")
 
+    def assert_fenced_claim(
+        self, claim: LeaseClaim, worker_registration,
+        *, worker_stale_after_seconds: int, now: datetime | None = None,
+    ) -> QueuedTask:
+        """Verify task and Worker Fleet generations from one SQLite snapshot."""
+        from .worker_fleet import WorkerRegistration
+
+        moment = _utc(now)
+        stamp = moment.isoformat()
+        if not isinstance(claim, LeaseClaim):
+            raise QueueError("A LeaseClaim is required.")
+        if not isinstance(worker_registration, WorkerRegistration):
+            raise QueueError("An exact WorkerRegistration is required.")
+        if (worker_registration.worker_id != claim.worker_id
+                or not isinstance(worker_stale_after_seconds, int)
+                or isinstance(worker_stale_after_seconds, bool)
+                or not 15 <= worker_stale_after_seconds <= 86_400):
+            raise QueueError("A matching live Worker Fleet registration is required.")
+        cutoff = (moment - timedelta(seconds=worker_stale_after_seconds)).isoformat()
+        try:
+            self._connection.execute("BEGIN")
+            task_row = self._require_claim_row(claim, stamp)
+            worker_row = self._connection.execute(
+                "SELECT generation,state,last_seen_at FROM worker_presence WHERE worker_id=?",
+                (claim.worker_id,),
+            ).fetchone()
+            if (worker_row is None
+                    or worker_row["generation"] != worker_registration.generation
+                    or worker_row["state"] != "active"
+                    or worker_row["last_seen_at"] <= cutoff):
+                raise QueueError(
+                    "Worker Fleet registration was superseded or stale; Docker identity refused."
+                )
+            result = _decode(task_row)
+            self._connection.commit()
+            return result
+        except QueueError:
+            self._connection.rollback()
+            raise
+        except sqlite3.Error as exc:
+            self._connection.rollback()
+            raise QueueError(
+                f"Could not verify task and Worker Fleet generations: {type(exc).__name__}"
+            ) from exc
+
     def assert_claim(self, claim: LeaseClaim, *, now: datetime | None = None) -> QueuedTask:
         stamp = _utc(now).isoformat()
         try:
