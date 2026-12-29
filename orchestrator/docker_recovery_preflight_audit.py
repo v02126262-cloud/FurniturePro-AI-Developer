@@ -215,6 +215,29 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                 "plan_fingerprint", "scope_digest", "approval_id", "result", "reason",
                 "recorded_at",
             }
+            generation_fields = ("lease_generation", "worker_registration_generation")
+            identity_fields = ("daemon_id", "container_id", "task_id", "worker_id")
+            digest_fields = ("plan_fingerprint", "scope_digest")
+            result = payload.get("result")
+            valid_result = (
+                isinstance(result, dict)
+                and set(result) == {
+                    "approval_id", "current_task_generation", "current_worker_generation",
+                    "container_state", "preflight_at",
+                }
+                and isinstance(result.get("approval_id"), str)
+                and bool(result.get("approval_id"))
+                and all(
+                    isinstance(result.get(field), int)
+                    and not isinstance(result.get(field), bool)
+                    and result[field] >= 0
+                    for field in ("current_task_generation", "current_worker_generation")
+                )
+                and isinstance(result.get("container_state"), str)
+                and bool(result.get("container_state"))
+                and isinstance(result.get("preflight_at"), str)
+                and bool(result.get("preflight_at"))
+            )
             if (set(payload) != expected_keys
                     or canonical != row["event_json"]
                     or digest != row["evidence_digest"]
@@ -223,14 +246,27 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                     or payload["scope_digest"] != row["scope_digest"]
                     or payload["reason"] != row["reason"]
                     or payload["recorded_at"] != row["recorded_at"]
+                    or not isinstance(payload["recorded_at"], int)
+                    or isinstance(payload["recorded_at"], bool)
+                    or payload["recorded_at"] < 0
+                    or not isinstance(payload["attempt_id"], str)
+                    or not _ATTEMPT_ID.fullmatch(payload["attempt_id"])
+                    or any(not isinstance(payload.get(field), str) or not payload[field].strip()
+                           for field in identity_fields)
+                    or any(not isinstance(payload.get(field), str)
+                           or re.fullmatch(r"[0-9a-f]{64}", payload[field]) is None
+                           for field in digest_fields)
+                    or any(not isinstance(payload.get(field), int)
+                           or isinstance(payload[field], bool) or payload[field] < 0
+                           for field in generation_fields)
                     or payload["outcome"] not in {"success", "rejected"}
                     or (payload["outcome"] == "success"
-                        and (payload["reason"] is not None
-                             or not isinstance(payload["result"], dict)
-                             or not payload["approval_id"]))
+                        and (payload["reason"] is not None or not valid_result
+                             or payload["approval_id"] != result["approval_id"]))
                     or (payload["outcome"] == "rejected"
                         and (not isinstance(payload["reason"], str)
                              or not payload["reason"].strip()
+                             or len(payload["reason"]) > 512
                              or payload["result"] is not None
                              or payload["approval_id"] is not None))):
                 raise ValueError("event payload does not match its durable columns or digest")
