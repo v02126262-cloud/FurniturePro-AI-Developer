@@ -25,7 +25,10 @@ class ProviderReconciliationCommandTests(unittest.TestCase):
                 "allowed_paths": ["orchestrator/worker.py"],
             })
             claim = queue.claim_next_fenced("worker-a")
-            queue.block_claim(claim, reason="provider reconciliation required")
+            queue.block_claim(
+                claim,
+                reason="Provider request outcome requires manual reconciliation; no duplicate request was sent.",
+            )
 
     def make_ambiguous_attempt(self, task_id=None):
         with SQLiteProviderUsageLedger(self.provider_db) as ledger:
@@ -50,6 +53,145 @@ class ProviderReconciliationCommandTests(unittest.TestCase):
         with SQLiteTaskQueue(self.queue_db) as queue:
             self.assertEqual(queue.get(task_id).status, QueueStatus.PENDING)
             self.assertEqual(queue.events_for(task_id)[-1].event_type, "requeued")
+
+    def test_replay_resumes_queue_requeue_after_attestation_was_committed(self):
+        task_id = "reconcile-replay"
+        self.make_blocked_task(task_id)
+        attempt = self.make_ambiguous_attempt(task_id)
+        with SQLiteProviderUsageLedger(self.provider_db) as ledger:
+            ledger.reconcile_request(
+                attempt, actor_id="operator-1",
+                resolution="confirmed_not_received", evidence_ref="provider-case-replay",
+            )
+
+        result = reconcile_provider_attempt(
+            str(self.provider_db), str(self.queue_db), attempt,
+            "operator-1", "confirmed_not_received", "provider-case-replay",
+        )
+        self.assertTrue(result["task_requeued"])
+        self.assertEqual(result["task_status"], "pending")
+        with SQLiteTaskQueue(self.queue_db) as queue:
+            self.assertEqual(queue.get(task_id).status, QueueStatus.PENDING)
+            self.assertEqual(
+                sum(event.event_type == "requeued" for event in queue.events_for(task_id)),
+                1,
+            )
+
+    def test_replay_after_queue_requeue_does_not_append_duplicate_event(self):
+        task_id = "reconcile-repeat"
+        self.make_blocked_task(task_id)
+        attempt = self.make_ambiguous_attempt(task_id)
+        args = (
+            str(self.provider_db), str(self.queue_db), attempt,
+            "operator-1", "confirmed_not_received", "provider-case-repeat",
+        )
+        first = reconcile_provider_attempt(*args)
+        second = reconcile_provider_attempt(*args)
+        self.assertTrue(first["task_requeued"])
+        self.assertTrue(second["task_requeued"])
+        self.assertEqual(second["task_status"], "pending")
+        with SQLiteTaskQueue(self.queue_db) as queue:
+            self.assertEqual(
+                sum(event.event_type == "requeued" for event in queue.events_for(task_id)),
+                1,
+            )
+
+    def test_replay_with_different_attestation_is_rejected(self):
+        task_id = "reconcile-conflict"
+        self.make_blocked_task(task_id)
+        attempt = self.make_ambiguous_attempt(task_id)
+        with SQLiteProviderUsageLedger(self.provider_db) as ledger:
+            ledger.reconcile_request(
+                attempt, actor_id="operator-1",
+                resolution="confirmed_not_received", evidence_ref="provider-case-original",
+            )
+        with self.assertRaisesRegex(ValueError, "different reconciliation attestation"):
+            reconcile_provider_attempt(
+                str(self.provider_db), str(self.queue_db), attempt,
+                "operator-2", "confirmed_not_received", "provider-case-changed",
+            )
+        with SQLiteTaskQueue(self.queue_db) as queue:
+            self.assertEqual(queue.get(task_id).status, QueueStatus.BLOCKED)
+
+    def test_confirmed_not_received_replay_rejects_contradictory_provider_response(self):
+        task_id = "reconcile-contradiction"
+        self.make_blocked_task(task_id)
+        with SQLiteProviderUsageLedger(self.provider_db) as ledger:
+            attempt = ledger.begin_request(
+                provider_id="offline", model_id="fixture", role="SPECIALIST_ENGINEER",
+                task_id=task_id, phase="SPECIALIST_WORK",
+            )
+            ledger.reconcile_request(
+                attempt, actor_id="operator-1",
+                resolution="confirmed_not_received", evidence_ref="provider-case-conflict",
+            )
+            started = ledger.request_attempt(attempt)[0]
+            ledger._connection.execute(
+                "INSERT INTO provider_request_events "
+                "(attempt_id,occurred_at,provider_id,model_id,role,task_id,phase,event_type) "
+                "VALUES(?,?,?,?,?,?,?,'response_received')",
+                (
+                    attempt, "2026-12-29T00:00:20+00:00",
+                    started["provider_id"], started["model_id"], started["role"],
+                    started["task_id"], started["phase"],
+                ),
+            )
+            ledger._connection.commit()
+        with self.assertRaisesRegex(ValueError, "contradicts confirmed_not_received"):
+            reconcile_provider_attempt(
+                str(self.provider_db), str(self.queue_db), attempt,
+                "operator-1", "confirmed_not_received", "provider-case-conflict",
+            )
+        with SQLiteTaskQueue(self.queue_db) as queue:
+            self.assertEqual(queue.get(task_id).status, QueueStatus.BLOCKED)
+
+    def test_old_attestation_cannot_requeue_task_after_a_newer_attempt_exists(self):
+        task_id = "reconcile-superseded"
+        self.make_blocked_task(task_id)
+        old_attempt = self.make_ambiguous_attempt(task_id)
+        with SQLiteProviderUsageLedger(self.provider_db) as ledger:
+            ledger.reconcile_request(
+                old_attempt, actor_id="operator-1",
+                resolution="confirmed_not_received", evidence_ref="provider-case-old",
+            )
+        with SQLiteTaskQueue(self.queue_db) as queue:
+            queue.requeue(task_id, "manual-admin", reason="separately approved manual retry")
+            claim = queue.claim_next_fenced("worker-b")
+            queue.block_claim(
+                claim,
+                reason="Provider request outcome requires manual reconciliation; no duplicate request was sent.",
+            )
+        new_attempt = self.make_ambiguous_attempt(task_id)
+        self.assertNotEqual(old_attempt, new_attempt)
+
+        result = reconcile_provider_attempt(
+            str(self.provider_db), str(self.queue_db), old_attempt,
+            "operator-1", "confirmed_not_received", "provider-case-old",
+        )
+        self.assertFalse(result["task_requeued"])
+        self.assertEqual(result["task_status"], "superseded_attempt")
+        with SQLiteTaskQueue(self.queue_db) as queue:
+            self.assertEqual(queue.get(task_id).status, QueueStatus.BLOCKED)
+
+    def test_unrelated_block_reason_is_not_requeued_by_provider_attestation(self):
+        task_id = "reconcile-other-block"
+        with SQLiteTaskQueue(self.queue_db) as queue:
+            queue.enqueue(task_id, {
+                "task": "Recover a task after a provider interruption.",
+                "project": "AI Developer",
+                "allowed_paths": ["orchestrator/worker.py"],
+            })
+            claim = queue.claim_next_fenced("worker-a")
+            queue.block_claim(claim, reason="Unrelated policy failure.")
+        attempt = self.make_ambiguous_attempt(task_id)
+        result = reconcile_provider_attempt(
+            str(self.provider_db), str(self.queue_db), attempt,
+            "operator-1", "confirmed_not_received", "provider-case-other",
+        )
+        self.assertFalse(result["task_requeued"])
+        self.assertEqual(result["task_status"], "blocked")
+        with SQLiteTaskQueue(self.queue_db) as queue:
+            self.assertEqual(queue.get(task_id).status, QueueStatus.BLOCKED)
 
     def test_confirmed_received_never_requeues_or_reissues(self):
         task_id = "reconcile-received"

@@ -350,6 +350,27 @@ class ProviderUsageLedgerTests(unittest.TestCase):
                     resolution="confirmed_received", evidence_ref="provider-case-44",
                 )
 
+    def test_same_reconciliation_attestation_is_idempotent(self):
+        with SQLiteProviderUsageLedger(self.path) as ledger:
+            attempt_id = ledger.begin_request(
+                provider_id="offline", model_id="fixture", role="QA",
+            )
+            first = ledger.reconcile_request(
+                attempt_id, actor_id="operator-1",
+                resolution="confirmed_not_received", evidence_ref="provider-case-55",
+            )
+            second = ledger.reconcile_request(
+                attempt_id, actor_id="operator-1",
+                resolution="confirmed_not_received", evidence_ref="provider-case-55",
+            )
+            self.assertEqual(first, second)
+            self.assertEqual(len(ledger.list_reconciliations()), 1)
+            with self.assertRaisesRegex(ValueError, "different reconciliation attestation"):
+                ledger.reconcile_request(
+                    attempt_id, actor_id="operator-2",
+                    resolution="confirmed_not_received", evidence_ref="provider-case-55",
+                )
+
     def test_reconciliation_is_single_and_append_only(self):
         with SQLiteProviderUsageLedger(self.path) as ledger:
             attempt_id = ledger.begin_request(

@@ -111,7 +111,12 @@ python -m orchestrator.reconcile_provider_request \
 ```
 
 Only `confirmed_not_received` can requeue a blocked, correlated task, and the
-requeue is recorded in the queue event journal. `confirmed_received` and
+requeue is recorded in the queue event journal. Reconciliation replay is
+idempotent: the exact same actor, resolution, and evidence reference can resume
+a crash-interrupted queue requeue or confirm that its matching requeue event
+already exists. A conflicting attestation is rejected, an unrelated block
+reason is never cleared, and an older attestation cannot requeue a task after a
+newer provider attempt has started in the same task phase. `confirmed_received` and
 `indeterminate` never requeue; they leave the task for manual recovery.
 Unscoped legacy attempts cannot requeue a task. This command records the
 operator's evidence reference; it does not independently verify provider-side
