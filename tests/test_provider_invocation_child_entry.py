@@ -3,6 +3,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
+from orchestrator import provider_invocation_child_entry as child_entry
 from orchestrator.provider_invocation_child import ProviderAdapterResponse
 from orchestrator.provider_invocation_child_entry import _OpenRouterInvocationAdapter
 from orchestrator.provider_invocation_envelope import ProviderInvocationRequest
@@ -26,6 +27,47 @@ def make_request() -> ProviderInvocationRequest:
 
 
 class OpenRouterInvocationAdapterTests(unittest.TestCase):
+    def test_child_entry_rejects_non_linux_before_parent_guard_or_provider(self):
+        with (
+            patch("orchestrator.provider_invocation_child_entry.sys.platform", "darwin"),
+            patch("orchestrator.provider_invocation_child_entry.install_linux_parent_death_signal") as guard,
+            patch("orchestrator.provider_invocation_child_entry.serve_provider_invocation_once") as serve,
+        ):
+            self.assertEqual(child_entry.main(), 2)
+        guard.assert_not_called()
+        serve.assert_not_called()
+
+    def test_child_entry_requires_parent_death_guard_success_before_provider(self):
+        with (
+            patch("orchestrator.provider_invocation_child_entry.sys.platform", "linux"),
+            patch("orchestrator.provider_invocation_child_entry.os.environ", {
+                "OPENROUTER_API_KEY": "test-key",
+            }),
+            patch("orchestrator.provider_invocation_child_entry.install_linux_parent_death_signal", return_value=False) as guard,
+            patch("orchestrator.provider_invocation_child_entry.serve_provider_invocation_once") as serve,
+        ):
+            self.assertEqual(child_entry.main(), 2)
+        guard.assert_called_once()
+        serve.assert_not_called()
+
+    def test_child_entry_serves_only_after_parent_death_guard_is_installed(self):
+        order = []
+        def guard(*args):
+            order.append("guard")
+            return True
+        def serve(*args, **kwargs):
+            order.append("serve")
+        with (
+            patch("orchestrator.provider_invocation_child_entry.sys.platform", "linux"),
+            patch("orchestrator.provider_invocation_child_entry.os.environ", {
+                "OPENROUTER_API_KEY": "test-key",
+            }),
+            patch("orchestrator.provider_invocation_child_entry.install_linux_parent_death_signal", side_effect=guard),
+            patch("orchestrator.provider_invocation_child_entry.serve_provider_invocation_once", side_effect=serve),
+        ):
+            self.assertEqual(child_entry.main(), 0)
+        self.assertEqual(order, ["guard", "serve"])
+
     def test_constructs_existing_adapter_and_calls_generate_once(self):
         request = make_request()
         response = ProviderAdapterResponse("answer", 12, 4)

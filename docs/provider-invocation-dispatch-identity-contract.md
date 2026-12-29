@@ -1,6 +1,6 @@
 # Provider Invocation Dispatch Identity Contract
 
-Status: isolated provider dispatch is implemented and exercised through the standard worker path when an explicit IsolatedOpenRouterAdapter is configured. The original lease claim, persisted execution identity, canonical request revision, single gateway attempt ID, durable invocation journal, and cross-store recovery inspection are wired. Terminal-event agreement between the invocation journal and legacy provider ledger is an additional fail-closed acceptance gate tracked by the current audit.
+Status: isolated provider dispatch is implemented and exercised through the standard worker path when an explicit IsolatedOpenRouterAdapter is configured. The current child-process backend is Linux-only and fails closed on macOS, Windows, and unsupported Linux architectures. The original lease claim, persisted execution identity, canonical request revision, single gateway attempt ID, durable invocation journal, and cross-store recovery inspection are wired. Terminal-event agreement between the invocation journal and legacy provider ledger is an additional fail-closed acceptance gate tracked by the current audit.
 
 ## Why this contract is required
 
@@ -22,7 +22,7 @@ The two paths share one durable identity chain. The legacy request telemetry sto
 7. **Validate-before-accept.** The parent validates every identity field and digest against the committed dispatch record, then checks the exact lease generation is still live before accepting output or persisting artifacts.
 8. **Unknown means no automatic retry.** Timeout, cancellation, parent crash, malformed/missing result, or transport ambiguity remains unresolved unless provider-side evidence confirms the request was not received. A fresh attempt requires a separately committed attempt identity and explicit recovery policy.
 9. **Terminal events are append-only and single-assignment.** Each attempt can receive exactly one terminal classification. A child result is not itself proof that the provider accepted or rejected a request; the parent must map the validated result conservatively.
-10. **Platform claims are explicit.** The current launcher is POSIX-specific. Windows support must use a separately reviewed process-containment mechanism (for example, Job Objects with kill-on-close and descendant containment); until then, unsupported platforms must fail closed before dispatch.
+10. **Platform claims are explicit.** The current provider child backend is Linux-only: it requires `PR_SET_PDEATHSIG`, a verified parent-thread identity, and the architecture-specific seccomp guard that prevents descendants from escaping the inherited process group. macOS, Windows, and unsupported Linux architectures fail closed before child creation. Windows support requires a separately reviewed Job Object backend with kill-on-close and descendant containment; macOS requires an equally explicit parent-death and descendant-containment design.
 
 ## Implemented durable record
 

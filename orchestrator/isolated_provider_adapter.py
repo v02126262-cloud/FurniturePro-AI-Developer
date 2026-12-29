@@ -23,7 +23,7 @@ from .providers import (
 
 
 class IsolatedOpenRouterAdapter:
-    """One-shot POSIX child adapter for explicitly configured OpenRouter :free models."""
+    """One-shot Linux child adapter for explicitly configured OpenRouter :free models."""
 
     requires_durable_request_journal = True
     requires_gateway_durable_request_journal = True

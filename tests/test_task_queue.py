@@ -281,11 +281,16 @@ class SQLiteTaskQueueTests(unittest.TestCase):
                 str(self.path), claim, lease_seconds=60, interval_seconds=0.05,
                 worker_registration=old, worker_stale_after_seconds=30,
             ).start()
-            time.sleep(0.08)
-            before_takeover = len([
-                event for event in queue.events_for("heartbeat-generation-task")
-                if event.event_type == "lease_renewed"
-            ])
+            deadline = time.monotonic() + 5.0
+            before_takeover = 0
+            while time.monotonic() < deadline:
+                before_takeover = len([
+                    event for event in queue.events_for("heartbeat-generation-task")
+                    if event.event_type == "lease_renewed"
+                ])
+                if before_takeover >= 1:
+                    break
+                time.sleep(0.01)
             self.assertGreaterEqual(before_takeover, 1)
 
             stale_stamp = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat()
@@ -296,10 +301,15 @@ class SQLiteTaskQueueTests(unittest.TestCase):
             fleet._connection.commit()
             replacement = fleet.register("heartbeat-worker")
             self.assertEqual(replacement.generation, old.generation + 1)
-            time.sleep(0.15)
-
-            with self.assertRaises(QueueError):
-                heartbeat.require_live()
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                try:
+                    heartbeat.require_live()
+                except QueueError:
+                    break
+                time.sleep(0.01)
+            else:
+                self.fail("old-generation lease heartbeat did not stop after takeover")
             after_takeover = len([
                 event for event in queue.events_for("heartbeat-generation-task")
                 if event.event_type == "lease_renewed"

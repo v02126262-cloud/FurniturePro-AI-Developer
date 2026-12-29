@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
+import platform
 import struct
+import sys
 import unittest
 from unittest.mock import patch
 
 from orchestrator.process_supervisor import ProcessResult
+from orchestrator.subprocess_launcher import PosixSubprocessLauncher
 from orchestrator.provider_invocation_client import (
     ProviderInvocationLaunchError,
     launch_provider_invocation,
@@ -107,7 +111,8 @@ class ProviderInvocationClientTests(unittest.TestCase):
             )
 
         with (
-            patch("orchestrator.provider_invocation_client.sys.platform", "darwin"),
+            patch("orchestrator.provider_invocation_client.sys.platform", "linux"),
+            patch("orchestrator.provider_invocation_client.current_linux_parent_thread_identity", return_value=(44, 99)),
             patch("orchestrator.provider_invocation_client.PosixSubprocessLauncher"),
             patch("orchestrator.provider_invocation_client.supervise_process", side_effect=supervisor),
         ):
@@ -132,7 +137,8 @@ class ProviderInvocationClientTests(unittest.TestCase):
             )
 
         with (
-            patch("orchestrator.provider_invocation_client.sys.platform", "darwin"),
+            patch("orchestrator.provider_invocation_client.sys.platform", "linux"),
+            patch("orchestrator.provider_invocation_client.current_linux_parent_thread_identity", return_value=(44, 99)),
             patch("orchestrator.provider_invocation_client.PosixSubprocessLauncher"),
             patch("orchestrator.provider_invocation_client.supervise_process", side_effect=supervisor),
         ):
@@ -165,7 +171,8 @@ class ProviderInvocationClientTests(unittest.TestCase):
     def test_nonzero_child_exit_is_not_decoded_or_retried(self):
         req = request()
         with (
-            patch("orchestrator.provider_invocation_client.sys.platform", "darwin"),
+            patch("orchestrator.provider_invocation_client.sys.platform", "linux"),
+            patch("orchestrator.provider_invocation_client.current_linux_parent_thread_identity", return_value=(44, 99)),
             patch("orchestrator.provider_invocation_client.PosixSubprocessLauncher"),
             patch(
                 "orchestrator.provider_invocation_client.supervise_process",
@@ -181,6 +188,76 @@ class ProviderInvocationClientTests(unittest.TestCase):
                 )
 
 
+
+    def test_real_child_is_stopped_when_start_ack_fails_before_request_handoff(self):
+        if (
+            not sys.platform.startswith("linux")
+            or os.name != "posix"
+            or platform.machine().lower() not in {"x86_64", "amd64", "aarch64", "arm64"}
+        ):
+            self.skipTest("Linux parent-death containment backend is unavailable")
+        req = request()
+        real_launcher = PosixSubprocessLauncher
+        handles = []
+
+        def capture_launcher(**kwargs):
+            delegate = real_launcher(**kwargs)
+
+            def launch(argv):
+                handle = delegate(argv)
+                handles.append(handle)
+                return handle
+
+            return launch
+
+        def fail_start_ack():
+            raise RuntimeError("durable child-start journal unavailable")
+
+        with (
+            patch(
+                "orchestrator.provider_invocation_client.PosixSubprocessLauncher",
+                side_effect=capture_launcher,
+            ),
+            self.assertRaises(ProviderInvocationLaunchError),
+        ):
+            launch_provider_invocation(
+                req,
+                "offline-test-credential",
+                cwd=str(Path(__file__).resolve().parents[1]),
+                on_started=fail_start_ack,
+                termination_grace_seconds=0.2,
+            )
+
+        self.assertEqual(len(handles), 1)
+        handle = handles[0]
+        self.assertFalse(handle._stdin_written, "request bytes crossed the boundary before start acknowledgement")
+        self.assertIsNotNone(handle.poll(), "child survived failed start acknowledgement")
+        self.assertTrue(handle.wait_group(0.0), "child process group survived failed start acknowledgement")
+
+    def test_non_linux_platforms_fail_closed_before_process_creation(self):
+        req = request()
+        cwd = str(Path(__file__).resolve().parents[1])
+        for host in ("darwin", "win32", "freebsd"):
+            with self.subTest(host=host):
+                with (
+                    patch("orchestrator.provider_invocation_client.sys.platform", host),
+                    patch("orchestrator.provider_invocation_client.PosixSubprocessLauncher") as launcher,
+                ):
+                    with self.assertRaisesRegex(ProviderInvocationLaunchError, "requires supported Linux"):
+                        launch_provider_invocation(req, "test-secret", cwd=cwd)
+                launcher.assert_not_called()
+
+    def test_unsupported_linux_architecture_fails_before_process_creation(self):
+        req = request()
+        cwd = str(Path(__file__).resolve().parents[1])
+        with (
+            patch("orchestrator.provider_invocation_client.sys.platform", "linux"),
+            patch("orchestrator.provider_invocation_client.platform.machine", return_value="riscv64"),
+            patch("orchestrator.provider_invocation_client.PosixSubprocessLauncher") as launcher,
+        ):
+            with self.assertRaisesRegex(ProviderInvocationLaunchError, "architecture"):
+                launch_provider_invocation(req, "test-secret", cwd=cwd)
+        launcher.assert_not_called()
 
     def test_rejects_control_characters_in_credential_before_process_creation(self):
         req = request()

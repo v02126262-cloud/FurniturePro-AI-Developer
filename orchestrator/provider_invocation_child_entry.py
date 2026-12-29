@@ -59,13 +59,19 @@ def _adapter_factory(request: ProviderInvocationRequest):
 
 
 def main() -> int:
-    """Install parent-death protection before any provider adapter imports."""
+    """Install mandatory Linux parent-death protection before provider imports."""
+    # Defense in depth: do not permit direct/manual entry on platforms where
+    # this child cannot guarantee parent-death and descendant containment.
+    if not sys.platform.startswith("linux"):
+        return 2
     try:
-        install_linux_parent_death_signal(
+        protected = install_linux_parent_death_signal(
             os.environ.get(_PARENT_PID_ENV, ""),
             os.environ.get(_PARENT_TID_ENV, ""),
             os.environ.get(_PARENT_STARTTIME_ENV, ""),
         )
+        if protected is not True:
+            return 2
         if _API_KEY_ENV not in os.environ:
             return 2
         serve_provider_invocation_once(
