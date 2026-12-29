@@ -171,6 +171,9 @@ def consume_docker_recovery_preflight(
         if snapshot.worker_state not in {"active", "stopped", "stale"}:
             raise DockerRecoveryPreflightError("Authoritative worker state is invalid.")
 
+        if snapshot.task_status not in {"pending", "claimed", "completed", "blocked"}:
+            raise DockerRecoveryPreflightError("Authoritative task status is invalid.")
+
         exact_claim = (
             snapshot.task_status == "claimed"
             and snapshot.task_worker_id == assessment.worker_id
