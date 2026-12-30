@@ -356,27 +356,52 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                     "Preflight attempt reservation trigger is missing or incompatible."
                 )
 
-        inconsistent_reservations = self._db.execute("""
-            SELECT a.attempt_id
+        reservation_rows = self._db.execute("""
+            SELECT
+                a.attempt_id, a.scope_digest, a.state, a.reserved_at,
+                a.completed_event_id, e.event_id AS matching_event_id,
+                e.scope_digest AS matching_scope_digest
             FROM docker_recovery_preflight_attempts AS a
             LEFT JOIN docker_recovery_preflight_events AS e
               ON e.attempt_id = a.attempt_id
-            WHERE
-                (a.state = 'in_progress' AND e.event_id IS NOT NULL)
-                OR (
-                    a.state = 'completed'
-                    AND (
-                        e.event_id IS NULL
-                        OR a.completed_event_id != e.event_id
-                        OR a.scope_digest != e.scope_digest
-                    )
-                )
-            LIMIT 1
-        """).fetchone()
-        if inconsistent_reservations is not None:
-            raise DockerRecoveryPreflightAuditError(
-                "Preflight attempt reservation state is inconsistent with its durable audit event."
+            ORDER BY a.attempt_id
+        """)
+        for reservation in reservation_rows:
+            attempt_id = reservation["attempt_id"]
+            scope_digest = reservation["scope_digest"]
+            state = reservation["state"]
+            reserved_at = reservation["reserved_at"]
+            completed_event_id = reservation["completed_event_id"]
+            matching_event_id = reservation["matching_event_id"]
+            matching_scope_digest = reservation["matching_scope_digest"]
+            valid_identity = (
+                isinstance(attempt_id, str)
+                and _ATTEMPT_ID.fullmatch(attempt_id) is not None
+                and isinstance(scope_digest, str)
+                and re.fullmatch(r"[0-9a-f]{64}", scope_digest) is not None
             )
+            valid_timestamp = (
+                isinstance(reserved_at, int)
+                and not isinstance(reserved_at, bool)
+                and reserved_at >= 0
+            )
+            valid_state = (
+                (state == "in_progress"
+                 and completed_event_id is None
+                 and matching_event_id is None)
+                or (
+                    state == "completed"
+                    and isinstance(completed_event_id, int)
+                    and not isinstance(completed_event_id, bool)
+                    and completed_event_id > 0
+                    and matching_event_id == completed_event_id
+                    and matching_scope_digest == scope_digest
+                )
+            )
+            if not (valid_identity and valid_timestamp and valid_state):
+                raise DockerRecoveryPreflightAuditError(
+                    "Preflight attempt reservation state is inconsistent with its durable audit event."
+                )
 
         # Validate every persisted payload before allowing this journal to be used.
         # Per-event validation in get() alone would let a corrupt older row coexist
