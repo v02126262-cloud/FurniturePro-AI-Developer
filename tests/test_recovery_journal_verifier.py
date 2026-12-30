@@ -82,6 +82,7 @@ class RecoveryJournalVerifierTests(unittest.TestCase):
                     connection.execute(
                         "UPDATE docker_recovery_events SET payload_json=?", (raw,)
                     )
+                connection.close()
                 report = verify_recovery_journal(self.path)
                 self.assertFalse(report["ok"])
                 self.assertIn(
