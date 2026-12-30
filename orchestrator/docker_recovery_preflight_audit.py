@@ -247,6 +247,10 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                 BEGIN SELECT RAISE(ABORT, 'Docker recovery preflight journal is append-only'); END
             """),
         }
+        if set(triggers) != set(expected_event_triggers):
+            raise DockerRecoveryPreflightAuditError(
+                "Preflight audit table has unexpected or missing triggers."
+            )
         for name, expected_sql in expected_event_triggers.items():
             if triggers.get(name) != expected_sql:
                 raise DockerRecoveryPreflightAuditError(
@@ -328,6 +332,10 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                 BEGIN SELECT RAISE(ABORT, 'Invalid Docker recovery preflight attempt transition'); END
             """),
         }
+        if set(reservation_triggers) != set(expected_reservation_triggers):
+            raise DockerRecoveryPreflightAuditError(
+                "Preflight attempt reservation table has unexpected or missing triggers."
+            )
         for name, expected_sql in expected_reservation_triggers.items():
             if reservation_triggers.get(name) != expected_sql:
                 raise DockerRecoveryPreflightAuditError(
