@@ -390,6 +390,8 @@ class SQLiteDockerRecoveryJournal:
         self, claim: RecoveryClaim, *, outcome: str, now_epoch: int,
         reason: str = "",
     ) -> bool:
+        if not isinstance(claim, RecoveryClaim):
+            raise RecoveryJournalError("A valid recovery claim is required.")
         if outcome not in ("completed", "blocked"):
             raise RecoveryJournalError("Outcome must be completed or blocked.")
         if isinstance(now_epoch, bool) or not isinstance(now_epoch, int) or not 0 <= now_epoch <= _MAX_SQLITE_INTEGER:

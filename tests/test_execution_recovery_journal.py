@@ -103,6 +103,13 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
             with self.assertRaisesRegex(RecoveryJournalError, "lease state is invalid"):
                 journal.record(claim, "candidate_recorded", payload={}, now_epoch=101)
 
+    def test_finish_rejects_invalid_claim_types(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            for invalid_claim in (None, object(), "not-a-claim"):
+                with self.subTest(claim=type(invalid_claim).__name__):
+                    with self.assertRaisesRegex(RecoveryJournalError, "valid recovery claim"):
+                        journal.finish(invalid_claim, outcome="completed", now_epoch=100)
+
     def test_finish_rejects_corrupted_persisted_lease_state(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             claim = journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
