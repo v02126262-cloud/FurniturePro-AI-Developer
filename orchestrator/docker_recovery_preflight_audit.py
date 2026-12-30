@@ -196,7 +196,7 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
         }
         if actual_objects != expected_objects:
             raise DockerRecoveryPreflightAuditError(
-                "Existing preflight audit database has unexpected or missing schema objects."
+                "Existing preflight audit database has unexpected or missing schema objects; unexpected or missing triggers are also rejected."
             )
 
         expected_columns = {
