@@ -165,6 +165,37 @@ class RecoveryJournalVerifierTests(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertIn("container_identity_mismatch", {x["code"] for x in report["issues"]})
 
+    def test_invalid_event_timestamp_is_reported(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER docker_recovery_events_no_update")
+            connection.execute("UPDATE docker_recovery_events SET occurred_at=-1")
+        report = verify_recovery_journal(self.path)
+        self.assertFalse(report["ok"])
+        self.assertIn("invalid_event_timestamp", {x["code"] for x in report["issues"]})
+
+    def test_invalid_idempotency_key_is_reported(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER docker_recovery_events_no_update")
+            connection.execute("UPDATE docker_recovery_events SET idempotency_key='bad'")
+        report = verify_recovery_journal(self.path)
+        self.assertFalse(report["ok"])
+        self.assertIn("invalid_idempotency_key", {x["code"] for x in report["issues"]})
+
+    def test_invalid_execution_timestamp_is_reported(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                "UPDATE docker_recovery_executions SET updated_at=-1 WHERE execution_id='exec-a'"
+            )
+        report = verify_recovery_journal(self.path)
+        self.assertFalse(report["ok"])
+        self.assertIn("invalid_execution_timestamp", {x["code"] for x in report["issues"]})
+
     def test_row_limit_fails_closed_without_materializing_history(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             claim = journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
