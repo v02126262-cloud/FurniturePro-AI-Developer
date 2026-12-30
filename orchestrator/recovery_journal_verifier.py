@@ -300,7 +300,7 @@ def verify_recovery_journal(
                         issues.append({"code": "evidence_without_active_reservation", "detail": f"{execution_id}:{item['event_id']}"})
                     else:
                         supplied_generation = payload.get("generation")
-                        if supplied_generation is not None and (
+                        if "generation" in payload and (
                             isinstance(supplied_generation, bool)
                             or not isinstance(supplied_generation, int)
                             or supplied_generation != active_generation
