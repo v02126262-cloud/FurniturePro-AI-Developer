@@ -83,6 +83,36 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
                 journal.record(claim, "candidate_recorded", payload={"reason": "different"}, now_epoch=102)
             self.assertEqual(len(journal.events(self.execution)), 2)
 
+    def test_claim_rejects_corrupted_persisted_lease_state(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            journal._db.execute(
+                "UPDATE docker_recovery_executions SET lease_until=NULL WHERE execution_id=?",
+                (self.execution,),
+            )
+            with self.assertRaisesRegex(RecoveryJournalError, "lease state is invalid"):
+                journal.claim(self.execution, self.container, "worker-b", now_epoch=500)
+
+    def test_record_rejects_corrupted_persisted_lease_state(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            journal._db.execute(
+                "UPDATE docker_recovery_executions SET lease_until=NULL WHERE execution_id=?",
+                (self.execution,),
+            )
+            with self.assertRaisesRegex(RecoveryJournalError, "lease state is invalid"):
+                journal.record(claim, "candidate_recorded", payload={}, now_epoch=101)
+
+    def test_finish_rejects_corrupted_persisted_lease_state(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            journal._db.execute(
+                "UPDATE docker_recovery_executions SET lease_until=NULL WHERE execution_id=?",
+                (self.execution,),
+            )
+            with self.assertRaisesRegex(RecoveryJournalError, "lease state is invalid"):
+                journal.finish(claim, outcome="completed", now_epoch=101)
+
     def test_execution_id_cannot_be_rebound_to_another_container(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
