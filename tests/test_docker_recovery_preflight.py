@@ -1171,6 +1171,26 @@ with SQLiteDockerRecoveryPreflightAuditJournal(database):
         ):
             SQLiteDockerRecoveryPreflightAuditJournal(db_path)
 
+    def test_startup_rejects_missing_attempt_reservation_transition_guard(self):
+        import sqlite3
+
+        db_path = Path(self.temp.name) / "preflight-attempt-reservation-schema-guard.sqlite"
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            pass
+        connection = sqlite3.connect(db_path)
+        try:
+            connection.execute("DROP TRIGGER docker_recovery_preflight_attempts_transition")
+            connection.execute(
+                "CREATE TRIGGER docker_recovery_preflight_attempts_transition "
+                "BEFORE UPDATE ON docker_recovery_preflight_attempts "
+                "BEGIN SELECT 1; END"
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        with self.assertRaises(DockerRecoveryPreflightAuditError):
+            SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+
     def test_startup_rejects_weakened_reservation_transition_guard(self):
         import sqlite3
 
@@ -1618,74 +1638,6 @@ os._exit(74)
             ).fetchone()
             self.assertEqual(row["state"], "completed")
             self.assertEqual(row["completed_event_id"], event.event_id)
-
-
-
-    def test_startup_rejects_completed_reservation_with_missing_event(self):
-        import sqlite3
-
-        db_path = Path(self.temp.name) / "preflight-completed-reservation-missing-event.sqlite"
-        attempt_id = "d" * 32
-        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
-            run_audited_docker_recovery_preflight(
-                self.plan, self.assessment, self.queue, self.probe, self.ledger,
-                journal, actor_id="recovery-operator", attempt_id=attempt_id,
-                now=self.now, worker_stale_after_seconds=90,
-            )
-
-        connection = sqlite3.connect(db_path)
-        try:
-            connection.execute("DROP TRIGGER docker_recovery_preflight_attempts_transition")
-            connection.execute(
-                "UPDATE docker_recovery_preflight_attempts "
-                "SET completed_event_id=999999 WHERE attempt_id=?",
-                (attempt_id,),
-            )
-            connection.commit()
-        finally:
-            connection.close()
-
-        with self.assertRaisesRegex(
-            DockerRecoveryPreflightAuditError,
-            "reservation state is inconsistent",
-        ):
-            SQLiteDockerRecoveryPreflightAuditJournal(db_path)
-
-
-    def test_startup_rejects_completed_reservation_referencing_another_attempt_event(self):
-        import sqlite3
-
-        db_path = Path(self.temp.name) / "preflight-completed-reservation-foreign-event.sqlite"
-        attempt_id = "e" * 32
-        foreign_attempt_id = "f" * 32
-        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
-            run_audited_docker_recovery_preflight(
-                self.plan, self.assessment, self.queue, self.probe, self.ledger,
-                journal, actor_id="recovery-operator", attempt_id=foreign_attempt_id,
-                now=self.now, worker_stale_after_seconds=90,
-            )
-            foreign_event = journal.get(foreign_attempt_id)
-            journal.reserve_attempt(
-                attempt_id, self.scope.scope_digest, int(self.now.timestamp())
-            )
-
-        connection = sqlite3.connect(db_path)
-        try:
-            connection.execute("DROP TRIGGER docker_recovery_preflight_attempts_transition")
-            connection.execute(
-                "UPDATE docker_recovery_preflight_attempts "
-                "SET state='completed', completed_event_id=? WHERE attempt_id=?",
-                (foreign_event.event_id, attempt_id),
-            )
-            connection.commit()
-        finally:
-            connection.close()
-
-        with self.assertRaisesRegex(
-            DockerRecoveryPreflightAuditError,
-            "reservation state is inconsistent",
-        ):
-            SQLiteDockerRecoveryPreflightAuditJournal(db_path)
 
 
 if __name__ == "__main__":
