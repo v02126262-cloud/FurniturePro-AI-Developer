@@ -1030,9 +1030,6 @@ with SQLiteDockerRecoveryPreflightAuditJournal(database):
                 reader._db.rollback()
             reader.close()
 
-if __name__ == "__main__":
-    unittest.main()
-
     def test_attempt_reservation_is_atomic_across_independent_journal_connections(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier
@@ -1103,4 +1100,8 @@ if __name__ == "__main__":
             ).fetchone()
             self.assertEqual(row["state"], "completed")
             self.assertEqual(row["completed_event_id"], event.event_id)
+
+
+if __name__ == "__main__":
+    unittest.main()
 
