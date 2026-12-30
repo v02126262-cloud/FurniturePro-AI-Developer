@@ -1528,6 +1528,7 @@ os._exit(74)
                 "VALUES(?, 'rejected', ?, ?, '{}', 'injected inconsistency', 1)",
                 (attempt_id, self.scope.scope_digest, "a" * 64),
             )
+            journal._db.commit()
 
         with self.assertRaisesRegex(
             DockerRecoveryPreflightAuditError,
