@@ -281,6 +281,31 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
                     outcome="rejected", now=self.now, reason="different outcome",
                 )
 
+    def test_successful_preflight_audit_failure_requires_fresh_approval(self):
+        import sqlite3
+
+        db_path = Path(self.temp.name) / "preflight-audit-failed-write.sqlite"
+        attempt_id = "d" * 32
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            journal._db.execute("""
+                CREATE TRIGGER reject_success_audit_insert
+                BEFORE INSERT ON docker_recovery_preflight_events
+                BEGIN SELECT RAISE(ABORT, 'injected success audit failure'); END;
+            """)
+            journal._db.commit()
+
+            with self.assertRaises(DockerRecoveryPreflightAuditError):
+                run_audited_docker_recovery_preflight(
+                    self.plan, self.assessment, self.queue, self.probe, self.ledger,
+                    journal, actor_id="recovery-operator", attempt_id=attempt_id,
+                    now=self.now, worker_stale_after_seconds=90,
+                )
+
+            self.assertTrue(self.probe.calls)
+            with self.assertRaises(DockerRecoveryApprovalError):
+                self.ledger.require_approved(self.scope, now=self.now)
+            self.assertIsNone(journal.get(attempt_id))
+
     def test_audited_preflight_persists_rejection_without_consuming_approval(self):
         attempt_id = "2" * 32
         changed_probe = FakeReadOnlyDockerProbe("substituted-daemon", self.inspection())
@@ -298,6 +323,29 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
             self.assertIn("daemon identity changed", event.reason)
             self.assertEqual(event.scope_digest, self.scope.scope_digest)
             self.assert_approval_unconsumed()
+
+    def test_rejected_preflight_audit_failure_does_not_consume_approval(self):
+        db_path = Path(self.temp.name) / "preflight-audit-rejected-write.sqlite"
+        attempt_id = "e" * 32
+        changed_probe = FakeReadOnlyDockerProbe("substituted-daemon", self.inspection())
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            journal._db.execute("""
+                CREATE TRIGGER reject_rejection_audit_insert
+                BEFORE INSERT ON docker_recovery_preflight_events
+                BEGIN SELECT RAISE(ABORT, 'injected rejection audit failure'); END;
+            """)
+            journal._db.commit()
+
+            with self.assertRaises(DockerRecoveryPreflightAuditError):
+                run_audited_docker_recovery_preflight(
+                    self.plan, self.assessment, self.queue, changed_probe, self.ledger,
+                    journal, actor_id="recovery-operator", attempt_id=attempt_id,
+                    now=self.now, worker_stale_after_seconds=90,
+                )
+
+            self.assertTrue(changed_probe.calls)
+            self.assert_approval_unconsumed()
+            self.assertIsNone(journal.get(attempt_id))
 
     def test_preflight_audit_events_are_append_only(self):
         attempt_id = "3" * 32
@@ -374,6 +422,42 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
                     with self.assertRaises(DockerRecoveryPreflightAuditError):
                         journal.get(attempt_id)
 
+    def test_journal_rejects_malformed_typed_payload_even_with_matching_digest(self):
+        import hashlib
+        import json
+        import sqlite3
+
+        db_path = Path(self.temp.name) / "preflight-audit-malformed-types.sqlite"
+        attempt_id = "f" * 32
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            journal.record(
+                attempt_id=attempt_id, plan=self.plan, assessment=self.assessment,
+                outcome="rejected", now=self.now, reason="typed payload test",
+            )
+
+        connection = sqlite3.connect(db_path)
+        connection.execute("DROP TRIGGER docker_recovery_preflight_no_update")
+        connection.execute("DROP TRIGGER docker_recovery_preflight_no_delete")
+        row = connection.execute(
+            "SELECT event_json FROM docker_recovery_preflight_events WHERE attempt_id=?",
+            (attempt_id,),
+        ).fetchone()
+        payload = json.loads(row[0])
+        payload["lease_generation"] = True
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+        connection.execute(
+            "UPDATE docker_recovery_preflight_events SET event_json=?, evidence_digest=? "
+            "WHERE attempt_id=?",
+            (encoded, digest, attempt_id),
+        )
+        connection.commit()
+        connection.close()
+
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            with self.assertRaises(DockerRecoveryPreflightAuditError):
+                journal.get(attempt_id)
+
     def test_journal_insert_failure_rolls_back_and_reopen_preserves_committed_event(self):
         import sqlite3
 
@@ -412,6 +496,353 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
             self.assertEqual(recovered.evidence_digest, committed.evidence_digest)
             self.assertIsNone(reopened.get(rejected_attempt))
 
+    def test_wal_checkpoint_preserves_audit_events_after_reopen(self):
+        db_path = Path(self.temp.name) / "preflight-audit-checkpoint.sqlite"
+        attempt_ids = ("d" * 32, "e" * 32, "f" * 32)
+        digests = {}
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            for index, attempt_id in enumerate(attempt_ids):
+                event = journal.record(
+                    attempt_id=attempt_id,
+                    plan=self.plan,
+                    assessment=self.assessment,
+                    outcome="rejected",
+                    now=self.now,
+                    reason=f"checkpoint durability {index}",
+                )
+                digests[attempt_id] = event.evidence_digest
+
+            busy, _log_frames, _checkpointed_frames = journal._db.execute(
+                "PRAGMA wal_checkpoint(TRUNCATE)"
+            ).fetchone()
+            self.assertEqual(busy, 0)
+
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as reopened:
+            for index, attempt_id in enumerate(attempt_ids):
+                event = reopened.get(attempt_id)
+                self.assertIsNotNone(event)
+                self.assertEqual(event.evidence_digest, digests[attempt_id])
+                self.assertEqual(event.reason, f"checkpoint durability {index}")
+
+    def test_wal_checkpoint_waits_for_reader_snapshot_before_truncating(self):
+        db_path = Path(self.temp.name) / "preflight-audit-checkpoint-reader.sqlite"
+        first_attempt = "a" * 32
+        second_attempt = "b" * 32
+
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as setup:
+            first = setup.record(
+                attempt_id=first_attempt,
+                plan=self.plan,
+                assessment=self.assessment,
+                outcome="rejected",
+                now=self.now,
+                reason="before reader snapshot",
+            )
+
+        reader = SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+        try:
+            reader._db.execute("BEGIN")
+            snapshot_count = reader._db.execute(
+                "SELECT COUNT(*) FROM docker_recovery_preflight_events"
+            ).fetchone()[0]
+            self.assertEqual(snapshot_count, 1)
+
+            with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as writer:
+                second = writer.record(
+                    attempt_id=second_attempt,
+                    plan=self.plan,
+                    assessment=self.assessment,
+                    outcome="rejected",
+                    now=self.now,
+                    reason="committed after reader snapshot",
+                )
+
+            # Checkpoint from an independent connection. SQLite does not
+            # permit a connection to checkpoint while its own read transaction
+            # is active; a separate connection reports the reader-induced busy
+            # state that this test is intended to exercise.
+            with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as checkpoint:
+                busy, _log_frames, _checkpointed_frames = checkpoint._db.execute(
+                    "PRAGMA wal_checkpoint(TRUNCATE)"
+                ).fetchone()
+                self.assertEqual(busy, 1)
+
+                # Once the old snapshot is released, the independent
+                # checkpoint connection can truncate the WAL.
+                reader._db.commit()
+                busy, _log_frames, _checkpointed_frames = checkpoint._db.execute(
+                    "PRAGMA wal_checkpoint(TRUNCATE)"
+                ).fetchone()
+                self.assertEqual(busy, 0)
+        finally:
+            if reader._db.in_transaction:
+                reader._db.rollback()
+            reader.close()
+
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as reopened:
+            self.assertEqual(reopened.get(first_attempt).evidence_digest, first.evidence_digest)
+            self.assertEqual(reopened.get(second_attempt).evidence_digest, second.evidence_digest)
+
+    def test_journal_recovers_committed_wal_data_after_process_crash(self):
+        import subprocess
+        import sys
+
+        db_path = Path(self.temp.name) / "preflight-audit-crash.sqlite"
+        committed_attempt = "b" * 32
+        uncommitted_attempt = "c" * 32
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            committed = journal.record(
+                attempt_id=committed_attempt, plan=self.plan, assessment=self.assessment,
+                outcome="rejected", now=self.now, reason="committed before crash",
+            )
+
+        crash_script = """
+import os
+import sqlite3
+import sys
+connection = sqlite3.connect(sys.argv[1], timeout=10)
+connection.execute("PRAGMA journal_mode=WAL")
+connection.execute("BEGIN IMMEDIATE")
+connection.execute(
+    "INSERT INTO docker_recovery_preflight_events "
+    "(attempt_id,outcome,scope_digest,evidence_digest,event_json,reason,recorded_at) "
+    "VALUES(?,?,?,?,?,?,?)",
+    ("cccccccccccccccccccccccccccccccc", "rejected", "a" * 64, "d" * 64,
+     "{}", "uncommitted crash write", 1),
+)
+os._exit(23)
+"""
+        crashed = subprocess.run(
+            [sys.executable, "-c", crash_script, str(db_path)],
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+        self.assertEqual(crashed.returncode, 23)
+
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as recovered:
+            event = recovered.get(committed_attempt)
+            self.assertIsNotNone(event)
+            self.assertEqual(event.evidence_digest, committed.evidence_digest)
+            self.assertIsNone(recovered.get(uncommitted_attempt))
+
+    def test_concurrent_process_first_open_initializes_shared_wal_database(self):
+        import subprocess
+        import sys
+
+        db_path = Path(self.temp.name) / "preflight-audit-process-first-open.sqlite"
+        marker_dir = Path(self.temp.name) / "process-first-open-barrier"
+        marker_dir.mkdir()
+        script = """
+from pathlib import Path
+import sys
+import time
+from orchestrator.docker_recovery_preflight_audit import SQLiteDockerRecoveryPreflightAuditJournal
+
+database, barrier_dir, worker = sys.argv[1:]
+Path(barrier_dir, worker).write_text("ready", encoding="utf-8")
+deadline = time.monotonic() + 10
+while len(list(Path(barrier_dir).glob("ready-*"))) != 2:
+    if time.monotonic() >= deadline:
+        raise TimeoutError("peer process did not reach the first-open barrier")
+    time.sleep(0.01)
+
+with SQLiteDockerRecoveryPreflightAuditJournal(database):
+    pass
+"""
+        processes = [
+            subprocess.Popen(
+                [sys.executable, "-c", script, str(db_path), str(marker_dir), f"ready-{index}"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            for index in range(2)
+        ]
+        results = [process.communicate(timeout=15) + (process.returncode,) for process in processes]
+        self.assertEqual(
+            [result[2] for result in results],
+            [0, 0],
+            msg="; ".join(result[1] for result in results if result[2] != 0),
+        )
+
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            self.assertEqual(
+                journal._db.execute(
+                    "SELECT COUNT(*) FROM sqlite_master "
+                    "WHERE type='table' AND name='docker_recovery_preflight_events'"
+                ).fetchone()[0],
+                1,
+            )
+
+    def test_concurrent_first_open_initializes_shared_wal_database(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        db_path = Path(self.temp.name) / "preflight-audit-first-open-race.sqlite"
+        start = Barrier(2)
+
+        def initialize_and_append(index):
+            start.wait(timeout=5)
+            with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+                return journal.record(
+                    attempt_id=str(index + 1) * 32,
+                    plan=self.plan,
+                    assessment=self.assessment,
+                    outcome="rejected",
+                    now=self.now,
+                    reason=f"first-open writer {index}",
+                )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            events = list(pool.map(initialize_and_append, range(2)))
+
+        self.assertEqual(len({event.event_id for event in events}), 2)
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            self.assertEqual(journal.get("1" * 32).reason, "first-open writer 0")
+            self.assertEqual(journal.get("2" * 32).reason, "first-open writer 1")
+            self.assertEqual(
+                journal._db.execute(
+                    "SELECT COUNT(*) FROM docker_recovery_preflight_events"
+                ).fetchone()[0],
+                2,
+            )
+
+    def test_concurrent_journal_writers_never_create_duplicate_attempts(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        db_path = Path(self.temp.name) / "preflight-audit-concurrent.sqlite"
+        # Bootstrap WAL and schema before racing append operations. This test
+        # targets concurrent writers, not concurrent first-time initialization.
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path):
+            pass
+        attempt_id = "8" * 32
+        barrier = Barrier(2)
+
+        def append():
+            # SQLite connections are thread-affine by default: create, use,
+            # and close each independent journal inside its own worker thread.
+            with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+                barrier.wait(timeout=5)
+                try:
+                    return journal.record(
+                        attempt_id=attempt_id, plan=self.plan, assessment=self.assessment,
+                        outcome="rejected", now=self.now, reason="concurrent rejection",
+                    )
+                except DockerRecoveryPreflightAuditError as exc:
+                    return exc
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: append(), range(2)))
+
+        successes = [item for item in results if not isinstance(item, Exception)]
+        failures = [item for item in results if isinstance(item, Exception)]
+        self.assertGreaterEqual(len(successes), 1)
+        self.assertLessEqual(len(successes), 2)
+        self.assertTrue(all(isinstance(item, DockerRecoveryPreflightAuditError) for item in failures))
+
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            event = journal.get(attempt_id)
+            self.assertIsNotNone(event)
+            self.assertEqual(event.outcome, "rejected")
+            self.assertEqual(event.reason, "concurrent rejection")
+            for item in successes:
+                self.assertEqual(item.event_id, event.event_id)
+            count = journal._db.execute(
+                "SELECT COUNT(*) FROM docker_recovery_preflight_events WHERE attempt_id=?",
+                (attempt_id,),
+            ).fetchone()[0]
+            self.assertEqual(count, 1)
+
+    def test_concurrent_distinct_audit_attempts_are_all_durable(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        db_path = Path(self.temp.name) / "preflight-audit-distinct-concurrent.sqlite"
+        # Create and close the schema before racing independent writer connections.
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path):
+            pass
+
+        attempt_ids = [format(value, "032x") for value in range(101, 105)]
+        barrier = Barrier(len(attempt_ids))
+
+        def append(attempt_id):
+            with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+                barrier.wait(timeout=10)
+                return journal.record(
+                    attempt_id=attempt_id, plan=self.plan, assessment=self.assessment,
+                    outcome="rejected", now=self.now,
+                    reason=f"independent concurrent rejection {attempt_id[-2:]}",
+                )
+
+        with ThreadPoolExecutor(max_workers=len(attempt_ids)) as pool:
+            events = list(pool.map(append, attempt_ids))
+
+        self.assertEqual(len({event.event_id for event in events}), len(attempt_ids))
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            persisted = [journal.get(attempt_id) for attempt_id in attempt_ids]
+            self.assertTrue(all(event is not None for event in persisted))
+            self.assertEqual(len({event.evidence_digest for event in persisted}), len(attempt_ids))
+            count = journal._db.execute(
+                "SELECT COUNT(*) FROM docker_recovery_preflight_events"
+            ).fetchone()[0]
+            self.assertEqual(count, len(attempt_ids))
+
+    def test_journal_rejects_pre_epoch_timestamp_without_writing(self):
+        db_path = Path(self.temp.name) / "preflight-audit-pre-epoch.sqlite"
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            with self.assertRaisesRegex(DockerRecoveryPreflightAuditError, "Unix epoch"):
+                journal.record(
+                    attempt_id="7" * 32, plan=self.plan, assessment=self.assessment,
+                    outcome="rejected", now=datetime(1960, 1, 1, tzinfo=timezone.utc),
+                    reason="timestamp must be nonnegative",
+                )
+            count = journal._db.execute(
+                "SELECT COUNT(*) FROM docker_recovery_preflight_events"
+            ).fetchone()[0]
+            self.assertEqual(count, 0)
+
+    def test_journal_rejects_in_memory_database_as_non_durable(self):
+        with self.assertRaisesRegex(DockerRecoveryPreflightAuditError, "file-backed"):
+            SQLiteDockerRecoveryPreflightAuditJournal(":memory:")
+
+    def test_journal_enforces_wal_and_full_synchronous_durability(self):
+        db_path = Path(self.temp.name) / "preflight-audit-durability.sqlite"
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            self.assertEqual(
+                journal._db.execute("PRAGMA journal_mode").fetchone()[0].lower(),
+                "wal",
+            )
+            self.assertEqual(
+                journal._db.execute("PRAGMA synchronous").fetchone()[0],
+                2,
+            )
+
+    def test_journal_startup_fails_closed_on_non_sqlite_file_without_overwriting_it(self):
+        db_path = Path(self.temp.name) / "preflight-audit-corrupt.sqlite"
+        damaged = b"not-a-valid-sqlite-database\\x00\\xff"
+        db_path.write_bytes(damaged)
+
+        with self.assertRaises(DockerRecoveryPreflightAuditError):
+            SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+
+        self.assertEqual(db_path.read_bytes(), damaged)
+
+    def test_journal_operations_fail_closed_after_close_and_close_is_idempotent(self):
+        db_path = Path(self.temp.name) / "preflight-audit-closed.sqlite"
+        journal = SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+        journal.close()
+        journal.close()
+
+        with self.assertRaisesRegex(DockerRecoveryPreflightAuditError, "journal is closed"):
+            journal.get("9" * 32)
+        with self.assertRaisesRegex(DockerRecoveryPreflightAuditError, "journal is closed"):
+            journal.record(
+                attempt_id="a" * 32, plan=self.plan, assessment=self.assessment,
+                outcome="rejected", now=self.now, reason="must not write after close",
+            )
+
     def test_journal_rejects_preexisting_incompatible_table_schema(self):
         db_path = Path(self.temp.name) / "preflight-audit-incompatible.sqlite"
         import sqlite3
@@ -422,6 +853,29 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
         )
         connection.commit()
         connection.close()
+        with self.assertRaises(DockerRecoveryPreflightAuditError):
+            SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+
+    def test_journal_rejects_nullable_required_columns_in_preexisting_schema(self):
+        import sqlite3
+
+        db_path = Path(self.temp.name) / "preflight-audit-nullable.sqlite"
+        connection = sqlite3.connect(db_path)
+        connection.executescript("""
+            CREATE TABLE docker_recovery_preflight_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                attempt_id TEXT UNIQUE CHECK(length(attempt_id)=32),
+                outcome TEXT NOT NULL CHECK(outcome IN ('success','rejected')),
+                scope_digest TEXT NOT NULL CHECK(length(scope_digest)=64),
+                evidence_digest TEXT NOT NULL CHECK(length(evidence_digest)=64),
+                event_json TEXT NOT NULL,
+                reason TEXT,
+                recorded_at INTEGER NOT NULL
+            );
+        """)
+        connection.commit()
+        connection.close()
+
         with self.assertRaises(DockerRecoveryPreflightAuditError):
             SQLiteDockerRecoveryPreflightAuditJournal(db_path)
 
@@ -448,6 +902,133 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
         connection.close()
         with self.assertRaises(DockerRecoveryPreflightAuditError):
             SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+
+
+    def test_concurrent_wal_readers_observe_only_complete_durable_events(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier, Event
+
+        db_path = Path(self.temp.name) / "preflight-audit-reader-writer.sqlite"
+        # Establish the schema before opening independent thread-local connections.
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path):
+            pass
+
+        attempt_ids = [format(value, "032x") for value in range(201, 221)]
+        start = Barrier(4)
+        writer_done = Event()
+        observations = []
+
+        def read_events(reader_number):
+            local_observations = []
+            with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+                start.wait(timeout=10)
+                for _ in range(40):
+                    for attempt_id in attempt_ids:
+                        event = journal.get(attempt_id)
+                        if event is not None:
+                            self.assertEqual(event.attempt_id, attempt_id)
+                            self.assertEqual(event.outcome, "rejected")
+                            self.assertTrue(event.evidence_digest)
+                            local_observations.append(event.event_id)
+                # A final pass after the writer commits must see the complete set.
+                while not writer_done.is_set():
+                    writer_done.wait(timeout=0.01)
+                final_events = [journal.get(attempt_id) for attempt_id in attempt_ids]
+                self.assertTrue(all(event is not None for event in final_events))
+                self.assertEqual(len({event.event_id for event in final_events}), len(attempt_ids))
+            return reader_number, local_observations, [event.event_id for event in final_events]
+
+        def write_events():
+            with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+                start.wait(timeout=10)
+                try:
+                    written = [
+                        journal.record(
+                            attempt_id=attempt_id, plan=self.plan, assessment=self.assessment,
+                            outcome="rejected", now=self.now,
+                            reason=f"concurrent WAL writer {attempt_id[-2:]}",
+                        )
+                        for attempt_id in attempt_ids
+                    ]
+                    return [event.event_id for event in written]
+                finally:
+                    writer_done.set()
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            reader_futures = [pool.submit(read_events, number) for number in range(3)]
+            writer_future = pool.submit(write_events)
+            written_ids = writer_future.result(timeout=30)
+            reader_results = [future.result(timeout=30) for future in reader_futures]
+
+        self.assertEqual(len(written_ids), len(attempt_ids))
+        self.assertEqual(len(set(written_ids)), len(attempt_ids))
+        for _, observed_ids, final_ids in reader_results:
+            self.assertTrue(set(observed_ids).issubset(set(written_ids)))
+            self.assertEqual(set(final_ids), set(written_ids))
+
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            count = journal._db.execute(
+                "SELECT COUNT(*) FROM docker_recovery_preflight_events"
+            ).fetchone()[0]
+            self.assertEqual(count, len(attempt_ids))
+
+
+    def test_wal_writer_commits_while_reader_holds_snapshot(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+
+        db_path = Path(self.temp.name) / "preflight-audit-wal-snapshot.sqlite"
+        first_attempt = "c" * 32
+        second_attempt = "d" * 32
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as setup:
+            setup.record(
+                attempt_id=first_attempt, plan=self.plan, assessment=self.assessment,
+                outcome="rejected", now=self.now, reason="initial snapshot event",
+            )
+
+        reader = SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+        writer_finished = Event()
+        try:
+            reader._db.execute("BEGIN")
+            initial_count = reader._db.execute(
+                "SELECT COUNT(*) FROM docker_recovery_preflight_events"
+            ).fetchone()[0]
+            self.assertEqual(initial_count, 1)
+
+            def append_during_reader_snapshot():
+                try:
+                    with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as writer:
+                        event = writer.record(
+                            attempt_id=second_attempt, plan=self.plan,
+                            assessment=self.assessment, outcome="rejected",
+                            now=self.now, reason="writer commits during reader snapshot",
+                        )
+                        return event.event_id
+                finally:
+                    writer_finished.set()
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(append_during_reader_snapshot)
+                writer_event_id = future.result(timeout=10)
+            self.assertTrue(writer_finished.is_set())
+
+            # The active read transaction retains its original WAL snapshot.
+            snapshot_count = reader._db.execute(
+                "SELECT COUNT(*) FROM docker_recovery_preflight_events"
+            ).fetchone()[0]
+            self.assertEqual(snapshot_count, 1)
+
+            reader._db.commit()
+            refreshed_count = reader._db.execute(
+                "SELECT COUNT(*) FROM docker_recovery_preflight_events"
+            ).fetchone()[0]
+            self.assertEqual(refreshed_count, 2)
+            self.assertIsNotNone(reader.get(second_attempt))
+            self.assertEqual(reader.get(second_attempt).event_id, writer_event_id)
+        finally:
+            if reader._db.in_transaction:
+                reader._db.rollback()
+            reader.close()
 
 if __name__ == "__main__":
     unittest.main()

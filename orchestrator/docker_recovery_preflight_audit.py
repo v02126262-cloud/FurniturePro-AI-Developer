@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import time
 
 from .docker_execution_reconciliation import (
     RunningContainerAssessment,
@@ -44,13 +45,28 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
     """Append-only journal for both successful and rejected preflight attempts."""
 
     def __init__(self, db_path: str | Path):
+        self._closed = False
         if not isinstance(db_path, (str, Path)) or not str(db_path).strip():
             raise DockerRecoveryPreflightAuditError("An explicit preflight audit database path is required.")
+        if str(db_path).strip().lower() == ":memory:":
+            raise DockerRecoveryPreflightAuditError(
+                "The Docker recovery preflight audit journal requires a durable file-backed database."
+            )
         try:
             self._db = sqlite3.connect(str(db_path), timeout=10)
             self._db.row_factory = sqlite3.Row
             self._db.execute("PRAGMA busy_timeout=10000")
-            self._db.execute("PRAGMA journal_mode=WAL")
+            journal_mode = self._enable_wal_mode()
+            if str(journal_mode).lower() != "wal":
+                raise DockerRecoveryPreflightAuditError(
+                    "The Docker recovery preflight audit database must support WAL mode."
+                )
+            self._db.execute("PRAGMA synchronous=FULL")
+            synchronous = self._db.execute("PRAGMA synchronous").fetchone()[0]
+            if synchronous != 2:
+                raise DockerRecoveryPreflightAuditError(
+                    "The Docker recovery preflight audit database must use FULL synchronous durability."
+                )
             self._db.executescript("""
                 CREATE TABLE IF NOT EXISTS docker_recovery_preflight_events (
                     event_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -84,19 +100,54 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                 f"Could not initialize Docker recovery preflight journal: {type(exc).__name__}"
             ) from exc
 
+    def _enable_wal_mode(self) -> str:
+        # SQLite may return SQLITE_BUSY immediately for journal_mode changes
+        # while another process is initializing the same new database.
+        # Retry only lock contention; fail closed for all other errors.
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                return str(self._db.execute("PRAGMA journal_mode=WAL").fetchone()[0])
+            except sqlite3.OperationalError as exc:
+                message = str(exc).lower()
+                if "locked" not in message and "busy" not in message:
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise
+                time.sleep(min(0.05, remaining))
+
     def _verify_schema(self) -> None:
         expected_columns = {
             "event_id", "attempt_id", "outcome", "scope_digest",
             "evidence_digest", "event_json", "reason", "recorded_at",
         }
-        columns = {
-            row["name"] for row in self._db.execute(
-                "PRAGMA table_info(docker_recovery_preflight_events)"
-            ).fetchall()
-        }
+        column_rows = self._db.execute(
+            "PRAGMA table_info(docker_recovery_preflight_events)"
+        ).fetchall()
+        columns = {row["name"] for row in column_rows}
         if columns != expected_columns:
             raise DockerRecoveryPreflightAuditError(
                 "Existing preflight audit table has an incompatible schema."
+            )
+
+        expected_specs = {
+            "event_id": ("INTEGER", 0, 1),
+            "attempt_id": ("TEXT", 1, 0),
+            "outcome": ("TEXT", 1, 0),
+            "scope_digest": ("TEXT", 1, 0),
+            "evidence_digest": ("TEXT", 1, 0),
+            "event_json": ("TEXT", 1, 0),
+            "reason": ("TEXT", 0, 0),
+            "recorded_at": ("INTEGER", 1, 0),
+        }
+        actual_specs = {
+            row["name"]: (row["type"].upper(), row["notnull"], row["pk"])
+            for row in column_rows
+        }
+        if actual_specs != expected_specs:
+            raise DockerRecoveryPreflightAuditError(
+                "Existing preflight audit table has incompatible column types or nullability."
             )
 
         table = self._db.execute(
@@ -129,7 +180,8 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
             if index["unique"]:
                 names = [
                     row["name"] for row in self._db.execute(
-                        f"PRAGMA index_info({index['name']})"
+                        "SELECT name FROM pragma_index_info(?)",
+                        (index["name"],),
                     ).fetchall()
                 ]
                 if names == ["attempt_id"]:
@@ -162,6 +214,10 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                     "Preflight audit append-only trigger is missing or incompatible."
                 )
 
+    def _ensure_open(self) -> None:
+        if self._closed:
+            raise DockerRecoveryPreflightAuditError("The Docker recovery preflight audit journal is closed.")
+
     @staticmethod
     def _event(row: sqlite3.Row) -> DockerRecoveryPreflightAuditEvent:
         try:
@@ -178,6 +234,30 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                 "plan_fingerprint", "scope_digest", "approval_id", "result", "reason",
                 "recorded_at",
             }
+            generation_fields = ("lease_generation", "worker_registration_generation")
+            identity_fields = ("daemon_id", "container_id", "task_id", "worker_id")
+            digest_fields = ("plan_fingerprint", "scope_digest")
+            result = payload.get("result")
+            valid_result = (
+                isinstance(result, dict)
+                and set(result) == {
+                    "approval_id", "current_task_generation", "current_worker_generation",
+                    "container_state", "preflight_at",
+                }
+                and isinstance(result.get("approval_id"), int)
+                and not isinstance(result.get("approval_id"), bool)
+                and result.get("approval_id") > 0
+                and all(
+                    isinstance(result.get(field), int)
+                    and not isinstance(result.get(field), bool)
+                    and result[field] >= 0
+                    for field in ("current_task_generation", "current_worker_generation")
+                )
+                and isinstance(result.get("container_state"), str)
+                and bool(result.get("container_state"))
+                and isinstance(result.get("preflight_at"), str)
+                and bool(result.get("preflight_at"))
+            )
             if (set(payload) != expected_keys
                     or canonical != row["event_json"]
                     or digest != row["evidence_digest"]
@@ -186,14 +266,27 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                     or payload["scope_digest"] != row["scope_digest"]
                     or payload["reason"] != row["reason"]
                     or payload["recorded_at"] != row["recorded_at"]
+                    or not isinstance(payload["recorded_at"], int)
+                    or isinstance(payload["recorded_at"], bool)
+                    or payload["recorded_at"] < 0
+                    or not isinstance(payload["attempt_id"], str)
+                    or not _ATTEMPT_ID.fullmatch(payload["attempt_id"])
+                    or any(not isinstance(payload.get(field), str) or not payload[field].strip()
+                           for field in identity_fields)
+                    or any(not isinstance(payload.get(field), str)
+                           or re.fullmatch(r"[0-9a-f]{64}", payload[field]) is None
+                           for field in digest_fields)
+                    or any(not isinstance(payload.get(field), int)
+                           or isinstance(payload[field], bool) or payload[field] < 0
+                           for field in generation_fields)
                     or payload["outcome"] not in {"success", "rejected"}
                     or (payload["outcome"] == "success"
-                        and (payload["reason"] is not None
-                             or not isinstance(payload["result"], dict)
-                             or not payload["approval_id"]))
+                        and (payload["reason"] is not None or not valid_result
+                             or payload["approval_id"] != result["approval_id"]))
                     or (payload["outcome"] == "rejected"
                         and (not isinstance(payload["reason"], str)
                              or not payload["reason"].strip()
+                             or len(payload["reason"]) > 512
                              or payload["result"] is not None
                              or payload["approval_id"] is not None))):
                 raise ValueError("event payload does not match its durable columns or digest")
@@ -219,6 +312,7 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
         result: DockerRecoveryPreflightResult | None = None,
         reason: str | None = None,
     ) -> DockerRecoveryPreflightAuditEvent:
+        self._ensure_open()
         if not isinstance(attempt_id, str) or not _ATTEMPT_ID.fullmatch(attempt_id):
             raise DockerRecoveryPreflightAuditError("attempt_id must be 32 lowercase hexadecimal characters.")
         if outcome not in {"success", "rejected"}:
@@ -271,6 +365,8 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
             "reason": recorded_reason,
         }
         stamp = int(now.astimezone(timezone.utc).timestamp())
+        if stamp < 0:
+            raise DockerRecoveryPreflightAuditError("Audit timestamps must not precede the Unix epoch.")
         payload["recorded_at"] = stamp
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
         digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
@@ -305,6 +401,7 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
             ) from exc
 
     def get(self, attempt_id: str) -> DockerRecoveryPreflightAuditEvent | None:
+        self._ensure_open()
         if not isinstance(attempt_id, str) or not _ATTEMPT_ID.fullmatch(attempt_id):
             raise DockerRecoveryPreflightAuditError("attempt_id must be 32 lowercase hexadecimal characters.")
         try:
@@ -319,7 +416,9 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
             ) from exc
 
     def close(self) -> None:
-        self._db.close()
+        if not self._closed:
+            self._db.close()
+            self._closed = True
 
     def __enter__(self) -> "SQLiteDockerRecoveryPreflightAuditJournal":
         return self
