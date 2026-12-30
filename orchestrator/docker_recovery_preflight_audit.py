@@ -280,14 +280,22 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
             ch for ch in ((reservation_table["sql"] or "").lower() if reservation_table else "")
             if not ch.isspace() and ch not in '"`[]'
         )
-        if any(pattern not in reservation_sql for pattern in (
-            "primarykeycheck(length(attempt_id)=32)",
-            "check(length(scope_digest)=64)",
-            "check(statein('in_progress','completed'))",
-            "check((state='in_progress'andcompleted_event_idisnull)or(state='completed'andcompleted_event_idisnotnull))",
-        )):
+        expected_reservation_sql = _normalize_schema_sql("""
+            CREATE TABLE docker_recovery_preflight_attempts (
+                attempt_id TEXT PRIMARY KEY CHECK(length(attempt_id)=32),
+                scope_digest TEXT NOT NULL CHECK(length(scope_digest)=64),
+                state TEXT NOT NULL CHECK(state IN ('in_progress','completed')),
+                reserved_at INTEGER NOT NULL,
+                completed_event_id INTEGER,
+                CHECK(
+                    (state='in_progress' AND completed_event_id IS NULL)
+                    OR (state='completed' AND completed_event_id IS NOT NULL)
+                )
+            )
+        """)
+        if reservation_sql != expected_reservation_sql:
             raise DockerRecoveryPreflightAuditError(
-                "Existing preflight attempt reservation table is missing required constraints."
+                "Existing preflight attempt reservation table has an incompatible definition."
             )
         reservation_triggers = {
             row["name"]: _normalize_schema_sql(row["sql"])
