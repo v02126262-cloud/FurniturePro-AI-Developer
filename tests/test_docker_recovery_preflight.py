@@ -557,18 +557,23 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
                     reason="committed after reader snapshot",
                 )
 
-            busy, _log_frames, _checkpointed_frames = reader._db.execute(
-                "PRAGMA wal_checkpoint(TRUNCATE)"
-            ).fetchone()
-            self.assertEqual(busy, 1)
+            # Checkpoint from an independent connection. SQLite does not
+            # permit a connection to checkpoint while its own read transaction
+            # is active; a separate connection reports the reader-induced busy
+            # state that this test is intended to exercise.
+            with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as checkpoint:
+                busy, _log_frames, _checkpointed_frames = checkpoint._db.execute(
+                    "PRAGMA wal_checkpoint(TRUNCATE)"
+                ).fetchone()
+                self.assertEqual(busy, 1)
 
-            # Once the old snapshot is released, a truncating checkpoint can
-            # complete and both committed records remain readable.
-            reader._db.commit()
-            busy, _log_frames, _checkpointed_frames = reader._db.execute(
-                "PRAGMA wal_checkpoint(TRUNCATE)"
-            ).fetchone()
-            self.assertEqual(busy, 0)
+                # Once the old snapshot is released, the independent
+                # checkpoint connection can truncate the WAL.
+                reader._db.commit()
+                busy, _log_frames, _checkpointed_frames = checkpoint._db.execute(
+                    "PRAGMA wal_checkpoint(TRUNCATE)"
+                ).fetchone()
+                self.assertEqual(busy, 0)
         finally:
             if reader._db.in_transaction:
                 reader._db.rollback()
