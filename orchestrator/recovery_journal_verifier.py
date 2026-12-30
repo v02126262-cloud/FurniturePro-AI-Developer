@@ -77,6 +77,8 @@ def verify_recovery_journal(
     issues: list[dict[str, str]] = []
     try:
         connection.execute("PRAGMA query_only=ON")
+        # Pin every integrity/count/row query to one SQLite read snapshot.
+        connection.execute("BEGIN")
         integrity_rows = connection.execute("PRAGMA integrity_check").fetchall()
         integrity = [str(row[0]) for row in integrity_rows]
         if integrity != ["ok"]:
