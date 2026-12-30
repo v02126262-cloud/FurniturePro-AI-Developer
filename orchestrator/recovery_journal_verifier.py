@@ -13,6 +13,8 @@ from urllib.parse import quote
 
 _EXECUTION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _CONTAINER_ID = re.compile(r"^[0-9a-f]{64}$")
+_IDEMPOTENCY_KEY = re.compile(r"^[0-9a-f]{64}$")
+_MAX_SQLITE_INTEGER = (1 << 63) - 1
 _EVENT_TYPES = {
     "reserved", "candidate_recorded", "rejected_recorded",
     "completed", "blocked", "lease_expired",
@@ -216,6 +218,18 @@ def verify_recovery_journal(
                 issues.append({"code": "invalid_execution_id", "detail": f"event_id={event_id}"})
             if not isinstance(container_id, str) or not _CONTAINER_ID.fullmatch(container_id):
                 issues.append({"code": "invalid_container_id", "detail": f"event_id={event_id}"})
+            if (
+                not isinstance(row["idempotency_key"], str)
+                or not _IDEMPOTENCY_KEY.fullmatch(row["idempotency_key"])
+            ):
+                issues.append({"code": "invalid_idempotency_key", "detail": f"event_id={event_id}"})
+            occurred_at = row["occurred_at"]
+            if (
+                isinstance(occurred_at, bool)
+                or not isinstance(occurred_at, int)
+                or not 0 <= occurred_at <= _MAX_SQLITE_INTEGER
+            ):
+                issues.append({"code": "invalid_event_timestamp", "detail": f"event_id={event_id}"})
             try:
                 payload = _decode_payload(row["payload_json"])
             except (TypeError, ValueError, UnicodeError, RecursionError):
@@ -243,7 +257,14 @@ def verify_recovery_journal(
                 issues.append({"code": "invalid_container_id", "detail": execution_id})
             if status not in ("reserved", "completed", "blocked"):
                 issues.append({"code": "invalid_execution_status", "detail": execution_id})
-            if isinstance(generation, bool) or not isinstance(generation, int) or generation < 1:
+            updated_at = execution["updated_at"]
+            if (
+                isinstance(updated_at, bool)
+                or not isinstance(updated_at, int)
+                or not 0 <= updated_at <= _MAX_SQLITE_INTEGER
+            ):
+                issues.append({"code": "invalid_execution_timestamp", "detail": execution_id})
+            if isinstance(generation, bool) or not isinstance(generation, int) or not 1 <= generation <= _MAX_SQLITE_INTEGER:
                 issues.append({"code": "invalid_generation", "detail": execution_id})
                 continue
 
