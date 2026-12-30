@@ -207,6 +207,29 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
         self.assertEqual(record_result, len(events) == 3)
         self.assertEqual(row["status"], "completed")
 
+    def test_idempotent_retry_rejects_key_bound_to_another_execution(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim(
+                self.execution, self.container, "worker-a", now_epoch=100,
+            )
+            payload = {"candidate": "same-result"}
+            self.assertTrue(journal.record(
+                claim, "candidate_recorded", payload=payload, now_epoch=101,
+            ))
+            journal._db.execute("DROP TRIGGER docker_recovery_events_no_update")
+            journal._db.execute(
+                "UPDATE docker_recovery_events SET execution_id=? "
+                "WHERE idempotency_key=?",
+                (
+                    "exec-other",
+                    journal._event_key(self.execution, claim.generation, "candidate_recorded"),
+                ),
+            )
+            with self.assertRaisesRegex(RecoveryJournalError, "different event data"):
+                journal.record(
+                    claim, "candidate_recorded", payload=payload, now_epoch=102,
+                )
+
     def test_claim_rejects_corrupted_persisted_lease_state(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
