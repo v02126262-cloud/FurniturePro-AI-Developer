@@ -107,8 +107,8 @@ class DockerReconciliationJournalSyncTests(unittest.TestCase):
         self.assertEqual(sum(len(result.blocked) for result in results), 0)
 
         identity = (
-            f"{self.candidate.task_id}\\0{self.candidate.worker_id}\\0"
-            f"{self.candidate.lease_generation}\\0"
+            f"{self.candidate.task_id}\0{self.candidate.worker_id}\0"
+            f"{self.candidate.lease_generation}\0"
             f"{self.candidate.worker_registration_generation}"
         )
         execution_key = "docker-" + __import__("hashlib").sha256(
@@ -144,8 +144,8 @@ class DockerReconciliationJournalSyncTests(unittest.TestCase):
             self.assertEqual(replay.blocked, (
                 "docker-" + __import__("hashlib").sha256(
                     (
-                        f"{self.candidate.task_id}\\0{self.candidate.worker_id}\\0"
-                        f"{self.candidate.lease_generation}\\0"
+                        f"{self.candidate.task_id}\0{self.candidate.worker_id}\0"
+                        f"{self.candidate.lease_generation}\0"
                         f"{self.candidate.worker_registration_generation}"
                     ).encode("utf-8")
                 ).hexdigest(),
@@ -160,8 +160,8 @@ class DockerReconciliationJournalSyncTests(unittest.TestCase):
     def test_previously_blocked_execution_is_not_reported_as_successful_skip(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             identity = (
-                f"{self.candidate.task_id}\\0{self.candidate.worker_id}\\0"
-                f"{self.candidate.lease_generation}\\0"
+                f"{self.candidate.task_id}\0{self.candidate.worker_id}\0"
+                f"{self.candidate.lease_generation}\0"
                 f"{self.candidate.worker_registration_generation}"
             )
             execution_key = "docker-" + __import__("hashlib").sha256(
