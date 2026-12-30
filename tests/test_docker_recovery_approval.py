@@ -197,6 +197,37 @@ class DockerRecoveryApprovalLedgerTests(unittest.TestCase):
             with self.assertRaises(DockerRecoveryApprovalError):
                 verify.require_approved(self.scope, now=self.now)
 
+    def test_concurrent_first_open_initializes_schema_once(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        barrier = threading.Barrier(2)
+
+        def open_ledger(_):
+            barrier.wait(timeout=5)
+            with SQLiteDockerRecoveryApprovalLedger(self.path) as ledger:
+                return {
+                    row["name"] for row in ledger._db.execute(
+                        "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+                    )
+                }
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            schemas = list(pool.map(open_ledger, (1, 2)))
+
+        required = {
+            "docker_recovery_approval_events",
+            "docker_recovery_approval_consumptions",
+            "docker_recovery_approval_lookup_idx",
+            "docker_recovery_approval_no_update",
+            "docker_recovery_approval_no_delete",
+            "docker_recovery_consumptions_no_update",
+            "docker_recovery_consumptions_no_delete",
+        }
+        self.assertEqual(schemas[0], required)
+        self.assertEqual(schemas[1], required)
+
+
     def test_startup_rejects_missing_append_only_guard_in_existing_ledger(self):
         with SQLiteDockerRecoveryApprovalLedger(self.path) as ledger:
             ledger.record_decision(self.scope, "human-reviewer", True, now=self.now)
