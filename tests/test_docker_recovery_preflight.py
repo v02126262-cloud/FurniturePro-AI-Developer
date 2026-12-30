@@ -544,6 +544,10 @@ os._exit(23)
         from threading import Barrier
 
         db_path = Path(self.temp.name) / "preflight-audit-concurrent.sqlite"
+        # Bootstrap WAL and schema before racing append operations. This test
+        # targets concurrent writers, not concurrent first-time initialization.
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path):
+            pass
         attempt_id = "8" * 32
         barrier = Barrier(2)
 
