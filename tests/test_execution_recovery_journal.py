@@ -282,7 +282,7 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
             invalid_payloads = (
                 {"value": float("nan")},
                 {"value": object()},
-                {"value": "\\ud800"},
+                {"value": "\ud800"},
             )
             cyclic = {}
             cyclic["self"] = cyclic
