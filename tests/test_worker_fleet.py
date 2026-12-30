@@ -516,6 +516,49 @@ class WorkerFleetTests(unittest.TestCase):
         self.assertTrue(registry_closed.is_set())
         self.assertFalse(heartbeat._thread.is_alive())
 
+    def test_fractional_generation_is_rejected_by_sqlite_constraint(self):
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.fleet._connection.execute(
+                """INSERT INTO worker_presence
+                   (worker_id,generation,state,started_at,last_seen_at)
+                   VALUES(?,?,'active',?,?)""",
+                ("worker-fractional-generation", 1.5, self.now.isoformat(), self.now.isoformat()),
+            )
+        self.fleet._connection.rollback()
+
+    def test_corrupt_persisted_generation_fails_closed_on_all_registry_reads_and_writes(self):
+        path = str(Path(self.temp.name) / "corrupt-worker-generation.sqlite3")
+        registry = SQLiteWorkerFleet(path, stale_after_seconds=30)
+        registration = registry.register("worker-corrupt", now=self.now)
+        registry.close()
+
+        connection = sqlite3.connect(path)
+        connection.execute("PRAGMA ignore_check_constraints=ON")
+        connection.execute(
+            "UPDATE worker_presence SET generation=1.5 WHERE worker_id=?",
+            ("worker-corrupt",),
+        )
+        connection.commit()
+        connection.close()
+
+        reopened = SQLiteWorkerFleet(path, stale_after_seconds=30)
+        try:
+            with self.assertRaises(WorkerFleetError):
+                reopened.list_workers(now=self.now)
+            with self.assertRaises(WorkerFleetError):
+                reopened.heartbeat(registration, now=self.now + timedelta(seconds=1))
+            with self.assertRaises(WorkerFleetError):
+                reopened.stop(registration, now=self.now + timedelta(seconds=1))
+            with self.assertRaises(WorkerFleetError):
+                reopened.mark_stale(now=self.now + timedelta(seconds=31))
+            with self.assertRaises(WorkerFleetError):
+                reopened.register(
+                    "worker-other", now=self.now + timedelta(seconds=1),
+                    max_active_workers=2,
+                )
+        finally:
+            reopened.close()
+
     def test_existing_registry_with_missing_constraints_is_rejected(self):
         path = str(Path(self.temp.name) / "malformed-worker-fleet.sqlite3")
         connection = sqlite3.connect(path)
