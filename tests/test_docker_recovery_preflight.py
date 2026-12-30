@@ -1661,6 +1661,24 @@ os._exit(74)
                 "SET completed_event_id=999999 WHERE attempt_id=?",
                 (attempt_id,),
             )
+            connection.execute("""
+                CREATE TRIGGER docker_recovery_preflight_attempts_transition
+                BEFORE UPDATE ON docker_recovery_preflight_attempts
+                WHEN OLD.attempt_id != NEW.attempt_id
+                  OR OLD.scope_digest != NEW.scope_digest
+                  OR OLD.reserved_at != NEW.reserved_at
+                  OR OLD.state != 'in_progress'
+                  OR NEW.state != 'completed'
+                  OR OLD.completed_event_id IS NOT NULL
+                  OR NEW.completed_event_id IS NULL
+                  OR NOT EXISTS (
+                      SELECT 1 FROM docker_recovery_preflight_events
+                      WHERE event_id=NEW.completed_event_id
+                        AND attempt_id=OLD.attempt_id
+                        AND scope_digest=OLD.scope_digest
+                  )
+                BEGIN SELECT RAISE(ABORT, 'Invalid Docker recovery preflight attempt transition'); END
+            """)
             connection.commit()
         finally:
             connection.close()
@@ -1697,6 +1715,24 @@ os._exit(74)
                 "SET state='completed', completed_event_id=? WHERE attempt_id=?",
                 (foreign_event.event_id, attempt_id),
             )
+            connection.execute("""
+                CREATE TRIGGER docker_recovery_preflight_attempts_transition
+                BEFORE UPDATE ON docker_recovery_preflight_attempts
+                WHEN OLD.attempt_id != NEW.attempt_id
+                  OR OLD.scope_digest != NEW.scope_digest
+                  OR OLD.reserved_at != NEW.reserved_at
+                  OR OLD.state != 'in_progress'
+                  OR NEW.state != 'completed'
+                  OR OLD.completed_event_id IS NOT NULL
+                  OR NEW.completed_event_id IS NULL
+                  OR NOT EXISTS (
+                      SELECT 1 FROM docker_recovery_preflight_events
+                      WHERE event_id=NEW.completed_event_id
+                        AND attempt_id=OLD.attempt_id
+                        AND scope_digest=OLD.scope_digest
+                  )
+                BEGIN SELECT RAISE(ABORT, 'Invalid Docker recovery preflight attempt transition'); END
+            """)
             connection.commit()
         finally:
             connection.close()
