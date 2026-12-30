@@ -83,7 +83,11 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                     scope_digest TEXT NOT NULL CHECK(length(scope_digest)=64),
                     state TEXT NOT NULL CHECK(state IN ('in_progress','completed')),
                     reserved_at INTEGER NOT NULL,
-                    completed_event_id INTEGER
+                    completed_event_id INTEGER,
+                    CHECK(
+                        (state='in_progress' AND completed_event_id IS NULL)
+                        OR (state='completed' AND completed_event_id IS NOT NULL)
+                    )
                 );
                 CREATE TRIGGER IF NOT EXISTS docker_recovery_preflight_no_update
                 BEFORE UPDATE ON docker_recovery_preflight_events
@@ -91,6 +95,25 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                 CREATE TRIGGER IF NOT EXISTS docker_recovery_preflight_no_delete
                 BEFORE DELETE ON docker_recovery_preflight_events
                 BEGIN SELECT RAISE(ABORT, 'Docker recovery preflight journal is append-only'); END;
+                CREATE TRIGGER IF NOT EXISTS docker_recovery_preflight_attempts_no_delete
+                BEFORE DELETE ON docker_recovery_preflight_attempts
+                BEGIN SELECT RAISE(ABORT, 'Docker recovery preflight attempt reservations cannot be deleted'); END;
+                CREATE TRIGGER IF NOT EXISTS docker_recovery_preflight_attempts_transition
+                BEFORE UPDATE ON docker_recovery_preflight_attempts
+                WHEN OLD.attempt_id != NEW.attempt_id
+                  OR OLD.scope_digest != NEW.scope_digest
+                  OR OLD.reserved_at != NEW.reserved_at
+                  OR OLD.state != 'in_progress'
+                  OR NEW.state != 'completed'
+                  OR OLD.completed_event_id IS NOT NULL
+                  OR NEW.completed_event_id IS NULL
+                  OR NOT EXISTS (
+                      SELECT 1 FROM docker_recovery_preflight_events
+                      WHERE event_id=NEW.completed_event_id
+                        AND attempt_id=OLD.attempt_id
+                        AND scope_digest=OLD.scope_digest
+                  )
+                BEGIN SELECT RAISE(ABORT, 'Invalid Docker recovery preflight attempt transition'); END;
             """)
             self._db.commit()
             self._verify_schema()
@@ -251,9 +274,51 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
             "primarykeycheck(length(attempt_id)=32)",
             "check(length(scope_digest)=64)",
             "check(statein('in_progress','completed'))",
+            "check((state='in_progress'andcompleted_event_idisnull)or(state='completed'andcompleted_event_idisnotnull))",
         )):
             raise DockerRecoveryPreflightAuditError(
                 "Existing preflight attempt reservation table is missing required constraints."
+            )
+        reservation_triggers = {
+            row["name"]: "".join(
+                ch for ch in (row["sql"] or "").lower()
+                if not ch.isspace() and ch not in '"`[]'
+            )
+            for row in self._db.execute(
+                "SELECT name,sql FROM sqlite_master WHERE type='trigger' "
+                "AND tbl_name='docker_recovery_preflight_attempts'"
+            ).fetchall()
+        }
+        delete_trigger = reservation_triggers.get(
+            "docker_recovery_preflight_attempts_no_delete", ""
+        )
+        if (not delete_trigger.startswith(
+                "createtriggerdocker_recovery_preflight_attempts_no_delete"
+            ) or "beforedeleteondocker_recovery_preflight_attempts" not in delete_trigger
+                or "raise(abort," not in delete_trigger):
+            raise DockerRecoveryPreflightAuditError(
+                "Preflight attempt reservation delete protection is missing or incompatible."
+            )
+        transition_trigger = reservation_triggers.get(
+            "docker_recovery_preflight_attempts_transition", ""
+        )
+        required_transition_fragments = (
+            "beforeupdateondocker_recovery_preflight_attempts",
+            "old.state!='in_progress'",
+            "new.state!='completed'",
+            "new.completed_event_idisnull",
+            "fromdocker_recovery_preflight_events",
+            "event_id=new.completed_event_id",
+            "attempt_id=old.attempt_id",
+            "scope_digest=old.scope_digest",
+            "raise(abort,",
+        )
+        if (not transition_trigger.startswith(
+                "createtriggerdocker_recovery_preflight_attempts_transition"
+            ) or any(fragment not in transition_trigger
+                     for fragment in required_transition_fragments)):
+            raise DockerRecoveryPreflightAuditError(
+                "Preflight attempt reservation transition protection is missing or incompatible."
             )
 
     def reserve_attempt(self, attempt_id: str, scope_digest: str, reserved_at: int) -> None:

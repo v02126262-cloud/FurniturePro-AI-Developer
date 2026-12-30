@@ -305,6 +305,12 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
             with self.assertRaises(DockerRecoveryApprovalError):
                 self.ledger.require_approved(self.scope, now=self.now)
             self.assertIsNone(journal.get(attempt_id))
+            reservation = journal._db.execute(
+                "SELECT state,completed_event_id FROM docker_recovery_preflight_attempts WHERE attempt_id=?",
+                (attempt_id,),
+            ).fetchone()
+            self.assertEqual(reservation["state"], "in_progress")
+            self.assertIsNone(reservation["completed_event_id"])
 
     def test_audited_preflight_persists_rejection_without_consuming_approval(self):
         attempt_id = "2" * 32
@@ -346,6 +352,12 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
             self.assertTrue(changed_probe.calls)
             self.assert_approval_unconsumed()
             self.assertIsNone(journal.get(attempt_id))
+            reservation = journal._db.execute(
+                "SELECT state,completed_event_id FROM docker_recovery_preflight_attempts WHERE attempt_id=?",
+                (attempt_id,),
+            ).fetchone()
+            self.assertEqual(reservation["state"], "in_progress")
+            self.assertIsNone(reservation["completed_event_id"])
 
     def test_preflight_audit_events_are_append_only(self):
         attempt_id = "3" * 32
@@ -1094,6 +1106,31 @@ with SQLiteDockerRecoveryPreflightAuditJournal(database):
             ).fetchone()
             self.assertEqual(reservation["state"], "completed")
             self.assertEqual(reservation["completed_event_id"], event.event_id)
+
+    def test_attempt_reservations_cannot_be_deleted_or_forged_completed(self):
+        db_path = Path(self.temp.name) / "preflight-attempt-reservation-guards.sqlite"
+        attempt_id = "e" * 32
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            journal.reserve_attempt(attempt_id, self.scope.scope_digest, int(self.now.timestamp()))
+            with self.assertRaises(Exception):
+                journal._db.execute(
+                    "DELETE FROM docker_recovery_preflight_attempts WHERE attempt_id=?",
+                    (attempt_id,),
+                )
+            journal._db.rollback()
+            with self.assertRaises(Exception):
+                journal._db.execute(
+                    "UPDATE docker_recovery_preflight_attempts "
+                    "SET state='completed', completed_event_id=999 WHERE attempt_id=?",
+                    (attempt_id,),
+                )
+            journal._db.rollback()
+            row = journal._db.execute(
+                "SELECT state,completed_event_id FROM docker_recovery_preflight_attempts WHERE attempt_id=?",
+                (attempt_id,),
+            ).fetchone()
+            self.assertEqual(row["state"], "in_progress")
+            self.assertIsNone(row["completed_event_id"])
 
     def test_attempt_reservation_is_atomic_across_independent_journal_connections(self):
         from concurrent.futures import ThreadPoolExecutor
