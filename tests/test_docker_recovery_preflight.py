@@ -1203,6 +1203,62 @@ connection.commit()
                 "ok",
             )
 
+    def test_process_crash_immediately_after_commit_recovers_completed_audit(self):
+        import subprocess
+        import sys
+
+        db_path = Path(self.temp.name) / "preflight-post-commit-crash.sqlite"
+        attempt_id = "f" * 32
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            journal.reserve_attempt(attempt_id, self.scope.scope_digest, int(self.now.timestamp()))
+
+        child = """
+import os
+import sqlite3
+import sys
+connection = sqlite3.connect(sys.argv[1], timeout=10)
+connection.execute("PRAGMA synchronous=FULL")
+connection.execute("BEGIN IMMEDIATE")
+cursor = connection.execute(
+    "INSERT INTO docker_recovery_preflight_events "
+    "(attempt_id,outcome,scope_digest,evidence_digest,event_json,reason,recorded_at) "
+    "VALUES(?, 'rejected', ?, ?, '{}', 'committed before crash', 2)",
+    (sys.argv[2], sys.argv[3], '1' * 64),
+)
+connection.execute(
+    "UPDATE docker_recovery_preflight_attempts "
+    "SET state='completed', completed_event_id=? WHERE attempt_id=?",
+    (cursor.lastrowid, sys.argv[2]),
+)
+connection.commit()
+os._exit(74)
+"""
+        completed = subprocess.run(
+            [sys.executable, "-c", child, str(db_path), attempt_id, self.scope.scope_digest],
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(completed.returncode, 74, completed.stderr)
+
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            event = journal._db.execute(
+                "SELECT event_id,attempt_id,scope_digest FROM docker_recovery_preflight_events "
+                "WHERE attempt_id=?",
+                (attempt_id,),
+            ).fetchone()
+            reservation = journal._db.execute(
+                "SELECT state,completed_event_id FROM docker_recovery_preflight_attempts "
+                "WHERE attempt_id=?",
+                (attempt_id,),
+            ).fetchone()
+            self.assertIsNotNone(event)
+            self.assertEqual(event["scope_digest"], self.scope.scope_digest)
+            self.assertEqual(reservation["state"], "completed")
+            self.assertEqual(reservation["completed_event_id"], event["event_id"])
+            self.assertEqual(
+                journal._db.execute("PRAGMA integrity_check").fetchone()[0],
+                "ok",
+            )
+
     def test_attempt_reservations_cannot_be_deleted_or_forged_completed(self):
         db_path = Path(self.temp.name) / "preflight-attempt-reservation-guards.sqlite"
         attempt_id = "e" * 32
