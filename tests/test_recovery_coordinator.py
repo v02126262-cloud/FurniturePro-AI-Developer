@@ -1,10 +1,12 @@
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from orchestrator.execution_recovery_journal import SQLiteDockerRecoveryJournal
 from orchestrator.recovery_coordinator import inspect_recovery_state
+from orchestrator.recovery_journal_verifier import verify_recovery_journal
 
 
 class RecoveryCoordinatorTests(unittest.TestCase):
@@ -50,6 +52,37 @@ class RecoveryCoordinatorTests(unittest.TestCase):
         self.assertFalse(report["automatic_resume"])
         self.assertEqual(report["items"], [])
         self.assertEqual(report["reason"], "journal_integrity_failed")
+
+    def test_same_count_journal_mutation_during_inspection_fails_closed(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim(
+                "exec-a", "a" * 64, "worker-a", now_epoch=100, lease_seconds=60,
+            )
+
+        calls = 0
+
+        def verify_with_concurrent_mutation(path, *, max_rows=10_000):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                with sqlite3.connect(path) as connection:
+                    connection.execute(
+                        "UPDATE docker_recovery_executions SET lease_until=? "
+                        "WHERE execution_id=?",
+                        (250, "exec-a"),
+                    )
+            return verify_recovery_journal(path, max_rows=max_rows)
+
+        with patch(
+            "orchestrator.recovery_coordinator.verify_recovery_journal",
+            side_effect=verify_with_concurrent_mutation,
+        ):
+            report = inspect_recovery_state(self.path, now_epoch=120)
+
+        self.assertFalse(report["ok"])
+        self.assertFalse(report["automatic_resume"])
+        self.assertEqual(report["reason"], "journal_changed_during_inspection")
+        self.assertEqual(report["items"], [])
 
     def test_output_is_bounded_and_reports_truncation(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
