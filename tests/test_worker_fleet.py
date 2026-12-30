@@ -516,6 +516,25 @@ class WorkerFleetTests(unittest.TestCase):
         self.assertTrue(registry_closed.is_set())
         self.assertFalse(heartbeat._thread.is_alive())
 
+    def test_registry_validation_is_independent_of_connection_row_factory(self):
+        registration = self.fleet.register("worker-row-factory", now=self.now)
+        self.fleet._connection.row_factory = None
+
+        replacement = self.fleet.register(
+            "worker-row-factory", now=self.now + timedelta(seconds=31)
+        )
+        self.assertEqual(replacement.generation, registration.generation + 1)
+
+        presence = self.fleet.heartbeat(
+            replacement, now=self.now + timedelta(seconds=32)
+        )
+        self.assertEqual(presence.worker_id, "worker-row-factory")
+        self.assertEqual(
+            self.fleet.list_workers(now=self.now + timedelta(seconds=32))[0].worker_id,
+            "worker-row-factory",
+        )
+        self.fleet.stop(replacement, now=self.now + timedelta(seconds=33))
+
     def test_fractional_generation_is_rejected_by_sqlite_constraint(self):
         with self.assertRaises(sqlite3.IntegrityError):
             self.fleet._connection.execute(
