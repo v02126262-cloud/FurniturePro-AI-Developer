@@ -254,7 +254,15 @@ class SQLiteDockerRecoveryApprovalLedger:
                 BEGIN SELECT RAISE(ABORT, 'Docker recovery approval ledger is append-only'); END;
             """)
             self._db.commit()
+        except DockerRecoveryApprovalError:
+            connection = getattr(self, "_db", None)
+            if connection is not None:
+                connection.close()
+            raise
         except (sqlite3.Error, OSError) as exc:
+            connection = getattr(self, "_db", None)
+            if connection is not None:
+                connection.close()
             raise DockerRecoveryApprovalError(
                 f"Could not initialize Docker recovery approval ledger: {type(exc).__name__}"
             ) from exc
