@@ -275,5 +275,67 @@ class DockerRecoveryApprovalLedgerTests(unittest.TestCase):
             connections[0].execute("SELECT 1")
 
 
+    def test_startup_rejects_same_named_but_weakened_append_only_trigger(self):
+        import sqlite3
+
+        with SQLiteDockerRecoveryApprovalLedger(self.path):
+            pass
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER docker_recovery_approval_no_update")
+            connection.execute("""
+                CREATE TRIGGER docker_recovery_approval_no_update
+                BEFORE UPDATE ON docker_recovery_approval_events
+                WHEN NEW.approved = OLD.approved
+                BEGIN SELECT RAISE(ABORT, 'Docker recovery approval ledger is append-only'); END
+            """)
+
+        with self.assertRaisesRegex(DockerRecoveryApprovalError, "incompatible definition"):
+            SQLiteDockerRecoveryApprovalLedger(self.path)
+
+    def test_startup_rejects_same_named_but_weakened_table_constraint(self):
+        import sqlite3
+
+        with SQLiteDockerRecoveryApprovalLedger(self.path):
+            pass
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TABLE docker_recovery_approval_events")
+            connection.execute("""
+                CREATE TABLE docker_recovery_approval_events (
+                    approval_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    scope_digest TEXT NOT NULL,
+                    daemon_id TEXT NOT NULL,
+                    container_id TEXT NOT NULL,
+                    task_id TEXT NOT NULL,
+                    worker_id TEXT NOT NULL,
+                    lease_generation INTEGER NOT NULL,
+                    worker_registration_generation INTEGER NOT NULL,
+                    plan_fingerprint TEXT NOT NULL,
+                    container_state TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    actor_id TEXT NOT NULL,
+                    approved INTEGER NOT NULL,
+                    decided_at INTEGER NOT NULL,
+                    expires_at INTEGER NOT NULL
+                )
+            """)
+            connection.execute("""
+                CREATE INDEX docker_recovery_approval_lookup_idx
+                ON docker_recovery_approval_events(scope_digest,approval_id)
+            """)
+            connection.execute("""
+                CREATE TRIGGER docker_recovery_approval_no_update
+                BEFORE UPDATE ON docker_recovery_approval_events
+                BEGIN SELECT RAISE(ABORT, 'Docker recovery approval ledger is append-only'); END
+            """)
+            connection.execute("""
+                CREATE TRIGGER docker_recovery_approval_no_delete
+                BEFORE DELETE ON docker_recovery_approval_events
+                BEGIN SELECT RAISE(ABORT, 'Docker recovery approval ledger is append-only'); END
+            """)
+
+        with self.assertRaisesRegex(DockerRecoveryApprovalError, "incompatible definition"):
+            SQLiteDockerRecoveryApprovalLedger(self.path)
+
+
 if __name__ == "__main__":
     unittest.main()
