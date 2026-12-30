@@ -799,5 +799,63 @@ os._exit(23)
             ).fetchone()[0]
             self.assertEqual(count, len(attempt_ids))
 
+
+    def test_wal_writer_commits_while_reader_holds_snapshot(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+
+        db_path = Path(self.temp.name) / "preflight-audit-wal-snapshot.sqlite"
+        first_attempt = "c" * 32
+        second_attempt = "d" * 32
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as setup:
+            setup.record(
+                attempt_id=first_attempt, plan=self.plan, assessment=self.assessment,
+                outcome="rejected", now=self.now, reason="initial snapshot event",
+            )
+
+        reader = SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+        writer_finished = Event()
+        try:
+            reader._db.execute("BEGIN")
+            initial_count = reader._db.execute(
+                "SELECT COUNT(*) FROM docker_recovery_preflight_events"
+            ).fetchone()[0]
+            self.assertEqual(initial_count, 1)
+
+            def append_during_reader_snapshot():
+                try:
+                    with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as writer:
+                        event = writer.record(
+                            attempt_id=second_attempt, plan=self.plan,
+                            assessment=self.assessment, outcome="rejected",
+                            now=self.now, reason="writer commits during reader snapshot",
+                        )
+                        return event.event_id
+                finally:
+                    writer_finished.set()
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(append_during_reader_snapshot)
+                writer_event_id = future.result(timeout=10)
+            self.assertTrue(writer_finished.is_set())
+
+            # The active read transaction retains its original WAL snapshot.
+            snapshot_count = reader._db.execute(
+                "SELECT COUNT(*) FROM docker_recovery_preflight_events"
+            ).fetchone()[0]
+            self.assertEqual(snapshot_count, 1)
+
+            reader._db.commit()
+            refreshed_count = reader._db.execute(
+                "SELECT COUNT(*) FROM docker_recovery_preflight_events"
+            ).fetchone()[0]
+            self.assertEqual(refreshed_count, 2)
+            self.assertIsNotNone(reader.get(second_attempt))
+            self.assertEqual(reader.get(second_attempt).event_id, writer_event_id)
+        finally:
+            if reader._db.in_transaction:
+                reader._db.rollback()
+            reader.close()
+
 if __name__ == "__main__":
     unittest.main()
