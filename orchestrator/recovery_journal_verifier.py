@@ -120,6 +120,26 @@ def verify_recovery_journal(
         events = connection.execute(
             "SELECT * FROM docker_recovery_events ORDER BY event_id"
         ).fetchall()
+        # Fingerprint the exact verified rows so read-only consumers can detect
+        # same-count mutations between verification and their own snapshot read.
+        snapshot_hash = hashlib.sha256()
+        for table_name, rows in (
+            ("docker_recovery_executions", executions),
+            ("docker_recovery_events", events),
+        ):
+            snapshot_hash.update(table_name.encode("ascii") + b"\\0")
+            for row in rows:
+                values = [
+                    {"blob_hex": value.hex()} if isinstance(value, bytes) else value
+                    for value in tuple(row)
+                ]
+                encoded_row = json.dumps(
+                    values, ensure_ascii=True, separators=(",", ":"), allow_nan=False,
+                ).encode("utf-8")
+                snapshot_hash.update(len(encoded_row).to_bytes(8, "big"))
+                snapshot_hash.update(encoded_row)
+        snapshot_digest = snapshot_hash.hexdigest()
+
         grouped: dict[str, list[dict[str, object]]] = {}
         last_event_id = 0
 
@@ -225,6 +245,7 @@ def verify_recovery_journal(
             "ok": not issues, "read_only": True, "database": path.name,
             "integrity_check": integrity, "execution_count": execution_count,
             "event_count": event_count, "issues": issues, "truncated": False,
+            "snapshot_digest": snapshot_digest,
         }
     except sqlite3.Error as exc:
         raise RuntimeError(
