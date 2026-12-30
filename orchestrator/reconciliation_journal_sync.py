@@ -222,10 +222,24 @@ def journal_docker_lease_reconciliation_plan(
                          if event.event_type == event_type),
                         None,
                     )
-                    if (history and history[-1].event_type == "completed"
-                            and matching_evidence is not None
-                            and matching_evidence.container_id == container_id
-                            and matching_evidence.payload == payload):
+                    completed_event = history[-1] if history else None
+                    expected_evidence_key = journal._event_key(
+                        execution_key, execution.generation, event_type,
+                    )
+                    expected_completion_key = journal._event_key(
+                        execution_key, execution.generation, "completed",
+                    )
+                    if (
+                        completed_event is not None
+                        and completed_event.event_type == "completed"
+                        and completed_event.idempotency_key == expected_completion_key
+                        and completed_event.container_id == container_id
+                        and completed_event.payload.get("generation") == execution.generation
+                        and matching_evidence is not None
+                        and matching_evidence.idempotency_key == expected_evidence_key
+                        and matching_evidence.container_id == container_id
+                        and matching_evidence.payload == payload
+                    ):
                         skipped.append(execution_key)
                     else:
                         # Same generation identity but different or incomplete
