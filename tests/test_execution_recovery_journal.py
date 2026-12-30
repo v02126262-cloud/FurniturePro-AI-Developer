@@ -274,5 +274,38 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
                 journal.events(self.execution)
 
 
+    def test_events_rejects_duplicate_json_object_keys(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            journal._db.execute("DROP TRIGGER docker_recovery_events_no_update")
+            journal._db.execute(
+                """UPDATE docker_recovery_events
+                   SET payload_json='{"worker_id":"worker-a","worker_id":"worker-b"}'"""
+            )
+            with self.assertRaisesRegex(RecoveryJournalError, "malformed"):
+                journal.events(self.execution)
+
+    def test_events_rejects_nonstandard_json_constants(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            journal._db.execute("DROP TRIGGER docker_recovery_events_no_update")
+            journal._db.execute(
+                "UPDATE docker_recovery_events SET payload_json='{\"value\":NaN}'"
+            )
+            with self.assertRaisesRegex(RecoveryJournalError, "malformed"):
+                journal.events(self.execution)
+
+    def test_events_rejects_oversized_persisted_payload(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            journal._db.execute("DROP TRIGGER docker_recovery_events_no_update")
+            oversized = '{"value":"' + ("x" * 16_400) + '"}'
+            journal._db.execute(
+                "UPDATE docker_recovery_events SET payload_json=?", (oversized,)
+            )
+            with self.assertRaisesRegex(RecoveryJournalError, "16 KiB"):
+                journal.events(self.execution)
+
+
 if __name__ == "__main__":
     unittest.main()
