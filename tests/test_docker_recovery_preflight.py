@@ -1032,3 +1032,75 @@ with SQLiteDockerRecoveryPreflightAuditJournal(database):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_attempt_reservation_is_atomic_across_independent_journal_connections(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        db_path = Path(self.temp.name) / "preflight-attempt-reservation-race.sqlite"
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path):
+            pass
+        attempt_id = "a" * 32
+        barrier = Barrier(2)
+
+        def reserve():
+            with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+                barrier.wait(timeout=10)
+                try:
+                    journal.reserve_attempt(attempt_id, self.scope.scope_digest, int(self.now.timestamp()))
+                    return "reserved"
+                except DockerRecoveryPreflightAuditError:
+                    return "rejected"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = [pool.submit(reserve) for _ in range(2)]
+            self.assertCountEqual([future.result(timeout=15) for future in outcomes],
+                                  ["reserved", "rejected"])
+
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            row = journal._db.execute(
+                "SELECT state,scope_digest FROM docker_recovery_preflight_attempts WHERE attempt_id=?",
+                (attempt_id,),
+            ).fetchone()
+            self.assertEqual(row["state"], "in_progress")
+            self.assertEqual(row["scope_digest"], self.scope.scope_digest)
+            self.assertIsNone(journal.get(attempt_id))
+
+    def test_interrupted_attempt_reservation_survives_reopen_and_blocks_replay(self):
+        db_path = Path(self.temp.name) / "preflight-attempt-crash-recovery.sqlite"
+        attempt_id = "b" * 32
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            journal.reserve_attempt(attempt_id, self.scope.scope_digest, int(self.now.timestamp()))
+
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as reopened:
+            with self.assertRaises(DockerRecoveryPreflightAuditError):
+                run_audited_docker_recovery_preflight(
+                    self.plan, self.assessment, self.queue, self.probe, self.ledger,
+                    reopened, actor_id="recovery-operator", attempt_id=attempt_id,
+                    now=self.now, worker_stale_after_seconds=90,
+                )
+            self.assertEqual(self.probe.calls, [])
+            self.assert_approval_unconsumed()
+            row = reopened._db.execute(
+                "SELECT state FROM docker_recovery_preflight_attempts WHERE attempt_id=?",
+                (attempt_id,),
+            ).fetchone()
+            self.assertEqual(row["state"], "in_progress")
+            self.assertIsNone(reopened.get(attempt_id))
+
+    def test_successful_audited_preflight_completes_its_reservation(self):
+        db_path = Path(self.temp.name) / "preflight-attempt-completed.sqlite"
+        attempt_id = "c" * 32
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            _, event = run_audited_docker_recovery_preflight(
+                self.plan, self.assessment, self.queue, self.probe, self.ledger,
+                journal, actor_id="recovery-operator", attempt_id=attempt_id,
+                now=self.now, worker_stale_after_seconds=90,
+            )
+            row = journal._db.execute(
+                "SELECT state,completed_event_id FROM docker_recovery_preflight_attempts WHERE attempt_id=?",
+                (attempt_id,),
+            ).fetchone()
+            self.assertEqual(row["state"], "completed")
+            self.assertEqual(row["completed_event_id"], event.event_id)
+

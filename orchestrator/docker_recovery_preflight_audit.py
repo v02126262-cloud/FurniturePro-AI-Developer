@@ -78,6 +78,13 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                     reason TEXT,
                     recorded_at INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS docker_recovery_preflight_attempts (
+                    attempt_id TEXT PRIMARY KEY CHECK(length(attempt_id)=32),
+                    scope_digest TEXT NOT NULL CHECK(length(scope_digest)=64),
+                    state TEXT NOT NULL CHECK(state IN ('in_progress','completed')),
+                    reserved_at INTEGER NOT NULL,
+                    completed_event_id INTEGER
+                );
                 CREATE TRIGGER IF NOT EXISTS docker_recovery_preflight_no_update
                 BEFORE UPDATE ON docker_recovery_preflight_events
                 BEGIN SELECT RAISE(ABORT, 'Docker recovery preflight journal is append-only'); END;
@@ -213,6 +220,86 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                 raise DockerRecoveryPreflightAuditError(
                     "Preflight audit append-only trigger is missing or incompatible."
                 )
+
+        reservation_columns = self._db.execute(
+            "PRAGMA table_info(docker_recovery_preflight_attempts)"
+        ).fetchall()
+        reservation_specs = {
+            "attempt_id": ("TEXT", 0, 1),
+            "scope_digest": ("TEXT", 1, 0),
+            "state": ("TEXT", 1, 0),
+            "reserved_at": ("INTEGER", 1, 0),
+            "completed_event_id": ("INTEGER", 0, 0),
+        }
+        actual_reservation_specs = {
+            row["name"]: (row["type"].upper(), row["notnull"], row["pk"])
+            for row in reservation_columns
+        }
+        if actual_reservation_specs != reservation_specs:
+            raise DockerRecoveryPreflightAuditError(
+                "Existing preflight attempt reservation table has an incompatible schema."
+            )
+        reservation_table = self._db.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
+            ("docker_recovery_preflight_attempts",),
+        ).fetchone()
+        reservation_sql = "".join(
+            ch for ch in ((reservation_table["sql"] or "").lower() if reservation_table else "")
+            if not ch.isspace() and ch not in '"`[]'
+        )
+        if any(pattern not in reservation_sql for pattern in (
+            "primarykeycheck(length(attempt_id)=32)",
+            "check(length(scope_digest)=64)",
+            "check(statein('in_progress','completed'))",
+        )):
+            raise DockerRecoveryPreflightAuditError(
+                "Existing preflight attempt reservation table is missing required constraints."
+            )
+
+    def reserve_attempt(self, attempt_id: str, scope_digest: str, reserved_at: int) -> None:
+        """Durably claim an attempt ID before any Docker inspection or approval use.
+
+        A reservation is deliberately never auto-expired: after a crash its outcome
+        may be ambiguous, so replay requires a new attempt ID and human review.
+        """
+        self._ensure_open()
+        if not isinstance(attempt_id, str) or not _ATTEMPT_ID.fullmatch(attempt_id):
+            raise DockerRecoveryPreflightAuditError("attempt_id must be 32 lowercase hexadecimal characters.")
+        if not isinstance(scope_digest, str) or re.fullmatch(r"[0-9a-f]{64}", scope_digest) is None:
+            raise DockerRecoveryPreflightAuditError("A valid scope digest is required for attempt reservation.")
+        if not isinstance(reserved_at, int) or isinstance(reserved_at, bool) or reserved_at < 0:
+            raise DockerRecoveryPreflightAuditError("Attempt reservation timestamp must be a non-negative integer.")
+        try:
+            self._db.execute("BEGIN IMMEDIATE")
+            existing_event = self._db.execute(
+                "SELECT 1 FROM docker_recovery_preflight_events WHERE attempt_id=?",
+                (attempt_id,),
+            ).fetchone()
+            existing_attempt = self._db.execute(
+                "SELECT 1 FROM docker_recovery_preflight_attempts WHERE attempt_id=?",
+                (attempt_id,),
+            ).fetchone()
+            if existing_event is not None or existing_attempt is not None:
+                self._db.rollback()
+                raise DockerRecoveryPreflightAuditError(
+                    "This preflight attempt ID is already reserved or has a durable outcome; "
+                    "do not replay it. Human review is required if its outcome is uncertain."
+                )
+            self._db.execute(
+                "INSERT INTO docker_recovery_preflight_attempts"
+                "(attempt_id,scope_digest,state,reserved_at,completed_event_id) "
+                "VALUES(?,?, 'in_progress', ?, NULL)",
+                (attempt_id, scope_digest, reserved_at),
+            )
+            self._db.commit()
+        except DockerRecoveryPreflightAuditError:
+            raise
+        except sqlite3.Error as exc:
+            if self._db.in_transaction:
+                self._db.rollback()
+            raise DockerRecoveryPreflightAuditError(
+                f"Could not reserve Docker recovery preflight attempt: {type(exc).__name__}"
+            ) from exc
 
     def _ensure_open(self) -> None:
         if self._closed:
@@ -381,6 +468,12 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                         raise DockerRecoveryPreflightAuditError(
                             "attempt_id already exists with different preflight evidence."
                         )
+                    self._db.execute(
+                        "UPDATE docker_recovery_preflight_attempts "
+                        "SET state='completed', completed_event_id=? "
+                        "WHERE attempt_id=? AND state='in_progress'",
+                        (existing["event_id"], attempt_id),
+                    )
                     return self._event(existing)
                 cursor = self._db.execute(
                     """INSERT INTO docker_recovery_preflight_events(
@@ -392,6 +485,12 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                     "SELECT * FROM docker_recovery_preflight_events WHERE event_id=?",
                     (cursor.lastrowid,),
                 ).fetchone()
+                self._db.execute(
+                    "UPDATE docker_recovery_preflight_attempts "
+                    "SET state='completed', completed_event_id=? "
+                    "WHERE attempt_id=? AND state='in_progress'",
+                    (cursor.lastrowid, attempt_id),
+                )
             return self._event(row)
         except DockerRecoveryPreflightAuditError:
             raise
@@ -447,13 +546,16 @@ def run_audited_docker_recovery_preflight(
     """
     if not isinstance(audit_journal, SQLiteDockerRecoveryPreflightAuditJournal):
         raise DockerRecoveryPreflightAuditError("A durable preflight audit journal is required.")
-    # Never re-run Docker inspection or consume a second approval for an
-    # attempt ID that already has a durable outcome. The lower-level record()
-    # method remains evidence-digest idempotent for safe persistence retries.
-    if audit_journal.get(attempt_id) is not None:
-        raise DockerRecoveryPreflightAuditError(
-            "This preflight attempt ID already has a durable outcome; use a new attempt ID."
-        )
+    if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
+        raise DockerRecoveryPreflightAuditError("Audit timestamps must be timezone-aware.")
+    scope = build_docker_recovery_approval_scope(plan, assessment)
+    reserved_at = int(now.astimezone(timezone.utc).timestamp())
+    if reserved_at < 0:
+        raise DockerRecoveryPreflightAuditError("Attempt reservation timestamp must not precede the Unix epoch.")
+    # Reserve durably before probing Docker or consuming approval. A reservation
+    # survives crashes and is never automatically reclaimed: an interrupted
+    # attempt is ambiguous and must fail closed pending human review.
+    audit_journal.reserve_attempt(attempt_id, scope.scope_digest, reserved_at)
     try:
         result = consume_docker_recovery_preflight(
             plan, assessment, queue, probe, approval_ledger,
