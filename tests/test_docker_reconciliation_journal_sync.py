@@ -1,5 +1,7 @@
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Lock
 from pathlib import Path
 
 from orchestrator.docker_execution_reconciliation import (
@@ -81,6 +83,42 @@ class DockerReconciliationJournalSyncTests(unittest.TestCase):
             self.assertEqual(len(second.skipped), 2)
             self.assertEqual(second.recorded_candidates, ())
             self.assertEqual(second.recorded_rejections, ())
+
+    def test_two_connections_racing_same_plan_persist_one_copy_of_each_record(self):
+        barrier = Barrier(2)
+        open_lock = Lock()
+
+        def synchronize(_):
+            with open_lock:
+                journal = SQLiteDockerRecoveryJournal(self.path)
+            with journal:
+                barrier.wait(timeout=10)
+                return journal_docker_lease_reconciliation_plan(
+                    journal, self.plan, worker_id="journal-worker",
+                    now_epoch=self.now_epoch,
+                )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(synchronize, (1, 2)))
+
+        self.assertEqual(sum(len(result.recorded_candidates) for result in results), 1)
+        self.assertEqual(sum(len(result.recorded_rejections) for result in results), 1)
+        self.assertEqual(sum(len(result.skipped) for result in results), 2)
+        self.assertEqual(sum(len(result.blocked) for result in results), 0)
+
+        identity = (
+            f"{self.candidate.task_id}\\0{self.candidate.worker_id}\\0"
+            f"{self.candidate.lease_generation}\\0"
+            f"{self.candidate.worker_registration_generation}"
+        )
+        execution_key = "docker-" + __import__("hashlib").sha256(
+            identity.encode("utf-8")
+        ).hexdigest()
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            self.assertEqual(
+                [event.event_type for event in journal.events(execution_key)],
+                ["reserved", "candidate_recorded", "completed"],
+            )
 
     def test_changed_evidence_for_same_generation_is_reported_as_conflict(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
