@@ -262,6 +262,23 @@ class SQLiteDockerRecoveryJournal:
         )
         return True
 
+    @staticmethod
+    def _validate_persisted_execution(row: sqlite3.Row) -> None:
+        """Reject corrupted persisted lease state before comparing or incrementing it."""
+        status = row["status"]
+        generation = row["generation"]
+        if status not in ("reserved", "completed", "blocked"):
+            raise RecoveryJournalError("Persisted execution state is invalid.")
+        if isinstance(generation, bool) or not isinstance(generation, int) or generation < 1:
+            raise RecoveryJournalError("Persisted execution generation is invalid.")
+        worker_id = row["worker_id"]
+        lease_until = row["lease_until"]
+        if status == "reserved":
+            if not isinstance(worker_id, str) or not worker_id or isinstance(lease_until, bool) or not isinstance(lease_until, int):
+                raise RecoveryJournalError("Persisted execution lease state is invalid.")
+        elif worker_id is not None or lease_until is not None:
+            raise RecoveryJournalError("Persisted terminal execution has an active lease.")
+
     def claim(
         self, execution_id: str, container_id: str, worker_id: str, *,
         now_epoch: int, lease_seconds: int = 300,
@@ -280,6 +297,7 @@ class SQLiteDockerRecoveryJournal:
             if row is not None:
                 if row["container_id"] != container_id:
                     raise RecoveryJournalError("Execution ID is already bound to another container.")
+                self._validate_persisted_execution(row)
                 if row["status"] in ("completed", "blocked"):
                     self._db.execute("COMMIT")
                     return None
@@ -372,6 +390,8 @@ class SQLiteDockerRecoveryJournal:
                 "SELECT * FROM docker_recovery_executions WHERE execution_id=?",
                 (claim.execution_id,),
             ).fetchone()
+            if row is not None:
+                self._validate_persisted_execution(row)
             if row is None or (
                 row["container_id"] != claim.container_id
                 or row["worker_id"] != claim.worker_id
@@ -411,6 +431,8 @@ class SQLiteDockerRecoveryJournal:
             "SELECT worker_id,lease_until,generation,status,container_id FROM docker_recovery_executions WHERE execution_id=?",
             (claim.execution_id,),
         ).fetchone()
+        if row is not None:
+            self._validate_persisted_execution(row)
         if row is None or row["worker_id"] != claim.worker_id or row["generation"] != claim.generation or row["container_id"] != claim.container_id or row["status"] != "reserved" or row["lease_until"] <= now_epoch:
             raise RecoveryJournalError("Recovery claim is stale, expired, or no longer owned.")
 
