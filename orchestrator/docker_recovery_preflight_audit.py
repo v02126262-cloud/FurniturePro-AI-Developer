@@ -74,16 +74,17 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                 raise DockerRecoveryPreflightAuditError(
                     "The Docker recovery preflight audit database must use FULL synchronous durability."
                 )
-            # Initialize only a genuinely empty database. Do not silently recreate
-            # missing tables or triggers in an existing journal before strict schema
-            # verification; that would mask persisted schema tampering.
+            # Serialize first-open initialization across independent processes.
+            # The lock must cover both the emptiness check and every DDL statement;
+            # otherwise a second opener can observe a partially initialized schema.
+            self._db.execute("BEGIN IMMEDIATE")
             existing_user_table = self._db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' "
                 "AND name NOT LIKE 'sqlite_%' LIMIT 1"
             ).fetchone()
             if existing_user_table is None:
-                self._db.executescript("""
-                    CREATE TABLE IF NOT EXISTS docker_recovery_preflight_events (
+                statements = (
+                    """CREATE TABLE docker_recovery_preflight_events (
                         event_id INTEGER PRIMARY KEY AUTOINCREMENT,
                         attempt_id TEXT NOT NULL UNIQUE CHECK(length(attempt_id)=32),
                         outcome TEXT NOT NULL CHECK(outcome IN ('success','rejected')),
@@ -92,8 +93,8 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                         event_json TEXT NOT NULL,
                         reason TEXT,
                         recorded_at INTEGER NOT NULL
-                    );
-                    CREATE TABLE IF NOT EXISTS docker_recovery_preflight_attempts (
+                    )""",
+                    """CREATE TABLE docker_recovery_preflight_attempts (
                         attempt_id TEXT PRIMARY KEY CHECK(length(attempt_id)=32),
                         scope_digest TEXT NOT NULL CHECK(length(scope_digest)=64),
                         state TEXT NOT NULL CHECK(state IN ('in_progress','completed')),
@@ -103,17 +104,17 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                             (state='in_progress' AND completed_event_id IS NULL)
                             OR (state='completed' AND completed_event_id IS NOT NULL)
                         )
-                    );
-                    CREATE TRIGGER IF NOT EXISTS docker_recovery_preflight_no_update
+                    )""",
+                    """CREATE TRIGGER docker_recovery_preflight_no_update
                     BEFORE UPDATE ON docker_recovery_preflight_events
-                    BEGIN SELECT RAISE(ABORT, 'Docker recovery preflight journal is append-only'); END;
-                    CREATE TRIGGER IF NOT EXISTS docker_recovery_preflight_no_delete
+                    BEGIN SELECT RAISE(ABORT, 'Docker recovery preflight journal is append-only'); END""",
+                    """CREATE TRIGGER docker_recovery_preflight_no_delete
                     BEFORE DELETE ON docker_recovery_preflight_events
-                    BEGIN SELECT RAISE(ABORT, 'Docker recovery preflight journal is append-only'); END;
-                    CREATE TRIGGER IF NOT EXISTS docker_recovery_preflight_attempts_no_delete
+                    BEGIN SELECT RAISE(ABORT, 'Docker recovery preflight journal is append-only'); END""",
+                    """CREATE TRIGGER docker_recovery_preflight_attempts_no_delete
                     BEFORE DELETE ON docker_recovery_preflight_attempts
-                    BEGIN SELECT RAISE(ABORT, 'Docker recovery preflight attempt reservations cannot be deleted'); END;
-                    CREATE TRIGGER IF NOT EXISTS docker_recovery_preflight_attempts_transition
+                    BEGIN SELECT RAISE(ABORT, 'Docker recovery preflight attempt reservations cannot be deleted'); END""",
+                    """CREATE TRIGGER docker_recovery_preflight_attempts_transition
                     BEFORE UPDATE ON docker_recovery_preflight_attempts
                     WHEN OLD.attempt_id != NEW.attempt_id
                       OR OLD.scope_digest != NEW.scope_digest
@@ -128,8 +129,10 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                             AND attempt_id=OLD.attempt_id
                             AND scope_digest=OLD.scope_digest
                       )
-                    BEGIN SELECT RAISE(ABORT, 'Invalid Docker recovery preflight attempt transition'); END;
-                """)
+                    BEGIN SELECT RAISE(ABORT, 'Invalid Docker recovery preflight attempt transition'); END""",
+                )
+                for statement in statements:
+                    self._db.execute(statement)
             self._db.commit()
             self._verify_schema()
             # Run SQLite's full physical/index integrity audit after the journal's
