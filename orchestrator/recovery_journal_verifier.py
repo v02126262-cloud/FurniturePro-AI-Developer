@@ -273,6 +273,7 @@ def verify_recovery_journal(
                 issues.append({"code": "container_identity_mismatch", "detail": execution_id})
             by_generation: dict[int, list[str]] = {}
             active_generation: int | None = None
+            last_reserved_generation = 0
             for item in history:
                 event_type = item["event_type"]
                 payload = item["payload"]
@@ -294,7 +295,13 @@ def verify_recovery_journal(
                     if valid_generation:
                         expected_key = _event_key(execution_id, event_generation, event_type)
                 elif event_type == "reserved":
-                    active_generation = event_generation if valid_generation else None
+                    if valid_generation:
+                        if active_generation is not None or event_generation != last_reserved_generation + 1:
+                            issues.append({"code": "invalid_generation_transition", "detail": f"{execution_id}:{item['event_id']}"})
+                        last_reserved_generation = event_generation
+                        active_generation = event_generation
+                    else:
+                        active_generation = None
                 elif event_type in ("candidate_recorded", "rejected_recorded"):
                     if active_generation is None:
                         issues.append({"code": "evidence_without_active_reservation", "detail": f"{execution_id}:{item['event_id']}"})
@@ -310,10 +317,11 @@ def verify_recovery_journal(
                 if expected_key is not None and item["idempotency_key"] != expected_key:
                     issues.append({"code": "idempotency_key_mismatch", "detail": f"{execution_id}:{item['event_id']}"})
                 if event_type in ("lease_expired", "completed", "blocked"):
-                    if valid_generation and active_generation == event_generation:
-                        active_generation = None
-                elif event_type == "reserved":
-                    active_generation = event_generation if valid_generation else None
+                    if valid_generation:
+                        if active_generation != event_generation:
+                            issues.append({"code": "event_without_active_generation", "detail": f"{execution_id}:{item['event_id']}"})
+                        else:
+                            active_generation = None
 
             prior_generations = {
                 value for value in by_generation
