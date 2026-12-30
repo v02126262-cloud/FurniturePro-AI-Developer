@@ -92,6 +92,39 @@ class RecoveryJournalVerifierTests(unittest.TestCase):
         report = verify_recovery_journal(self.path)
         self.assertTrue(report["ok"], report["issues"])
 
+    def test_out_of_order_generation_events_are_rejected(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim(
+                "exec-a", "a" * 64, "worker-a", now_epoch=100,
+                lease_seconds=30,
+            )
+            journal.claim(
+                "exec-a", "a" * 64, "worker-b", now_epoch=130,
+                lease_seconds=30,
+            )
+
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER docker_recovery_events_no_update")
+            # Rewrite event IDs to simulate a persisted history where generation
+            # 2 is reserved before generation 1 is marked expired.
+            connection.execute(
+                "UPDATE docker_recovery_events SET event_id=100 WHERE event_type='lease_expired'"
+            )
+            connection.execute(
+                "UPDATE docker_recovery_events SET event_id=2 WHERE event_type='reserved' "
+                "AND json_extract(payload_json, '$.generation')=2"
+            )
+            connection.execute(
+                "UPDATE docker_recovery_events SET event_id=3 WHERE event_id=100"
+            )
+
+        report = verify_recovery_journal(self.path)
+        self.assertFalse(report["ok"])
+        codes = {issue["code"] for issue in report["issues"]}
+        self.assertTrue(
+            {"invalid_generation_transition", "event_without_active_generation"} & codes
+        )
+
     def test_extra_schema_object_is_reported(self):
         with SQLiteDockerRecoveryJournal(self.path):
             pass
