@@ -29,6 +29,30 @@ class RecoveryJournalVerifierTests(unittest.TestCase):
         self.assertEqual(report["event_count"], 3)
         self.assertEqual(report["issues"], [])
 
+    def test_invalid_active_worker_id_is_reported(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                "UPDATE docker_recovery_executions SET worker_id='invalid worker' "
+                "WHERE execution_id='exec-a'"
+            )
+        report = verify_recovery_journal(self.path)
+        self.assertFalse(report["ok"])
+        self.assertIn("invalid_active_lease", {x["code"] for x in report["issues"]})
+
+    def test_negative_active_lease_timestamp_is_reported(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                "UPDATE docker_recovery_executions SET lease_until=-1 "
+                "WHERE execution_id='exec-a'"
+            )
+        report = verify_recovery_journal(self.path)
+        self.assertFalse(report["ok"])
+        self.assertIn("invalid_active_lease", {x["code"] for x in report["issues"]})
+
     def test_expired_generation_history_passes(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100, lease_seconds=30)
