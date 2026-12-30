@@ -1252,6 +1252,42 @@ with SQLiteDockerRecoveryPreflightAuditJournal(database):
         with self.assertRaises(DockerRecoveryPreflightAuditError):
             SQLiteDockerRecoveryPreflightAuditJournal(db_path)
 
+    def test_startup_rejects_unexpected_event_table_index(self):
+        import sqlite3
+
+        db_path = Path(self.temp.name) / "preflight-unexpected-event-index.sqlite"
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path):
+            pass
+        connection = sqlite3.connect(db_path)
+        try:
+            connection.execute(
+                "CREATE INDEX unexpected_event_index "
+                "ON docker_recovery_preflight_events(recorded_at)"
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        with self.assertRaises(DockerRecoveryPreflightAuditError):
+            SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+
+    def test_startup_rejects_unexpected_reservation_table_index(self):
+        import sqlite3
+
+        db_path = Path(self.temp.name) / "preflight-unexpected-reservation-index.sqlite"
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path):
+            pass
+        connection = sqlite3.connect(db_path)
+        try:
+            connection.execute(
+                "CREATE INDEX unexpected_reservation_index "
+                "ON docker_recovery_preflight_attempts(reserved_at)"
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        with self.assertRaises(DockerRecoveryPreflightAuditError):
+            SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+
     def test_startup_rejects_weakened_event_table_check(self):
         import sqlite3
 
