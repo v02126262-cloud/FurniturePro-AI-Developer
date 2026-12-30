@@ -71,15 +71,26 @@ def _stored_timestamp(value: object) -> str:
     return value
 
 
-def _validate_presence_row(row: sqlite3.Row) -> None:
-    _worker_id(row["worker_id"])
-    generation = row["generation"]
+def _validate_presence_row(row: object) -> dict[str, object]:
+    # Do not let a caller-modified sqlite connection row_factory change the
+    # registry's validation semantics. SELECT * has a fixed schema order.
+    names = ("worker_id", "generation", "state", "started_at", "last_seen_at")
+    try:
+        if isinstance(row, sqlite3.Row):
+            values = {name: row[name] for name in names}
+        else:
+            values = dict(zip(names, row, strict=True))
+    except (KeyError, TypeError, ValueError, IndexError) as exc:
+        raise WorkerFleetError("Persisted worker row has an invalid shape.") from exc
+    _worker_id(values["worker_id"])
+    generation = values["generation"]
     if type(generation) is not int or not 1 <= generation <= 2**63 - 1:
         raise WorkerFleetError("Persisted worker generation is invalid.")
-    if row["state"] not in {"active", "stopped", "stale"}:
+    if values["state"] not in {"active", "stopped", "stale"}:
         raise WorkerFleetError("Persisted worker state is invalid.")
-    _stored_timestamp(row["started_at"])
-    _stored_timestamp(row["last_seen_at"])
+    _stored_timestamp(values["started_at"])
+    _stored_timestamp(values["last_seen_at"])
+    return values
 
 
 def _validate_worker_presence_schema(connection: sqlite3.Connection) -> None:
@@ -175,15 +186,14 @@ class SQLiteWorkerFleet:
                 (worker_id,),
             ).fetchone()
             if row is not None:
-                _validate_presence_row(row)
+                row = _validate_presence_row(row)
                 if row["state"] == "active" and row["last_seen_at"] > cutoff:
                     raise WorkerFleetError("Worker ID is already registered and has a fresh heartbeat.")
             if max_active_workers is not None:
                 existing = self._connection.execute(
                     "SELECT * FROM worker_presence"
                 ).fetchall()
-                for existing_row in existing:
-                    _validate_presence_row(existing_row)
+                existing = [_validate_presence_row(item) for item in existing]
                 active = sum(
                     item["state"] == "active" and item["last_seen_at"] > cutoff
                     for item in existing
@@ -224,7 +234,7 @@ class SQLiteWorkerFleet:
                 (registration.worker_id,),
             ).fetchone()
             if row is not None:
-                _validate_presence_row(row)
+                row = _validate_presence_row(row)
             if (row is None or row["state"] != "active"
                     or row["generation"] != registration.generation
                     or row["last_seen_at"] <= cutoff):
@@ -257,7 +267,7 @@ class SQLiteWorkerFleet:
                 (registration.worker_id,),
             ).fetchone()
             if row is not None:
-                _validate_presence_row(row)
+                row = _validate_presence_row(row)
             if (row is None or row["generation"] != registration.generation
                     or row["state"] != "active"):
                 raise WorkerFleetError("Worker registration is no longer active.")
@@ -284,8 +294,8 @@ class SQLiteWorkerFleet:
                 "SELECT * FROM worker_presence ORDER BY worker_id"
             ).fetchall()
             result = []
-            for row in rows:
-                _validate_presence_row(row)
+            for raw_row in rows:
+                row = _validate_presence_row(raw_row)
                 state = row["state"]
                 if state == "active" and row["last_seen_at"] <= cutoff:
                     state = "stale"
