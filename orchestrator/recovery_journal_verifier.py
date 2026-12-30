@@ -272,26 +272,48 @@ def verify_recovery_journal(
             if any(item["container_id"] != container_id for item in history):
                 issues.append({"code": "container_identity_mismatch", "detail": execution_id})
             by_generation: dict[int, list[str]] = {}
+            active_generation: int | None = None
             for item in history:
                 event_type = item["event_type"]
                 payload = item["payload"]
                 if not isinstance(payload, dict):
                     continue
                 event_generation = payload.get("generation")
+                valid_generation = (
+                    isinstance(event_generation, int)
+                    and not isinstance(event_generation, bool)
+                    and 1 <= event_generation <= _MAX_SQLITE_INTEGER
+                )
                 if event_type in ("reserved", "lease_expired", "completed", "blocked"):
-                    if isinstance(event_generation, int) and not isinstance(event_generation, bool):
+                    if valid_generation:
                         by_generation.setdefault(event_generation, []).append(event_type)
                     else:
                         issues.append({"code": "missing_event_generation", "detail": f"{execution_id}:{item['event_id']}"})
-                if event_type in _EVENT_TYPES:
-                    expected_key = None
-                    if event_type in ("reserved", "lease_expired", "completed", "blocked"):
-                        if isinstance(event_generation, int) and not isinstance(event_generation, bool):
-                            expected_key = _event_key(execution_id, event_generation, event_type)
-                    elif isinstance(event_generation, int) and not isinstance(event_generation, bool):
+                expected_key = None
+                if event_type in ("reserved", "lease_expired", "completed", "blocked"):
+                    if valid_generation:
                         expected_key = _event_key(execution_id, event_generation, event_type)
-                    if expected_key is not None and item["idempotency_key"] != expected_key:
-                        issues.append({"code": "idempotency_key_mismatch", "detail": f"{execution_id}:{item['event_id']}"})
+                elif event_type == "reserved":
+                    active_generation = event_generation if valid_generation else None
+                elif event_type in ("candidate_recorded", "rejected_recorded"):
+                    if active_generation is None:
+                        issues.append({"code": "evidence_without_active_reservation", "detail": f"{execution_id}:{item['event_id']}"})
+                    else:
+                        supplied_generation = payload.get("generation")
+                        if supplied_generation is not None and (
+                            isinstance(supplied_generation, bool)
+                            or not isinstance(supplied_generation, int)
+                            or supplied_generation != active_generation
+                        ):
+                            issues.append({"code": "evidence_generation_mismatch", "detail": f"{execution_id}:{item['event_id']}"})
+                        expected_key = _event_key(execution_id, active_generation, event_type)
+                if expected_key is not None and item["idempotency_key"] != expected_key:
+                    issues.append({"code": "idempotency_key_mismatch", "detail": f"{execution_id}:{item['event_id']}"})
+                if event_type in ("lease_expired", "completed", "blocked"):
+                    if valid_generation and active_generation == event_generation:
+                        active_generation = None
+                elif event_type == "reserved":
+                    active_generation = event_generation if valid_generation else None
 
             prior_generations = {
                 value for value in by_generation
