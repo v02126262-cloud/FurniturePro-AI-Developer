@@ -839,6 +839,29 @@ with SQLiteDockerRecoveryPreflightAuditJournal(database):
 
         self.assertEqual(db_path.read_bytes(), damaged)
 
+    def test_journal_startup_fails_closed_on_corrupt_sqlite_btree_page(self):
+        import sqlite3
+
+        db_path = Path(self.temp.name) / "preflight-audit-corrupt-btree.sqlite"
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path):
+            pass
+
+        # Page one begins with the 100-byte database header. Its B-tree page
+        # header must identify a table leaf (0x0d) or interior page (0x05).
+        # Replacing that marker simulates physical page damage without changing
+        # the file length or relying on filesystem-level truncation.
+        damaged = bytearray(db_path.read_bytes())
+        self.assertGreater(len(damaged), 100)
+        self.assertIn(damaged[100], (0x05, 0x0D))
+        damaged[100] = 0x00
+        db_path.write_bytes(damaged)
+        persisted_bytes = db_path.read_bytes()
+
+        with self.assertRaises(DockerRecoveryPreflightAuditError):
+            SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+
+        self.assertEqual(db_path.read_bytes(), persisted_bytes)
+
     def test_journal_operations_fail_closed_after_close_and_close_is_idempotent(self):
         db_path = Path(self.temp.name) / "preflight-audit-closed.sqlite"
         journal = SQLiteDockerRecoveryPreflightAuditJournal(db_path)
