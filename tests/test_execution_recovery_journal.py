@@ -200,6 +200,34 @@ os._exit(23)
                                payload={"large": "x" * 17_000}, now_epoch=101)
             self.assertEqual([e.event_type for e in journal.events(self.execution)], ["reserved"])
 
+    def test_claim_rejects_timestamp_outside_sqlite_integer_range(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            with self.assertRaisesRegex(RecoveryJournalError, "SQLite INTEGER range"):
+                journal.claim(
+                    self.execution, self.container, "worker-a",
+                    now_epoch=(1 << 63) - 1, lease_seconds=30,
+                )
+            self.assertEqual(journal.events(self.execution), ())
+
+    def test_record_rejects_timestamp_outside_sqlite_integer_range(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            with self.assertRaisesRegex(RecoveryJournalError, "SQLite INTEGER"):
+                journal.record(
+                    claim, "candidate_recorded", payload={},
+                    now_epoch=(1 << 63),
+                )
+            self.assertEqual([event.event_type for event in journal.events(self.execution)], ["reserved"])
+
+    def test_finish_rejects_timestamp_outside_sqlite_integer_range(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            with self.assertRaisesRegex(RecoveryJournalError, "SQLite INTEGER"):
+                journal.finish(
+                    claim, outcome="completed", now_epoch=(1 << 63),
+                )
+            self.assertEqual([event.event_type for event in journal.events(self.execution)], ["reserved"])
+
     def test_invalid_claim_inputs_and_outcomes_fail_closed(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             with self.assertRaises(RecoveryJournalError):
