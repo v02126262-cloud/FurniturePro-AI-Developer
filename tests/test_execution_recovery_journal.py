@@ -115,6 +115,98 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
         )
         self.assertEqual(events[-1].payload, payload)
 
+    def test_two_independent_connections_finish_same_claim_once(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim(
+                self.execution, self.container, "worker-a", now_epoch=100,
+            )
+
+        barrier = Barrier(2)
+        open_lock = Lock()
+
+        def finish(_):
+            with open_lock:
+                journal = SQLiteDockerRecoveryJournal(self.path)
+            with journal:
+                barrier.wait(timeout=15)
+                try:
+                    return journal.finish(
+                        claim, outcome="completed", now_epoch=110,
+                    )
+                except RecoveryJournalError:
+                    return False
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(finish, (1, 2)))
+
+        self.assertCountEqual(results, (True, False))
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            events = journal.events(self.execution)
+            row = journal._db.execute(
+                "SELECT status,worker_id,lease_until FROM docker_recovery_executions "
+                "WHERE execution_id=?", (self.execution,),
+            ).fetchone()
+        self.assertEqual([event.event_type for event in events], ["reserved", "completed"])
+        self.assertEqual(row["status"], "completed")
+        self.assertIsNone(row["worker_id"])
+        self.assertIsNone(row["lease_until"])
+
+    def test_record_racing_finish_never_leaves_partial_or_post_terminal_evidence(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim(
+                self.execution, self.container, "worker-a", now_epoch=100,
+            )
+
+        barrier = Barrier(2)
+        open_lock = Lock()
+
+        def open_connection():
+            with open_lock:
+                return SQLiteDockerRecoveryJournal(self.path)
+
+        def record():
+            journal = open_connection()
+            with journal:
+                barrier.wait(timeout=15)
+                try:
+                    return journal.record(
+                        claim, "candidate_recorded",
+                        payload={"candidate": "same-run"}, now_epoch=105,
+                    )
+                except RecoveryJournalError:
+                    return False
+
+        def finish():
+            journal = open_connection()
+            with journal:
+                barrier.wait(timeout=15)
+                return journal.finish(
+                    claim, outcome="completed", now_epoch=110,
+                )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            record_future = pool.submit(record)
+            finish_future = pool.submit(finish)
+            record_result = record_future.result()
+            finish_result = finish_future.result()
+
+        self.assertTrue(finish_result)
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            events = journal.events(self.execution)
+            row = journal._db.execute(
+                "SELECT status FROM docker_recovery_executions WHERE execution_id=?",
+                (self.execution,),
+            ).fetchone()
+        self.assertIn(
+            [event.event_type for event in events],
+            [
+                ["reserved", "completed"],
+                ["reserved", "candidate_recorded", "completed"],
+            ],
+        )
+        self.assertEqual(record_result, len(events) == 3)
+        self.assertEqual(row["status"], "completed")
+
     def test_claim_rejects_corrupted_persisted_lease_state(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
