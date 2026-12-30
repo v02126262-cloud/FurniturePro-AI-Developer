@@ -177,11 +177,37 @@ class SQLiteDockerRecoveryApprovalLedger:
         if not isinstance(db_path, (str, Path)) or not str(db_path).strip():
             raise DockerRecoveryApprovalError("An explicit approval database path is required.")
         self.db_path = str(db_path)
+        database_path = Path(db_path)
+        preexisting_nonempty_file = (
+            database_path.exists() and database_path.stat().st_size > 0
+        )
         try:
             self._db = sqlite3.connect(self.db_path, timeout=10)
             self._db.row_factory = sqlite3.Row
             self._db.execute("PRAGMA busy_timeout=10000")
             self._db.execute("PRAGMA journal_mode=WAL")
+            existing_objects = {
+                row["name"] for row in self._db.execute(
+                    "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+                )
+            }
+            required_objects = {
+                "docker_recovery_approval_events",
+                "docker_recovery_approval_consumptions",
+                "docker_recovery_approval_lookup_idx",
+                "docker_recovery_approval_no_update",
+                "docker_recovery_approval_no_delete",
+                "docker_recovery_consumptions_no_update",
+                "docker_recovery_consumptions_no_delete",
+            }
+            if preexisting_nonempty_file and not required_objects.issubset(existing_objects):
+                raise DockerRecoveryApprovalError(
+                    "Existing Docker recovery approval ledger has missing schema objects."
+                )
+            if preexisting_nonempty_file and not existing_objects:
+                raise DockerRecoveryApprovalError(
+                    "Existing Docker recovery approval ledger has no schema."
+                )
             self._db.execute("""
                 CREATE TABLE IF NOT EXISTS docker_recovery_approval_events (
                     approval_id INTEGER PRIMARY KEY AUTOINCREMENT,
