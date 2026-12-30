@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import time
 
 from .docker_execution_reconciliation import (
     RunningContainerAssessment,
@@ -23,6 +24,21 @@ _TASK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _WORKER_ID = re.compile(r"^[!-~]{1,100}$")
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _ACTOR_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$")
+
+
+
+def _enable_wal_with_retry(connection: sqlite3.Connection, *, timeout_seconds: float = 10.0) -> None:
+    """Retry SQLite's brief lock window while concurrent connections enable WAL."""
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        try:
+            connection.execute("PRAGMA journal_mode=WAL")
+            return
+        except sqlite3.OperationalError as exc:
+            message = str(exc).lower()
+            if not any(token in message for token in ("locked", "busy")) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.025)
 
 
 class DockerRecoveryApprovalError(RuntimeError):
@@ -185,7 +201,7 @@ class SQLiteDockerRecoveryApprovalLedger:
             self._db = sqlite3.connect(self.db_path, timeout=10)
             self._db.row_factory = sqlite3.Row
             self._db.execute("PRAGMA busy_timeout=10000")
-            self._db.execute("PRAGMA journal_mode=WAL")
+            _enable_wal_with_retry(self._db)
             self._db.execute("BEGIN IMMEDIATE")
             existing_objects = {
                 row["name"] for row in self._db.execute(
