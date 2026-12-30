@@ -56,6 +56,29 @@ def _registration(value: WorkerRegistration) -> WorkerRegistration:
     return value
 
 
+def _validate_worker_presence_schema(connection: sqlite3.Connection) -> None:
+    expected_sql = """CREATE TABLE worker_presence (
+        worker_id TEXT PRIMARY KEY,
+        generation INTEGER NOT NULL CHECK(generation >= 1),
+        state TEXT NOT NULL CHECK(state IN ('active','stopped','stale')),
+        started_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL
+    )"""
+    row = connection.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='worker_presence'"
+    ).fetchone()
+    normalize = lambda value: " ".join(value.split()).casefold()
+    if row is None or not isinstance(row[0], str) or normalize(row[0]) != normalize(expected_sql):
+        raise WorkerFleetError("Worker Fleet registry schema does not match the required definition.")
+    unexpected = connection.execute(
+        """SELECT type,name FROM sqlite_master
+           WHERE tbl_name='worker_presence' AND type IN ('index','trigger')
+             AND sql IS NOT NULL ORDER BY type,name"""
+    ).fetchall()
+    if unexpected:
+        raise WorkerFleetError("Worker Fleet registry contains unexpected indexes or triggers.")
+
+
 class SQLiteWorkerFleet:
     """Track active/stopped/stale worker processes in a durable SQLite table.
 
@@ -86,7 +109,15 @@ class SQLiteWorkerFleet:
                     last_seen_at TEXT NOT NULL
                 )
             """)
+            _validate_worker_presence_schema(connection)
             connection.commit()
+        except WorkerFleetError:
+            if connection is not None:
+                try:
+                    connection.close()
+                except Exception:
+                    pass
+            raise
         except (sqlite3.Error, OSError) as exc:
             if connection is not None:
                 try:

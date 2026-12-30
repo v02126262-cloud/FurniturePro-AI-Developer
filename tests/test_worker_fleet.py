@@ -516,6 +516,49 @@ class WorkerFleetTests(unittest.TestCase):
         self.assertTrue(registry_closed.is_set())
         self.assertFalse(heartbeat._thread.is_alive())
 
+    def test_existing_registry_with_missing_constraints_is_rejected(self):
+        path = str(Path(self.temp.name) / "malformed-worker-fleet.sqlite3")
+        connection = sqlite3.connect(path)
+        connection.execute("""
+            CREATE TABLE worker_presence (
+                worker_id TEXT PRIMARY KEY,
+                generation INTEGER NOT NULL,
+                state TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL
+            )
+        """)
+        connection.commit()
+        connection.close()
+
+        with self.assertRaises(WorkerFleetError):
+            SQLiteWorkerFleet(path, stale_after_seconds=30)
+
+    def test_existing_registry_with_unexpected_trigger_is_rejected(self):
+        path = str(Path(self.temp.name) / "triggered-worker-fleet.sqlite3")
+        connection = sqlite3.connect(path)
+        connection.execute("""
+            CREATE TABLE worker_presence (
+                worker_id TEXT PRIMARY KEY,
+                generation INTEGER NOT NULL CHECK(generation >= 1),
+                state TEXT NOT NULL CHECK(state IN ('active','stopped','stale')),
+                started_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL
+            )
+        """)
+        connection.execute("""
+            CREATE TRIGGER worker_presence_mutation
+            AFTER UPDATE ON worker_presence
+            BEGIN
+                SELECT RAISE(ABORT, 'unexpected trigger');
+            END
+        """)
+        connection.commit()
+        connection.close()
+
+        with self.assertRaises(WorkerFleetError):
+            SQLiteWorkerFleet(path, stale_after_seconds=30)
+
     def test_initialization_failure_closes_open_sqlite_connection(self):
         closed = threading.Event()
 
