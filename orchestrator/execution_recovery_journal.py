@@ -237,11 +237,12 @@ class SQLiteDockerRecoveryJournal:
                 dict(payload), ensure_ascii=False, sort_keys=True,
                 separators=(",", ":"), allow_nan=False,
             )
-        except (TypeError, ValueError, OverflowError, RecursionError) as exc:
+            encoded_size = len(encoded.encode("utf-8"))
+        except (TypeError, ValueError, OverflowError, RecursionError, UnicodeError) as exc:
             raise RecoveryJournalError(
-                "Event payload must contain only finite, JSON-serializable values."
+                "Event payload must contain only finite, UTF-8 JSON-serializable values."
             ) from exc
-        if len(encoded.encode("utf-8")) > 16_384:
+        if encoded_size > 16_384:
             raise RecoveryJournalError("Event payload exceeds the 16 KiB limit.")
         row = self._db.execute(
             "SELECT container_id,event_type,payload_json,occurred_at FROM docker_recovery_events WHERE idempotency_key=?",
