@@ -1171,6 +1171,27 @@ with SQLiteDockerRecoveryPreflightAuditJournal(database):
         ):
             SQLiteDockerRecoveryPreflightAuditJournal(db_path)
 
+    def test_startup_rejects_existing_database_with_all_journal_tables_removed(self):
+        import sqlite3
+
+        db_path = Path(self.temp.name) / "preflight-all-journal-tables-removed.sqlite"
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path):
+            pass
+
+        connection = sqlite3.connect(db_path)
+        try:
+            connection.execute("DROP TABLE docker_recovery_preflight_attempts")
+            connection.execute("DROP TABLE docker_recovery_preflight_events")
+            connection.commit()
+        finally:
+            connection.close()
+
+        with self.assertRaisesRegex(
+            DockerRecoveryPreflightAuditError,
+            "no journal schema",
+        ):
+            SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+
     def test_startup_rejects_missing_attempt_reservation_transition_guard(self):
         import sqlite3
 
