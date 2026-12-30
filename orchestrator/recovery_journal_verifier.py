@@ -129,10 +129,14 @@ def verify_recovery_journal(
         ):
             snapshot_hash.update(table_name.encode("ascii") + b"\\0")
             for row in rows:
-                values = [
-                    {"blob_hex": value.hex()} if isinstance(value, bytes) else value
-                    for value in tuple(row)
-                ]
+                values = []
+                for value in tuple(row):
+                    if isinstance(value, bytes):
+                        values.append({"blob_hex": value.hex()})
+                    elif isinstance(value, float):
+                        values.append({"float_hex": value.hex()})
+                    else:
+                        values.append(value)
                 encoded_row = json.dumps(
                     values, ensure_ascii=True, separators=(",", ":"), allow_nan=False,
                 ).encode("utf-8")
