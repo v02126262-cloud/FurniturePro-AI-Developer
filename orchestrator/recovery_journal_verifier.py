@@ -235,7 +235,15 @@ def verify_recovery_journal(
             if status == "reserved":
                 if current.count("completed") or current.count("blocked"):
                     issues.append({"code": "terminal_event_for_active_execution", "detail": execution_id})
-                if not execution["worker_id"] or not isinstance(execution["lease_until"], int):
+                worker_id = execution["worker_id"]
+                lease_until = execution["lease_until"]
+                if (
+                    not isinstance(worker_id, str)
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", worker_id)
+                    or isinstance(lease_until, bool)
+                    or not isinstance(lease_until, int)
+                    or lease_until < 0
+                ):
                     issues.append({"code": "invalid_active_lease", "detail": execution_id})
             else:
                 if current.count(status) != 1:
