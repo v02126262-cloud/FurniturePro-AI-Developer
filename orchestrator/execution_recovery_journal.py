@@ -274,7 +274,13 @@ class SQLiteDockerRecoveryJournal:
         worker_id = row["worker_id"]
         lease_until = row["lease_until"]
         if status == "reserved":
-            if not isinstance(worker_id, str) or not worker_id or isinstance(lease_until, bool) or not isinstance(lease_until, int):
+            if (
+                not isinstance(worker_id, str)
+                or not _WORKER_ID.fullmatch(worker_id)
+                or isinstance(lease_until, bool)
+                or not isinstance(lease_until, int)
+                or lease_until < 0
+            ):
                 raise RecoveryJournalError("Persisted execution lease state is invalid.")
         elif worker_id is not None or lease_until is not None:
             raise RecoveryJournalError("Persisted terminal execution has an active lease.")
