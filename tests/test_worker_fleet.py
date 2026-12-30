@@ -432,6 +432,30 @@ class WorkerFleetTests(unittest.TestCase):
         self.assertTrue(registry_closed.is_set())
         self.assertFalse(heartbeat._thread.is_alive())
 
+    def test_heartbeat_registry_close_failure_is_reported_by_stop(self):
+        registry_closed = threading.Event()
+
+        class CloseFailingRegistry:
+            def __init__(self, db_path, *, stale_after_seconds):
+                self.db_path = db_path
+                self.stale_after_seconds = stale_after_seconds
+
+            def close(self):
+                registry_closed.set()
+                raise OSError("registry close failed")
+
+        heartbeat = _FleetHeartbeatThread(
+            self.db, WorkerRegistration("worker-close-fails", 1),
+            stale_after_seconds=30, interval_seconds=10,
+        )
+        with patch("orchestrator.worker_fleet.SQLiteWorkerFleet", CloseFailingRegistry):
+            heartbeat.start()
+            with self.assertRaises(WorkerFleetError):
+                heartbeat.stop()
+
+        self.assertTrue(registry_closed.is_set())
+        self.assertFalse(heartbeat._thread.is_alive())
+
     def test_invalid_global_capacity_is_rejected(self):
         with self.assertRaises(WorkerFleetError):
             self.fleet.register("worker-a", max_active_workers=True)
