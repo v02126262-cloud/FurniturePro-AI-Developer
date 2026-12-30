@@ -406,6 +406,53 @@ class SQLiteDockerRecoveryJournal:
         if row is None or row["worker_id"] != claim.worker_id or row["generation"] != claim.generation or row["container_id"] != claim.container_id or row["status"] != "reserved" or row["lease_until"] <= now_epoch:
             raise RecoveryJournalError("Recovery claim is stale, expired, or no longer owned.")
 
+    @staticmethod
+    def _decode_event_payload(raw: str) -> Mapping[str, object]:
+        """Validate persisted event JSON before exposing it to callers."""
+        if not isinstance(raw, str):
+            raise RecoveryJournalError("Persisted recovery event payload is not text.")
+        try:
+            if len(raw.encode("utf-8")) > 16_384:
+                raise RecoveryJournalError(
+                    "Persisted recovery event payload exceeds the 16 KiB limit."
+                )
+
+            def reject_duplicate_keys(pairs):
+                result = {}
+                for key, value in pairs:
+                    if key in result:
+                        raise ValueError("duplicate JSON object key")
+                    result[key] = value
+                return result
+
+            def reject_nonstandard_constant(value):
+                raise ValueError(f"non-standard JSON constant: {value}")
+
+            payload = json.loads(
+                raw,
+                object_pairs_hook=reject_duplicate_keys,
+                parse_constant=reject_nonstandard_constant,
+            )
+            if not isinstance(payload, dict):
+                raise RecoveryJournalError(
+                    "Persisted recovery event payload must be a JSON object."
+                )
+            canonical = json.dumps(
+                payload, ensure_ascii=False, sort_keys=True,
+                separators=(",", ":"), allow_nan=False,
+            )
+        except RecoveryJournalError:
+            raise
+        except (TypeError, ValueError, UnicodeError, RecursionError) as exc:
+            raise RecoveryJournalError(
+                "Persisted recovery event payload is malformed."
+            ) from exc
+        if canonical != raw:
+            raise RecoveryJournalError(
+                "Persisted recovery event payload is not canonical JSON."
+            )
+        return payload
+
     def events(self, execution_id: str) -> tuple[RecoveryEvent, ...]:
         if not isinstance(execution_id, str) or not _EXECUTION_ID.fullmatch(execution_id):
             raise RecoveryJournalError("Invalid execution ID.")
@@ -415,7 +462,8 @@ class SQLiteDockerRecoveryJournal:
         ).fetchall()
         return tuple(RecoveryEvent(
             row["event_id"], row["idempotency_key"], row["execution_id"],
-            row["container_id"], row["event_type"], json.loads(row["payload_json"]),
+            row["container_id"], row["event_type"],
+            self._decode_event_payload(row["payload_json"]),
             row["occurred_at"],
         ) for row in rows)
 
