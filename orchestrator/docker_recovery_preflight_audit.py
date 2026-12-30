@@ -347,6 +347,8 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
             "reason": recorded_reason,
         }
         stamp = int(now.astimezone(timezone.utc).timestamp())
+        if stamp < 0:
+            raise DockerRecoveryPreflightAuditError("Audit timestamps must not precede the Unix epoch.")
         payload["recorded_at"] = stamp
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
         digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()

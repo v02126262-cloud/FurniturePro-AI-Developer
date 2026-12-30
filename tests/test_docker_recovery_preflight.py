@@ -616,6 +616,20 @@ os._exit(23)
             ).fetchone()[0]
             self.assertEqual(count, len(attempt_ids))
 
+    def test_journal_rejects_pre_epoch_timestamp_without_writing(self):
+        db_path = Path(self.temp.name) / "preflight-audit-pre-epoch.sqlite"
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            with self.assertRaisesRegex(DockerRecoveryPreflightAuditError, "Unix epoch"):
+                journal.record(
+                    attempt_id="7" * 32, plan=self.plan, assessment=self.assessment,
+                    outcome="rejected", now=datetime(1960, 1, 1, tzinfo=timezone.utc),
+                    reason="timestamp must be nonnegative",
+                )
+            count = journal._db.execute(
+                "SELECT COUNT(*) FROM docker_recovery_preflight_events"
+            ).fetchone()[0]
+            self.assertEqual(count, 0)
+
     def test_journal_rejects_in_memory_database_as_non_durable(self):
         with self.assertRaisesRegex(DockerRecoveryPreflightAuditError, "file-backed"):
             SQLiteDockerRecoveryPreflightAuditJournal(":memory:")
