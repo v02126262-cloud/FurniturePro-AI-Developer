@@ -406,6 +406,31 @@ class SQLiteDockerRecoveryJournal:
         if row is None or row["worker_id"] != claim.worker_id or row["generation"] != claim.generation or row["container_id"] != claim.container_id or row["status"] != "reserved" or row["lease_until"] <= now_epoch:
             raise RecoveryJournalError("Recovery claim is stale, expired, or no longer owned.")
 
+    @staticmethod
+    def _decode_event_payload(raw: str) -> Mapping[str, object]:
+        """Validate persisted event JSON before exposing it to callers."""
+        try:
+            payload = json.loads(raw)
+            if not isinstance(payload, dict):
+                raise RecoveryJournalError(
+                    "Persisted recovery event payload must be a JSON object."
+                )
+            canonical = json.dumps(
+                payload, ensure_ascii=False, sort_keys=True,
+                separators=(",", ":"), allow_nan=False,
+            )
+        except RecoveryJournalError:
+            raise
+        except (TypeError, ValueError) as exc:
+            raise RecoveryJournalError(
+                "Persisted recovery event payload is malformed."
+            ) from exc
+        if canonical != raw:
+            raise RecoveryJournalError(
+                "Persisted recovery event payload is not canonical JSON."
+            )
+        return payload
+
     def events(self, execution_id: str) -> tuple[RecoveryEvent, ...]:
         if not isinstance(execution_id, str) or not _EXECUTION_ID.fullmatch(execution_id):
             raise RecoveryJournalError("Invalid execution ID.")
@@ -415,7 +440,8 @@ class SQLiteDockerRecoveryJournal:
         ).fetchall()
         return tuple(RecoveryEvent(
             row["event_id"], row["idempotency_key"], row["execution_id"],
-            row["container_id"], row["event_type"], json.loads(row["payload_json"]),
+            row["container_id"], row["event_type"],
+            self._decode_event_payload(row["payload_json"]),
             row["occurred_at"],
         ) for row in rows)
 
