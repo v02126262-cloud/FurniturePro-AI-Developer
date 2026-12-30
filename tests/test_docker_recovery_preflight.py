@@ -1132,6 +1132,8 @@ with SQLiteDockerRecoveryPreflightAuditJournal(database):
             self.assertIsNone(reservation["completed_event_id"])
 
     def test_startup_rejects_missing_attempt_reservation_transition_guard(self):
+        import sqlite3
+
         db_path = Path(self.temp.name) / "preflight-attempt-reservation-schema-guard.sqlite"
         with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
             pass
