@@ -331,6 +331,8 @@ def verify_recovery_journal(
             if status == "reserved":
                 if current.count("completed") or current.count("blocked"):
                     issues.append({"code": "terminal_event_for_active_execution", "detail": execution_id})
+                if current.count("lease_expired"):
+                    issues.append({"code": "expired_current_generation", "detail": execution_id})
                 worker_id = execution["worker_id"]
                 lease_until = execution["lease_until"]
                 if (
