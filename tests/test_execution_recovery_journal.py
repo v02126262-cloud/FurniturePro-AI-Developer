@@ -83,6 +83,36 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
                 journal.record(claim, "candidate_recorded", payload={"reason": "different"}, now_epoch=102)
             self.assertEqual(len(journal.events(self.execution)), 2)
 
+    def test_claim_rejects_corrupted_persisted_lease_state(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            journal._db.execute(
+                "UPDATE docker_recovery_executions SET lease_until=NULL WHERE execution_id=?",
+                (self.execution,),
+            )
+            with self.assertRaisesRegex(RecoveryJournalError, "lease state is invalid"):
+                journal.claim(self.execution, self.container, "worker-b", now_epoch=500)
+
+    def test_record_rejects_corrupted_persisted_lease_state(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            journal._db.execute(
+                "UPDATE docker_recovery_executions SET lease_until=NULL WHERE execution_id=?",
+                (self.execution,),
+            )
+            with self.assertRaisesRegex(RecoveryJournalError, "lease state is invalid"):
+                journal.record(claim, "candidate_recorded", payload={}, now_epoch=101)
+
+    def test_finish_rejects_corrupted_persisted_lease_state(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            journal._db.execute(
+                "UPDATE docker_recovery_executions SET lease_until=NULL WHERE execution_id=?",
+                (self.execution,),
+            )
+            with self.assertRaisesRegex(RecoveryJournalError, "lease state is invalid"):
+                journal.finish(claim, outcome="completed", now_epoch=101)
+
     def test_execution_id_cannot_be_rebound_to_another_container(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
@@ -401,6 +431,60 @@ os._exit(23)
             )
             with self.assertRaisesRegex(RecoveryJournalError, "16 KiB"):
                 journal.events(self.execution)
+
+
+    def test_claim_rejects_corrupted_persisted_generation(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            journal._db.execute("PRAGMA ignore_check_constraints=ON")
+            journal._db.execute(
+                "UPDATE docker_recovery_executions SET generation=0 WHERE execution_id=?",
+                (self.execution,),
+            )
+            with self.assertRaisesRegex(RecoveryJournalError, "generation is invalid"):
+                journal.claim(self.execution, self.container, "worker-b", now_epoch=500)
+
+    def test_claim_rejects_corrupted_persisted_status(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            journal._db.execute("PRAGMA ignore_check_constraints=ON")
+            journal._db.execute(
+                "UPDATE docker_recovery_executions SET status='unknown' WHERE execution_id=?",
+                (self.execution,),
+            )
+            with self.assertRaisesRegex(RecoveryJournalError, "state is invalid"):
+                journal.claim(self.execution, self.container, "worker-b", now_epoch=500)
+
+    def test_claim_rejects_terminal_execution_with_active_lease(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            journal._db.execute(
+                "UPDATE docker_recovery_executions SET status='completed' WHERE execution_id=?",
+                (self.execution,),
+            )
+            with self.assertRaisesRegex(RecoveryJournalError, "terminal execution has an active lease"):
+                journal.claim(self.execution, self.container, "worker-b", now_epoch=500)
+
+
+    def test_claim_rejects_corrupted_persisted_worker_id(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            journal._db.execute(
+                "UPDATE docker_recovery_executions SET worker_id='invalid worker' WHERE execution_id=?",
+                (self.execution,),
+            )
+            with self.assertRaisesRegex(RecoveryJournalError, "lease state is invalid"):
+                journal.claim(self.execution, self.container, "worker-b", now_epoch=500)
+
+    def test_claim_rejects_negative_persisted_lease_timestamp(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            journal._db.execute(
+                "UPDATE docker_recovery_executions SET lease_until=-1 WHERE execution_id=?",
+                (self.execution,),
+            )
+            with self.assertRaisesRegex(RecoveryJournalError, "lease state is invalid"):
+                journal.claim(self.execution, self.container, "worker-b", now_epoch=500)
 
 
 if __name__ == "__main__":
