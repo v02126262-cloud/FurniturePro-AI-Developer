@@ -472,6 +472,28 @@ os._exit(23)
             with self.assertRaisesRegex(RecoveryJournalError, "generation is invalid"):
                 journal.claim(self.execution, self.container, "worker-b", now_epoch=500)
 
+    def test_claim_rejects_generation_increment_beyond_sqlite_integer_range(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            journal._db.execute(
+                "UPDATE docker_recovery_executions SET generation=? WHERE execution_id=?",
+                ((1 << 63) - 1, self.execution),
+            )
+            with self.assertRaisesRegex(RecoveryJournalError, "generation cannot be incremented"):
+                journal.claim(
+                    self.execution, self.container, "worker-b", now_epoch=500,
+                )
+            row = journal._db.execute(
+                "SELECT generation,worker_id FROM docker_recovery_executions WHERE execution_id=?",
+                (self.execution,),
+            ).fetchone()
+            self.assertEqual(row["generation"], (1 << 63) - 1)
+            self.assertEqual(row["worker_id"], "worker-a")
+            self.assertEqual(
+                [event.event_type for event in journal.events(self.execution)],
+                ["reserved"],
+            )
+
     def test_claim_rejects_corrupted_persisted_status(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             journal.claim(self.execution, self.container, "worker-a", now_epoch=100)

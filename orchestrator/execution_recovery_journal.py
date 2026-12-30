@@ -313,6 +313,10 @@ class SQLiteDockerRecoveryJournal:
                 if row["lease_until"] > now_epoch:
                     self._db.execute("COMMIT")
                     return None
+                if row["generation"] >= _MAX_SQLITE_INTEGER:
+                    raise RecoveryJournalError(
+                        "Persisted execution generation cannot be incremented beyond SQLite INTEGER range."
+                    )
                 generation = row["generation"] + 1
                 if row["worker_id"]:
                     self._append_event(
