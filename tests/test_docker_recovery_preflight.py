@@ -1140,6 +1140,11 @@ with SQLiteDockerRecoveryPreflightAuditJournal(database):
         connection = sqlite3.connect(db_path)
         try:
             connection.execute("DROP TRIGGER docker_recovery_preflight_attempts_transition")
+            connection.execute(
+                "CREATE TRIGGER docker_recovery_preflight_attempts_transition "
+                "BEFORE UPDATE ON docker_recovery_preflight_attempts "
+                "BEGIN SELECT 1; END"
+            )
             connection.commit()
         finally:
             connection.close()
