@@ -1554,6 +1554,33 @@ os._exit(74)
         ):
             SQLiteDockerRecoveryPreflightAuditJournal(db_path)
 
+    def test_startup_rejects_malformed_attempt_reservation_rows(self):
+        import sqlite3
+
+        invalid_rows = (
+            ("unknown-state", "x" * 32, self.scope.scope_digest, "unknown", 1),
+            ("negative-timestamp", "y" * 32, self.scope.scope_digest, "in_progress", -1),
+            ("malformed-scope", "z" * 32, "not-a-digest", "in_progress", 1),
+        )
+        for name, attempt_id, scope_digest, state, reserved_at in invalid_rows:
+            with self.subTest(name=name):
+                db_path = Path(self.temp.name) / f"malformed-reservation-{name}.sqlite"
+                with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+                    journal._db.execute("PRAGMA ignore_check_constraints=ON")
+                    journal._db.execute(
+                        "INSERT INTO docker_recovery_preflight_attempts "
+                        "(attempt_id,scope_digest,state,reserved_at,completed_event_id) "
+                        "VALUES(?,?,?,?,NULL)",
+                        (attempt_id, scope_digest, state, reserved_at),
+                    )
+                    journal._db.commit()
+
+                with self.assertRaisesRegex(
+                    DockerRecoveryPreflightAuditError,
+                    "reservation state is inconsistent",
+                ):
+                    SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+
     def test_successful_audited_preflight_completes_its_reservation(self):
         db_path = Path(self.temp.name) / "preflight-attempt-completed.sqlite"
         attempt_id = "c" * 32
