@@ -83,6 +83,38 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
                 journal.record(claim, "candidate_recorded", payload={"reason": "different"}, now_epoch=102)
             self.assertEqual(len(journal.events(self.execution)), 2)
 
+    def test_two_independent_connections_record_same_event_once(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim(
+                self.execution, self.container, "worker-a", now_epoch=100,
+            )
+
+        barrier = Barrier(2)
+        open_lock = Lock()
+        payload = {"candidate": "same-result"}
+
+        def record(now_epoch):
+            with open_lock:
+                journal = SQLiteDockerRecoveryJournal(self.path)
+            with journal:
+                barrier.wait(timeout=15)
+                return journal.record(
+                    claim, "candidate_recorded", payload=payload,
+                    now_epoch=now_epoch,
+                )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(record, (101, 102)))
+
+        self.assertCountEqual(results, (True, False))
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            events = journal.events(self.execution)
+        self.assertEqual(
+            [event.event_type for event in events],
+            ["reserved", "candidate_recorded"],
+        )
+        self.assertEqual(events[-1].payload, payload)
+
     def test_claim_rejects_corrupted_persisted_lease_state(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
