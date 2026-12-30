@@ -197,5 +197,28 @@ class DockerRecoveryApprovalLedgerTests(unittest.TestCase):
             with self.assertRaises(DockerRecoveryApprovalError):
                 verify.require_approved(self.scope, now=self.now)
 
+    def test_startup_rejects_missing_append_only_guard_in_existing_ledger(self):
+        with SQLiteDockerRecoveryApprovalLedger(self.path) as ledger:
+            ledger.record_decision(self.scope, "human-reviewer", True, now=self.now)
+            ledger._db.execute("DROP TRIGGER docker_recovery_approval_no_delete")
+            ledger._db.commit()
+
+        with self.assertRaisesRegex(DockerRecoveryApprovalError, "missing schema objects"):
+            SQLiteDockerRecoveryApprovalLedger(self.path)
+
+    def test_startup_rejects_existing_ledger_with_all_tables_removed(self):
+        with SQLiteDockerRecoveryApprovalLedger(self.path):
+            pass
+        import sqlite3
+        connection = sqlite3.connect(self.path)
+        connection.execute("DROP TABLE docker_recovery_approval_consumptions")
+        connection.execute("DROP TABLE docker_recovery_approval_events")
+        connection.commit()
+        connection.close()
+
+        with self.assertRaisesRegex(DockerRecoveryApprovalError, "missing schema objects|no schema"):
+            SQLiteDockerRecoveryApprovalLedger(self.path)
+
+
 if __name__ == "__main__":
     unittest.main()
