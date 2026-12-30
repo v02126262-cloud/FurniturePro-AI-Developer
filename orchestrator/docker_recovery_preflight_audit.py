@@ -226,8 +226,9 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                     "approval_id", "current_task_generation", "current_worker_generation",
                     "container_state", "preflight_at",
                 }
-                and isinstance(result.get("approval_id"), str)
-                and bool(result.get("approval_id"))
+                and isinstance(result.get("approval_id"), int)
+                and not isinstance(result.get("approval_id"), bool)
+                and result.get("approval_id") > 0
                 and all(
                     isinstance(result.get(field), int)
                     and not isinstance(result.get(field), bool)
