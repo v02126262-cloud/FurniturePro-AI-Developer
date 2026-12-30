@@ -120,6 +120,69 @@ class DockerReconciliationJournalSyncTests(unittest.TestCase):
                 ["reserved", "candidate_recorded", "completed"],
             )
 
+    def test_old_generation_evidence_cannot_authorize_new_generation_completion(self):
+        import hashlib
+
+        identity = (
+            f"{self.candidate.task_id}\\0{self.candidate.worker_id}\\0"
+            f"{self.candidate.lease_generation}\\0{self.candidate.worker_registration_generation}"
+        )
+        execution_key = "docker-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        payload = {
+            "daemon_id": self.plan.daemon_id,
+            "plan_fingerprint": self.plan.plan_fingerprint,
+            "container_id": self.candidate.container_id,
+            "container_created_at": self.candidate.created_at,
+            "container_age_seconds": self.candidate.age_seconds,
+            "task_id": self.candidate.task_id,
+            "worker_id": self.candidate.worker_id,
+            "container_lease_generation": self.candidate.lease_generation,
+            "container_worker_registration_generation": self.candidate.worker_registration_generation,
+            "current_task_generation": self.candidate.current_task_generation,
+            "current_worker_generation": self.candidate.current_worker_generation,
+            "current_worker_state": self.candidate.current_worker_state,
+            "worker_heartbeat_fresh": self.candidate.worker_heartbeat_fresh,
+            "reason": self.candidate.reason,
+        }
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            first = journal.claim(
+                execution_key, self.container_id, "journal-worker",
+                now_epoch=self.now_epoch, lease_seconds=30,
+            )
+            self.assertIsNotNone(first)
+            journal.record(
+                first, "candidate_recorded", payload=payload,
+                now_epoch=self.now_epoch + 1,
+            )
+
+            # The first owner expires. A later owner completes the execution
+            # without recording evidence for its own generation.
+            second = journal.claim(
+                execution_key, self.container_id, "replacement-worker",
+                now_epoch=self.now_epoch + 31, lease_seconds=30,
+            )
+            self.assertIsNotNone(second)
+            self.assertEqual(second.generation, first.generation + 1)
+            journal.finish(
+                second, outcome="completed", now_epoch=self.now_epoch + 32,
+                reason="completion without generation-local evidence",
+            )
+
+            replay = journal_docker_lease_reconciliation_plan(
+                journal, self.plan, worker_id="journal-worker",
+                now_epoch=self.now_epoch + 33,
+            )
+
+            self.assertEqual(replay.skipped, ())
+            self.assertEqual(len(replay.blocked), 2)
+            self.assertIn(execution_key, replay.blocked)
+            self.assertEqual(replay.recorded_candidates, ())
+            history = journal.events(execution_key)
+            self.assertEqual(
+                [event.event_type for event in history],
+                ["reserved", "candidate_recorded", "lease_expired", "reserved", "completed"],
+            )
+
     def test_changed_evidence_for_same_generation_is_reported_as_conflict(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             first = journal_docker_lease_reconciliation_plan(
