@@ -1151,6 +1151,42 @@ with SQLiteDockerRecoveryPreflightAuditJournal(database):
         with self.assertRaises(DockerRecoveryPreflightAuditError):
             SQLiteDockerRecoveryPreflightAuditJournal(db_path)
 
+    def test_startup_rejects_weakened_reservation_transition_guard(self):
+        import sqlite3
+
+        db_path = Path(self.temp.name) / "preflight-weakened-attempt-transition.sqlite"
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path):
+            pass
+        connection = sqlite3.connect(db_path)
+        try:
+            connection.execute("DROP TRIGGER docker_recovery_preflight_attempts_transition")
+            connection.execute("""
+                CREATE TRIGGER docker_recovery_preflight_attempts_transition
+                BEFORE UPDATE ON docker_recovery_preflight_attempts
+                WHEN (
+                    OLD.attempt_id != NEW.attempt_id
+                    OR OLD.scope_digest != NEW.scope_digest
+                    OR OLD.reserved_at != NEW.reserved_at
+                    OR OLD.state != 'in_progress'
+                    OR NEW.state != 'completed'
+                    OR OLD.completed_event_id IS NOT NULL
+                    OR NEW.completed_event_id IS NULL
+                    OR NOT EXISTS (
+                        SELECT 1 FROM docker_recovery_preflight_events
+                        WHERE event_id=NEW.completed_event_id
+                          AND attempt_id=OLD.attempt_id
+                          AND scope_digest=OLD.scope_digest
+                    )
+                ) AND 0=1
+                BEGIN SELECT RAISE(ABORT, 'Invalid Docker recovery preflight attempt transition'); END
+            """)
+            connection.commit()
+        finally:
+            connection.close()
+
+        with self.assertRaises(DockerRecoveryPreflightAuditError):
+            SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+
     def test_process_crash_during_completion_rolls_back_event_and_reservation(self):
         import subprocess
         import sys
