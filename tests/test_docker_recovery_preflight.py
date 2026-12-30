@@ -1030,6 +1030,71 @@ with SQLiteDockerRecoveryPreflightAuditJournal(database):
                 reader._db.rollback()
             reader.close()
 
+    def test_concurrent_audited_preflight_rejects_duplicate_before_second_probe(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from unittest.mock import patch
+
+        db_path = Path(self.temp.name) / "preflight-wrapper-reservation-race.sqlite"
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path):
+            pass
+        attempt_id = "d" * 32
+        entered = Event()
+        release = Event()
+
+        def blocked_preflight(*args, **kwargs):
+            entered.set()
+            if not release.wait(timeout=10):
+                raise TimeoutError("test preflight release was not signalled")
+            raise DockerRecoveryPreflightError("injected first-attempt rejection")
+
+        def first_attempt():
+            with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+                try:
+                    run_audited_docker_recovery_preflight(
+                        self.plan, self.assessment, self.queue, self.probe, self.ledger,
+                        journal, actor_id="recovery-operator", attempt_id=attempt_id,
+                        now=self.now, worker_stale_after_seconds=90,
+                    )
+                except DockerRecoveryPreflightError:
+                    return "rejected"
+
+        def duplicate_attempt():
+            with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+                try:
+                    run_audited_docker_recovery_preflight(
+                        self.plan, self.assessment, self.queue, self.probe, self.ledger,
+                        journal, actor_id="recovery-operator", attempt_id=attempt_id,
+                        now=self.now, worker_stale_after_seconds=90,
+                    )
+                except DockerRecoveryPreflightAuditError:
+                    return "blocked"
+
+        with patch(
+            "orchestrator.docker_recovery_preflight_audit.consume_docker_recovery_preflight",
+            side_effect=blocked_preflight,
+        ) as consume:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                first = pool.submit(first_attempt)
+                self.assertTrue(entered.wait(timeout=10))
+                duplicate = pool.submit(duplicate_attempt)
+                self.assertEqual(duplicate.result(timeout=10), "blocked")
+                release.set()
+                self.assertEqual(first.result(timeout=10), "rejected")
+            self.assertEqual(consume.call_count, 1)
+
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            event = journal.get(attempt_id)
+            self.assertIsNotNone(event)
+            self.assertEqual(event.outcome, "rejected")
+            reservation = journal._db.execute(
+                "SELECT state,completed_event_id FROM docker_recovery_preflight_attempts "
+                "WHERE attempt_id=?",
+                (attempt_id,),
+            ).fetchone()
+            self.assertEqual(reservation["state"], "completed")
+            self.assertEqual(reservation["completed_event_id"], event.event_id)
+
     def test_attempt_reservation_is_atomic_across_independent_journal_connections(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier

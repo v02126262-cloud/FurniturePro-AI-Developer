@@ -301,6 +301,38 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                 f"Could not reserve Docker recovery preflight attempt: {type(exc).__name__}"
             ) from exc
 
+    def _complete_attempt_reservation(
+        self, attempt_id: str, scope_digest: str, event_id: int
+    ) -> None:
+        reservation = self._db.execute(
+            "SELECT scope_digest,state,completed_event_id "
+            "FROM docker_recovery_preflight_attempts WHERE attempt_id=?",
+            (attempt_id,),
+        ).fetchone()
+        # The lower-level append API remains usable without a preflight claim.
+        if reservation is None:
+            return
+        if reservation["scope_digest"] != scope_digest:
+            raise DockerRecoveryPreflightAuditError(
+                "Preflight audit evidence does not match its reserved scope."
+            )
+        if reservation["state"] == "completed":
+            if reservation["completed_event_id"] != event_id:
+                raise DockerRecoveryPreflightAuditError(
+                    "Preflight attempt reservation is already completed by another event."
+                )
+            return
+        cursor = self._db.execute(
+            "UPDATE docker_recovery_preflight_attempts "
+            "SET state='completed', completed_event_id=? "
+            "WHERE attempt_id=? AND scope_digest=? AND state='in_progress'",
+            (event_id, attempt_id, scope_digest),
+        )
+        if cursor.rowcount != 1:
+            raise DockerRecoveryPreflightAuditError(
+                "Could not atomically complete the matching preflight attempt reservation."
+            )
+
     def _ensure_open(self) -> None:
         if self._closed:
             raise DockerRecoveryPreflightAuditError("The Docker recovery preflight audit journal is closed.")
@@ -468,11 +500,8 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                         raise DockerRecoveryPreflightAuditError(
                             "attempt_id already exists with different preflight evidence."
                         )
-                    self._db.execute(
-                        "UPDATE docker_recovery_preflight_attempts "
-                        "SET state='completed', completed_event_id=? "
-                        "WHERE attempt_id=? AND state='in_progress'",
-                        (existing["event_id"], attempt_id),
+                    self._complete_attempt_reservation(
+                        attempt_id, scope.scope_digest, existing["event_id"]
                     )
                     return self._event(existing)
                 cursor = self._db.execute(
@@ -485,11 +514,8 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                     "SELECT * FROM docker_recovery_preflight_events WHERE event_id=?",
                     (cursor.lastrowid,),
                 ).fetchone()
-                self._db.execute(
-                    "UPDATE docker_recovery_preflight_attempts "
-                    "SET state='completed', completed_event_id=? "
-                    "WHERE attempt_id=? AND state='in_progress'",
-                    (cursor.lastrowid, attempt_id),
+                self._complete_attempt_reservation(
+                    attempt_id, scope.scope_digest, cursor.lastrowid
                 )
             return self._event(row)
         except DockerRecoveryPreflightAuditError:
