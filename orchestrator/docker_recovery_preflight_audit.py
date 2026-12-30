@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import time
 
 from .docker_execution_reconciliation import (
     RunningContainerAssessment,
@@ -55,7 +56,7 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
             self._db = sqlite3.connect(str(db_path), timeout=10)
             self._db.row_factory = sqlite3.Row
             self._db.execute("PRAGMA busy_timeout=10000")
-            journal_mode = self._db.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+            journal_mode = self._enable_wal_mode()
             if str(journal_mode).lower() != "wal":
                 raise DockerRecoveryPreflightAuditError(
                     "The Docker recovery preflight audit database must support WAL mode."
@@ -98,6 +99,23 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
             raise DockerRecoveryPreflightAuditError(
                 f"Could not initialize Docker recovery preflight journal: {type(exc).__name__}"
             ) from exc
+
+    def _enable_wal_mode(self) -> str:
+        # SQLite may return SQLITE_BUSY immediately for journal_mode changes
+        # while another process is initializing the same new database.
+        # Retry only lock contention; fail closed for all other errors.
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                return str(self._db.execute("PRAGMA journal_mode=WAL").fetchone()[0])
+            except sqlite3.OperationalError as exc:
+                message = str(exc).lower()
+                if "locked" not in message and "busy" not in message:
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise
+                time.sleep(min(0.05, remaining))
 
     def _verify_schema(self) -> None:
         expected_columns = {

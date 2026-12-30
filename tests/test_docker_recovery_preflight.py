@@ -539,6 +539,39 @@ os._exit(23)
             self.assertEqual(event.evidence_digest, committed.evidence_digest)
             self.assertIsNone(recovered.get(uncommitted_attempt))
 
+    def test_concurrent_first_open_initializes_shared_wal_database(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        db_path = Path(self.temp.name) / "preflight-audit-first-open-race.sqlite"
+        start = Barrier(2)
+
+        def initialize_and_append(index):
+            start.wait(timeout=5)
+            with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+                return journal.record(
+                    attempt_id=str(index + 1) * 32,
+                    plan=self.plan,
+                    assessment=self.assessment,
+                    outcome="rejected",
+                    now=self.now,
+                    reason=f"first-open writer {index}",
+                )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            events = list(pool.map(initialize_and_append, range(2)))
+
+        self.assertEqual(len({event.event_id for event in events}), 2)
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            self.assertEqual(journal.get("1" * 32).reason, "first-open writer 0")
+            self.assertEqual(journal.get("2" * 32).reason, "first-open writer 1")
+            self.assertEqual(
+                journal._db.execute(
+                    "SELECT COUNT(*) FROM docker_recovery_preflight_events"
+                ).fetchone()[0],
+                2,
+            )
+
     def test_concurrent_journal_writers_never_create_duplicate_attempts(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier
