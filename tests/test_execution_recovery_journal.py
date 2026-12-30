@@ -167,6 +167,29 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
         with self.assertRaisesRegex(RecoveryJournalError, "missing schema objects"):
             SQLiteDockerRecoveryJournal(self.path)
 
+    def test_startup_rejects_missing_event_index(self):
+        with SQLiteDockerRecoveryJournal(self.path):
+            pass
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP INDEX idx_docker_recovery_events_execution")
+            connection.commit()
+
+        with self.assertRaisesRegex(RecoveryJournalError, "missing schema objects"):
+            SQLiteDockerRecoveryJournal(self.path)
+
+    def test_startup_rejects_unexpected_schema_object(self):
+        with SQLiteDockerRecoveryJournal(self.path):
+            pass
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                "CREATE VIEW unexpected_recovery_view AS "
+                "SELECT execution_id FROM docker_recovery_executions"
+            )
+            connection.commit()
+
+        with self.assertRaisesRegex(RecoveryJournalError, "unexpected schema objects"):
+            SQLiteDockerRecoveryJournal(self.path)
+
     def test_startup_rejects_existing_journal_with_schema_tables_removed(self):
         with SQLiteDockerRecoveryJournal(self.path):
             pass
@@ -252,6 +275,28 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
         with self.assertRaisesRegex(RecoveryJournalError, "incompatible definition"):
             SQLiteDockerRecoveryJournal(self.path)
 
+
+    def test_record_rejects_non_json_payload_values_without_leaking_encoder_errors(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            invalid_payloads = (
+                {"value": float("nan")},
+                {"value": object()},
+                {"value": "\ud800"},
+            )
+            cyclic = {}
+            cyclic["self"] = cyclic
+            invalid_payloads += (cyclic,)
+            for payload in invalid_payloads:
+                with self.subTest(payload_type=type(payload.get("value", payload)).__name__):
+                    with self.assertRaisesRegex(RecoveryJournalError, "UTF-8 JSON-serializable"):
+                        journal.record(
+                            claim, "candidate_recorded", payload=payload, now_epoch=101,
+                        )
+            self.assertEqual(
+                [event.event_type for event in journal.events(self.execution)],
+                ["reserved"],
+            )
 
     def test_events_rejects_malformed_persisted_json(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
