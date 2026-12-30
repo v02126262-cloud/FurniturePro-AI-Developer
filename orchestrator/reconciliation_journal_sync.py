@@ -208,33 +208,40 @@ def journal_docker_lease_reconciliation_plan(
                 # replay, or a previously blocked execution. Distinguish them
                 # from the append-only evidence instead of treating every case
                 # as an idempotent success.
-                history = journal.events(execution_key)
-                if not history:
+                execution = journal.get_execution(execution_key)
+                if execution is None:
                     blocked.append(execution_key)
                     continue
-                terminal = history[-1].event_type
-                if terminal == "blocked":
+                if execution.status == "blocked":
                     blocked.append(execution_key)
                     continue
-                if terminal == "completed":
+                if execution.status == "completed":
+                    history = journal.events(execution_key)
                     matching_evidence = next(
                         (event for event in reversed(history)
                          if event.event_type == event_type),
                         None,
                     )
-                    if (matching_evidence is not None
+                    if (history and history[-1].event_type == "completed"
+                            and matching_evidence is not None
                             and matching_evidence.container_id == container_id
                             and matching_evidence.payload == payload):
                         skipped.append(execution_key)
                     else:
-                        # Same generation identity but different evidence is
-                        # a conflict, not a harmless replay. Preserve the
-                        # original journal and surface the conflict.
+                        # Same generation identity but different or incomplete
+                        # terminal evidence is a conflict, not a harmless replay.
                         blocked.append(execution_key)
                     continue
-                # Another writer still owns a live reservation. Do not write
-                # concurrently and do not claim that its work is complete.
-                skipped.append(execution_key)
+                if (execution.status == "reserved"
+                        and execution.lease_until is not None
+                        and execution.lease_until > now_epoch):
+                    # Another writer still owns a live reservation. Do not
+                    # write concurrently or claim that its work is complete.
+                    skipped.append(execution_key)
+                    continue
+                # An expired reservation should have been reclaimable. If the
+                # claim was unavailable, fail closed rather than assume safety.
+                blocked.append(execution_key)
                 continue
             journal.record(claim, event_type, payload=payload, now_epoch=now_epoch)
             journal.finish(
