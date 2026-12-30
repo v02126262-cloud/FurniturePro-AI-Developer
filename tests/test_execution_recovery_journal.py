@@ -132,5 +132,75 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
                 journal.finish(claim, outcome="deleted", now_epoch=101)
 
 
+    def test_concurrent_first_open_initializes_schema_once(self):
+        barrier = Barrier(2)
+
+        def open_journal(_):
+            barrier.wait(timeout=5)
+            with SQLiteDockerRecoveryJournal(self.path) as journal:
+                return {
+                    row["name"] for row in journal._db.execute(
+                        "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+                    )
+                }
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            schemas = list(pool.map(open_journal, (1, 2)))
+
+        required = {
+            "docker_recovery_executions",
+            "docker_recovery_events",
+            "idx_docker_recovery_events_execution",
+            "docker_recovery_events_no_update",
+            "docker_recovery_events_no_delete",
+        }
+        self.assertEqual(schemas[0], required)
+        self.assertEqual(schemas[1], required)
+
+    def test_startup_rejects_missing_append_only_guard_in_existing_journal(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            journal.finish(claim, outcome="completed", now_epoch=101)
+            journal._db.execute("DROP TRIGGER docker_recovery_events_no_delete")
+            journal._db.commit()
+
+        with self.assertRaisesRegex(RecoveryJournalError, "missing schema objects"):
+            SQLiteDockerRecoveryJournal(self.path)
+
+    def test_startup_rejects_existing_journal_with_schema_tables_removed(self):
+        with SQLiteDockerRecoveryJournal(self.path):
+            pass
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TABLE docker_recovery_executions")
+            connection.execute("DROP TABLE docker_recovery_events")
+            connection.commit()
+
+        with self.assertRaisesRegex(RecoveryJournalError, "missing schema objects"):
+            SQLiteDockerRecoveryJournal(self.path)
+
+    def test_startup_closes_connection_when_existing_journal_is_damaged(self):
+        from unittest.mock import patch
+
+        connections = []
+        real_connect = sqlite3.connect
+
+        def tracked_connect(*args, **kwargs):
+            connection = real_connect(*args, **kwargs)
+            connections.append(connection)
+            return connection
+
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal._db.execute("DROP TRIGGER docker_recovery_events_no_delete")
+            journal._db.commit()
+
+        with patch("orchestrator.execution_recovery_journal.sqlite3.connect", side_effect=tracked_connect):
+            with self.assertRaises(RecoveryJournalError):
+                SQLiteDockerRecoveryJournal(self.path)
+
+        self.assertEqual(len(connections), 1)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            connections[0].execute("SELECT 1")
+
+
 if __name__ == "__main__":
     unittest.main()
