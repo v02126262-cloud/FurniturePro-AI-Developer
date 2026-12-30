@@ -1216,6 +1216,34 @@ with SQLiteDockerRecoveryPreflightAuditJournal(database):
         with self.assertRaises(DockerRecoveryPreflightAuditError):
             SQLiteDockerRecoveryPreflightAuditJournal(db_path)
 
+    def test_startup_rejects_weakened_event_table_check(self):
+        import sqlite3
+
+        db_path = Path(self.temp.name) / "preflight-weakened-event-table.sqlite"
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path):
+            pass
+        connection = sqlite3.connect(db_path)
+        try:
+            connection.execute("DROP TABLE docker_recovery_preflight_events")
+            connection.execute("""
+                CREATE TABLE docker_recovery_preflight_events (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    attempt_id TEXT NOT NULL UNIQUE CHECK(length(attempt_id)=32 OR 1=1),
+                    outcome TEXT NOT NULL CHECK(outcome IN ('success','rejected')),
+                    scope_digest TEXT NOT NULL CHECK(length(scope_digest)=64),
+                    evidence_digest TEXT NOT NULL CHECK(length(evidence_digest)=64),
+                    event_json TEXT NOT NULL,
+                    reason TEXT,
+                    recorded_at INTEGER NOT NULL
+                )
+            """)
+            connection.commit()
+        finally:
+            connection.close()
+
+        with self.assertRaises(DockerRecoveryPreflightAuditError):
+            SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+
     def test_process_crash_during_completion_rolls_back_event_and_reservation(self):
         import subprocess
         import sys
