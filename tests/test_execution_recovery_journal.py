@@ -282,13 +282,14 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
             invalid_payloads = (
                 {"value": float("nan")},
                 {"value": object()},
+                {"value": "\\ud800"},
             )
             cyclic = {}
             cyclic["self"] = cyclic
             invalid_payloads += (cyclic,)
             for payload in invalid_payloads:
                 with self.subTest(payload_type=type(payload.get("value", payload)).__name__):
-                    with self.assertRaisesRegex(RecoveryJournalError, "JSON-serializable"):
+                    with self.assertRaisesRegex(RecoveryJournalError, "UTF-8 JSON-serializable"):
                         journal.record(
                             claim, "candidate_recorded", payload=payload, now_epoch=101,
                         )
