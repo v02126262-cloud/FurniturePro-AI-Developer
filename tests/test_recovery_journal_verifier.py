@@ -63,6 +63,42 @@ class RecoveryJournalVerifierTests(unittest.TestCase):
         report = verify_recovery_journal(self.path)
         self.assertTrue(report["ok"], report["issues"])
 
+    def test_extra_schema_object_is_reported(self):
+        with SQLiteDockerRecoveryJournal(self.path):
+            pass
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                "CREATE VIEW unexpected_recovery_view AS "
+                "SELECT execution_id FROM docker_recovery_executions"
+            )
+        report = verify_recovery_journal(self.path)
+        self.assertFalse(report["ok"])
+        self.assertIn("schema_object_set_mismatch", {x["code"] for x in report["issues"]})
+
+    def test_weakened_append_only_trigger_is_reported(self):
+        with SQLiteDockerRecoveryJournal(self.path):
+            pass
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER docker_recovery_events_no_update")
+            connection.execute("""
+                CREATE TRIGGER docker_recovery_events_no_update
+                BEFORE UPDATE ON docker_recovery_events
+                WHEN NEW.payload_json = OLD.payload_json
+                BEGIN SELECT RAISE(ABORT, 'recovery events are append-only'); END
+            """)
+        report = verify_recovery_journal(self.path)
+        self.assertFalse(report["ok"])
+        self.assertIn("schema_definition_mismatch", {x["code"] for x in report["issues"]})
+
+    def test_missing_event_index_is_reported(self):
+        with SQLiteDockerRecoveryJournal(self.path):
+            pass
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP INDEX idx_docker_recovery_events_execution")
+        report = verify_recovery_journal(self.path)
+        self.assertFalse(report["ok"])
+        self.assertIn("schema_object_set_mismatch", {x["code"] for x in report["issues"]})
+
     def test_missing_current_reservation_is_reported(self):
         with SQLiteDockerRecoveryJournal(self.path):
             pass
