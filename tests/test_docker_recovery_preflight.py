@@ -626,6 +626,42 @@ os._exit(23)
             self.assertEqual(event.evidence_digest, committed.evidence_digest)
             self.assertIsNone(recovered.get(uncommitted_attempt))
 
+    def test_concurrent_process_first_open_initializes_shared_wal_database(self):
+        import subprocess
+        import sys
+
+        db_path = Path(self.temp.name) / "preflight-audit-process-first-open.sqlite"
+        script = """
+import sys
+from orchestrator.docker_recovery_preflight_audit import SQLiteDockerRecoveryPreflightAuditJournal
+with SQLiteDockerRecoveryPreflightAuditJournal(sys.argv[1]):
+    pass
+"""
+        processes = [
+            subprocess.Popen(
+                [sys.executable, "-c", script, str(db_path)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            for _ in range(2)
+        ]
+        results = [process.communicate(timeout=15) + (process.returncode,) for process in processes]
+        self.assertEqual(
+            [result[2] for result in results],
+            [0, 0],
+            msg="; ".join(result[1] for result in results if result[2] != 0),
+        )
+
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            self.assertEqual(
+                journal._db.execute(
+                    "SELECT COUNT(*) FROM sqlite_master "
+                    "WHERE type='table' AND name='docker_recovery_preflight_events'"
+                ).fetchone()[0],
+                1,
+            )
+
     def test_concurrent_first_open_initializes_shared_wal_database(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier
