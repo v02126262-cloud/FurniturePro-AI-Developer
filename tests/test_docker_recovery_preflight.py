@@ -430,9 +430,8 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
                 )
                 connection.commit()
                 connection.close()
-                with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
-                    with self.assertRaises(DockerRecoveryPreflightAuditError):
-                        journal.get(attempt_id)
+                with self.assertRaises(DockerRecoveryPreflightAuditError):
+                    SQLiteDockerRecoveryPreflightAuditJournal(db_path)
 
     def test_journal_rejects_malformed_typed_payload_even_with_matching_digest(self):
         import hashlib
@@ -466,9 +465,8 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
         connection.commit()
         connection.close()
 
-        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
-            with self.assertRaises(DockerRecoveryPreflightAuditError):
-                journal.get(attempt_id)
+        with self.assertRaises(DockerRecoveryPreflightAuditError):
+            SQLiteDockerRecoveryPreflightAuditJournal(db_path)
 
     def test_journal_insert_failure_rolls_back_and_reopen_preserves_committed_event(self):
         import sqlite3
