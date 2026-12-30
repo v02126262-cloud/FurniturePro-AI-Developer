@@ -26,6 +26,13 @@ from .task_queue import SQLiteTaskQueue
 _ATTEMPT_ID = re.compile(r"^[0-9a-f]{32}$")
 
 
+def _normalize_schema_sql(sql: str | None) -> str:
+    return "".join(
+        ch for ch in (sql or "").lower()
+        if not ch.isspace() and ch not in '"`[]'
+    )
+
+
 class DockerRecoveryPreflightAuditError(RuntimeError):
     """Raised when a preflight attempt cannot be durably audited."""
 
@@ -223,23 +230,26 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
             )
 
         triggers = {
-            row["name"]: "".join(
-                ch for ch in (row["sql"] or "").lower()
-                if not ch.isspace() and ch not in '"`[]'
-            )
+            row["name"]: _normalize_schema_sql(row["sql"])
             for row in self._db.execute(
                 "SELECT name,sql FROM sqlite_master WHERE type='trigger' "
                 "AND tbl_name='docker_recovery_preflight_events'"
             ).fetchall()
         }
-        required_triggers = {
-            "docker_recovery_preflight_no_update": "beforeupdateondocker_recovery_preflight_events",
-            "docker_recovery_preflight_no_delete": "beforedeleteondocker_recovery_preflight_events",
+        expected_event_triggers = {
+            "docker_recovery_preflight_no_update": _normalize_schema_sql("""
+                CREATE TRIGGER docker_recovery_preflight_no_update
+                BEFORE UPDATE ON docker_recovery_preflight_events
+                BEGIN SELECT RAISE(ABORT, 'Docker recovery preflight journal is append-only'); END
+            """),
+            "docker_recovery_preflight_no_delete": _normalize_schema_sql("""
+                CREATE TRIGGER docker_recovery_preflight_no_delete
+                BEFORE DELETE ON docker_recovery_preflight_events
+                BEGIN SELECT RAISE(ABORT, 'Docker recovery preflight journal is append-only'); END
+            """),
         }
-        for name, prefix in required_triggers.items():
-            sql = triggers.get(name, "")
-            if (not sql.startswith(f"createtrigger{name}")
-                    or prefix not in sql or "raise(abort," not in sql):
+        for name, expected_sql in expected_event_triggers.items():
+            if triggers.get(name) != expected_sql:
                 raise DockerRecoveryPreflightAuditError(
                     "Preflight audit append-only trigger is missing or incompatible."
                 )
@@ -280,46 +290,42 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                 "Existing preflight attempt reservation table is missing required constraints."
             )
         reservation_triggers = {
-            row["name"]: "".join(
-                ch for ch in (row["sql"] or "").lower()
-                if not ch.isspace() and ch not in '"`[]'
-            )
+            row["name"]: _normalize_schema_sql(row["sql"])
             for row in self._db.execute(
                 "SELECT name,sql FROM sqlite_master WHERE type='trigger' "
                 "AND tbl_name='docker_recovery_preflight_attempts'"
             ).fetchall()
         }
-        delete_trigger = reservation_triggers.get(
-            "docker_recovery_preflight_attempts_no_delete", ""
-        )
-        if (not delete_trigger.startswith(
-                "createtriggerdocker_recovery_preflight_attempts_no_delete"
-            ) or "beforedeleteondocker_recovery_preflight_attempts" not in delete_trigger
-                or "raise(abort," not in delete_trigger):
-            raise DockerRecoveryPreflightAuditError(
-                "Preflight attempt reservation delete protection is missing or incompatible."
-            )
-        transition_trigger = reservation_triggers.get(
-            "docker_recovery_preflight_attempts_transition", ""
-        )
-        required_transition_fragments = (
-            "beforeupdateondocker_recovery_preflight_attempts",
-            "old.state!='in_progress'",
-            "new.state!='completed'",
-            "new.completed_event_idisnull",
-            "fromdocker_recovery_preflight_events",
-            "event_id=new.completed_event_id",
-            "attempt_id=old.attempt_id",
-            "scope_digest=old.scope_digest",
-            "raise(abort,",
-        )
-        if (not transition_trigger.startswith(
-                "createtriggerdocker_recovery_preflight_attempts_transition"
-            ) or any(fragment not in transition_trigger
-                     for fragment in required_transition_fragments)):
-            raise DockerRecoveryPreflightAuditError(
-                "Preflight attempt reservation transition protection is missing or incompatible."
-            )
+        expected_reservation_triggers = {
+            "docker_recovery_preflight_attempts_no_delete": _normalize_schema_sql("""
+                CREATE TRIGGER docker_recovery_preflight_attempts_no_delete
+                BEFORE DELETE ON docker_recovery_preflight_attempts
+                BEGIN SELECT RAISE(ABORT, 'Docker recovery preflight attempt reservations cannot be deleted'); END
+            """),
+            "docker_recovery_preflight_attempts_transition": _normalize_schema_sql("""
+                CREATE TRIGGER docker_recovery_preflight_attempts_transition
+                BEFORE UPDATE ON docker_recovery_preflight_attempts
+                WHEN OLD.attempt_id != NEW.attempt_id
+                  OR OLD.scope_digest != NEW.scope_digest
+                  OR OLD.reserved_at != NEW.reserved_at
+                  OR OLD.state != 'in_progress'
+                  OR NEW.state != 'completed'
+                  OR OLD.completed_event_id IS NOT NULL
+                  OR NEW.completed_event_id IS NULL
+                  OR NOT EXISTS (
+                      SELECT 1 FROM docker_recovery_preflight_events
+                      WHERE event_id=NEW.completed_event_id
+                        AND attempt_id=OLD.attempt_id
+                        AND scope_digest=OLD.scope_digest
+                  )
+                BEGIN SELECT RAISE(ABORT, 'Invalid Docker recovery preflight attempt transition'); END
+            """),
+        }
+        for name, expected_sql in expected_reservation_triggers.items():
+            if reservation_triggers.get(name) != expected_sql:
+                raise DockerRecoveryPreflightAuditError(
+                    "Preflight attempt reservation trigger is missing or incompatible."
+                )
 
     def reserve_attempt(self, attempt_id: str, scope_digest: str, reserved_at: int) -> None:
         """Durably claim an attempt ID before any Docker inspection or approval use.
