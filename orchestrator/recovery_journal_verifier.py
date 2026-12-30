@@ -25,6 +25,40 @@ def _event_key(execution_id: str, generation: int, event_type: str) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def _decode_payload(raw: object) -> dict[str, object]:
+    """Accept only bounded, canonical JSON objects with unique keys and finite values."""
+    if not isinstance(raw, str):
+        raise ValueError("payload is not text")
+    if len(raw.encode("utf-8")) > 16_384:
+        raise ValueError("payload exceeds 16 KiB")
+
+    def reject_duplicate_keys(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON object key")
+            result[key] = value
+        return result
+
+    def reject_nonstandard_constant(value):
+        raise ValueError(f"non-standard JSON constant: {value}")
+
+    payload = json.loads(
+        raw,
+        object_pairs_hook=reject_duplicate_keys,
+        parse_constant=reject_nonstandard_constant,
+    )
+    if not isinstance(payload, dict):
+        raise ValueError("payload is not an object")
+    canonical = json.dumps(
+        payload, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), allow_nan=False,
+    )
+    if canonical != raw:
+        raise ValueError("payload is not canonical JSON")
+    return payload
+
+
 def verify_recovery_journal(
     db_path: str | Path, *, max_rows: int = 10_000,
 ) -> dict[str, object]:
@@ -104,10 +138,8 @@ def verify_recovery_journal(
             if not isinstance(container_id, str) or not _CONTAINER_ID.fullmatch(container_id):
                 issues.append({"code": "invalid_container_id", "detail": f"event_id={event_id}"})
             try:
-                payload = json.loads(row["payload_json"])
-                if not isinstance(payload, dict):
-                    raise ValueError("payload is not an object")
-            except (TypeError, ValueError, json.JSONDecodeError):
+                payload = _decode_payload(row["payload_json"])
+            except (TypeError, ValueError, UnicodeError, RecursionError):
                 payload = {}
                 issues.append({"code": "invalid_payload_json", "detail": f"event_id={event_id}"})
             if isinstance(execution_id, str):
