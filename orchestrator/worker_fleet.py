@@ -31,8 +31,9 @@ class WorkerPresence:
 
 
 def _utc(value: datetime | None = None) -> datetime:
-    moment = value or datetime.now(timezone.utc)
-    if not isinstance(moment, datetime) or moment.tzinfo is None:
+    moment = datetime.now(timezone.utc) if value is None else value
+    if (not isinstance(moment, datetime) or moment.tzinfo is None
+            or moment.utcoffset() is None):
         raise WorkerFleetError("Worker timestamps must be timezone-aware.")
     return moment.astimezone(timezone.utc)
 
@@ -41,6 +42,17 @@ def _worker_id(value: str) -> str:
     if (not isinstance(value, str) or not value.strip()
             or len(value) > 100 or any(ord(ch) < 33 or ord(ch) > 126 for ch in value)):
         raise WorkerFleetError("worker_id must be 1-100 printable non-space ASCII characters.")
+    return value
+
+
+def _registration(value: WorkerRegistration) -> WorkerRegistration:
+    if not isinstance(value, WorkerRegistration):
+        raise WorkerFleetError("An exact WorkerRegistration is required.")
+    _worker_id(value.worker_id)
+    if (not isinstance(value.generation, int)
+            or isinstance(value.generation, bool)
+            or not 1 <= value.generation <= 2**63 - 1):
+        raise WorkerFleetError("Worker registration generation must be a positive SQLite integer.")
     return value
 
 
@@ -107,6 +119,8 @@ class SQLiteWorkerFleet:
                 ).fetchone()[0]
                 if int(active) >= max_active_workers:
                     raise WorkerFleetError("Global active worker capacity is exhausted.")
+            if row and int(row["generation"]) >= 2**63 - 1:
+                raise WorkerFleetError("Worker registration generation is exhausted.")
             generation = (int(row["generation"]) + 1) if row else 1
             self._connection.execute(
                 """INSERT INTO worker_presence(worker_id,generation,state,started_at,last_seen_at)
@@ -128,8 +142,7 @@ class SQLiteWorkerFleet:
     def heartbeat(
         self, registration: WorkerRegistration, *, now: datetime | None = None,
     ) -> WorkerPresence:
-        if not isinstance(registration, WorkerRegistration):
-            raise WorkerFleetError("An exact WorkerRegistration is required.")
+        registration = _registration(registration)
         moment = _utc(now)
         stamp = moment.isoformat()
         cutoff = (moment - timedelta(seconds=self.stale_after_seconds)).isoformat()
@@ -162,8 +175,7 @@ class SQLiteWorkerFleet:
     def stop(
         self, registration: WorkerRegistration, *, now: datetime | None = None,
     ) -> None:
-        if not isinstance(registration, WorkerRegistration):
-            raise WorkerFleetError("An exact WorkerRegistration is required.")
+        registration = _registration(registration)
         stamp = _utc(now).isoformat()
         try:
             self._connection.execute("BEGIN IMMEDIATE")

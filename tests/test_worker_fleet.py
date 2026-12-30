@@ -140,6 +140,66 @@ class WorkerFleetTests(unittest.TestCase):
             new, now=self.now + timedelta(seconds=32)
         ).generation, new.generation)
 
+    def test_registration_token_rejects_boolean_and_invalid_generations(self):
+        registration = self.fleet.register("worker-token", now=self.now)
+        for invalid in (True, False, 0, -1, 1.0, "1", 2**63):
+            with self.subTest(generation=invalid):
+                forged = WorkerRegistration("worker-token", invalid)
+                with self.assertRaises(WorkerFleetError):
+                    self.fleet.heartbeat(forged, now=self.now + timedelta(seconds=1))
+                with self.assertRaises(WorkerFleetError):
+                    self.fleet.stop(forged, now=self.now + timedelta(seconds=1))
+        self.assertEqual(
+            self.fleet.list_workers(now=self.now + timedelta(seconds=1))[0].state,
+            "active",
+        )
+        self.assertEqual(
+            self.fleet.heartbeat(
+                registration, now=self.now + timedelta(seconds=2)
+            ).generation,
+            1,
+        )
+
+    def test_registration_token_rejects_invalid_worker_ids(self):
+        self.fleet.register("worker-token", now=self.now)
+        for worker_id in (" worker-token", "worker-token ", "", None, 7):
+            with self.subTest(worker_id=worker_id):
+                with self.assertRaises(WorkerFleetError):
+                    self.fleet.heartbeat(
+                        WorkerRegistration(worker_id, 1),
+                        now=self.now + timedelta(seconds=1),
+                    )
+                with self.assertRaises(WorkerFleetError):
+                    self.fleet.stop(
+                        WorkerRegistration(worker_id, 1),
+                        now=self.now + timedelta(seconds=1),
+                    )
+        self.assertEqual(self.fleet.list_workers(now=self.now)[0].state, "active")
+
+    def test_timestamp_with_tzinfo_without_utc_offset_is_rejected(self):
+        from datetime import tzinfo
+
+        class NoOffset(tzinfo):
+            def utcoffset(self, dt):
+                return None
+
+        invalid = datetime(2026, 12, 19, 12, 0, tzinfo=NoOffset())
+        with self.assertRaises(WorkerFleetError):
+            self.fleet.register("worker-invalid-time", now=invalid)
+
+    def test_generation_exhaustion_fails_with_domain_error(self):
+        self.fleet._connection.execute(
+            """INSERT INTO worker_presence
+               (worker_id,generation,state,started_at,last_seen_at)
+               VALUES(?,?,'stopped',?,?)""",
+            ("worker-generation-max", 2**63 - 1, self.now.isoformat(), self.now.isoformat()),
+        )
+        self.fleet._connection.commit()
+        with self.assertRaises(WorkerFleetError):
+            self.fleet.register(
+                "worker-generation-max", now=self.now + timedelta(seconds=1)
+            )
+
     def test_stale_detection_does_not_need_to_mutate_registry(self):
         registration = self.fleet.register("worker-a", now=self.now)
         listed = self.fleet.list_workers(now=self.now + timedelta(seconds=31))
