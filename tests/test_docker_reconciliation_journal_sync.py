@@ -174,9 +174,9 @@ class DockerReconciliationJournalSyncTests(unittest.TestCase):
             )
 
             self.assertEqual(replay.skipped, ())
-            self.assertEqual(len(replay.blocked), 2)
-            self.assertIn(execution_key, replay.blocked)
+            self.assertEqual(replay.blocked, (execution_key,))
             self.assertEqual(replay.recorded_candidates, ())
+            self.assertEqual(replay.recorded_rejections, (self.rejected_id,))
             history = journal.events(execution_key)
             self.assertEqual(
                 [event.event_type for event in history],
