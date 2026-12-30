@@ -1383,17 +1383,37 @@ connection.commit()
             journal.reserve_attempt(attempt_id, self.scope.scope_digest, int(self.now.timestamp()))
 
         child = """
+import hashlib
+import json
 import os
 import sqlite3
 import sys
 connection = sqlite3.connect(sys.argv[1], timeout=10)
 connection.execute("PRAGMA synchronous=FULL")
 connection.execute("BEGIN IMMEDIATE")
+payload = {
+    "attempt_id": sys.argv[2],
+    "outcome": "rejected",
+    "daemon_id": "daemon-preflight",
+    "container_id": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "task_id": "task-preflight",
+    "worker_id": "worker-preflight",
+    "lease_generation": 1,
+    "worker_registration_generation": 1,
+    "plan_fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "scope_digest": sys.argv[3],
+    "approval_id": None,
+    "result": None,
+    "reason": "committed before crash",
+    "recorded_at": 2,
+}
+encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 cursor = connection.execute(
     "INSERT INTO docker_recovery_preflight_events "
     "(attempt_id,outcome,scope_digest,evidence_digest,event_json,reason,recorded_at) "
-    "VALUES(?, 'rejected', ?, ?, '{}', 'committed before crash', 2)",
-    (sys.argv[2], sys.argv[3], '1' * 64),
+    "VALUES(?, 'rejected', ?, ?, ?, 'committed before crash', 2)",
+    (sys.argv[2], sys.argv[3], digest, encoded),
 )
 connection.execute(
     "UPDATE docker_recovery_preflight_attempts "
