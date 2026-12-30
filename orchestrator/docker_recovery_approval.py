@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import time
 
 from .docker_execution_reconciliation import (
     RunningContainerAssessment,
@@ -23,6 +24,21 @@ _TASK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _WORKER_ID = re.compile(r"^[!-~]{1,100}$")
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _ACTOR_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$")
+
+
+
+def _enable_wal_with_retry(connection: sqlite3.Connection, *, timeout_seconds: float = 10.0) -> None:
+    """Retry SQLite's brief lock window while concurrent connections enable WAL."""
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        try:
+            connection.execute("PRAGMA journal_mode=WAL")
+            return
+        except sqlite3.OperationalError as exc:
+            message = str(exc).lower()
+            if not any(token in message for token in ("locked", "busy")) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.025)
 
 
 class DockerRecoveryApprovalError(RuntimeError):
@@ -177,11 +193,34 @@ class SQLiteDockerRecoveryApprovalLedger:
         if not isinstance(db_path, (str, Path)) or not str(db_path).strip():
             raise DockerRecoveryApprovalError("An explicit approval database path is required.")
         self.db_path = str(db_path)
+        database_path = Path(db_path)
+        preexisting_nonempty_file = (
+            database_path.exists() and database_path.stat().st_size > 0
+        )
         try:
             self._db = sqlite3.connect(self.db_path, timeout=10)
             self._db.row_factory = sqlite3.Row
             self._db.execute("PRAGMA busy_timeout=10000")
-            self._db.execute("PRAGMA journal_mode=WAL")
+            _enable_wal_with_retry(self._db)
+            self._db.execute("BEGIN IMMEDIATE")
+            existing_objects = {
+                row["name"] for row in self._db.execute(
+                    "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+                )
+            }
+            required_objects = {
+                "docker_recovery_approval_events",
+                "docker_recovery_approval_consumptions",
+                "docker_recovery_approval_lookup_idx",
+                "docker_recovery_approval_no_update",
+                "docker_recovery_approval_no_delete",
+                "docker_recovery_consumptions_no_update",
+                "docker_recovery_consumptions_no_delete",
+            }
+            if preexisting_nonempty_file and not required_objects.issubset(existing_objects):
+                raise DockerRecoveryApprovalError(
+                    "Existing Docker recovery approval ledger has missing schema objects."
+                )
             self._db.execute("""
                 CREATE TABLE IF NOT EXISTS docker_recovery_approval_events (
                     approval_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -205,30 +244,46 @@ class SQLiteDockerRecoveryApprovalLedger:
                 "CREATE INDEX IF NOT EXISTS docker_recovery_approval_lookup_idx "
                 "ON docker_recovery_approval_events(scope_digest,approval_id)"
             )
-            self._db.executescript("""
+            self._db.execute("""
                 CREATE TABLE IF NOT EXISTS docker_recovery_approval_consumptions (
                     approval_id INTEGER PRIMARY KEY,
                     scope_digest TEXT NOT NULL,
                     actor_id TEXT NOT NULL,
                     consumed_at INTEGER NOT NULL
-                );
+                )
+            """)
+            self._db.execute("""
                 CREATE TRIGGER IF NOT EXISTS docker_recovery_consumptions_no_update
                 BEFORE UPDATE ON docker_recovery_approval_consumptions
-                BEGIN SELECT RAISE(ABORT, 'Docker recovery approval consumption is append-only'); END;
+                BEGIN SELECT RAISE(ABORT, 'Docker recovery approval consumption is append-only'); END
+            """)
+            self._db.execute("""
                 CREATE TRIGGER IF NOT EXISTS docker_recovery_consumptions_no_delete
                 BEFORE DELETE ON docker_recovery_approval_consumptions
-                BEGIN SELECT RAISE(ABORT, 'Docker recovery approval consumption is append-only'); END;
+                BEGIN SELECT RAISE(ABORT, 'Docker recovery approval consumption is append-only'); END
             """)
-            self._db.executescript("""
+            self._db.execute("""
                 CREATE TRIGGER IF NOT EXISTS docker_recovery_approval_no_update
                 BEFORE UPDATE ON docker_recovery_approval_events
-                BEGIN SELECT RAISE(ABORT, 'Docker recovery approval ledger is append-only'); END;
+                BEGIN SELECT RAISE(ABORT, 'Docker recovery approval ledger is append-only'); END
+            """)
+            self._db.execute("""
                 CREATE TRIGGER IF NOT EXISTS docker_recovery_approval_no_delete
                 BEFORE DELETE ON docker_recovery_approval_events
-                BEGIN SELECT RAISE(ABORT, 'Docker recovery approval ledger is append-only'); END;
+                BEGIN SELECT RAISE(ABORT, 'Docker recovery approval ledger is append-only'); END
             """)
             self._db.commit()
+        except DockerRecoveryApprovalError:
+            connection = getattr(self, "_db", None)
+            if connection is not None:
+                connection.rollback()
+                connection.close()
+            raise
         except (sqlite3.Error, OSError) as exc:
+            connection = getattr(self, "_db", None)
+            if connection is not None:
+                connection.rollback()
+                connection.close()
             raise DockerRecoveryApprovalError(
                 f"Could not initialize Docker recovery approval ledger: {type(exc).__name__}"
             ) from exc

@@ -197,5 +197,83 @@ class DockerRecoveryApprovalLedgerTests(unittest.TestCase):
             with self.assertRaises(DockerRecoveryApprovalError):
                 verify.require_approved(self.scope, now=self.now)
 
+    def test_concurrent_first_open_initializes_schema_once(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        barrier = threading.Barrier(2)
+
+        def open_ledger(_):
+            barrier.wait(timeout=5)
+            with SQLiteDockerRecoveryApprovalLedger(self.path) as ledger:
+                return {
+                    row["name"] for row in ledger._db.execute(
+                        "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+                    )
+                }
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            schemas = list(pool.map(open_ledger, (1, 2)))
+
+        required = {
+            "docker_recovery_approval_events",
+            "docker_recovery_approval_consumptions",
+            "docker_recovery_approval_lookup_idx",
+            "docker_recovery_approval_no_update",
+            "docker_recovery_approval_no_delete",
+            "docker_recovery_consumptions_no_update",
+            "docker_recovery_consumptions_no_delete",
+        }
+        self.assertEqual(schemas[0], required)
+        self.assertEqual(schemas[1], required)
+
+
+    def test_startup_rejects_missing_append_only_guard_in_existing_ledger(self):
+        with SQLiteDockerRecoveryApprovalLedger(self.path) as ledger:
+            ledger.record_decision(self.scope, "human-reviewer", True, now=self.now)
+            ledger._db.execute("DROP TRIGGER docker_recovery_approval_no_delete")
+            ledger._db.commit()
+
+        with self.assertRaisesRegex(DockerRecoveryApprovalError, "missing schema objects"):
+            SQLiteDockerRecoveryApprovalLedger(self.path)
+
+    def test_startup_rejects_existing_ledger_with_all_tables_removed(self):
+        with SQLiteDockerRecoveryApprovalLedger(self.path):
+            pass
+        import sqlite3
+        connection = sqlite3.connect(self.path)
+        connection.execute("DROP TABLE docker_recovery_approval_consumptions")
+        connection.execute("DROP TABLE docker_recovery_approval_events")
+        connection.commit()
+        connection.close()
+
+        with self.assertRaisesRegex(DockerRecoveryApprovalError, "missing schema objects|no schema"):
+            SQLiteDockerRecoveryApprovalLedger(self.path)
+
+
+    def test_startup_closes_connection_when_existing_schema_is_damaged(self):
+        import sqlite3
+        from unittest.mock import patch
+        connections = []
+        real_connect = sqlite3.connect
+
+        def tracked_connect(*args, **kwargs):
+            connection = real_connect(*args, **kwargs)
+            connections.append(connection)
+            return connection
+
+        with SQLiteDockerRecoveryApprovalLedger(self.path) as ledger:
+            ledger._db.execute("DROP TRIGGER docker_recovery_approval_no_delete")
+            ledger._db.commit()
+
+        with patch("orchestrator.docker_recovery_approval.sqlite3.connect", side_effect=tracked_connect):
+            with self.assertRaises(DockerRecoveryApprovalError):
+                SQLiteDockerRecoveryApprovalLedger(self.path)
+
+        self.assertEqual(len(connections), 1)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            connections[0].execute("SELECT 1")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -11,11 +11,27 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import time
 from typing import Mapping
 
 _EXECUTION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _CONTAINER_ID = re.compile(r"^[0-9a-f]{64}$")
 _WORKER_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+
+def _enable_wal_with_retry(connection: sqlite3.Connection, *, timeout_seconds: float = 10.0) -> None:
+    """Retry SQLite's brief lock window while concurrent connections enable WAL."""
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        try:
+            connection.execute("PRAGMA journal_mode=WAL")
+            return
+        except sqlite3.OperationalError as exc:
+            message = str(exc).lower()
+            if not any(token in message for token in ("locked", "busy")) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.025)
+
+
 _EVENT_TYPES = frozenset({
     "reserved", "candidate_recorded", "rejected_recorded",
     "completed", "blocked", "lease_expired",
@@ -53,13 +69,36 @@ class SQLiteDockerRecoveryJournal:
         if not isinstance(db_path, (str, Path)) or not str(db_path).strip():
             raise RecoveryJournalError("An explicit journal database path is required.")
         self.db_path = str(db_path)
+        database_path = Path(db_path)
+        preexisting_nonempty_file = (
+            database_path.exists() and database_path.stat().st_size > 0
+        )
         try:
-            self._db = sqlite3.connect(self.db_path, timeout=10, isolation_level=None)
+            self._db = sqlite3.connect(
+                self.db_path, timeout=10, isolation_level=None,
+            )
             self._db.row_factory = sqlite3.Row
             self._db.execute("PRAGMA busy_timeout=10000")
-            self._db.execute("PRAGMA journal_mode=WAL")
+            _enable_wal_with_retry(self._db)
             self._db.execute("PRAGMA synchronous=FULL")
-            self._db.executescript("""
+            self._db.execute("BEGIN IMMEDIATE")
+            existing_objects = {
+                row["name"] for row in self._db.execute(
+                    "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+                )
+            }
+            required_objects = {
+                "docker_recovery_executions",
+                "docker_recovery_events",
+                "idx_docker_recovery_events_execution",
+                "docker_recovery_events_no_update",
+                "docker_recovery_events_no_delete",
+            }
+            if preexisting_nonempty_file and not required_objects.issubset(existing_objects):
+                raise RecoveryJournalError(
+                    "Existing Docker recovery journal has missing schema objects."
+                )
+            self._db.execute("""
                 CREATE TABLE IF NOT EXISTS docker_recovery_executions (
                     execution_id TEXT PRIMARY KEY,
                     container_id TEXT NOT NULL,
@@ -68,7 +107,9 @@ class SQLiteDockerRecoveryJournal:
                     lease_until INTEGER,
                     generation INTEGER NOT NULL CHECK(generation >= 1),
                     updated_at INTEGER NOT NULL
-                );
+                )
+            """)
+            self._db.execute("""
                 CREATE TABLE IF NOT EXISTS docker_recovery_events (
                     event_id INTEGER PRIMARY KEY AUTOINCREMENT,
                     idempotency_key TEXT NOT NULL UNIQUE,
@@ -79,18 +120,37 @@ class SQLiteDockerRecoveryJournal:
                          'completed','blocked','lease_expired')),
                     payload_json TEXT NOT NULL,
                     occurred_at INTEGER NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_docker_recovery_events_execution
-                    ON docker_recovery_events(execution_id, event_id);
-                CREATE TRIGGER IF NOT EXISTS docker_recovery_events_no_update
-                    BEFORE UPDATE ON docker_recovery_events
-                    BEGIN SELECT RAISE(ABORT, 'recovery events are append-only'); END;
-                CREATE TRIGGER IF NOT EXISTS docker_recovery_events_no_delete
-                    BEFORE DELETE ON docker_recovery_events
-                    BEGIN SELECT RAISE(ABORT, 'recovery events are append-only'); END;
+                )
             """)
-        except sqlite3.Error as exc:
-            raise RecoveryJournalError(f"Could not initialize recovery journal: {type(exc).__name__}") from exc
+            self._db.execute("""
+                CREATE INDEX IF NOT EXISTS idx_docker_recovery_events_execution
+                ON docker_recovery_events(execution_id, event_id)
+            """)
+            self._db.execute("""
+                CREATE TRIGGER IF NOT EXISTS docker_recovery_events_no_update
+                BEFORE UPDATE ON docker_recovery_events
+                BEGIN SELECT RAISE(ABORT, 'recovery events are append-only'); END
+            """)
+            self._db.execute("""
+                CREATE TRIGGER IF NOT EXISTS docker_recovery_events_no_delete
+                BEFORE DELETE ON docker_recovery_events
+                BEGIN SELECT RAISE(ABORT, 'recovery events are append-only'); END
+            """)
+            self._db.commit()
+        except RecoveryJournalError:
+            connection = getattr(self, "_db", None)
+            if connection is not None:
+                connection.rollback()
+                connection.close()
+            raise
+        except (sqlite3.Error, OSError) as exc:
+            connection = getattr(self, "_db", None)
+            if connection is not None:
+                connection.rollback()
+                connection.close()
+            raise RecoveryJournalError(
+                f"Could not initialize recovery journal: {type(exc).__name__}"
+            ) from exc
 
     @staticmethod
     def _validate(execution_id: str, container_id: str, worker_id: str) -> None:
