@@ -246,12 +246,12 @@ class SQLiteDockerRecoveryJournal:
         if encoded_size > 16_384:
             raise RecoveryJournalError("Event payload exceeds the 16 KiB limit.")
         row = self._db.execute(
-            "SELECT container_id,event_type,payload_json,occurred_at FROM docker_recovery_events WHERE idempotency_key=?",
+            "SELECT execution_id,container_id,event_type,payload_json,occurred_at FROM docker_recovery_events WHERE idempotency_key=?",
             (key,),
         ).fetchone()
         if row is not None:
-            if (row["container_id"], row["event_type"], row["payload_json"]) != (
-                container_id, event_type, encoded
+            if (row["execution_id"], row["container_id"], row["event_type"], row["payload_json"]) != (
+                execution_id, container_id, event_type, encoded
             ):
                 raise RecoveryJournalError("Idempotency key already exists with different event data.")
             return False
