@@ -631,15 +631,28 @@ os._exit(23)
         import sys
 
         db_path = Path(self.temp.name) / "preflight-audit-process-first-open.sqlite"
+        marker_dir = Path(self.temp.name) / "process-first-open-barrier"
+        marker_dir.mkdir()
         script = """
+from pathlib import Path
 import sys
+import time
 from orchestrator.docker_recovery_preflight_audit import SQLiteDockerRecoveryPreflightAuditJournal
-with SQLiteDockerRecoveryPreflightAuditJournal(sys.argv[1]):
+
+database, barrier_dir, worker = sys.argv[1:]
+Path(barrier_dir, worker).write_text("ready", encoding="utf-8")
+deadline = time.monotonic() + 10
+while len(list(Path(barrier_dir).glob("ready-*"))) != 2:
+    if time.monotonic() >= deadline:
+        raise TimeoutError("peer process did not reach the first-open barrier")
+    time.sleep(0.01)
+
+with SQLiteDockerRecoveryPreflightAuditJournal(database):
     pass
 """
         processes = [
             subprocess.Popen(
-                [sys.executable, "-c", script, str(db_path)],
+                [sys.executable, "-c", script, str(db_path), str(marker_dir), f"ready-{index}"],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
