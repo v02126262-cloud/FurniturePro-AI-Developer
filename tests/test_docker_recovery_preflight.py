@@ -1198,6 +1198,10 @@ connection.commit()
             ).fetchone()
             self.assertEqual(reservation["state"], "in_progress")
             self.assertIsNone(reservation["completed_event_id"])
+            self.assertEqual(
+                journal._db.execute("PRAGMA integrity_check").fetchone()[0],
+                "ok",
+            )
 
     def test_attempt_reservations_cannot_be_deleted_or_forged_completed(self):
         db_path = Path(self.temp.name) / "preflight-attempt-reservation-guards.sqlite"
