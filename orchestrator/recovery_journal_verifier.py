@@ -129,7 +129,7 @@ def verify_recovery_journal(
             ("docker_recovery_executions", executions),
             ("docker_recovery_events", events),
         ):
-            snapshot_hash.update(table_name.encode("ascii") + b"\\0")
+            snapshot_hash.update(table_name.encode("ascii") + b"\0")
             for row in rows:
                 values = []
                 for value in tuple(row):
