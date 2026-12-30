@@ -56,10 +56,36 @@ def _registration(value: WorkerRegistration) -> WorkerRegistration:
     return value
 
 
+def _stored_timestamp(value: object) -> str:
+    if not isinstance(value, str):
+        raise WorkerFleetError("Worker presence timestamps must be canonical UTC text.")
+    try:
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            raise ValueError("naive timestamp")
+        normalized = parsed.astimezone(timezone.utc).isoformat()
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise WorkerFleetError("Worker presence timestamp is invalid.") from exc
+    if normalized != value:
+        raise WorkerFleetError("Worker presence timestamp is not canonical UTC text.")
+    return value
+
+
+def _validate_presence_row(row: sqlite3.Row) -> None:
+    _worker_id(row["worker_id"])
+    generation = row["generation"]
+    if type(generation) is not int or not 1 <= generation <= 2**63 - 1:
+        raise WorkerFleetError("Persisted worker generation is invalid.")
+    if row["state"] not in {"active", "stopped", "stale"}:
+        raise WorkerFleetError("Persisted worker state is invalid.")
+    _stored_timestamp(row["started_at"])
+    _stored_timestamp(row["last_seen_at"])
+
+
 def _validate_worker_presence_schema(connection: sqlite3.Connection) -> None:
     expected_sql = """CREATE TABLE worker_presence (
         worker_id TEXT PRIMARY KEY,
-        generation INTEGER NOT NULL CHECK(generation >= 1),
+        generation INTEGER NOT NULL CHECK(typeof(generation) = 'integer' AND generation >= 1),
         state TEXT NOT NULL CHECK(state IN ('active','stopped','stale')),
         started_at TEXT NOT NULL,
         last_seen_at TEXT NOT NULL
@@ -103,7 +129,7 @@ class SQLiteWorkerFleet:
             connection.execute("""
                 CREATE TABLE IF NOT EXISTS worker_presence (
                     worker_id TEXT PRIMARY KEY,
-                    generation INTEGER NOT NULL CHECK(generation >= 1),
+                    generation INTEGER NOT NULL CHECK(typeof(generation) = 'integer' AND generation >= 1),
                     state TEXT NOT NULL CHECK(state IN ('active','stopped','stale')),
                     started_at TEXT NOT NULL,
                     last_seen_at TEXT NOT NULL
@@ -148,18 +174,25 @@ class SQLiteWorkerFleet:
                 "SELECT generation,state,last_seen_at FROM worker_presence WHERE worker_id=?",
                 (worker_id,),
             ).fetchone()
-            if row and row["state"] == "active" and row["last_seen_at"] > cutoff:
-                raise WorkerFleetError("Worker ID is already registered and has a fresh heartbeat.")
+            if row is not None:
+                _validate_presence_row(row)
+                if row["state"] == "active" and row["last_seen_at"] > cutoff:
+                    raise WorkerFleetError("Worker ID is already registered and has a fresh heartbeat.")
             if max_active_workers is not None:
-                active = self._connection.execute(
-                    "SELECT COUNT(*) FROM worker_presence WHERE state='active' AND last_seen_at>?",
-                    (cutoff,),
-                ).fetchone()[0]
-                if int(active) >= max_active_workers:
+                existing = self._connection.execute(
+                    "SELECT * FROM worker_presence"
+                ).fetchall()
+                for existing_row in existing:
+                    _validate_presence_row(existing_row)
+                active = sum(
+                    item["state"] == "active" and item["last_seen_at"] > cutoff
+                    for item in existing
+                )
+                if active >= max_active_workers:
                     raise WorkerFleetError("Global active worker capacity is exhausted.")
-            if row and int(row["generation"]) >= 2**63 - 1:
+            if row is not None and row["generation"] >= 2**63 - 1:
                 raise WorkerFleetError("Worker registration generation is exhausted.")
-            generation = (int(row["generation"]) + 1) if row else 1
+            generation = (row["generation"] + 1) if row is not None else 1
             self._connection.execute(
                 """INSERT INTO worker_presence(worker_id,generation,state,started_at,last_seen_at)
                    VALUES(?,?,'active',?,?)
@@ -190,6 +223,8 @@ class SQLiteWorkerFleet:
                 "SELECT * FROM worker_presence WHERE worker_id=?",
                 (registration.worker_id,),
             ).fetchone()
+            if row is not None:
+                _validate_presence_row(row)
             if (row is None or row["state"] != "active"
                     or row["generation"] != registration.generation
                     or row["last_seen_at"] <= cutoff):
@@ -217,6 +252,15 @@ class SQLiteWorkerFleet:
         stamp = _utc(now).isoformat()
         try:
             self._connection.execute("BEGIN IMMEDIATE")
+            row = self._connection.execute(
+                "SELECT * FROM worker_presence WHERE worker_id=?",
+                (registration.worker_id,),
+            ).fetchone()
+            if row is not None:
+                _validate_presence_row(row)
+            if (row is None or row["generation"] != registration.generation
+                    or row["state"] != "active"):
+                raise WorkerFleetError("Worker registration is no longer active.")
             cursor = self._connection.execute(
                 """UPDATE worker_presence SET state='stopped',last_seen_at=?
                    WHERE worker_id=? AND generation=? AND state='active'""",
@@ -241,6 +285,7 @@ class SQLiteWorkerFleet:
             ).fetchall()
             result = []
             for row in rows:
+                _validate_presence_row(row)
                 state = row["state"]
                 if state == "active" and row["last_seen_at"] <= cutoff:
                     state = "stale"
@@ -256,13 +301,23 @@ class SQLiteWorkerFleet:
         moment = _utc(now)
         cutoff = (moment - timedelta(seconds=self.stale_after_seconds)).isoformat()
         try:
-            with self._connection:
-                cursor = self._connection.execute(
-                    "UPDATE worker_presence SET state='stale' WHERE state='active' AND last_seen_at<=?",
-                    (cutoff,),
-                )
-                return int(cursor.rowcount)
+            self._connection.execute("BEGIN IMMEDIATE")
+            rows = self._connection.execute(
+                "SELECT * FROM worker_presence"
+            ).fetchall()
+            for row in rows:
+                _validate_presence_row(row)
+            cursor = self._connection.execute(
+                "UPDATE worker_presence SET state='stale' WHERE state='active' AND last_seen_at<=?",
+                (cutoff,),
+            )
+            self._connection.commit()
+            return int(cursor.rowcount)
+        except WorkerFleetError:
+            self._connection.rollback()
+            raise
         except sqlite3.Error as exc:
+            self._connection.rollback()
             raise WorkerFleetError(f"Could not mark stale workers: {type(exc).__name__}") from exc
 
 
