@@ -171,7 +171,7 @@ class SQLiteWorkerFleet:
         try:
             self._connection.execute("BEGIN IMMEDIATE")
             row = self._connection.execute(
-                "SELECT generation,state,last_seen_at FROM worker_presence WHERE worker_id=?",
+                "SELECT * FROM worker_presence WHERE worker_id=?",
                 (worker_id,),
             ).fetchone()
             if row is not None:
