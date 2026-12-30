@@ -1765,6 +1765,25 @@ os._exit(74)
             SQLiteDockerRecoveryPreflightAuditJournal(db_path)
 
 
+
+    def test_preflight_audit_startup_rejects_unexpected_schema_object(self):
+        import sqlite3
+
+        db_path = Path(self.temp.name) / "preflight-audit-unexpected-object.sqlite"
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path):
+            pass
+        with sqlite3.connect(db_path) as connection:
+            connection.execute(
+                "CREATE VIEW unexpected_preflight_audit_view AS "
+                "SELECT attempt_id FROM docker_recovery_preflight_attempts"
+            )
+
+        with self.assertRaisesRegex(
+            DockerRecoveryPreflightAuditError,
+            "unexpected or missing schema objects",
+        ):
+            SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+
 if __name__ == "__main__":
     unittest.main()
 
