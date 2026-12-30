@@ -430,9 +430,8 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
                 )
                 connection.commit()
                 connection.close()
-                with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
-                    with self.assertRaises(DockerRecoveryPreflightAuditError):
-                        journal.get(attempt_id)
+                with self.assertRaises(DockerRecoveryPreflightAuditError):
+                    SQLiteDockerRecoveryPreflightAuditJournal(db_path)
 
     def test_journal_rejects_malformed_typed_payload_even_with_matching_digest(self):
         import hashlib
@@ -466,9 +465,8 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
         connection.commit()
         connection.close()
 
-        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
-            with self.assertRaises(DockerRecoveryPreflightAuditError):
-                journal.get(attempt_id)
+        with self.assertRaises(DockerRecoveryPreflightAuditError):
+            SQLiteDockerRecoveryPreflightAuditJournal(db_path)
 
     def test_journal_insert_failure_rolls_back_and_reopen_preserves_committed_event(self):
         import sqlite3
@@ -840,6 +838,29 @@ with SQLiteDockerRecoveryPreflightAuditJournal(database):
             SQLiteDockerRecoveryPreflightAuditJournal(db_path)
 
         self.assertEqual(db_path.read_bytes(), damaged)
+
+    def test_journal_startup_fails_closed_on_corrupt_sqlite_btree_page(self):
+        import sqlite3
+
+        db_path = Path(self.temp.name) / "preflight-audit-corrupt-btree.sqlite"
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path):
+            pass
+
+        # Page one begins with the 100-byte database header. Its B-tree page
+        # header must identify a table leaf (0x0d) or interior page (0x05).
+        # Replacing that marker simulates physical page damage without changing
+        # the file length or relying on filesystem-level truncation.
+        damaged = bytearray(db_path.read_bytes())
+        self.assertGreater(len(damaged), 100)
+        self.assertIn(damaged[100], (0x05, 0x0D))
+        damaged[100] = 0x00
+        db_path.write_bytes(damaged)
+        persisted_bytes = db_path.read_bytes()
+
+        with self.assertRaises(DockerRecoveryPreflightAuditError):
+            SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+
+        self.assertEqual(db_path.read_bytes(), persisted_bytes)
 
     def test_journal_operations_fail_closed_after_close_and_close_is_idempotent(self):
         db_path = Path(self.temp.name) / "preflight-audit-closed.sqlite"
@@ -1385,17 +1406,37 @@ connection.commit()
             journal.reserve_attempt(attempt_id, self.scope.scope_digest, int(self.now.timestamp()))
 
         child = """
+import hashlib
+import json
 import os
 import sqlite3
 import sys
 connection = sqlite3.connect(sys.argv[1], timeout=10)
 connection.execute("PRAGMA synchronous=FULL")
 connection.execute("BEGIN IMMEDIATE")
+payload = {
+    "attempt_id": sys.argv[2],
+    "outcome": "rejected",
+    "daemon_id": "daemon-preflight",
+    "container_id": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "task_id": "task-preflight",
+    "worker_id": "worker-preflight",
+    "lease_generation": 1,
+    "worker_registration_generation": 1,
+    "plan_fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "scope_digest": sys.argv[3],
+    "approval_id": None,
+    "result": None,
+    "reason": "committed before crash",
+    "recorded_at": 2,
+}
+encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 cursor = connection.execute(
     "INSERT INTO docker_recovery_preflight_events "
     "(attempt_id,outcome,scope_digest,evidence_digest,event_json,reason,recorded_at) "
-    "VALUES(?, 'rejected', ?, ?, '{}', 'committed before crash', 2)",
-    (sys.argv[2], sys.argv[3], '1' * 64),
+    "VALUES(?, 'rejected', ?, ?, ?, 'committed before crash', 2)",
+    (sys.argv[2], sys.argv[3], digest, encoded),
 )
 connection.execute(
     "UPDATE docker_recovery_preflight_attempts "
@@ -1512,6 +1553,56 @@ os._exit(74)
             ).fetchone()
             self.assertEqual(row["state"], "in_progress")
             self.assertIsNone(reopened.get(attempt_id))
+
+    def test_startup_rejects_event_without_completed_attempt_reservation(self):
+        import sqlite3
+
+        db_path = Path(self.temp.name) / "preflight-event-with-incomplete-reservation.sqlite"
+        attempt_id = "9" * 32
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            journal.reserve_attempt(
+                attempt_id, self.scope.scope_digest, int(self.now.timestamp())
+            )
+            journal._db.execute(
+                "INSERT INTO docker_recovery_preflight_events "
+                "(attempt_id,outcome,scope_digest,evidence_digest,event_json,reason,recorded_at) "
+                "VALUES(?, 'rejected', ?, ?, '{}', 'injected inconsistency', 1)",
+                (attempt_id, self.scope.scope_digest, "a" * 64),
+            )
+            journal._db.commit()
+
+        with self.assertRaisesRegex(
+            DockerRecoveryPreflightAuditError,
+            "reservation state is inconsistent",
+        ):
+            SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+
+    def test_startup_rejects_malformed_attempt_reservation_rows(self):
+        import sqlite3
+
+        invalid_rows = (
+            ("unknown-state", "x" * 32, self.scope.scope_digest, "unknown", 1),
+            ("negative-timestamp", "y" * 32, self.scope.scope_digest, "in_progress", -1),
+            ("malformed-scope", "z" * 32, "not-a-digest", "in_progress", 1),
+        )
+        for name, attempt_id, scope_digest, state, reserved_at in invalid_rows:
+            with self.subTest(name=name):
+                db_path = Path(self.temp.name) / f"malformed-reservation-{name}.sqlite"
+                with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+                    journal._db.execute("PRAGMA ignore_check_constraints=ON")
+                    journal._db.execute(
+                        "INSERT INTO docker_recovery_preflight_attempts "
+                        "(attempt_id,scope_digest,state,reserved_at,completed_event_id) "
+                        "VALUES(?,?,?,?,NULL)",
+                        (attempt_id, scope_digest, state, reserved_at),
+                    )
+                    journal._db.commit()
+
+                with self.assertRaisesRegex(
+                    DockerRecoveryPreflightAuditError,
+                    "reservation state is inconsistent",
+                ):
+                    SQLiteDockerRecoveryPreflightAuditJournal(db_path)
 
     def test_successful_audited_preflight_completes_its_reservation(self):
         db_path = Path(self.temp.name) / "preflight-attempt-completed.sqlite"
