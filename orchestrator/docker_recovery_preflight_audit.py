@@ -209,23 +209,30 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                 "Existing preflight audit table has an incompatible definition."
             )
 
-        unique_attempt_index = False
-        for index in self._db.execute(
-            "PRAGMA index_list(docker_recovery_preflight_events)"
-        ).fetchall():
-            if index["unique"]:
-                names = [
+        def index_signatures(table_name: str) -> list[tuple]:
+            signatures = []
+            for index in self._db.execute(
+                f"PRAGMA index_list({table_name})"
+            ).fetchall():
+                columns = tuple(
                     row["name"] for row in self._db.execute(
-                        "SELECT name FROM pragma_index_info(?)",
+                        "SELECT name FROM pragma_index_info(?) ORDER BY seqno",
                         (index["name"],),
                     ).fetchall()
-                ]
-                if names == ["attempt_id"]:
-                    unique_attempt_index = True
-                    break
-        if not unique_attempt_index:
+                )
+                signatures.append((
+                    bool(index["unique"]),
+                    index["origin"],
+                    bool(index["partial"]),
+                    columns,
+                ))
+            return sorted(signatures)
+
+        if index_signatures("docker_recovery_preflight_events") != [
+            (True, "u", False, ("attempt_id",))
+        ]:
             raise DockerRecoveryPreflightAuditError(
-                "Existing preflight audit table must enforce unique attempt IDs."
+                "Existing preflight audit table has missing or unexpected indexes."
             )
 
         triggers = {
@@ -299,6 +306,13 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
         if reservation_sql != expected_reservation_sql:
             raise DockerRecoveryPreflightAuditError(
                 "Existing preflight attempt reservation table has an incompatible definition."
+            )
+
+        if index_signatures("docker_recovery_preflight_attempts") != [
+            (True, "pk", False, ("attempt_id",))
+        ]:
+            raise DockerRecoveryPreflightAuditError(
+                "Existing preflight attempt reservation table has missing or unexpected indexes."
             )
         reservation_triggers = {
             row["name"]: _normalize_schema_sql(row["sql"])
