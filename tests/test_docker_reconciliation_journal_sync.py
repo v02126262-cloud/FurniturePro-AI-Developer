@@ -160,8 +160,8 @@ class DockerReconciliationJournalSyncTests(unittest.TestCase):
     def test_completed_row_without_terminal_event_is_reported_as_conflict(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             identity = (
-                f"{self.candidate.task_id}\\0{self.candidate.worker_id}\\0"
-                f"{self.candidate.lease_generation}\\0"
+                f"{self.candidate.task_id}\0{self.candidate.worker_id}\0"
+                f"{self.candidate.lease_generation}\0"
                 f"{self.candidate.worker_registration_generation}"
             )
             execution_key = "docker-" + __import__("hashlib").sha256(
