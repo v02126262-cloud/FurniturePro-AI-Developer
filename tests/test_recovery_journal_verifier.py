@@ -65,6 +65,32 @@ class RecoveryJournalVerifierTests(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertIn("invalid_payload_json", {x["code"] for x in report["issues"]})
 
+    def test_noncanonical_duplicate_and_nonfinite_payloads_are_reported(self):
+        invalid_payloads = (
+            '{"worker_id":"worker-a","worker_id":"worker-b"}',
+            '{"value":NaN}',
+            '{"value":Infinity}',
+            '{ "worker_id" : "worker-a" }',
+            '{"value":"x"}' + (" " * 16_400),
+        )
+        for raw in invalid_payloads:
+            with self.subTest(payload_prefix=raw[:40]):
+                with SQLiteDockerRecoveryJournal(self.path) as journal:
+                    journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
+                with sqlite3.connect(self.path) as connection:
+                    connection.execute("DROP TRIGGER docker_recovery_events_no_update")
+                    connection.execute(
+                        "UPDATE docker_recovery_events SET payload_json=?", (raw,)
+                    )
+                report = verify_recovery_journal(self.path)
+                self.assertFalse(report["ok"])
+                self.assertIn(
+                    "invalid_payload_json", {issue["code"] for issue in report["issues"]}
+                )
+                self.path.unlink(missing_ok=True)
+                for suffix in ("-wal", "-shm"):
+                    Path(str(self.path) + suffix).unlink(missing_ok=True)
+
     def test_identity_mismatch_is_reported(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
