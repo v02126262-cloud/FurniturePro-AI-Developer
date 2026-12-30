@@ -582,6 +582,40 @@ os._exit(23)
             ).fetchone()[0]
             self.assertEqual(count, 1)
 
+    def test_concurrent_distinct_audit_attempts_are_all_durable(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        db_path = Path(self.temp.name) / "preflight-audit-distinct-concurrent.sqlite"
+        # Create and close the schema before racing independent writer connections.
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path):
+            pass
+
+        attempt_ids = [format(value, "032x") for value in range(101, 105)]
+        barrier = Barrier(len(attempt_ids))
+
+        def append(attempt_id):
+            with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+                barrier.wait(timeout=10)
+                return journal.record(
+                    attempt_id=attempt_id, plan=self.plan, assessment=self.assessment,
+                    outcome="rejected", now=self.now,
+                    reason=f"independent concurrent rejection {attempt_id[-2:]}",
+                )
+
+        with ThreadPoolExecutor(max_workers=len(attempt_ids)) as pool:
+            events = list(pool.map(append, attempt_ids))
+
+        self.assertEqual(len({event.event_id for event in events}), len(attempt_ids))
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            persisted = [journal.get(attempt_id) for attempt_id in attempt_ids]
+            self.assertTrue(all(event is not None for event in persisted))
+            self.assertEqual(len({event.evidence_digest for event in persisted}), len(attempt_ids))
+            count = journal._db.execute(
+                "SELECT COUNT(*) FROM docker_recovery_preflight_events"
+            ).fetchone()[0]
+            self.assertEqual(count, len(attempt_ids))
+
     def test_journal_rejects_in_memory_database_as_non_durable(self):
         with self.assertRaisesRegex(DockerRecoveryPreflightAuditError, "file-backed"):
             SQLiteDockerRecoveryPreflightAuditJournal(":memory:")
