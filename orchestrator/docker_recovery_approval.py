@@ -272,6 +272,7 @@ class SQLiteDockerRecoveryApprovalLedger:
                 BEFORE DELETE ON docker_recovery_approval_events
                 BEGIN SELECT RAISE(ABORT, 'Docker recovery approval ledger is append-only'); END
             """)
+            self._verify_schema()
             self._db.commit()
         except DockerRecoveryApprovalError:
             connection = getattr(self, "_db", None)
@@ -287,6 +288,80 @@ class SQLiteDockerRecoveryApprovalLedger:
             raise DockerRecoveryApprovalError(
                 f"Could not initialize Docker recovery approval ledger: {type(exc).__name__}"
             ) from exc
+
+
+    @staticmethod
+    def _normalize_schema_sql(sql: str | None) -> str:
+        return " ".join((sql or "").lower().split()).rstrip(";")
+
+    def _verify_schema(self) -> None:
+        """Reject same-named SQLite objects whose definitions were weakened."""
+        expected = {
+            "docker_recovery_approval_events": """
+                CREATE TABLE docker_recovery_approval_events (
+                    approval_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    scope_digest TEXT NOT NULL,
+                    daemon_id TEXT NOT NULL,
+                    container_id TEXT NOT NULL,
+                    task_id TEXT NOT NULL,
+                    worker_id TEXT NOT NULL,
+                    lease_generation INTEGER NOT NULL CHECK(lease_generation >= 1),
+                    worker_registration_generation INTEGER NOT NULL CHECK(worker_registration_generation >= 1),
+                    plan_fingerprint TEXT NOT NULL,
+                    container_state TEXT NOT NULL,
+                    action TEXT NOT NULL CHECK(action='stop_remove'),
+                    actor_id TEXT NOT NULL,
+                    approved INTEGER NOT NULL CHECK(approved IN (0,1)),
+                    decided_at INTEGER NOT NULL,
+                    expires_at INTEGER NOT NULL
+                )
+            """,
+            "docker_recovery_approval_consumptions": """
+                CREATE TABLE docker_recovery_approval_consumptions (
+                    approval_id INTEGER PRIMARY KEY,
+                    scope_digest TEXT NOT NULL,
+                    actor_id TEXT NOT NULL,
+                    consumed_at INTEGER NOT NULL
+                )
+            """,
+            "docker_recovery_approval_lookup_idx": """
+                CREATE INDEX docker_recovery_approval_lookup_idx
+                ON docker_recovery_approval_events(scope_digest,approval_id)
+            """,
+            "docker_recovery_consumptions_no_update": """
+                CREATE TRIGGER docker_recovery_consumptions_no_update
+                BEFORE UPDATE ON docker_recovery_approval_consumptions
+                BEGIN SELECT RAISE(ABORT, 'Docker recovery approval consumption is append-only'); END
+            """,
+            "docker_recovery_consumptions_no_delete": """
+                CREATE TRIGGER docker_recovery_consumptions_no_delete
+                BEFORE DELETE ON docker_recovery_approval_consumptions
+                BEGIN SELECT RAISE(ABORT, 'Docker recovery approval consumption is append-only'); END
+            """,
+            "docker_recovery_approval_no_update": """
+                CREATE TRIGGER docker_recovery_approval_no_update
+                BEFORE UPDATE ON docker_recovery_approval_events
+                BEGIN SELECT RAISE(ABORT, 'Docker recovery approval ledger is append-only'); END
+            """,
+            "docker_recovery_approval_no_delete": """
+                CREATE TRIGGER docker_recovery_approval_no_delete
+                BEFORE DELETE ON docker_recovery_approval_events
+                BEGIN SELECT RAISE(ABORT, 'Docker recovery approval ledger is append-only'); END
+            """,
+        }
+        rows = self._db.execute(
+            "SELECT name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+        ).fetchall()
+        actual = {row["name"]: row["sql"] for row in rows}
+        if set(actual) != set(expected):
+            raise DockerRecoveryApprovalError(
+                "Existing Docker recovery approval ledger has unexpected schema objects."
+            )
+        for name, expected_sql in expected.items():
+            if self._normalize_schema_sql(actual[name]) != self._normalize_schema_sql(expected_sql):
+                raise DockerRecoveryApprovalError(
+                    f"Existing Docker recovery approval ledger has an incompatible definition: {name}."
+                )
 
     def record_decision(
         self,
