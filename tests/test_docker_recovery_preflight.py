@@ -657,7 +657,7 @@ with SQLiteDockerRecoveryPreflightAuditJournal(database):
                 stderr=subprocess.PIPE,
                 text=True,
             )
-            for _ in range(2)
+            for index in range(2)
         ]
         results = [process.communicate(timeout=15) + (process.returncode,) for process in processes]
         self.assertEqual(
