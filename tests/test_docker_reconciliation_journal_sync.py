@@ -82,6 +82,68 @@ class DockerReconciliationJournalSyncTests(unittest.TestCase):
             self.assertEqual(second.recorded_candidates, ())
             self.assertEqual(second.recorded_rejections, ())
 
+    def test_changed_evidence_for_same_generation_is_reported_as_conflict(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            first = journal_docker_lease_reconciliation_plan(
+                journal, self.plan, worker_id="journal-worker", now_epoch=self.now_epoch,
+            )
+            self.assertEqual(len(first.recorded_candidates), 1)
+
+            changed_candidate = DockerLeaseCandidate(
+                **{**self.candidate.__dict__, "reason": "changed assessment"}
+            )
+            changed_plan = DockerLeaseReconciliationPlan(
+                daemon_id=self.plan.daemon_id, dry_run=True,
+                candidates=(changed_candidate,), rejected=(),
+                plan_fingerprint="d" * 64, actions=(),
+            )
+            replay = journal_docker_lease_reconciliation_plan(
+                journal, changed_plan, worker_id="journal-worker",
+                now_epoch=self.now_epoch + 1,
+            )
+
+            self.assertEqual(replay.skipped, ())
+            self.assertEqual(replay.blocked, (
+                "docker-" + __import__("hashlib").sha256(
+                    (
+                        f"{self.candidate.task_id}\\0{self.candidate.worker_id}\\0"
+                        f"{self.candidate.lease_generation}\\0"
+                        f"{self.candidate.worker_registration_generation}"
+                    ).encode("utf-8")
+                ).hexdigest(),
+            ))
+            events = journal.events(replay.blocked[0])
+            self.assertEqual(
+                [event.event_type for event in events],
+                ["reserved", "candidate_recorded", "completed"],
+            )
+            self.assertEqual(events[1].payload["reason"], self.candidate.reason)
+
+    def test_previously_blocked_execution_is_not_reported_as_successful_skip(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            identity = (
+                f"{self.candidate.task_id}\\0{self.candidate.worker_id}\\0"
+                f"{self.candidate.lease_generation}\\0"
+                f"{self.candidate.worker_registration_generation}"
+            )
+            execution_key = "docker-" + __import__("hashlib").sha256(
+                identity.encode("utf-8")
+            ).hexdigest()
+            claim = journal.claim(
+                execution_key, self.container_id, "journal-worker",
+                now_epoch=self.now_epoch,
+            )
+            journal.finish(
+                claim, outcome="blocked", now_epoch=self.now_epoch + 1,
+                reason="previous sync failure",
+            )
+            result = journal_docker_lease_reconciliation_plan(
+                journal, self.plan, worker_id="journal-worker",
+                now_epoch=self.now_epoch + 2,
+            )
+            self.assertEqual(result.skipped, ())
+            self.assertEqual(result.blocked, (execution_key,))
+
     def test_new_execution_generation_uses_a_distinct_journal_identity(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             journal_docker_lease_reconciliation_plan(
