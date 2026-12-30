@@ -496,6 +496,34 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
             self.assertEqual(recovered.evidence_digest, committed.evidence_digest)
             self.assertIsNone(reopened.get(rejected_attempt))
 
+    def test_wal_checkpoint_preserves_audit_events_after_reopen(self):
+        db_path = Path(self.temp.name) / "preflight-audit-checkpoint.sqlite"
+        attempt_ids = ("d" * 32, "e" * 32, "f" * 32)
+        digests = {}
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            for index, attempt_id in enumerate(attempt_ids):
+                event = journal.record(
+                    attempt_id=attempt_id,
+                    plan=self.plan,
+                    assessment=self.assessment,
+                    outcome="rejected",
+                    now=self.now,
+                    reason=f"checkpoint durability {index}",
+                )
+                digests[attempt_id] = event.evidence_digest
+
+            busy, _log_frames, _checkpointed_frames = journal._db.execute(
+                "PRAGMA wal_checkpoint(TRUNCATE)"
+            ).fetchone()
+            self.assertEqual(busy, 0)
+
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as reopened:
+            for index, attempt_id in enumerate(attempt_ids):
+                event = reopened.get(attempt_id)
+                self.assertIsNotNone(event)
+                self.assertEqual(event.evidence_digest, digests[attempt_id])
+                self.assertEqual(event.reason, f"checkpoint durability {index}")
+
     def test_journal_recovers_committed_wal_data_after_process_crash(self):
         import subprocess
         import sys
