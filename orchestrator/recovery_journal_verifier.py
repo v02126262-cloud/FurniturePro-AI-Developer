@@ -20,6 +20,42 @@ _EVENT_TYPES = {
 _REQUIRED_TABLES = {"docker_recovery_executions", "docker_recovery_events"}
 
 
+def _normalize_schema_sql(sql: str | None) -> str:
+    return " ".join((sql or "").lower().split()).rstrip(";")
+
+
+_EXPECTED_SCHEMA = {
+    "docker_recovery_executions": """CREATE TABLE docker_recovery_executions (
+        execution_id TEXT PRIMARY KEY,
+        container_id TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('reserved','completed','blocked')),
+        worker_id TEXT,
+        lease_until INTEGER,
+        generation INTEGER NOT NULL CHECK(generation >= 1),
+        updated_at INTEGER NOT NULL
+    )""",
+    "docker_recovery_events": """CREATE TABLE docker_recovery_events (
+        event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        execution_id TEXT NOT NULL,
+        container_id TEXT NOT NULL,
+        event_type TEXT NOT NULL CHECK(event_type IN
+            ('reserved','candidate_recorded','rejected_recorded',
+             'completed','blocked','lease_expired')),
+        payload_json TEXT NOT NULL,
+        occurred_at INTEGER NOT NULL
+    )""",
+    "idx_docker_recovery_events_execution": """CREATE INDEX idx_docker_recovery_events_execution
+        ON docker_recovery_events(execution_id, event_id)""",
+    "docker_recovery_events_no_update": """CREATE TRIGGER docker_recovery_events_no_update
+        BEFORE UPDATE ON docker_recovery_events
+        BEGIN SELECT RAISE(ABORT, 'recovery events are append-only'); END""",
+    "docker_recovery_events_no_delete": """CREATE TRIGGER docker_recovery_events_no_delete
+        BEFORE DELETE ON docker_recovery_events
+        BEGIN SELECT RAISE(ABORT, 'recovery events are append-only'); END""",
+}
+
+
 def _event_key(execution_id: str, generation: int, event_type: str) -> str:
     raw = f"{execution_id}:{generation}:{event_type}".encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
@@ -97,6 +133,23 @@ def verify_recovery_journal(
                 "integrity_check": integrity, "execution_count": 0,
                 "event_count": 0, "issues": issues, "truncated": False,
             }
+
+        schema_rows = connection.execute(
+            "SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+        ).fetchall()
+        actual_schema = {row["name"]: row["sql"] for row in schema_rows}
+        if set(actual_schema) != set(_EXPECTED_SCHEMA):
+            issues.append({
+                "code": "schema_object_set_mismatch",
+                "detail": "Journal schema objects do not match the required set.",
+            })
+        else:
+            for name, expected_sql in _EXPECTED_SCHEMA.items():
+                if _normalize_schema_sql(actual_schema[name]) != _normalize_schema_sql(expected_sql):
+                    issues.append({
+                        "code": "schema_definition_mismatch",
+                        "detail": name,
+                    })
 
         execution_count = connection.execute(
             "SELECT COUNT(*) FROM docker_recovery_executions"
