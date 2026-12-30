@@ -1,3 +1,4 @@
+import hashlib
 import sqlite3
 import tempfile
 import unittest
@@ -126,6 +127,24 @@ class RecoveryJournalVerifierTests(unittest.TestCase):
         report = verify_recovery_journal(self.path)
         self.assertFalse(report["ok"])
         self.assertIn("schema_object_set_mismatch", {x["code"] for x in report["issues"]})
+
+    def test_expired_current_generation_is_rejected_for_active_execution(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                "INSERT INTO docker_recovery_events "
+                "(idempotency_key,execution_id,container_id,event_type,payload_json,occurred_at) "
+                "VALUES(?,?,?,?,?,?)",
+                (
+                    hashlib.sha256(b"exec-a:1:lease_expired").hexdigest(),
+                    "exec-a", "a" * 64, "lease_expired",
+                    '{"generation":1,"previous_worker":"worker-a"}', 130,
+                ),
+            )
+        report = verify_recovery_journal(self.path)
+        self.assertFalse(report["ok"])
+        self.assertIn("expired_current_generation", {x["code"] for x in report["issues"]})
 
     def test_missing_current_reservation_is_reported(self):
         with SQLiteDockerRecoveryJournal(self.path):
