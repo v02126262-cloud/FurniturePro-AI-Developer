@@ -220,5 +220,29 @@ class DockerRecoveryApprovalLedgerTests(unittest.TestCase):
             SQLiteDockerRecoveryApprovalLedger(self.path)
 
 
+    def test_startup_closes_connection_when_existing_schema_is_damaged(self):
+        import sqlite3
+        from unittest.mock import patch
+        connections = []
+        real_connect = sqlite3.connect
+
+        def tracked_connect(*args, **kwargs):
+            connection = real_connect(*args, **kwargs)
+            connections.append(connection)
+            return connection
+
+        with SQLiteDockerRecoveryApprovalLedger(self.path) as ledger:
+            ledger._db.execute("DROP TRIGGER docker_recovery_approval_no_delete")
+            ledger._db.commit()
+
+        with patch("orchestrator.docker_recovery_approval.sqlite3.connect", side_effect=tracked_connect):
+            with self.assertRaises(DockerRecoveryApprovalError):
+                SQLiteDockerRecoveryApprovalLedger(self.path)
+
+        self.assertEqual(len(connections), 1)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            connections[0].execute("SELECT 1")
+
+
 if __name__ == "__main__":
     unittest.main()
