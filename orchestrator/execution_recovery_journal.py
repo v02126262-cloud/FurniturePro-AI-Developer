@@ -53,6 +53,17 @@ class RecoveryClaim:
 
 
 @dataclass(frozen=True)
+class RecoveryExecution:
+    execution_id: str
+    container_id: str
+    status: str
+    worker_id: str | None
+    lease_until: int | None
+    generation: int
+    updated_at: int
+
+
+@dataclass(frozen=True)
 class RecoveryEvent:
     event_id: int
     idempotency_key: str
@@ -497,6 +508,34 @@ class SQLiteDockerRecoveryJournal:
                 "Persisted recovery event payload is not canonical JSON."
             )
         return payload
+
+    def get_execution(self, execution_id: str) -> RecoveryExecution | None:
+        """Read one validated execution row without mutating journal state."""
+        if not isinstance(execution_id, str) or not _EXECUTION_ID.fullmatch(execution_id):
+            raise RecoveryJournalError("Invalid execution ID.")
+        try:
+            row = self._db.execute(
+                "SELECT * FROM docker_recovery_executions WHERE execution_id=?",
+                (execution_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            self._validate_persisted_execution(row)
+            return RecoveryExecution(
+                execution_id=row["execution_id"],
+                container_id=row["container_id"],
+                status=row["status"],
+                worker_id=row["worker_id"],
+                lease_until=row["lease_until"],
+                generation=row["generation"],
+                updated_at=row["updated_at"],
+            )
+        except RecoveryJournalError:
+            raise
+        except sqlite3.Error as exc:
+            raise RecoveryJournalError(
+                f"Could not inspect recovery execution: {type(exc).__name__}"
+            ) from exc
 
     def events(self, execution_id: str) -> tuple[RecoveryEvent, ...]:
         if not isinstance(execution_id, str) or not _EXECUTION_ID.fullmatch(execution_id):
