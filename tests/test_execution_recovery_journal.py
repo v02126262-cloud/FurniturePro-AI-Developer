@@ -202,5 +202,56 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
             connections[0].execute("SELECT 1")
 
 
+
+    def test_startup_rejects_same_named_but_weakened_append_only_trigger(self):
+        with SQLiteDockerRecoveryJournal(self.path):
+            pass
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER docker_recovery_events_no_update")
+            connection.execute("""
+                CREATE TRIGGER docker_recovery_events_no_update
+                BEFORE UPDATE ON docker_recovery_events
+                WHEN NEW.payload_json = OLD.payload_json
+                BEGIN SELECT RAISE(ABORT, 'recovery events are append-only'); END
+            """)
+
+        with self.assertRaisesRegex(RecoveryJournalError, "incompatible definition"):
+            SQLiteDockerRecoveryJournal(self.path)
+
+    def test_startup_rejects_same_named_but_weakened_table_constraint(self):
+        with SQLiteDockerRecoveryJournal(self.path):
+            pass
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TABLE docker_recovery_events")
+            connection.execute("""
+                CREATE TABLE docker_recovery_events (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    idempotency_key TEXT NOT NULL UNIQUE,
+                    execution_id TEXT NOT NULL,
+                    container_id TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    occurred_at INTEGER NOT NULL
+                )
+            """)
+            connection.execute("""
+                CREATE INDEX idx_docker_recovery_events_execution
+                ON docker_recovery_events(execution_id, event_id)
+            """)
+            connection.execute("""
+                CREATE TRIGGER docker_recovery_events_no_update
+                BEFORE UPDATE ON docker_recovery_events
+                BEGIN SELECT RAISE(ABORT, 'recovery events are append-only'); END
+            """)
+            connection.execute("""
+                CREATE TRIGGER docker_recovery_events_no_delete
+                BEFORE DELETE ON docker_recovery_events
+                BEGIN SELECT RAISE(ABORT, 'recovery events are append-only'); END
+            """)
+
+        with self.assertRaisesRegex(RecoveryJournalError, "incompatible definition"):
+            SQLiteDockerRecoveryJournal(self.path)
+
+
 if __name__ == "__main__":
     unittest.main()

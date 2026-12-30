@@ -181,6 +181,24 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                 time.sleep(min(0.05, remaining))
 
     def _verify_schema(self) -> None:
+        expected_objects = {
+            "docker_recovery_preflight_events",
+            "docker_recovery_preflight_attempts",
+            "docker_recovery_preflight_no_update",
+            "docker_recovery_preflight_no_delete",
+            "docker_recovery_preflight_attempts_no_delete",
+            "docker_recovery_preflight_attempts_transition",
+        }
+        actual_objects = {
+            row["name"] for row in self._db.execute(
+                "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        }
+        if actual_objects != expected_objects:
+            raise DockerRecoveryPreflightAuditError(
+                "Existing preflight audit database has unexpected or missing schema objects; unexpected or missing triggers are also rejected."
+            )
+
         expected_columns = {
             "event_id", "attempt_id", "outcome", "scope_digest",
             "evidence_digest", "event_json", "reason", "recorded_at",

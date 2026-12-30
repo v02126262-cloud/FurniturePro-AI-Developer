@@ -136,6 +136,7 @@ class SQLiteDockerRecoveryJournal:
                 BEFORE DELETE ON docker_recovery_events
                 BEGIN SELECT RAISE(ABORT, 'recovery events are append-only'); END
             """)
+            self._verify_schema()
             self._db.commit()
         except RecoveryJournalError:
             connection = getattr(self, "_db", None)
@@ -151,6 +152,67 @@ class SQLiteDockerRecoveryJournal:
             raise RecoveryJournalError(
                 f"Could not initialize recovery journal: {type(exc).__name__}"
             ) from exc
+
+
+    @staticmethod
+    def _normalize_schema_sql(sql: str | None) -> str:
+        return " ".join((sql or "").lower().split()).rstrip(";")
+
+    def _verify_schema(self) -> None:
+        """Reject same-named SQLite objects whose definitions were weakened."""
+        expected = {
+            "docker_recovery_executions": """
+                CREATE TABLE docker_recovery_executions (
+                    execution_id TEXT PRIMARY KEY,
+                    container_id TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('reserved','completed','blocked')),
+                    worker_id TEXT,
+                    lease_until INTEGER,
+                    generation INTEGER NOT NULL CHECK(generation >= 1),
+                    updated_at INTEGER NOT NULL
+                )
+            """,
+            "docker_recovery_events": """
+                CREATE TABLE docker_recovery_events (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    idempotency_key TEXT NOT NULL UNIQUE,
+                    execution_id TEXT NOT NULL,
+                    container_id TEXT NOT NULL,
+                    event_type TEXT NOT NULL CHECK(event_type IN
+                        ('reserved','candidate_recorded','rejected_recorded',
+                         'completed','blocked','lease_expired')),
+                    payload_json TEXT NOT NULL,
+                    occurred_at INTEGER NOT NULL
+                )
+            """,
+            "idx_docker_recovery_events_execution": """
+                CREATE INDEX idx_docker_recovery_events_execution
+                ON docker_recovery_events(execution_id, event_id)
+            """,
+            "docker_recovery_events_no_update": """
+                CREATE TRIGGER docker_recovery_events_no_update
+                BEFORE UPDATE ON docker_recovery_events
+                BEGIN SELECT RAISE(ABORT, 'recovery events are append-only'); END
+            """,
+            "docker_recovery_events_no_delete": """
+                CREATE TRIGGER docker_recovery_events_no_delete
+                BEFORE DELETE ON docker_recovery_events
+                BEGIN SELECT RAISE(ABORT, 'recovery events are append-only'); END
+            """,
+        }
+        rows = self._db.execute(
+            "SELECT name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+        ).fetchall()
+        actual = {row["name"]: row["sql"] for row in rows}
+        if set(actual) != set(expected):
+            raise RecoveryJournalError(
+                "Existing Docker recovery journal has unexpected schema objects."
+            )
+        for name, expected_sql in expected.items():
+            if self._normalize_schema_sql(actual[name]) != self._normalize_schema_sql(expected_sql):
+                raise RecoveryJournalError(
+                    f"Existing Docker recovery journal has an incompatible definition: {name}."
+                )
 
     @staticmethod
     def _validate(execution_id: str, container_id: str, worker_id: str) -> None:
