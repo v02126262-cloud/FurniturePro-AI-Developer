@@ -1216,6 +1216,42 @@ with SQLiteDockerRecoveryPreflightAuditJournal(database):
         with self.assertRaises(DockerRecoveryPreflightAuditError):
             SQLiteDockerRecoveryPreflightAuditJournal(db_path)
 
+    def test_startup_rejects_unexpected_event_table_trigger(self):
+        import sqlite3
+
+        db_path = Path(self.temp.name) / "preflight-unexpected-event-trigger.sqlite"
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path):
+            pass
+        connection = sqlite3.connect(db_path)
+        try:
+            connection.execute(
+                "CREATE TRIGGER unexpected_event_trigger AFTER INSERT "
+                "ON docker_recovery_preflight_events BEGIN SELECT 1; END"
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        with self.assertRaises(DockerRecoveryPreflightAuditError):
+            SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+
+    def test_startup_rejects_unexpected_reservation_table_trigger(self):
+        import sqlite3
+
+        db_path = Path(self.temp.name) / "preflight-unexpected-reservation-trigger.sqlite"
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path):
+            pass
+        connection = sqlite3.connect(db_path)
+        try:
+            connection.execute(
+                "CREATE TRIGGER unexpected_reservation_trigger AFTER INSERT "
+                "ON docker_recovery_preflight_attempts BEGIN SELECT 1; END"
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        with self.assertRaises(DockerRecoveryPreflightAuditError):
+            SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+
     def test_startup_rejects_weakened_event_table_check(self):
         import sqlite3
 
@@ -1282,6 +1318,12 @@ connection.commit()
             capture_output=True, text=True, timeout=15,
         )
         self.assertEqual(completed.returncode, 73, completed.stderr)
+        cleanup = sqlite3.connect(db_path)
+        try:
+            cleanup.execute("DROP TRIGGER crash_during_reservation_completion")
+            cleanup.commit()
+        finally:
+            cleanup.close()
         with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
             self.assertIsNone(journal.get(attempt_id))
             reservation = journal._db.execute(
