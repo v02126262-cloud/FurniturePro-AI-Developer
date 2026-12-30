@@ -258,3 +258,41 @@ All regression cases use local SQLite fixtures and typed local provider-failure 
 **Fenced single-host lease/heartbeat/retry/completion race coverage:** PASS for the tested transaction orderings and deterministic SQLite fixtures.  
 **Production acceptance:** NOT COMPLETE. This evidence does not establish multi-host SQLite safety, sustained contention/load behavior, or platform-native process containment outside the documented Linux boundary. Stacked PR review/integration, post-integration CI, operational backup/restore drills and deployment-environment validation remain outstanding. No changes to main or deployment were made.
 
+## Addendum: Worker Fleet presence lifecycle and persisted-row integrity
+
+**Addendum date:** 2026-12-30  
+**Implementation:** PRs #186–#190, stacked on the Worker Fleet heartbeat/lifecycle branch.  
+**Latest verified evidence:** PR #190 head `b04922d`, CI run `52856685202` — SUCCESS; 929 unit tests passed in 10.295s.
+
+### Lifecycle and fencing hardening
+
+The recent changes strengthen several failure boundaries in the process-presence registry:
+
+- Heartbeat shutdown now reports a SQLite connection-close failure instead of silently treating cleanup as successful. A prior heartbeat error remains the primary failure.
+- Registration tokens reject malformed worker IDs, booleans, non-integer or out-of-range generations, and invalid timezone offsets.
+- Registry initialization closes an opened SQLite connection when schema setup or validation fails.
+- Existing `worker_presence` schemas are checked against the exact required table definition; unexpected user-created indexes and triggers fail closed.
+- Persisted presence rows are validated before they influence registration, capacity, heartbeat, stop, stale marking, or listing. Fractional/corrupted generations are rejected rather than coerced with `int()`.
+- Row validation is independent of the connection's default `sqlite3.Row` factory; the regression suite also exercises a tuple-returning connection.
+
+### Regression evidence
+
+| Scenario | Evidence | Result |
+|---|---|---|
+| Heartbeat connection-close failure is surfaced | PR #186 lifecycle regression | Pass |
+| Registration token validation and generation exhaustion | PR #187 | Pass |
+| Initialization failure closes the opened connection | PR #188 | Pass |
+| Altered schema and unexpected mutation trigger are rejected | PR #189 | Pass |
+| Corrupted persisted generation fails closed across read/write paths | PR #190 | Pass |
+| Connection row-factory change does not break registry transitions | PR #190 | Pass |
+
+PR #190 initially exposed a row-shape assumption in the validation helper: a tuple-returning connection caused lookups by column name to fail. The helper was corrected to normalize the fixed `SELECT *` column order before applying validation. The updated head passed the complete 929-test suite.
+
+### Remaining boundaries
+
+- This is deterministic local SQLite evidence, not a multi-host coordination guarantee or sustained production contention/load test.
+- Worker presence remains distinct from task lease ownership; queue lease generation remains authoritative for task claims and writes.
+- The registry schema is intentionally strict. Existing registries with a different schema require an explicit migration plan; this change does not silently rewrite them.
+- Production acceptance still requires full stacked-PR integration, post-integration CI, operational backup/restore drills, and deployment-environment validation.
+- PRs #186–#190 remain Draft and unmerged. No `main` changes or deployment were performed.
+
