@@ -1107,6 +1107,43 @@ with SQLiteDockerRecoveryPreflightAuditJournal(database):
             self.assertEqual(reservation["state"], "completed")
             self.assertEqual(reservation["completed_event_id"], event.event_id)
 
+    def test_event_and_reservation_completion_roll_back_together(self):
+        db_path = Path(self.temp.name) / "preflight-event-reservation-atomicity.sqlite"
+        attempt_id = "f" * 32
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            journal.reserve_attempt(attempt_id, self.scope.scope_digest, int(self.now.timestamp()))
+            journal._db.execute(
+                "CREATE TRIGGER reject_reservation_completion "
+                "BEFORE UPDATE ON docker_recovery_preflight_attempts "
+                "BEGIN SELECT RAISE(ABORT, 'injected completion failure'); END"
+            )
+            with self.assertRaises(DockerRecoveryPreflightAuditError):
+                journal.record(
+                    attempt_id=attempt_id, plan=self.plan, assessment=self.assessment,
+                    outcome="rejected", now=self.now, reason="injected test rejection",
+                )
+            self.assertIsNone(journal.get(attempt_id))
+            reservation = journal._db.execute(
+                "SELECT state,completed_event_id FROM docker_recovery_preflight_attempts "
+                "WHERE attempt_id=?",
+                (attempt_id,),
+            ).fetchone()
+            self.assertEqual(reservation["state"], "in_progress")
+            self.assertIsNone(reservation["completed_event_id"])
+
+    def test_startup_rejects_missing_attempt_reservation_transition_guard(self):
+        db_path = Path(self.temp.name) / "preflight-attempt-reservation-schema-guard.sqlite"
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            pass
+        connection = sqlite3.connect(db_path)
+        try:
+            connection.execute("DROP TRIGGER docker_recovery_preflight_attempts_transition")
+            connection.commit()
+        finally:
+            connection.close()
+        with self.assertRaises(DockerRecoveryPreflightAuditError):
+            SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+
     def test_attempt_reservations_cannot_be_deleted_or_forged_completed(self):
         db_path = Path(self.temp.name) / "preflight-attempt-reservation-guards.sqlite"
         attempt_id = "e" * 32
