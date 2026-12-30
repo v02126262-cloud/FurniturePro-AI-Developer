@@ -191,23 +191,22 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
             "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
             ("docker_recovery_preflight_events",),
         ).fetchone()
-        table_sql = "".join(
-            ch for ch in ((table["sql"] or "").lower() if table else "")
-            if not ch.isspace() and ch not in '"`[]'
-        )
-        if "event_idintegerprimarykeyautoincrement" not in table_sql:
-            raise DockerRecoveryPreflightAuditError(
-                "Existing preflight audit table is missing its autoincrement primary key."
+        table_sql = _normalize_schema_sql(table["sql"] if table else None)
+        expected_event_sql = _normalize_schema_sql("""
+            CREATE TABLE docker_recovery_preflight_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                attempt_id TEXT NOT NULL UNIQUE CHECK(length(attempt_id)=32),
+                outcome TEXT NOT NULL CHECK(outcome IN ('success','rejected')),
+                scope_digest TEXT NOT NULL CHECK(length(scope_digest)=64),
+                evidence_digest TEXT NOT NULL CHECK(length(evidence_digest)=64),
+                event_json TEXT NOT NULL,
+                reason TEXT,
+                recorded_at INTEGER NOT NULL
             )
-        required_checks = (
-            r"check\(length\(attempt_id\)=32\)",
-            r"check\(outcomein\('success','rejected'\)\)",
-            r"check\(length\(scope_digest\)=64\)",
-            r"check\(length\(evidence_digest\)=64\)",
-        )
-        if any(re.search(pattern, table_sql) is None for pattern in required_checks):
+        """)
+        if table_sql != expected_event_sql:
             raise DockerRecoveryPreflightAuditError(
-                "Existing preflight audit table is missing required integrity checks."
+                "Existing preflight audit table has an incompatible definition."
             )
 
         unique_attempt_index = False
