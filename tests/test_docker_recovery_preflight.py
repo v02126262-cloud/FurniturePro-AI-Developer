@@ -1152,6 +1152,46 @@ with SQLiteDockerRecoveryPreflightAuditJournal(database):
             self.assertEqual(reservation["state"], "in_progress")
             self.assertIsNone(reservation["completed_event_id"])
 
+    def test_startup_does_not_recreate_missing_attempt_reservation_transition_guard(self):
+        import sqlite3
+
+        db_path = Path(self.temp.name) / "preflight-missing-attempt-transition.sqlite"
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path):
+            pass
+        connection = sqlite3.connect(db_path)
+        try:
+            connection.execute("DROP TRIGGER docker_recovery_preflight_attempts_transition")
+            connection.commit()
+        finally:
+            connection.close()
+
+        with self.assertRaisesRegex(
+            DockerRecoveryPreflightAuditError,
+            "unexpected or missing triggers",
+        ):
+            SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+
+    def test_startup_rejects_existing_database_with_all_journal_tables_removed(self):
+        import sqlite3
+
+        db_path = Path(self.temp.name) / "preflight-all-journal-tables-removed.sqlite"
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path):
+            pass
+
+        connection = sqlite3.connect(db_path)
+        try:
+            connection.execute("DROP TABLE docker_recovery_preflight_attempts")
+            connection.execute("DROP TABLE docker_recovery_preflight_events")
+            connection.commit()
+        finally:
+            connection.close()
+
+        with self.assertRaisesRegex(
+            DockerRecoveryPreflightAuditError,
+            "no journal schema",
+        ):
+            SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+
     def test_startup_rejects_missing_attempt_reservation_transition_guard(self):
         import sqlite3
 
@@ -1642,6 +1682,24 @@ os._exit(74)
                 "SET completed_event_id=999999 WHERE attempt_id=?",
                 (attempt_id,),
             )
+            connection.execute("""
+                CREATE TRIGGER docker_recovery_preflight_attempts_transition
+                BEFORE UPDATE ON docker_recovery_preflight_attempts
+                WHEN OLD.attempt_id != NEW.attempt_id
+                  OR OLD.scope_digest != NEW.scope_digest
+                  OR OLD.reserved_at != NEW.reserved_at
+                  OR OLD.state != 'in_progress'
+                  OR NEW.state != 'completed'
+                  OR OLD.completed_event_id IS NOT NULL
+                  OR NEW.completed_event_id IS NULL
+                  OR NOT EXISTS (
+                      SELECT 1 FROM docker_recovery_preflight_events
+                      WHERE event_id=NEW.completed_event_id
+                        AND attempt_id=OLD.attempt_id
+                        AND scope_digest=OLD.scope_digest
+                  )
+                BEGIN SELECT RAISE(ABORT, 'Invalid Docker recovery preflight attempt transition'); END
+            """)
             connection.commit()
         finally:
             connection.close()
@@ -1678,6 +1736,24 @@ os._exit(74)
                 "SET state='completed', completed_event_id=? WHERE attempt_id=?",
                 (foreign_event.event_id, attempt_id),
             )
+            connection.execute("""
+                CREATE TRIGGER docker_recovery_preflight_attempts_transition
+                BEFORE UPDATE ON docker_recovery_preflight_attempts
+                WHEN OLD.attempt_id != NEW.attempt_id
+                  OR OLD.scope_digest != NEW.scope_digest
+                  OR OLD.reserved_at != NEW.reserved_at
+                  OR OLD.state != 'in_progress'
+                  OR NEW.state != 'completed'
+                  OR OLD.completed_event_id IS NOT NULL
+                  OR NEW.completed_event_id IS NULL
+                  OR NOT EXISTS (
+                      SELECT 1 FROM docker_recovery_preflight_events
+                      WHERE event_id=NEW.completed_event_id
+                        AND attempt_id=OLD.attempt_id
+                        AND scope_digest=OLD.scope_digest
+                  )
+                BEGIN SELECT RAISE(ABORT, 'Invalid Docker recovery preflight attempt transition'); END
+            """)
             connection.commit()
         finally:
             connection.close()

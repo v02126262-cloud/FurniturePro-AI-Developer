@@ -60,6 +60,10 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                 "The Docker recovery preflight audit journal requires a durable file-backed database."
             )
         try:
+            database_path = Path(db_path)
+            preexisting_nonempty_file = (
+                database_path.exists() and database_path.stat().st_size > 0
+            )
             self._db = sqlite3.connect(str(db_path), timeout=10)
             self._db.row_factory = sqlite3.Row
             self._db.execute("PRAGMA busy_timeout=10000")
@@ -74,54 +78,68 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                 raise DockerRecoveryPreflightAuditError(
                     "The Docker recovery preflight audit database must use FULL synchronous durability."
                 )
-            self._db.executescript("""
-                CREATE TABLE IF NOT EXISTS docker_recovery_preflight_events (
-                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    attempt_id TEXT NOT NULL UNIQUE CHECK(length(attempt_id)=32),
-                    outcome TEXT NOT NULL CHECK(outcome IN ('success','rejected')),
-                    scope_digest TEXT NOT NULL CHECK(length(scope_digest)=64),
-                    evidence_digest TEXT NOT NULL CHECK(length(evidence_digest)=64),
-                    event_json TEXT NOT NULL,
-                    reason TEXT,
-                    recorded_at INTEGER NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS docker_recovery_preflight_attempts (
-                    attempt_id TEXT PRIMARY KEY CHECK(length(attempt_id)=32),
-                    scope_digest TEXT NOT NULL CHECK(length(scope_digest)=64),
-                    state TEXT NOT NULL CHECK(state IN ('in_progress','completed')),
-                    reserved_at INTEGER NOT NULL,
-                    completed_event_id INTEGER,
-                    CHECK(
-                        (state='in_progress' AND completed_event_id IS NULL)
-                        OR (state='completed' AND completed_event_id IS NOT NULL)
-                    )
-                );
-                CREATE TRIGGER IF NOT EXISTS docker_recovery_preflight_no_update
-                BEFORE UPDATE ON docker_recovery_preflight_events
-                BEGIN SELECT RAISE(ABORT, 'Docker recovery preflight journal is append-only'); END;
-                CREATE TRIGGER IF NOT EXISTS docker_recovery_preflight_no_delete
-                BEFORE DELETE ON docker_recovery_preflight_events
-                BEGIN SELECT RAISE(ABORT, 'Docker recovery preflight journal is append-only'); END;
-                CREATE TRIGGER IF NOT EXISTS docker_recovery_preflight_attempts_no_delete
-                BEFORE DELETE ON docker_recovery_preflight_attempts
-                BEGIN SELECT RAISE(ABORT, 'Docker recovery preflight attempt reservations cannot be deleted'); END;
-                CREATE TRIGGER IF NOT EXISTS docker_recovery_preflight_attempts_transition
-                BEFORE UPDATE ON docker_recovery_preflight_attempts
-                WHEN OLD.attempt_id != NEW.attempt_id
-                  OR OLD.scope_digest != NEW.scope_digest
-                  OR OLD.reserved_at != NEW.reserved_at
-                  OR OLD.state != 'in_progress'
-                  OR NEW.state != 'completed'
-                  OR OLD.completed_event_id IS NOT NULL
-                  OR NEW.completed_event_id IS NULL
-                  OR NOT EXISTS (
-                      SELECT 1 FROM docker_recovery_preflight_events
-                      WHERE event_id=NEW.completed_event_id
-                        AND attempt_id=OLD.attempt_id
-                        AND scope_digest=OLD.scope_digest
-                  )
-                BEGIN SELECT RAISE(ABORT, 'Invalid Docker recovery preflight attempt transition'); END;
-            """)
+            # Serialize first-open initialization across independent processes.
+            # The lock must cover both the emptiness check and every DDL statement;
+            # otherwise a second opener can observe a partially initialized schema.
+            self._db.execute("BEGIN IMMEDIATE")
+            existing_schema_object = self._db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' LIMIT 1"
+            ).fetchone()
+            if existing_schema_object is None and preexisting_nonempty_file:
+                raise DockerRecoveryPreflightAuditError(
+                    "Existing Docker recovery preflight database has no journal schema."
+                )
+            if existing_schema_object is None:
+                statements = (
+                    """CREATE TABLE docker_recovery_preflight_events (
+                        event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        attempt_id TEXT NOT NULL UNIQUE CHECK(length(attempt_id)=32),
+                        outcome TEXT NOT NULL CHECK(outcome IN ('success','rejected')),
+                        scope_digest TEXT NOT NULL CHECK(length(scope_digest)=64),
+                        evidence_digest TEXT NOT NULL CHECK(length(evidence_digest)=64),
+                        event_json TEXT NOT NULL,
+                        reason TEXT,
+                        recorded_at INTEGER NOT NULL
+                    )""",
+                    """CREATE TABLE docker_recovery_preflight_attempts (
+                        attempt_id TEXT PRIMARY KEY CHECK(length(attempt_id)=32),
+                        scope_digest TEXT NOT NULL CHECK(length(scope_digest)=64),
+                        state TEXT NOT NULL CHECK(state IN ('in_progress','completed')),
+                        reserved_at INTEGER NOT NULL,
+                        completed_event_id INTEGER,
+                        CHECK(
+                            (state='in_progress' AND completed_event_id IS NULL)
+                            OR (state='completed' AND completed_event_id IS NOT NULL)
+                        )
+                    )""",
+                    """CREATE TRIGGER docker_recovery_preflight_no_update
+                    BEFORE UPDATE ON docker_recovery_preflight_events
+                    BEGIN SELECT RAISE(ABORT, 'Docker recovery preflight journal is append-only'); END""",
+                    """CREATE TRIGGER docker_recovery_preflight_no_delete
+                    BEFORE DELETE ON docker_recovery_preflight_events
+                    BEGIN SELECT RAISE(ABORT, 'Docker recovery preflight journal is append-only'); END""",
+                    """CREATE TRIGGER docker_recovery_preflight_attempts_no_delete
+                    BEFORE DELETE ON docker_recovery_preflight_attempts
+                    BEGIN SELECT RAISE(ABORT, 'Docker recovery preflight attempt reservations cannot be deleted'); END""",
+                    """CREATE TRIGGER docker_recovery_preflight_attempts_transition
+                    BEFORE UPDATE ON docker_recovery_preflight_attempts
+                    WHEN OLD.attempt_id != NEW.attempt_id
+                      OR OLD.scope_digest != NEW.scope_digest
+                      OR OLD.reserved_at != NEW.reserved_at
+                      OR OLD.state != 'in_progress'
+                      OR NEW.state != 'completed'
+                      OR OLD.completed_event_id IS NOT NULL
+                      OR NEW.completed_event_id IS NULL
+                      OR NOT EXISTS (
+                          SELECT 1 FROM docker_recovery_preflight_events
+                          WHERE event_id=NEW.completed_event_id
+                            AND attempt_id=OLD.attempt_id
+                            AND scope_digest=OLD.scope_digest
+                      )
+                    BEGIN SELECT RAISE(ABORT, 'Invalid Docker recovery preflight attempt transition'); END""",
+                )
+                for statement in statements:
+                    self._db.execute(statement)
             self._db.commit()
             self._verify_schema()
             # Run SQLite's full physical/index integrity audit after the journal's
