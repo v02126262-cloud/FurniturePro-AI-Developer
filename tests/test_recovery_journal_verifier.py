@@ -29,6 +29,34 @@ class RecoveryJournalVerifierTests(unittest.TestCase):
         self.assertEqual(report["event_count"], 3)
         self.assertEqual(report["issues"], [])
 
+    def test_explicit_null_candidate_generation_is_rejected(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
+            journal.record(
+                claim, "candidate_recorded", payload={"candidate": True, "generation": None},
+                now_epoch=101,
+            )
+        report = verify_recovery_journal(self.path)
+        self.assertFalse(report["ok"])
+        self.assertIn("evidence_generation_mismatch", {x["code"] for x in report["issues"]})
+
+    def test_candidate_idempotency_key_is_checked_without_payload_generation(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
+            journal.record(
+                claim, "candidate_recorded", payload={"candidate": True}, now_epoch=101,
+            )
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER docker_recovery_events_no_update")
+            connection.execute(
+                "UPDATE docker_recovery_events SET idempotency_key=? "
+                "WHERE event_type='candidate_recorded'",
+                ("0" * 64,),
+            )
+        report = verify_recovery_journal(self.path)
+        self.assertFalse(report["ok"])
+        self.assertIn("idempotency_key_mismatch", {x["code"] for x in report["issues"]})
+
     def test_invalid_active_worker_id_is_reported(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
