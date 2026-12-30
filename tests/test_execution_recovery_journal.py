@@ -253,5 +253,26 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
             SQLiteDockerRecoveryJournal(self.path)
 
 
+    def test_events_rejects_malformed_persisted_json(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            journal._db.execute("DROP TRIGGER docker_recovery_events_no_update")
+            journal._db.execute(
+                "UPDATE docker_recovery_events SET payload_json='not-json'"
+            )
+            with self.assertRaisesRegex(RecoveryJournalError, "malformed"):
+                journal.events(self.execution)
+
+    def test_events_rejects_non_object_persisted_json(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            journal._db.execute("DROP TRIGGER docker_recovery_events_no_update")
+            journal._db.execute(
+                "UPDATE docker_recovery_events SET payload_json='[]'"
+            )
+            with self.assertRaisesRegex(RecoveryJournalError, "JSON object"):
+                journal.events(self.execution)
+
+
 if __name__ == "__main__":
     unittest.main()
