@@ -466,5 +466,26 @@ os._exit(23)
                 journal.claim(self.execution, self.container, "worker-b", now_epoch=500)
 
 
+    def test_claim_rejects_corrupted_persisted_worker_id(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            journal._db.execute(
+                "UPDATE docker_recovery_executions SET worker_id='invalid worker' WHERE execution_id=?",
+                (self.execution,),
+            )
+            with self.assertRaisesRegex(RecoveryJournalError, "lease state is invalid"):
+                journal.claim(self.execution, self.container, "worker-b", now_epoch=500)
+
+    def test_claim_rejects_negative_persisted_lease_timestamp(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+            journal._db.execute(
+                "UPDATE docker_recovery_executions SET lease_until=-1 WHERE execution_id=?",
+                (self.execution,),
+            )
+            with self.assertRaisesRegex(RecoveryJournalError, "lease state is invalid"):
+                journal.claim(self.execution, self.container, "worker-b", now_epoch=500)
+
+
 if __name__ == "__main__":
     unittest.main()
