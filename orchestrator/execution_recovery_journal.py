@@ -409,8 +409,30 @@ class SQLiteDockerRecoveryJournal:
     @staticmethod
     def _decode_event_payload(raw: str) -> Mapping[str, object]:
         """Validate persisted event JSON before exposing it to callers."""
+        if not isinstance(raw, str):
+            raise RecoveryJournalError("Persisted recovery event payload is not text.")
         try:
-            payload = json.loads(raw)
+            if len(raw.encode("utf-8")) > 16_384:
+                raise RecoveryJournalError(
+                    "Persisted recovery event payload exceeds the 16 KiB limit."
+                )
+
+            def reject_duplicate_keys(pairs):
+                result = {}
+                for key, value in pairs:
+                    if key in result:
+                        raise ValueError("duplicate JSON object key")
+                    result[key] = value
+                return result
+
+            def reject_nonstandard_constant(value):
+                raise ValueError(f"non-standard JSON constant: {value}")
+
+            payload = json.loads(
+                raw,
+                object_pairs_hook=reject_duplicate_keys,
+                parse_constant=reject_nonstandard_constant,
+            )
             if not isinstance(payload, dict):
                 raise RecoveryJournalError(
                     "Persisted recovery event payload must be a JSON object."
@@ -421,7 +443,7 @@ class SQLiteDockerRecoveryJournal:
             )
         except RecoveryJournalError:
             raise
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, UnicodeError, RecursionError) as exc:
             raise RecoveryJournalError(
                 "Persisted recovery event payload is malformed."
             ) from exc
