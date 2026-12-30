@@ -204,6 +204,36 @@ def journal_docker_lease_reconciliation_plan(
                 now_epoch=now_epoch, lease_seconds=lease_seconds,
             )
             if claim is None:
+                # A missing claim can mean an active reservation, a completed
+                # replay, or a previously blocked execution. Distinguish them
+                # from the append-only evidence instead of treating every case
+                # as an idempotent success.
+                history = journal.events(execution_key)
+                if not history:
+                    blocked.append(execution_key)
+                    continue
+                terminal = history[-1].event_type
+                if terminal == "blocked":
+                    blocked.append(execution_key)
+                    continue
+                if terminal == "completed":
+                    matching_evidence = next(
+                        (event for event in reversed(history)
+                         if event.event_type == event_type),
+                        None,
+                    )
+                    if (matching_evidence is not None
+                            and matching_evidence.container_id == container_id
+                            and matching_evidence.payload == payload):
+                        skipped.append(execution_key)
+                    else:
+                        # Same generation identity but different evidence is
+                        # a conflict, not a harmless replay. Preserve the
+                        # original journal and surface the conflict.
+                        blocked.append(execution_key)
+                    continue
+                # Another writer still owns a live reservation. Do not write
+                # concurrently and do not claim that its work is complete.
                 skipped.append(execution_key)
                 continue
             journal.record(claim, event_type, payload=payload, now_epoch=now_epoch)
