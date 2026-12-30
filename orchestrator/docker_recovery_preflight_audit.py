@@ -60,6 +60,10 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                 "The Docker recovery preflight audit journal requires a durable file-backed database."
             )
         try:
+            database_path = Path(db_path)
+            preexisting_nonempty_file = (
+                database_path.exists() and database_path.stat().st_size > 0
+            )
             self._db = sqlite3.connect(str(db_path), timeout=10)
             self._db.row_factory = sqlite3.Row
             self._db.execute("PRAGMA busy_timeout=10000")
@@ -78,11 +82,14 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
             # The lock must cover both the emptiness check and every DDL statement;
             # otherwise a second opener can observe a partially initialized schema.
             self._db.execute("BEGIN IMMEDIATE")
-            existing_user_table = self._db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' "
-                "AND name NOT LIKE 'sqlite_%' LIMIT 1"
+            existing_schema_object = self._db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' LIMIT 1"
             ).fetchone()
-            if existing_user_table is None:
+            if existing_schema_object is None and preexisting_nonempty_file:
+                raise DockerRecoveryPreflightAuditError(
+                    "Existing Docker recovery preflight database has no journal schema."
+                )
+            if existing_schema_object is None:
                 statements = (
                     """CREATE TABLE docker_recovery_preflight_events (
                         event_id INTEGER PRIMARY KEY AUTOINCREMENT,
