@@ -1155,21 +1155,20 @@ with SQLiteDockerRecoveryPreflightAuditJournal(database):
     def test_startup_rejects_missing_attempt_reservation_transition_guard(self):
         import sqlite3
 
-        db_path = Path(self.temp.name) / "preflight-attempt-reservation-schema-guard.sqlite"
-        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+        db_path = Path(self.temp.name) / "preflight-missing-attempt-transition.sqlite"
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path):
             pass
         connection = sqlite3.connect(db_path)
         try:
             connection.execute("DROP TRIGGER docker_recovery_preflight_attempts_transition")
-            connection.execute(
-                "CREATE TRIGGER docker_recovery_preflight_attempts_transition "
-                "BEFORE UPDATE ON docker_recovery_preflight_attempts "
-                "BEGIN SELECT 1; END"
-            )
             connection.commit()
         finally:
             connection.close()
-        with self.assertRaises(DockerRecoveryPreflightAuditError):
+
+        with self.assertRaisesRegex(
+            DockerRecoveryPreflightAuditError,
+            "unexpected or missing triggers",
+        ):
             SQLiteDockerRecoveryPreflightAuditJournal(db_path)
 
     def test_startup_rejects_weakened_reservation_transition_guard(self):
