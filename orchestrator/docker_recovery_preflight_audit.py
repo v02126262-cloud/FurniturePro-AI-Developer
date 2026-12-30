@@ -356,6 +356,28 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
                     "Preflight attempt reservation trigger is missing or incompatible."
                 )
 
+        inconsistent_reservations = self._db.execute("""
+            SELECT a.attempt_id
+            FROM docker_recovery_preflight_attempts AS a
+            LEFT JOIN docker_recovery_preflight_events AS e
+              ON e.attempt_id = a.attempt_id
+            WHERE
+                (a.state = 'in_progress' AND e.event_id IS NOT NULL)
+                OR (
+                    a.state = 'completed'
+                    AND (
+                        e.event_id IS NULL
+                        OR a.completed_event_id != e.event_id
+                        OR a.scope_digest != e.scope_digest
+                    )
+                )
+            LIMIT 1
+        """).fetchone()
+        if inconsistent_reservations is not None:
+            raise DockerRecoveryPreflightAuditError(
+                "Preflight attempt reservation state is inconsistent with its durable audit event."
+            )
+
     def reserve_attempt(self, attempt_id: str, scope_digest: str, reserved_at: int) -> None:
         """Durably claim an attempt ID before any Docker inspection or approval use.
 
