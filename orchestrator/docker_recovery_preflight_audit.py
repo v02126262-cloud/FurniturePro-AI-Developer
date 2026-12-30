@@ -63,6 +63,14 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
             self._db = sqlite3.connect(str(db_path), timeout=10)
             self._db.row_factory = sqlite3.Row
             self._db.execute("PRAGMA busy_timeout=10000")
+            # Check the existing database before changing journal mode or creating
+            # schema objects. quick_check is not sufficient here: it skips some
+            # UNIQUE/index consistency checks that matter to this append-only log.
+            integrity_rows = self._db.execute("PRAGMA integrity_check").fetchall()
+            if len(integrity_rows) != 1 or integrity_rows[0][0] != "ok":
+                raise DockerRecoveryPreflightAuditError(
+                    "The Docker recovery preflight audit database failed SQLite integrity validation."
+                )
             journal_mode = self._enable_wal_mode()
             if str(journal_mode).lower() != "wal":
                 raise DockerRecoveryPreflightAuditError(
