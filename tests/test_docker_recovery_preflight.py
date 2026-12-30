@@ -524,6 +524,60 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
                 self.assertEqual(event.evidence_digest, digests[attempt_id])
                 self.assertEqual(event.reason, f"checkpoint durability {index}")
 
+    def test_wal_checkpoint_waits_for_reader_snapshot_before_truncating(self):
+        db_path = Path(self.temp.name) / "preflight-audit-checkpoint-reader.sqlite"
+        first_attempt = "a" * 32
+        second_attempt = "b" * 32
+
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as setup:
+            first = setup.record(
+                attempt_id=first_attempt,
+                plan=self.plan,
+                assessment=self.assessment,
+                outcome="rejected",
+                now=self.now,
+                reason="before reader snapshot",
+            )
+
+        reader = SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+        try:
+            reader._db.execute("BEGIN")
+            snapshot_count = reader._db.execute(
+                "SELECT COUNT(*) FROM docker_recovery_preflight_events"
+            ).fetchone()[0]
+            self.assertEqual(snapshot_count, 1)
+
+            with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as writer:
+                second = writer.record(
+                    attempt_id=second_attempt,
+                    plan=self.plan,
+                    assessment=self.assessment,
+                    outcome="rejected",
+                    now=self.now,
+                    reason="committed after reader snapshot",
+                )
+
+            busy, _log_frames, _checkpointed_frames = reader._db.execute(
+                "PRAGMA wal_checkpoint(TRUNCATE)"
+            ).fetchone()
+            self.assertEqual(busy, 1)
+
+            # Once the old snapshot is released, a truncating checkpoint can
+            # complete and both committed records remain readable.
+            reader._db.commit()
+            busy, _log_frames, _checkpointed_frames = reader._db.execute(
+                "PRAGMA wal_checkpoint(TRUNCATE)"
+            ).fetchone()
+            self.assertEqual(busy, 0)
+        finally:
+            if reader._db.in_transaction:
+                reader._db.rollback()
+            reader.close()
+
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as reopened:
+            self.assertEqual(reopened.get(first_attempt).evidence_digest, first.evidence_digest)
+            self.assertEqual(reopened.get(second_attempt).evidence_digest, second.evidence_digest)
+
     def test_journal_recovers_committed_wal_data_after_process_crash(self):
         import subprocess
         import sys
