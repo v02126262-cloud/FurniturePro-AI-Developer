@@ -516,6 +516,27 @@ class WorkerFleetTests(unittest.TestCase):
         self.assertTrue(registry_closed.is_set())
         self.assertFalse(heartbeat._thread.is_alive())
 
+    def test_initialization_failure_closes_open_sqlite_connection(self):
+        closed = threading.Event()
+
+        class FailingConnection:
+            row_factory = None
+
+            def execute(self, statement, parameters=()):
+                raise sqlite3.OperationalError("simulated schema initialization failure")
+
+            def close(self):
+                closed.set()
+
+        with patch(
+            "orchestrator.worker_fleet.sqlite3.connect",
+            return_value=FailingConnection(),
+        ):
+            with self.assertRaises(WorkerFleetError):
+                SQLiteWorkerFleet(self.db, stale_after_seconds=30)
+
+        self.assertTrue(closed.is_set())
+
     def test_invalid_global_capacity_is_rejected(self):
         with self.assertRaises(WorkerFleetError):
             self.fleet.register("worker-a", max_active_workers=True)
