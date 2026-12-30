@@ -1152,7 +1152,6 @@ with SQLiteDockerRecoveryPreflightAuditJournal(database):
             SQLiteDockerRecoveryPreflightAuditJournal(db_path)
 
     def test_process_crash_during_completion_rolls_back_event_and_reservation(self):
-        import sqlite3
         import subprocess
         import sys
 
