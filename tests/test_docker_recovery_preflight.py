@@ -1513,6 +1513,28 @@ os._exit(74)
             self.assertEqual(row["state"], "in_progress")
             self.assertIsNone(reopened.get(attempt_id))
 
+    def test_startup_rejects_event_without_completed_attempt_reservation(self):
+        import sqlite3
+
+        db_path = Path(self.temp.name) / "preflight-event-with-incomplete-reservation.sqlite"
+        attempt_id = "9" * 32
+        with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
+            journal.reserve_attempt(
+                attempt_id, self.scope.scope_digest, int(self.now.timestamp())
+            )
+            journal._db.execute(
+                "INSERT INTO docker_recovery_preflight_events "
+                "(attempt_id,outcome,scope_digest,evidence_digest,event_json,reason,recorded_at) "
+                "VALUES(?, 'rejected', ?, ?, '{}', 'injected inconsistency', 1)",
+                (attempt_id, self.scope.scope_digest, "a" * 64),
+            )
+
+        with self.assertRaisesRegex(
+            DockerRecoveryPreflightAuditError,
+            "reservation state is inconsistent",
+        ):
+            SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+
     def test_successful_audited_preflight_completes_its_reservation(self):
         db_path = Path(self.temp.name) / "preflight-attempt-completed.sqlite"
         attempt_id = "c" * 32
