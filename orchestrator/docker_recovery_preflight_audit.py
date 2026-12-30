@@ -381,9 +381,10 @@ class SQLiteDockerRecoveryPreflightAuditJournal:
         # Validate every persisted payload before allowing this journal to be used.
         # Per-event validation in get() alone would let a corrupt older row coexist
         # with new writes after a process restart.
-        for event_row in self._db.execute(
+        event_rows = self._db.execute(
             "SELECT * FROM docker_recovery_preflight_events ORDER BY event_id"
-        ).fetchall():
+        )
+        for event_row in event_rows:
             self._event(event_row)
 
     def reserve_attempt(self, attempt_id: str, scope_digest: str, reserved_at: int) -> None:
