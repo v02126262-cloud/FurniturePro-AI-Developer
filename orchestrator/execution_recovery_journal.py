@@ -17,6 +17,7 @@ from typing import Mapping
 _EXECUTION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _CONTAINER_ID = re.compile(r"^[0-9a-f]{64}$")
 _WORKER_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+_MAX_SQLITE_INTEGER = (1 << 63) - 1
 
 def _enable_wal_with_retry(connection: sqlite3.Connection, *, timeout_seconds: float = 10.0) -> None:
     """Retry SQLite's brief lock window while concurrent connections enable WAL."""
@@ -290,10 +291,12 @@ class SQLiteDockerRecoveryJournal:
         now_epoch: int, lease_seconds: int = 300,
     ) -> RecoveryClaim | None:
         self._validate(execution_id, container_id, worker_id)
-        if isinstance(now_epoch, bool) or not isinstance(now_epoch, int) or now_epoch < 0:
-            raise RecoveryJournalError("now_epoch must be a non-negative integer.")
+        if isinstance(now_epoch, bool) or not isinstance(now_epoch, int) or not 0 <= now_epoch <= _MAX_SQLITE_INTEGER:
+            raise RecoveryJournalError("now_epoch must be a non-negative SQLite INTEGER.")
         if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int) or not 30 <= lease_seconds <= 3600:
             raise RecoveryJournalError("lease_seconds must be between 30 and 3600.")
+        if now_epoch > _MAX_SQLITE_INTEGER - lease_seconds:
+            raise RecoveryJournalError("now_epoch plus lease_seconds exceeds SQLite INTEGER range.")
         try:
             self._db.execute("BEGIN IMMEDIATE")
             row = self._db.execute(
@@ -385,8 +388,8 @@ class SQLiteDockerRecoveryJournal:
     ) -> bool:
         if outcome not in ("completed", "blocked"):
             raise RecoveryJournalError("Outcome must be completed or blocked.")
-        if isinstance(now_epoch, bool) or not isinstance(now_epoch, int) or now_epoch < 0:
-            raise RecoveryJournalError("now_epoch must be a non-negative integer.")
+        if isinstance(now_epoch, bool) or not isinstance(now_epoch, int) or not 0 <= now_epoch <= _MAX_SQLITE_INTEGER:
+            raise RecoveryJournalError("now_epoch must be a non-negative SQLite INTEGER.")
         self._validate(claim.execution_id, claim.container_id, claim.worker_id)
         if not isinstance(reason, str) or len(reason) > 500:
             raise RecoveryJournalError("Reason must be a string of at most 500 characters.")
@@ -431,8 +434,8 @@ class SQLiteDockerRecoveryJournal:
             raise RecoveryJournalError(f"Could not finish recovery execution: {type(exc).__name__}") from exc
 
     def _assert_live_claim(self, claim: RecoveryClaim, now_epoch: int) -> None:
-        if isinstance(now_epoch, bool) or not isinstance(now_epoch, int) or now_epoch < 0:
-            raise RecoveryJournalError("now_epoch must be a non-negative integer.")
+        if isinstance(now_epoch, bool) or not isinstance(now_epoch, int) or not 0 <= now_epoch <= _MAX_SQLITE_INTEGER:
+            raise RecoveryJournalError("now_epoch must be a non-negative SQLite INTEGER.")
         row = self._db.execute(
             "SELECT worker_id,lease_until,generation,status,container_id FROM docker_recovery_executions WHERE execution_id=?",
             (claim.execution_id,),
