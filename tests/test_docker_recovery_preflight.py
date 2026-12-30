@@ -1260,17 +1260,19 @@ os._exit(74)
             )
 
     def test_attempt_reservations_cannot_be_deleted_or_forged_completed(self):
+        import sqlite3
+
         db_path = Path(self.temp.name) / "preflight-attempt-reservation-guards.sqlite"
         attempt_id = "e" * 32
         with SQLiteDockerRecoveryPreflightAuditJournal(db_path) as journal:
             journal.reserve_attempt(attempt_id, self.scope.scope_digest, int(self.now.timestamp()))
-            with self.assertRaises(Exception):
+            with self.assertRaises(sqlite3.IntegrityError):
                 journal._db.execute(
                     "DELETE FROM docker_recovery_preflight_attempts WHERE attempt_id=?",
                     (attempt_id,),
                 )
             journal._db.rollback()
-            with self.assertRaises(Exception):
+            with self.assertRaises(sqlite3.IntegrityError):
                 journal._db.execute(
                     "UPDATE docker_recovery_preflight_attempts "
                     "SET state='completed', completed_event_id=999 WHERE attempt_id=?",
