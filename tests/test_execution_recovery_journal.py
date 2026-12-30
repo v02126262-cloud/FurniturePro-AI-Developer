@@ -1,4 +1,6 @@
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -110,6 +112,55 @@ class SQLiteDockerRecoveryJournalTests(unittest.TestCase):
                 connection.execute("UPDATE docker_recovery_events SET payload_json='{}'")
             with self.assertRaises(sqlite3.IntegrityError):
                 connection.execute("DELETE FROM docker_recovery_events")
+
+    def test_uncommitted_wal_transaction_is_rolled_back_after_process_crash(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+
+        crash_script = """
+import os
+import sqlite3
+import sys
+
+connection = sqlite3.connect(sys.argv[1], timeout=10)
+connection.execute("PRAGMA busy_timeout=10000")
+connection.execute("BEGIN IMMEDIATE")
+connection.execute(
+    "UPDATE docker_recovery_executions "
+    "SET status='completed', worker_id=NULL, lease_until=NULL "
+    "WHERE execution_id='exec-001'"
+)
+connection.execute(
+    "INSERT INTO docker_recovery_events "
+    "(idempotency_key, execution_id, container_id, event_type, payload_json, occurred_at) "
+    "VALUES ('crash-uncommitted-event', 'exec-001', ?, 'completed', '{}', 102)",
+    ("a" * 64,),
+)
+os._exit(23)
+"""
+        crashed = subprocess.run(
+            [sys.executable, "-c", crash_script, str(self.path)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(crashed.returncode, 23, crashed.stderr)
+
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            status = journal._db.execute(
+                "SELECT status FROM docker_recovery_executions WHERE execution_id=?",
+                (self.execution,),
+            ).fetchone()["status"]
+            self.assertEqual(status, "reserved")
+            self.assertEqual(
+                [event.event_type for event in journal.events(self.execution)],
+                ["reserved"],
+            )
+            self.assertEqual(
+                journal._db.execute("PRAGMA integrity_check").fetchone()[0],
+                "ok",
+            )
 
     def test_event_payload_size_is_bounded_and_transaction_rolls_back(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
