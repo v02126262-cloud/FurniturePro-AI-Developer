@@ -60,7 +60,10 @@ def schema_descriptor(connection: sqlite3.Connection) -> dict:
         "user_version": connection.execute("PRAGMA user_version").fetchone()[0],
         "application_id": connection.execute("PRAGMA application_id").fetchone()[0],
     }
-    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=list)
+    # Materialize sqlite3.Row objects as JSON-native lists before returning
+    # the descriptor; the same plain payload is hashed and printed.
+    payload = json.loads(json.dumps(payload, sort_keys=True, default=list))
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return {
         "sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
         "descriptor": payload,
