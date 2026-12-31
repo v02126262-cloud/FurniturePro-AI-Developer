@@ -305,10 +305,19 @@ class SQLiteDockerCreateObservationJournal:
             not isinstance(cid, str) or not _CONTAINER_ID.fullmatch(cid) for cid in ids
         ) or len(set(ids)) != len(ids):
             raise DockerCreateObservationError("Persisted candidate evidence is invalid.")
+        complete = row["inventory_complete"] == 1
+        if row["status"] == "matched" and not (complete and len(ids) == 1):
+            raise DockerCreateObservationError(
+                "Persisted matched observation has inconsistent inventory evidence."
+            )
+        if row["status"] == "not_found" and not (complete and not ids):
+            raise DockerCreateObservationError(
+                "Persisted not-found observation has inconsistent inventory evidence."
+            )
         evidence = {
             "observation_id": row["observation_id"], "attempt_id": row["attempt_id"],
             "status": row["status"], "candidate_ids": ids,
-            "inventory_complete": bool(row["inventory_complete"]),
+            "inventory_complete": complete,
             "observed_daemon_id": row["observed_daemon_id"],
             "observed_at": row["observed_at"], "source": row["source"],
             "reason": row["reason"],
