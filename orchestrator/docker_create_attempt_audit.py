@@ -114,19 +114,12 @@ def audit_docker_recovery_journals(
 
     try:
         issues: list[DockerJournalAuditIssue] = []
-        intent_rows = base._db.execute(
-            "SELECT attempt_id FROM docker_create_attempts ORDER BY attempt_id"
-        ).fetchall()
-        resolution_rows = base._db.execute(
-            "SELECT attempt_id FROM docker_create_attempt_resolutions ORDER BY attempt_id"
-        ).fetchall()
-        observation_rows = observations._db.execute(
-            "SELECT * FROM docker_create_attempt_observations ORDER BY observed_at, observation_id"
-        ).fetchall()
+        intent_ids = base.list_intent_ids_for_audit()
+        resolution_ids = base.list_resolution_ids_for_audit()
+        observation_entries = observations.read_all_for_audit()
 
         intents: dict[str, object] = {}
-        for row in intent_rows:
-            attempt_id = row["attempt_id"]
+        for attempt_id in intent_ids:
             try:
                 intent = base.get_intent(attempt_id)
                 if intent is None:
@@ -140,8 +133,7 @@ def audit_docker_recovery_journals(
                 ))
 
         resolutions: set[str] = set()
-        for row in resolution_rows:
-            attempt_id = row["attempt_id"]
+        for attempt_id in resolution_ids:
             if not isinstance(attempt_id, str):
                 issues.append(DockerJournalAuditIssue(
                     "corrupt_resolution", "<invalid>", "Invalid attempt ID"
@@ -160,11 +152,11 @@ def audit_docker_recovery_journals(
 
         valid_observation_attempts: set[str] = set()
         valid_observation_count = 0
-        for row in observation_rows:
-            raw_attempt_id = row["attempt_id"]
+        for raw_attempt_id, item, validation_error in observation_entries:
             attempt_id = raw_attempt_id if isinstance(raw_attempt_id, str) else "<invalid>"
             try:
-                item = observations._from_row(row)
+                if item is None:
+                    raise DockerCreateObservationError(validation_error or "Invalid observation.")
                 valid_observation_count += 1
                 valid_observation_attempts.add(item.attempt_id)
                 intent = intents.get(item.attempt_id)
@@ -190,8 +182,8 @@ def audit_docker_recovery_journals(
             ))
 
         return DockerJournalAuditReport(
-            intent_count=len(intent_rows),
-            resolution_count=len(resolution_rows),
+            intent_count=len(intent_ids),
+            resolution_count=len(resolution_ids),
             observation_count=valid_observation_count,
             issues=tuple(issues),
         )
