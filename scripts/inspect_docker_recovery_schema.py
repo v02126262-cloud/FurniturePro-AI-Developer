@@ -149,6 +149,19 @@ def verify_semantic_schema_differences() -> dict:
             "CREATE INDEX item_value_idx ON item(value)",
             "CREATE TRIGGER item_no_delete BEFORE DELETE ON item BEGIN SELECT RAISE(ABORT, 'immutable'); END",
         ),
+        "view": (
+            "CREATE TABLE item (id INTEGER PRIMARY KEY, value TEXT NOT NULL)",
+            "CREATE INDEX item_value_idx ON item(value)",
+            "CREATE VIEW item_values AS SELECT value FROM item",
+        ),
+        "generated_column": (
+            "CREATE TABLE item (id INTEGER PRIMARY KEY, value TEXT NOT NULL, value_length INTEGER GENERATED ALWAYS AS (length(value)) STORED)",
+            "CREATE INDEX item_value_idx ON item(value)",
+        ),
+        "table_unique_constraint": (
+            "CREATE TABLE item (id INTEGER PRIMARY KEY, value TEXT NOT NULL UNIQUE)",
+            "CREATE INDEX item_value_idx ON item(value)",
+        ),
     }
     fingerprints = {}
     for name, statements in variants.items():
