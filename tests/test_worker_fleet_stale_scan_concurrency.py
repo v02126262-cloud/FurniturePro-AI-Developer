@@ -12,15 +12,16 @@ class WorkerFleetStaleScanConcurrencyTests(unittest.TestCase):
     def test_heartbeat_cannot_commit_between_stale_scan_and_transition(self):
         with tempfile.TemporaryDirectory() as directory:
             database = str(Path(directory) / "fleet.sqlite3")
-            scanner = SQLiteWorkerFleet(database, stale_after_seconds=30)
-            heartbeater = SQLiteWorkerFleet(database, stale_after_seconds=30)
             now = datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc)
-            registration = scanner.register("worker-race", now=now)
-            scanner._connection.execute(
+
+            setup = SQLiteWorkerFleet(database, stale_after_seconds=30)
+            registration = setup.register("worker-race", now=now)
+            setup._connection.execute(
                 "UPDATE worker_presence SET last_seen_at=? WHERE worker_id=?",
                 ((now - timedelta(seconds=31)).isoformat(), registration.worker_id),
             )
-            scanner._connection.commit()
+            setup._connection.commit()
+            setup.close()
 
             scan_paused = threading.Event()
             allow_scan_to_finish = threading.Event()
@@ -29,22 +30,34 @@ class WorkerFleetStaleScanConcurrencyTests(unittest.TestCase):
             outcomes = {}
 
             def pause_after_write_reservation(statement):
-                # sqlite trace callbacks run after BEGIN IMMEDIATE has acquired
-                # the write reservation and before mark_stale performs its read.
+                # The callback runs synchronously on the scanner thread, after
+                # BEGIN IMMEDIATE obtains its write reservation and before the
+                # stale scan reads worker_presence.
                 if statement.strip().upper() == "BEGIN IMMEDIATE":
                     scan_paused.set()
-                    if not allow_scan_to_finish.wait(5):
+                    if not allow_scan_to_finish.wait(10):
                         raise AssertionError("test did not release paused stale scan")
 
             def run_stale_scan():
+                scanner = None
                 try:
+                    # SQLite connections are thread-affine by default. Create
+                    # and use this connection entirely inside its owning thread.
+                    scanner = SQLiteWorkerFleet(database, stale_after_seconds=30)
+                    scanner._connection.set_trace_callback(pause_after_write_reservation)
                     outcomes["stale_count"] = scanner.mark_stale(now=now)
-                except Exception as exc:  # captured for assertion in the test thread
+                except Exception as exc:
                     outcomes["stale_error"] = exc
+                finally:
+                    if scanner is not None:
+                        scanner.close()
 
             def run_heartbeat():
-                heartbeat_started.set()
+                heartbeater = None
                 try:
+                    # The heartbeat connection also belongs to this thread.
+                    heartbeater = SQLiteWorkerFleet(database, stale_after_seconds=30)
+                    heartbeat_started.set()
                     heartbeater.heartbeat(
                         registration, now=now + timedelta(seconds=1)
                     )
@@ -54,13 +67,18 @@ class WorkerFleetStaleScanConcurrencyTests(unittest.TestCase):
                 except Exception as exc:
                     outcomes["heartbeat_error"] = exc
                 finally:
+                    if heartbeater is not None:
+                        heartbeater.close()
                     heartbeat_finished.set()
 
+            stale_thread = threading.Thread(target=run_stale_scan)
+            heartbeat_thread = None
             try:
-                scanner._connection.set_trace_callback(pause_after_write_reservation)
-                stale_thread = threading.Thread(target=run_stale_scan)
                 stale_thread.start()
-                self.assertTrue(scan_paused.wait(5), "stale scan did not acquire its write reservation")
+                self.assertTrue(
+                    scan_paused.wait(5),
+                    "stale scan did not acquire its write reservation",
+                )
 
                 heartbeat_thread = threading.Thread(target=run_heartbeat)
                 heartbeat_thread.start()
@@ -71,8 +89,8 @@ class WorkerFleetStaleScanConcurrencyTests(unittest.TestCase):
                 )
 
                 allow_scan_to_finish.set()
-                stale_thread.join(5)
-                heartbeat_thread.join(5)
+                stale_thread.join(10)
+                heartbeat_thread.join(10)
 
                 self.assertFalse(stale_thread.is_alive(), "stale scan thread leaked")
                 self.assertFalse(heartbeat_thread.is_alive(), "heartbeat thread leaked")
@@ -80,13 +98,18 @@ class WorkerFleetStaleScanConcurrencyTests(unittest.TestCase):
                 self.assertNotIn("heartbeat_error", outcomes)
                 self.assertEqual(outcomes.get("stale_count"), 1)
                 self.assertEqual(outcomes.get("heartbeat"), "rejected")
-                persisted = scanner.list_workers(now=now)[0]
-                self.assertEqual(persisted.state, "stale")
+
+                verifier = SQLiteWorkerFleet(database, stale_after_seconds=30)
+                try:
+                    persisted = verifier.list_workers(now=now)[0]
+                    self.assertEqual(persisted.state, "stale")
+                finally:
+                    verifier.close()
             finally:
                 allow_scan_to_finish.set()
-                scanner._connection.set_trace_callback(None)
-                scanner.close()
-                heartbeater.close()
+                stale_thread.join(10)
+                if heartbeat_thread is not None:
+                    heartbeat_thread.join(10)
 
 
 if __name__ == "__main__":
