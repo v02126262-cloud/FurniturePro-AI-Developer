@@ -13,9 +13,10 @@ from typing import Protocol
 
 from .docker_sandbox import DockerSandboxInvocation, docker_invocation_fingerprint
 from .docker_create_attempt_journal import (
-    DockerCreateIntent, SQLiteDockerCreateAttemptJournal,
+    DockerCreateIntent, DockerCreateResolution, SQLiteDockerCreateAttemptJournal,
 )
 from .docker_create_attempt_recovery import resolve_docker_create_attempt
+from .docker_inventory_adapter import DockerInventoryProbe
 from .process_supervisor import ProcessResult, supervise_process
 from .process_supervisor import ProcessHandle
 from .subprocess_adapter import PosixSubprocessLauncher
@@ -36,7 +37,7 @@ class DockerContainerTimeout(DockerLifecycleError):
 class DockerCreateRecoveryRequired(DockerLifecycleError):
     """A create timeout was reconciled to durable read-only evidence."""
 
-    def __init__(self, resolution):
+    def __init__(self, resolution: DockerCreateResolution):
         self.resolution = resolution
         super().__init__(
             "Docker create timed out; recovery evidence was persisted with status "
@@ -86,7 +87,7 @@ def execute_docker_container(
     cleanup_timeout_seconds: float = 10.0,
     create_attempt_journal: SQLiteDockerCreateAttemptJournal | None = None,
     create_attempt_intent: DockerCreateIntent | None = None,
-    create_attempt_recovery_probe=None,
+    create_attempt_recovery_probe: DockerInventoryProbe | None = None,
     create_attempt_recovery_now_epoch: int | None = None,
     clock=time.monotonic,
 ) -> DockerContainerReport:
