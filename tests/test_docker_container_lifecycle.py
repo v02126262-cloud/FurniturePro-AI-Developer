@@ -66,6 +66,23 @@ class DockerCliBackendTests(unittest.TestCase):
         ))
 
     @patch("orchestrator.docker_container_lifecycle.supervise_process")
+    def test_every_lifecycle_operation_rejects_noncanonical_ids_before_cli(self, supervise):
+        operations = (
+            lambda value: self.backend.start(value, 5),
+            lambda value: self.backend.wait(value, 5),
+            lambda value: self.backend.logs(value, 5, 1024),
+            lambda value: self.backend.stop(value, 5),
+            lambda value: self.backend.remove(value, 5),
+        )
+        invalid_ids = ("--help", "container-name", "a" * 63, "A" * 64, None, 7)
+        for operation in operations:
+            for container_id in invalid_ids:
+                with self.subTest(operation=operation, container_id=container_id):
+                    with self.assertRaises(DockerLifecycleError):
+                        operation(container_id)
+        supervise.assert_not_called()
+
+    @patch("orchestrator.docker_container_lifecycle.supervise_process")
     def test_logs_preserves_bounded_partial_output_after_output_limit(self, supervise):
         expected = ProcessResult(-15, b"partial", b"", 7, False, True, True)
         supervise.return_value = expected
