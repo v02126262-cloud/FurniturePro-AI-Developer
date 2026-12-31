@@ -174,6 +174,36 @@ class SQLiteDockerCreateAttemptJournal:
                     raise DockerCreateAttemptError(
                         f"Create-attempt journal table definition is invalid: {table}."
                     )
+            required_table_fragments = {
+                "docker_create_attempts": (
+                    "check(lease_generation >= 1)",
+                    "check(worker_registration_generation >= 1)",
+                ),
+                "docker_create_attempt_resolutions": (
+                    "references docker_create_attempts(attempt_id)",
+                    "check(status in ('matched','not_found','ambiguous'))",
+                    "check(inventory_complete in (0,1))",
+                ),
+            }
+            table_sql = {r["name"]: r["sql"] for r in self._db.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type='table'"
+            )}
+            for name, fragments in required_table_fragments.items():
+                sql = " ".join((table_sql.get(name) or "").lower().split())
+                if any(fragment not in sql for fragment in fragments):
+                    raise DockerCreateAttemptError(
+                        f"Create-attempt journal constraints are invalid: {name}."
+                    )
+            foreign_keys = tuple(
+                (row["table"], row["from"], row["to"])
+                for row in self._db.execute(
+                    "PRAGMA foreign_key_list(docker_create_attempt_resolutions)"
+                )
+            )
+            if foreign_keys != (("docker_create_attempts", "attempt_id", "attempt_id"),):
+                raise DockerCreateAttemptError(
+                    "Create-attempt resolution foreign key definition is invalid."
+                )
             required_trigger_fragments = {
                 "docker_create_attempts_no_update": ("before update on docker_create_attempts", "raise(abort, 'create attempt intents are immutable')"),
                 "docker_create_attempts_no_delete": ("before delete on docker_create_attempts", "raise(abort, 'create attempt intents are immutable')"),
