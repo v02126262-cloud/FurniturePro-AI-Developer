@@ -25,6 +25,10 @@ from orchestrator.docker_create_attempt_observations import (
 )
 
 
+def _quote_identifier(identifier: str) -> str:
+    return '"' + identifier.replace('"', '""') + '"'
+
+
 def schema_descriptor(connection: sqlite3.Connection) -> dict:
     objects = connection.execute(
         """
@@ -38,22 +42,33 @@ def schema_descriptor(connection: sqlite3.Connection) -> dict:
     for kind, name, _table_name, sql in objects:
         if kind != "table":
             continue
-        tables[name] = {
-            "sql": sql,
-            "columns": connection.execute(f"PRAGMA table_info({name})").fetchall(),
-            "indexes": [],
-            "foreign_keys": connection.execute(
-                f"PRAGMA foreign_key_list({name})"
-            ).fetchall(),
-        }
-        for index in connection.execute(f"PRAGMA index_list({name})").fetchall():
+        quoted_table = _quote_identifier(name)
+        indexes = []
+        index_rows = connection.execute(
+            f"PRAGMA index_list({quoted_table})"
+        ).fetchall()
+        for index in sorted(index_rows, key=lambda row: row[1]):
             index_name = index[1]
-            tables[name]["indexes"].append({
+            quoted_index = _quote_identifier(index_name)
+            indexes.append({
                 "list": index,
+                # xinfo includes expression/rowid slots, collation, sort order,
+                # and whether each column participates in the index key.
                 "columns": connection.execute(
-                    f"PRAGMA index_info({index_name})"
+                    f"PRAGMA index_xinfo({quoted_index})"
                 ).fetchall(),
             })
+        tables[name] = {
+            "sql": sql,
+            # xinfo also records generated and hidden columns omitted by table_info.
+            "columns": connection.execute(
+                f"PRAGMA table_xinfo({quoted_table})"
+            ).fetchall(),
+            "indexes": indexes,
+            "foreign_keys": connection.execute(
+                f"PRAGMA foreign_key_list({quoted_table})"
+            ).fetchall(),
+        }
     payload = {
         "objects": [list(row) for row in objects],
         "tables": tables,
