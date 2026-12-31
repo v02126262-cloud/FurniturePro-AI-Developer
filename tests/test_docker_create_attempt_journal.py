@@ -145,6 +145,22 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
                     resolved_at=102,
                 )
 
+    def test_identical_resolution_replay_ignores_later_observation_time(self):
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            journal.record_intent(self.intent)
+            first = journal.record_resolution(
+                self.intent.attempt_id, candidate_ids=("c" * 64,),
+                inventory_complete=True, observed_daemon_id="daemon-pinned-001",
+                resolved_at=101,
+            )
+            replay = journal.record_resolution(
+                self.intent.attempt_id, candidate_ids=("c" * 64,),
+                inventory_complete=True, observed_daemon_id="daemon-pinned-001",
+                resolved_at=999,
+            )
+            self.assertEqual(replay, first)
+            self.assertEqual(replay.resolved_at, 101)
+
     def test_invalid_ids_and_candidate_shapes_fail_closed(self):
         with self.assertRaises(DockerCreateAttemptError):
             docker_create_attempt_label("not-an-attempt")
