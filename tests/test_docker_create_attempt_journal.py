@@ -1,0 +1,156 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from orchestrator.docker_create_attempt_journal import (
+    DockerCreateAttemptError,
+    DockerCreateIntent,
+    SQLiteDockerCreateAttemptJournal,
+    docker_create_attempt_label,
+)
+
+
+class DockerCreateAttemptJournalTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.path = Path(self.temp.name) / "attempts.sqlite"
+        self.intent = DockerCreateIntent(
+            attempt_id="a" * 32,
+            daemon_id="daemon-pinned-001",
+            execution_id="task-001",
+            task_id="task-001",
+            worker_id="worker-a",
+            lease_generation=3,
+            worker_registration_generation=7,
+            invocation_fingerprint="b" * 64,
+            created_at=100,
+        )
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_intent_is_persisted_before_any_resolution(self):
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            self.assertTrue(journal.record_intent(self.intent))
+            self.assertIsNone(journal.get_resolution(self.intent.attempt_id))
+
+    def test_identical_intent_replay_is_idempotent(self):
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            self.assertTrue(journal.record_intent(self.intent))
+            self.assertFalse(journal.record_intent(self.intent))
+
+    def test_conflicting_attempt_id_replay_fails_closed(self):
+        changed = DockerCreateIntent(**{
+            **self.intent.__dict__, "invocation_fingerprint": "c" * 64,
+        })
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            journal.record_intent(self.intent)
+            with self.assertRaisesRegex(DockerCreateAttemptError, "different intent"):
+                journal.record_intent(changed)
+
+    def test_resolution_requires_preexisting_intent(self):
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            with self.assertRaisesRegex(DockerCreateAttemptError, "before resolution"):
+                journal.record_resolution(
+                    self.intent.attempt_id, candidate_ids=(),
+                    inventory_complete=True, observed_daemon_id="daemon-pinned-001",
+                    resolved_at=101,
+                )
+
+    def test_single_exact_match_requires_complete_inventory_and_same_daemon(self):
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            journal.record_intent(self.intent)
+            result = journal.record_resolution(
+                self.intent.attempt_id, candidate_ids=("c" * 64,),
+                inventory_complete=True, observed_daemon_id="daemon-pinned-001",
+                resolved_at=101,
+            )
+            self.assertEqual(result.status, "matched")
+            self.assertEqual(result.container_id, "c" * 64)
+
+    def test_partial_inventory_never_yields_match_even_with_one_candidate(self):
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            journal.record_intent(self.intent)
+            result = journal.record_resolution(
+                self.intent.attempt_id, candidate_ids=("c" * 64,),
+                inventory_complete=False, observed_daemon_id="daemon-pinned-001",
+                resolved_at=101,
+            )
+            self.assertEqual(result.status, "ambiguous")
+            self.assertIsNone(result.container_id)
+
+    def test_daemon_substitution_never_yields_match(self):
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            journal.record_intent(self.intent)
+            result = journal.record_resolution(
+                self.intent.attempt_id, candidate_ids=("c" * 64,),
+                inventory_complete=True, observed_daemon_id="other-daemon",
+                resolved_at=101,
+            )
+            self.assertEqual(result.status, "ambiguous")
+            self.assertIsNone(result.container_id)
+
+    def test_multiple_candidates_are_ambiguous(self):
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            journal.record_intent(self.intent)
+            result = journal.record_resolution(
+                self.intent.attempt_id, candidate_ids=("c" * 64, "d" * 64),
+                inventory_complete=True, observed_daemon_id="daemon-pinned-001",
+                resolved_at=101,
+            )
+            self.assertEqual(result.status, "ambiguous")
+            self.assertIsNone(result.container_id)
+
+    def test_complete_empty_inventory_is_not_found(self):
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            journal.record_intent(self.intent)
+            result = journal.record_resolution(
+                self.intent.attempt_id, candidate_ids=(),
+                inventory_complete=True, observed_daemon_id="daemon-pinned-001",
+                resolved_at=101,
+            )
+            self.assertEqual(result.status, "not_found")
+
+    def test_resolution_is_immutable_and_exact_replay_is_idempotent(self):
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            journal.record_intent(self.intent)
+            kwargs = dict(
+                candidate_ids=("c" * 64,), inventory_complete=True,
+                observed_daemon_id="daemon-pinned-001", resolved_at=101,
+            )
+            first = journal.record_resolution(self.intent.attempt_id, **kwargs)
+            second = journal.record_resolution(self.intent.attempt_id, **kwargs)
+            self.assertEqual(first, second)
+            with self.assertRaisesRegex(DockerCreateAttemptError, "different immutable"):
+                journal.record_resolution(
+                    self.intent.attempt_id, candidate_ids=(),
+                    inventory_complete=True, observed_daemon_id="daemon-pinned-001",
+                    resolved_at=102,
+                )
+
+    def test_invalid_ids_and_candidate_shapes_fail_closed(self):
+        with self.assertRaises(DockerCreateAttemptError):
+            docker_create_attempt_label("not-an-attempt")
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            with self.assertRaises(DockerCreateAttemptError):
+                journal.record_intent(DockerCreateIntent(**{
+                    **self.intent.__dict__, "attempt_id": "../bad",
+                }))
+            journal.record_intent(self.intent)
+            for candidates in (("short",), ("C" * 64,), ("c" * 64, "c" * 64)):
+                with self.subTest(candidates=candidates), self.assertRaises(DockerCreateAttemptError):
+                    journal.record_resolution(
+                        self.intent.attempt_id, candidate_ids=candidates,
+                        inventory_complete=True, observed_daemon_id="daemon-pinned-001",
+                        resolved_at=101,
+                    )
+
+    def test_attempt_label_is_namespaced_and_exact(self):
+        self.assertEqual(
+            docker_create_attempt_label("a" * 32),
+            "com.furniturepro.ai-developer.create-attempt-id=" + "a" * 32,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
