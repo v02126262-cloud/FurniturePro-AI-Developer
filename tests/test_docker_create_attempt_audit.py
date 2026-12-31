@@ -353,6 +353,42 @@ class DockerCreateAttemptAuditTests(unittest.TestCase):
         self.assertIn("PRAGMA query_only=0", observation_connection.statements)
         self.assertFalse(observation_connection.in_transaction)
 
+    def test_snapshot_restores_query_only_when_setup_fails(self):
+        from unittest.mock import patch
+
+        class FailingSetupConnection:
+            def __init__(self, fail_statement):
+                self.fail_statement = fail_statement
+                self.statements = []
+                self.in_transaction = False
+
+            def execute(self, statement):
+                self.statements.append(statement)
+                if statement == "BEGIN":
+                    self.in_transaction = True
+                if statement == self.fail_statement:
+                    raise sqlite3.OperationalError("injected setup failure")
+                class Result:
+                    def fetchone(self):
+                        return (0,)
+                return Result()
+
+            def rollback(self):
+                self.statements.append("ROLLBACK")
+                self.in_transaction = False
+
+        for journal in (self.base, self.obs):
+            for failing_statement in ("PRAGMA query_only=ON", "BEGIN"):
+                connection = FailingSetupConnection(failing_statement)
+                with self.subTest(journal=type(journal).__name__, statement=failing_statement):
+                    with patch.object(journal, "_db", connection):
+                        with self.assertRaisesRegex(sqlite3.OperationalError, "injected setup failure"):
+                            with journal.audit_snapshot():
+                                pass
+                    self.assertIn("PRAGMA query_only=0", connection.statements)
+                    self.assertNotIn("ROLLBACK", connection.statements)
+                    self.assertFalse(connection.in_transaction)
+
     def test_journal_audit_snapshot_rejects_foreign_transaction(self):
         self.base._db.execute("BEGIN")
         with self.assertRaisesRegex(RuntimeError, "requires idle SQLite connections"):
