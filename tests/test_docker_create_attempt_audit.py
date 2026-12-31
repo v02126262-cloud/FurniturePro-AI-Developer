@@ -136,5 +136,50 @@ class DockerCreateAttemptAuditTests(unittest.TestCase):
         self.assertFalse(self.base._db.in_transaction)
         self.assertFalse(self.obs._db.in_transaction)
 
+
+    def test_corrupt_base_intent_is_reported_without_mutation(self):
+        self.base._db.execute("DROP TRIGGER docker_create_attempts_no_update")
+        self.base._db.execute(
+            "UPDATE docker_create_attempts SET lease_generation=0 WHERE attempt_id=?",
+            (self.intent.attempt_id,),
+        )
+        before = tuple(self.base._db.execute(
+            "SELECT * FROM docker_create_attempts"
+        ).fetchall())
+        report = audit_docker_recovery_journals(self.base, self.obs)
+        self.assertIn("corrupt_intent", {i.code for i in report.issues})
+        after = tuple(self.base._db.execute(
+            "SELECT * FROM docker_create_attempts"
+        ).fetchall())
+        self.assertEqual(before, after)
+        self.assertFalse(self.base._db.in_transaction)
+        self.assertFalse(self.obs._db.in_transaction)
+
+    def test_corrupt_base_resolution_is_reported_without_mutation(self):
+        self.base.record_resolution(
+            self.intent.attempt_id, candidate_ids=(), inventory_complete=True,
+            observed_daemon_id="daemon-1", resolved_at=101,
+        )
+        self.base._db.execute("DROP TRIGGER docker_create_attempt_resolutions_no_update")
+        self.base._db.execute("PRAGMA ignore_check_constraints=ON")
+        try:
+            self.base._db.execute(
+                "UPDATE docker_create_attempt_resolutions SET status='authorized' WHERE attempt_id=?",
+                (self.intent.attempt_id,),
+            )
+        finally:
+            self.base._db.execute("PRAGMA ignore_check_constraints=OFF")
+        before = tuple(self.base._db.execute(
+            "SELECT * FROM docker_create_attempt_resolutions"
+        ).fetchall())
+        report = audit_docker_recovery_journals(self.base, self.obs)
+        self.assertIn("corrupt_resolution", {i.code for i in report.issues})
+        after = tuple(self.base._db.execute(
+            "SELECT * FROM docker_create_attempt_resolutions"
+        ).fetchall())
+        self.assertEqual(before, after)
+        self.assertFalse(self.base._db.in_transaction)
+        self.assertFalse(self.obs._db.in_transaction)
+
 if __name__ == "__main__":
     unittest.main()
