@@ -233,6 +233,7 @@ class _FleetHeartbeatThread:
         self._stop = threading.Event()
         self._ready = threading.Event()
         self._error: Exception | None = None
+        self._cleanup_error: Exception | None = None
         self._thread = threading.Thread(
             target=self._run, name=f"fleet-heartbeat-{registration.worker_id}",
             daemon=True,
@@ -283,7 +284,14 @@ class _FleetHeartbeatThread:
             self._ready.set()
         finally:
             if registry is not None:
-                registry.close()
+                try:
+                    registry.close()
+                except Exception as exc:
+                    # Do not let a background-thread cleanup failure disappear.
+                    # Preserve an earlier heartbeat failure as the primary cause.
+                    self._cleanup_error = exc
+                    if self._error is None:
+                        self._error = exc
 
     def require_live(self) -> None:
         if self._error is not None:
