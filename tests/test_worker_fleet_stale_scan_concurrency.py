@@ -28,7 +28,7 @@ class WorkerFleetStaleScanConcurrencyTests(unittest.TestCase):
             heartbeat_finished = threading.Event()
             outcomes = {}
 
-            def pause_before_stale_scan(connection, statement):
+            def pause_before_stale_scan(statement):
                 # SQLite invokes the trace callback after BEGIN IMMEDIATE and
                 # immediately before this SELECT executes. Pausing here proves
                 # the write reservation is already held, without monkeypatching
