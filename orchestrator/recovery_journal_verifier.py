@@ -327,6 +327,64 @@ def verify_recovery_journal(
                         else:
                             active_generation = None
 
+            # Bind every reservation's lease deadline to its immutable event.
+            # Otherwise a row-only lease extension could silently prolong ownership.
+            for reserved_generation, event_types in by_generation.items():
+                reservation_rows = [
+                    item for item in history
+                    if item["event_type"] == "reserved"
+                    and isinstance(item["payload"], dict)
+                    and isinstance(item["payload"].get("generation"), int)
+                    and not isinstance(item["payload"].get("generation"), bool)
+                    and item["payload"].get("generation") == reserved_generation
+                ]
+                expiration_rows = [
+                    item for item in history
+                    if item["event_type"] == "lease_expired"
+                    and isinstance(item["payload"], dict)
+                    and item["payload"].get("generation") == reserved_generation
+                ]
+                if len(reservation_rows) != 1:
+                    continue
+                reservation = reservation_rows[0]
+                reservation_payload = reservation["payload"]
+                reserved_worker = reservation_payload.get("worker_id")
+                reserved_deadline = reservation_payload.get("lease_until")
+                if (
+                    not isinstance(reserved_worker, str)
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", reserved_worker)
+                    or isinstance(reserved_deadline, bool)
+                    or not isinstance(reserved_deadline, int)
+                    or not 0 <= reserved_deadline <= _MAX_SQLITE_INTEGER
+                    or isinstance(reservation["occurred_at"], bool)
+                    or not isinstance(reservation["occurred_at"], int)
+                    or not 30 <= reserved_deadline - reservation["occurred_at"] <= 3600
+                ):
+                    issues.append({
+                        "code": "invalid_reservation_lease",
+                        "detail": f"{execution_id}:{reserved_generation}",
+                    })
+                    continue
+                if reserved_generation == generation and status == "reserved":
+                    if (
+                        reserved_worker != execution["worker_id"]
+                        or reserved_deadline != execution["lease_until"]
+                    ):
+                        issues.append({
+                            "code": "reservation_lease_mismatch",
+                            "detail": execution_id,
+                        })
+                if expiration_rows and any(
+                    isinstance(item["occurred_at"], bool)
+                    or not isinstance(item["occurred_at"], int)
+                    or item["occurred_at"] < reserved_deadline
+                    for item in expiration_rows
+                ):
+                    issues.append({
+                        "code": "lease_expired_before_deadline",
+                        "detail": f"{execution_id}:{reserved_generation}",
+                    })
+
             prior_generations = {
                 value for value in by_generation
                 if isinstance(value, int) and 1 <= value < generation
