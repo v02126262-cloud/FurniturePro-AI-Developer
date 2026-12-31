@@ -73,9 +73,9 @@ PRIMARY_INTENT_TRIGGERS = (
 # Test-owned fingerprints for the exact embedded historical source-snapshot DDL.
 # These detect accidental fixture drift; they are NOT production migration allowlists.
 EXPECTED_HISTORICAL_FIXTURE_SHA256 = {
-    "primary_p0": "38756dfe9c0f17fcdc6a286e46ebc19902e9120a7798d9d60d1a9640f2963e39",
-    "primary_p1": "ab15f1e4d3e51cc36f7f70cba2d122e904cd0a2da6ac86005dbb934f466aadc5",
-    "supplemental_s0": "2d743a279652e0538f53d101c22d60160cfad62f9b5b7d2b1a1655cc2d4aa864",
+    "primary_p0": "9435b673739b1b3dc27fd72552dc85368a282d05f7ce26bbd9882689f9680bca",
+    "primary_p1": "ec94481b07e261f293c98f1fb024ca7b01304d071fe502f8afd79f1e1fe8b515",
+    "supplemental_s0": "14e0dd9f06c666256875432df952c3ab720eae65228f67757458794a543590a7",
 }
 
 
