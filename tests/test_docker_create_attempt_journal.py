@@ -349,6 +349,9 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
             with self.assertRaisesRegex(sqlite3.IntegrityError, "injected resolution write failure"):
                 journal.record_resolution(self.intent.attempt_id, **kwargs)
             self.assertFalse(journal._db.in_transaction)
+            # Remove the injected fault before reopening; it is test scaffolding,
+            # not part of the journal's durable schema.
+            journal._db.execute("DROP TRIGGER reject_resolution_insert")
 
         with SQLiteDockerCreateAttemptJournal(self.path) as reopened:
             self.assertEqual(reopened.get_intent(self.intent.attempt_id), self.intent)
