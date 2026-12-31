@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import time
 
 from .docker_create_attempt_journal import (
     DockerCreateAttemptError,
@@ -58,7 +59,15 @@ class SQLiteDockerCreateObservationJournal:
                 raise DockerCreateObservationError(
                     "SQLite journal failed integrity_check."
                 )
-            self._db.execute("PRAGMA journal_mode=WAL")
+            deadline = time.monotonic() + 10
+            while True:
+                try:
+                    self._db.execute("PRAGMA journal_mode=WAL")
+                    break
+                except sqlite3.OperationalError as exc:
+                    if not any(x in str(exc).lower() for x in ("locked", "busy")) or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.025)
             self._db.execute("PRAGMA synchronous=FULL")
             self._db.execute("BEGIN IMMEDIATE")
             existing = {r["name"] for r in self._db.execute(
