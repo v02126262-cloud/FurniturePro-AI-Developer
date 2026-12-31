@@ -57,6 +57,25 @@ class DockerCliBackendTests(unittest.TestCase):
         )
         self.backend = DockerCliBackend(lambda argv: None)
 
+    def test_constructor_rejects_boolean_cleanup_limits(self):
+        for timeout, output_limit in ((True, 4096), (False, 4096), (10, True), (10, False)):
+            with self.subTest(timeout=timeout, output_limit=output_limit):
+                with self.assertRaises(ValueError):
+                    DockerCliBackend(lambda argv: None,
+                                     cleanup_timeout_seconds=timeout,
+                                     cleanup_output_limit_bytes=output_limit)
+
+    def test_constructor_rejects_fractional_cleanup_output_limit(self):
+        with self.assertRaises(ValueError):
+            DockerCliBackend(lambda argv: None, cleanup_output_limit_bytes=1.5)
+
+    def test_constructor_accepts_valid_numeric_cleanup_limits(self):
+        backend = DockerCliBackend(lambda argv: None,
+                                   cleanup_timeout_seconds=0.5,
+                                   cleanup_output_limit_bytes=1024)
+        self.assertEqual(backend._cleanup_timeout, 0.5)
+        self.assertEqual(backend._cleanup_output_limit, 1024)
+
     @patch("orchestrator.docker_container_lifecycle.supervise_process")
     def test_create_converts_run_to_create_and_removes_auto_remove(self, supervise):
         supervise.return_value = ProcessResult(0, b"a" * 64, b"", 64, False, False, False)
