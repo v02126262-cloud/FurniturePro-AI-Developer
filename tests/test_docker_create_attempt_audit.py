@@ -315,6 +315,44 @@ class DockerCreateAttemptAuditTests(unittest.TestCase):
         self.assertIn("ROLLBACK", connection.statements)
         self.assertIn("PRAGMA query_only=0", connection.statements)
 
+    def test_exit_stack_closes_both_snapshots_when_one_rollback_fails(self):
+        from unittest.mock import patch
+
+        class SnapshotConnection:
+            def __init__(self, fail_rollback=False):
+                self.in_transaction = False
+                self.fail_rollback = fail_rollback
+                self.statements = []
+
+            def execute(self, statement):
+                self.statements.append(statement)
+                if statement == "BEGIN":
+                    self.in_transaction = True
+                class Result:
+                    def fetchone(self):
+                        return (0,)
+                return Result()
+
+            def rollback(self):
+                self.statements.append("ROLLBACK")
+                if self.fail_rollback:
+                    raise sqlite3.OperationalError("injected rollback failure")
+                self.in_transaction = False
+
+        base_connection = SnapshotConnection(fail_rollback=True)
+        observation_connection = SnapshotConnection()
+        with patch.object(self.base, "_db", base_connection), patch.object(
+            self.obs, "_db", observation_connection
+        ):
+            with self.assertRaisesRegex(sqlite3.OperationalError, "injected rollback failure"):
+                audit_docker_recovery_journals(self.base, self.obs)
+
+        self.assertIn("ROLLBACK", base_connection.statements)
+        self.assertIn("ROLLBACK", observation_connection.statements)
+        self.assertIn("PRAGMA query_only=0", base_connection.statements)
+        self.assertIn("PRAGMA query_only=0", observation_connection.statements)
+        self.assertFalse(observation_connection.in_transaction)
+
     def test_journal_audit_snapshot_rejects_foreign_transaction(self):
         self.base._db.execute("BEGIN")
         with self.assertRaisesRegex(RuntimeError, "requires idle SQLite connections"):
