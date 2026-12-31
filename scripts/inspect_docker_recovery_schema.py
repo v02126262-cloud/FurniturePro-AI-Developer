@@ -85,6 +85,37 @@ def schema_descriptor(connection: sqlite3.Connection) -> dict:
     }
 
 
+def verify_creation_order_invariance() -> str:
+    """Prove canonical descriptors ignore table/index creation order."""
+    schemas = (
+        (
+            "CREATE TABLE alpha (id INTEGER PRIMARY KEY, value TEXT NOT NULL)",
+            "CREATE TABLE beta (id INTEGER PRIMARY KEY, alpha_id INTEGER REFERENCES alpha(id))",
+        )
+    )
+    index_statements = (
+        "CREATE INDEX alpha_value_idx ON alpha(value)",
+        "CREATE INDEX beta_alpha_idx ON beta(alpha_id)",
+    )
+    descriptors = []
+    for reverse in (False, True):
+        with sqlite3.connect(":memory:") as connection:
+            table_statements = schemas[0] if not reverse else tuple(reversed(schemas[0]))
+            for statement in table_statements:
+                connection.execute(statement)
+            ordered_indexes = index_statements if not reverse else tuple(reversed(index_statements))
+            for statement in ordered_indexes:
+                connection.execute(statement)
+            connection.execute("PRAGMA user_version=7")
+            connection.execute("PRAGMA application_id=4242")
+            descriptors.append(schema_descriptor(connection)["sha256"])
+    if descriptors[0] != descriptors[1]:
+        raise SystemExit(
+            "Canonical schema descriptor depends on table/index creation order."
+        )
+    return descriptors[0]
+
+
 def verify_read_only(path: Path, expected_sha256: str) -> None:
     """Prove mode=ro permits inspection but rejects DDL without changing bytes."""
     before = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -165,8 +196,13 @@ def main() -> None:
 
         with sqlite3.connect(":memory:") as probe:
             sqlite_source_id = probe.execute("SELECT sqlite_source_id()").fetchone()[0]
+        creation_order_fingerprint = verify_creation_order_invariance()
         print(json.dumps({
             "python_version": sys.version,
+            "creation_order_invariance": {
+                "pass": True,
+                "sha256": creation_order_fingerprint,
+            },
             "sqlite_version": sqlite3.sqlite_version,
             "sqlite_source_id": sqlite_source_id,
             "primary_empty": primary_empty,
