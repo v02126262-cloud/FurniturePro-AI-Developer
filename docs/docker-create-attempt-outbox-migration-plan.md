@@ -17,7 +17,7 @@ The outbox is a durable hand-off mechanism between the primary create-attempt jo
 
 ## Proposed primary-journal schema
 
-Add a STRICT outbox table (subject to the repository's supported SQLite-version floor):
+Add a STRICT outbox table. SQLite STRICT tables require SQLite 3.37.0 or newer; migration must check `sqlite3.sqlite_version_info` before any schema mutation and fail closed below `(3, 37, 0)`. The current CI pins Python 3.12 but does not declare a separate runtime SQLite floor, so compatibility must be established explicitly before implementation:
 
 - event_id TEXT PRIMARY KEY: stable 32-character lowercase hexadecimal ID.
 - attempt_id TEXT NOT NULL REFERENCES docker_create_attempts(attempt_id).
