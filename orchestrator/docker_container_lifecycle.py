@@ -11,7 +11,7 @@ import re
 import time
 from typing import Protocol
 
-from .docker_sandbox import DockerSandboxInvocation
+from .docker_sandbox import DockerSandboxInvocation, docker_invocation_fingerprint
 from .docker_create_attempt_journal import (
     DockerCreateIntent, SQLiteDockerCreateAttemptJournal,
 )
@@ -107,8 +107,9 @@ def execute_docker_container(
                 or create_attempt_intent.task_id != identity.task_id
                 or create_attempt_intent.worker_id != identity.worker_id
                 or create_attempt_intent.lease_generation != identity.lease_generation
-                or create_attempt_intent.worker_registration_generation != identity.worker_registration_generation):
-            raise DockerLifecycleError("Create-attempt intent does not match the invocation's fenced identity.")
+                or create_attempt_intent.worker_registration_generation != identity.worker_registration_generation
+                or create_attempt_intent.invocation_fingerprint != docker_invocation_fingerprint(invocation)):
+            raise DockerLifecycleError("Create-attempt intent does not match the invocation's fenced identity and fingerprint.")
         # Commit the durable intent before any Docker create request can occur.
         create_attempt_journal.record_intent(create_attempt_intent)
 
