@@ -129,6 +129,79 @@ class DockerCreateAttemptObservationTests(unittest.TestCase):
         self.journal = SQLiteDockerCreateObservationJournal(self.observation_path)
         self.assertEqual(self.journal.list_observations(self.intent.attempt_id), (first,))
 
+
+    def test_concurrent_distinct_observations_are_both_preserved(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+
+        barrier = threading.Barrier(2)
+
+        def write(observation_id, candidate):
+            with SQLiteDockerCreateAttemptJournal(self.base_path) as base:
+                with SQLiteDockerCreateObservationJournal(self.observation_path) as journal:
+                    barrier.wait(timeout=5)
+                    return journal.append_observation(
+                        base, self.intent.attempt_id,
+                        observation_id=observation_id,
+                        candidate_ids=(candidate * 64,),
+                        inventory_complete=True,
+                        observed_daemon_id="daemon-pinned-001",
+                        observed_at=110 if candidate == "c" else 111,
+                        source="reconciler",
+                    )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(write, "5" * 32, "c")
+            second = pool.submit(write, "6" * 32, "d")
+            results = (first.result(timeout=10), second.result(timeout=10))
+
+        self.assertEqual({item.status for item in results}, {"matched"})
+        stored = self.journal.list_observations(self.intent.attempt_id)
+        self.assertEqual(len(stored), 2)
+        self.assertEqual({item.observation_id for item in stored}, {"5" * 32, "6" * 32})
+
+    def test_readback_detects_tampered_observation_payload(self):
+        self.append()
+        self.journal._db.execute(
+            "DROP TRIGGER docker_create_attempt_observations_no_update"
+        )
+        self.journal._db.execute(
+            "UPDATE docker_create_attempt_observations SET reason='tampered' "
+            "WHERE observation_id=?", ("1" * 32,),
+        )
+        with self.assertRaisesRegex(DockerCreateObservationError, "digest does not match"):
+            self.journal.list_observations(self.intent.attempt_id)
+
+    def test_readback_rejects_unknown_status_even_if_digest_is_recomputed(self):
+        import hashlib
+        import json
+
+        self.append()
+        self.journal._db.execute(
+            "DROP TRIGGER docker_create_attempt_observations_no_update"
+        )
+        evidence = {
+            "observation_id": "1" * 32,
+            "attempt_id": self.intent.attempt_id,
+            "status": "authorized",
+            "candidate_ids": [],
+            "inventory_complete": True,
+            "observed_daemon_id": "daemon-pinned-001",
+            "observed_at": 101,
+            "source": "resolver",
+            "reason": "",
+        }
+        digest = hashlib.sha256(json.dumps(
+            evidence, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")).hexdigest()
+        self.journal._db.execute(
+            "UPDATE docker_create_attempt_observations "
+            "SET status='authorized', evidence_sha256=? WHERE observation_id=?",
+            (digest, "1" * 32),
+        )
+        with self.assertRaisesRegex(DockerCreateObservationError, "status"):
+            self.journal.list_observations(self.intent.attempt_id)
+
     def test_invalid_candidate_and_source_are_rejected(self):
         with self.assertRaises(DockerCreateObservationError):
             self.append(candidate_ids=("short",))
