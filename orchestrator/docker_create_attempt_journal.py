@@ -6,6 +6,7 @@ container. Callers must still pin and re-check the Docker daemon identity.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -384,6 +385,27 @@ class SQLiteDockerCreateAttemptJournal:
             "SELECT attempt_id FROM docker_create_attempt_resolutions ORDER BY attempt_id"
         ).fetchall()
         return tuple(row["attempt_id"] for row in rows)
+
+    @contextmanager
+    def audit_snapshot(self):
+        """Own a read-only transaction for one diagnostic snapshot."""
+        if self._db.in_transaction:
+            raise RuntimeError("recovery journal audit requires idle SQLite connections")
+        previous_query_only = self._db.execute("PRAGMA query_only").fetchone()[0]
+        transaction_started = False
+        try:
+            self._db.execute("PRAGMA query_only=ON")
+            self._db.execute("BEGIN")
+            transaction_started = True
+            yield
+        finally:
+            try:
+                if transaction_started and self._db.in_transaction:
+                    self._db.rollback()
+            finally:
+                self._db.execute(
+                    f"PRAGMA query_only={int(bool(previous_query_only))}"
+                )
 
     def close(self) -> None:
         self._db.close()
