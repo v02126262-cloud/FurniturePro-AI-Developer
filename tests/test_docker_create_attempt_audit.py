@@ -139,10 +139,14 @@ class DockerCreateAttemptAuditTests(unittest.TestCase):
 
     def test_corrupt_base_intent_is_reported_without_mutation(self):
         self.base._db.execute("DROP TRIGGER docker_create_attempts_no_update")
-        self.base._db.execute(
-            "UPDATE docker_create_attempts SET lease_generation=0 WHERE attempt_id=?",
-            (self.intent.attempt_id,),
-        )
+        self.base._db.execute("PRAGMA ignore_check_constraints=ON")
+        try:
+            self.base._db.execute(
+                "UPDATE docker_create_attempts SET lease_generation=0 WHERE attempt_id=?",
+                (self.intent.attempt_id,),
+            )
+        finally:
+            self.base._db.execute("PRAGMA ignore_check_constraints=OFF")
         before = tuple(self.base._db.execute(
             "SELECT * FROM docker_create_attempts"
         ).fetchall())
