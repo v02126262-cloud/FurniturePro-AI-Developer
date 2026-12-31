@@ -14,10 +14,12 @@ This protocol is diagnostic/evidence plumbing only. It does not authorize contai
 
 A future schema revision may add an append-only `docker_create_attempt_outbox` table with at least:
 
-- `event_id`: stable, globally unique 32-character lowercase hex identifier generated before the base transaction;
+- `event_id`: the deterministic namespaced 32-character lowercase hexadecimal digest defined by the journal identity prerequisite below;
 - `attempt_id`: FK to the immutable create intent;
+- `primary_journal_id` and `target_supplemental_journal_id`: the immutable reciprocal pair identities;
+- `schema_version`: integer payload version, initially 1;
 - the exact resolution evidence: status, canonical candidate ID list, inventory-complete flag, observed daemon ID, and resolved timestamp;
-- `payload_sha256`: SHA-256 over a canonical serialization of all immutable event fields.
+- `payload_sha256`: SHA-256 over the canonical serialization of all immutable event fields, including both journal identities and the derived event ID.
 
 The resolution row and its outbox row MUST be inserted in the same `BEGIN IMMEDIATE` transaction and committed together. An existing resolution replay MUST return the original event only when its immutable evidence matches exactly; it MUST NOT mint a second event ID for a replay. A conflicting resolution remains rejected.
 
@@ -25,7 +27,7 @@ Outbox payload rows are immutable. Delivery bookkeeping, if needed, belongs in a
 
 ### Supplemental database: idempotent projection
 
-The supplemental observation's `observation_id` MUST equal the outbox `event_id`. The observation payload must be constructed from the outbox record, not from a fresh Docker inventory or current wall clock. It must preserve the exact attempt ID, status, candidate IDs, completeness flag, daemon ID, and event timestamp; source is `resolver`. Any additional reason/context must itself be fixed in the outbox payload if it is required for exact replay.
+The supplemental observation's `observation_id` MUST equal the outbox `event_id`, and its `source_primary_journal_id` MUST equal the event's `primary_journal_id`. The observation payload must be constructed from the outbox record, not from a fresh Docker inventory or current wall clock. It must preserve the exact attempt ID, status, candidate IDs, completeness flag, daemon ID, and event timestamp; source is `resolver`. The supplemental evidence digest must cover the source primary journal identity. Any additional reason/context must itself be fixed in the outbox payload if it is required for exact replay.
 
 The existing append API's exact-ID replay rule is a useful primitive, but the current API does not yet accept or verify a base outbox event. Do not treat its current ability to append observations as implementation of this protocol.
 
@@ -89,6 +91,6 @@ The event-ID and delivery rules above are conditional on an explicit, validated 
 
 Before any outbox event can be delivered, both databases must have immutable internal journal IDs and reciprocal pairing records as specified in `docker-create-attempt-outbox-migration-plan.md` under “Explicit journal identity and pairing contract”. The supported topology in protocol v1 is exactly one primary journal paired with exactly one supplemental journal. Missing, one-sided, mismatched, or changed pairing state disables delivery and is reported as an integrity/topology issue. Ordinary journal open must not initialize IDs or repair pairing.
 
-For protocol v1, derive the event ID from the domain-separated primary-journal identity and attempt ID as specified in the migration plan, then verify the derivation and reciprocal pair on every delivery, readback, receipt, and audit. Do not fall back to raw `attempt_id`, row order, timestamp proximity, or matching evidence fields when identity validation fails. Historical rows without pairing remain unlinked legacy history.
+For protocol v1, derive the event ID from the domain-separated primary-journal identity and attempt ID as specified in the migration plan, then verify the derivation and reciprocal pair on every delivery, readback, receipt, and audit. The supplemental observation schema must persist `source_primary_journal_id` and include it in the evidence digest; the existing schema does not yet do so, therefore supplemental schema migration is a prerequisite to delivery. Do not fall back to raw `attempt_id`, row order, timestamp proximity, or matching evidence fields when identity validation fails. Historical rows without pairing remain unlinked legacy history.
 
 The outbox worker and migration remain unimplemented. This identity prerequisite adds no authorization for Docker lifecycle actions and does not change the read-only nature of the diagnostic auditor.
