@@ -300,19 +300,34 @@ class SQLiteDockerCreateAttemptJournal:
             ids = json.loads(row["candidate_ids_json"])
         except (TypeError, ValueError) as exc:
             raise DockerCreateAttemptError("Persisted candidate inventory is malformed.") from exc
-        if not isinstance(ids, list) or any(not isinstance(cid, str) or not _CONTAINER_ID.fullmatch(cid) for cid in ids):
+        if not isinstance(ids, list) or len(ids) > 100 or any(
+            not isinstance(cid, str) or not _CONTAINER_ID.fullmatch(cid) for cid in ids
+        ):
             raise DockerCreateAttemptError("Persisted candidate inventory is invalid.")
-        if row["status"] not in ("matched", "not_found", "ambiguous"):
-            raise DockerCreateAttemptError("Persisted resolution status is invalid.")
         if len(set(ids)) != len(ids):
             raise DockerCreateAttemptError("Persisted candidate inventory contains duplicates.")
-        intent = self.get_intent(attempt_id)
-        if intent is None or row["resolved_at"] < intent.created_at:
-            raise DockerCreateAttemptError("Persisted resolution predates its create intent.")
         status = row["status"]
+        if not isinstance(status, str) or status not in ("matched", "not_found", "ambiguous"):
+            raise DockerCreateAttemptError("Persisted resolution status is invalid.")
+        complete_raw = row["inventory_complete"]
+        if isinstance(complete_raw, bool) or not isinstance(complete_raw, int) or complete_raw not in (0, 1):
+            raise DockerCreateAttemptError("Persisted inventory-completeness flag is invalid.")
+        observed_daemon_id = row["observed_daemon_id"]
+        if not isinstance(observed_daemon_id, str) or not observed_daemon_id.strip() or len(observed_daemon_id) > 256:
+            raise DockerCreateAttemptError("Persisted observed daemon identity is invalid.")
+        resolved_at = row["resolved_at"]
+        if isinstance(resolved_at, bool) or not isinstance(resolved_at, int) or not 0 <= resolved_at <= _MAX_SQLITE_INTEGER:
+            raise DockerCreateAttemptError("Persisted resolution timestamp is invalid.")
         container_id = row["container_id"]
-        complete = bool(row["inventory_complete"])
-        same_daemon = row["observed_daemon_id"] == intent.daemon_id
+        if container_id is not None and (
+            not isinstance(container_id, str) or not _CONTAINER_ID.fullmatch(container_id)
+        ):
+            raise DockerCreateAttemptError("Persisted container ID is invalid.")
+        intent = self.get_intent(attempt_id)
+        if intent is None or resolved_at < intent.created_at:
+            raise DockerCreateAttemptError("Persisted resolution predates its create intent.")
+        complete = complete_raw == 1
+        same_daemon = observed_daemon_id == intent.daemon_id
         if status == "matched" and not (
             complete and same_daemon and len(ids) == 1 and container_id == ids[0]
         ):
@@ -325,7 +340,7 @@ class SQLiteDockerCreateAttemptJournal:
             raise DockerCreateAttemptError("Persisted ambiguous resolution cannot authorize a container ID.")
         return DockerCreateResolution(
             row["attempt_id"], row["status"], row["container_id"], tuple(ids),
-            bool(row["inventory_complete"]), row["observed_daemon_id"], row["resolved_at"],
+            bool(row["inventory_complete"]), observed_daemon_id, resolved_at,
         )
 
     def close(self) -> None:
