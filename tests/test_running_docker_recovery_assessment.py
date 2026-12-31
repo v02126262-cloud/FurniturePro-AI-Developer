@@ -134,6 +134,12 @@ class RunningDockerRecoveryAssessmentTests(unittest.TestCase):
         result = self.inspect()
         self.assertEqual(result.rejected[0].reason, "authoritative_task_row_missing")
 
+    def test_unhashable_container_state_is_rejected_without_raising(self):
+        result = self.inspect(self.inventory(state=["running"]))
+        self.assertEqual(result.active, ())
+        self.assertEqual(result.approval_required, ())
+        self.assertEqual(result.rejected[0].reason, "unknown_container_state")
+
     def test_non_live_containers_are_not_treated_as_running_recovery_targets(self):
         result = self.inspect(self.inventory(state="exited"))
         self.assertEqual(result.active, ())
