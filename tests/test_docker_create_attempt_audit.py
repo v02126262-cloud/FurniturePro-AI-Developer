@@ -1,0 +1,115 @@
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from orchestrator.docker_create_attempt_journal import (
+    DockerCreateIntent, SQLiteDockerCreateAttemptJournal,
+)
+from orchestrator.docker_create_attempt_observations import (
+    SQLiteDockerCreateObservationJournal,
+)
+from orchestrator.docker_create_attempt_audit import audit_docker_recovery_journals
+
+
+class DockerCreateAttemptAuditTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        root = Path(self.temp.name)
+        self.base_path = root / "base.sqlite"
+        self.obs_path = root / "observations.sqlite"
+        self.base = SQLiteDockerCreateAttemptJournal(self.base_path)
+        self.obs = SQLiteDockerCreateObservationJournal(self.obs_path)
+        self.intent = DockerCreateIntent(
+            "a" * 32, "daemon-1", "exec-1", "task-1", "worker-1",
+            1, 1, "b" * 64, 100,
+        )
+        self.base.record_intent(self.intent)
+
+    def tearDown(self):
+        self.obs.close()
+        self.base.close()
+        self.temp.cleanup()
+
+    def append(self, observation_id="1" * 32, at=101):
+        return self.obs.append_observation(
+            self.base, self.intent.attempt_id,
+            observation_id=observation_id, candidate_ids=(),
+            inventory_complete=True, observed_daemon_id="daemon-1",
+            observed_at=at, source="resolver",
+        )
+
+    def test_matching_journals_have_no_issues_and_do_not_mutate(self):
+        self.base.record_resolution(
+            self.intent.attempt_id, candidate_ids=(), inventory_complete=True,
+            observed_daemon_id="daemon-1", resolved_at=101,
+        )
+        self.append()
+        before_base = tuple(self.base._db.execute(
+            "SELECT * FROM docker_create_attempts"
+        ).fetchall()), tuple(self.base._db.execute(
+            "SELECT * FROM docker_create_attempt_resolutions"
+        ).fetchall())
+        before_obs = tuple(self.obs._db.execute(
+            "SELECT * FROM docker_create_attempt_observations"
+        ).fetchall())
+        report = audit_docker_recovery_journals(self.base, self.obs)
+        self.assertEqual(report.issues, ())
+        self.assertTrue(report.diagnostic_only)
+        self.assertFalse(report.cross_database_atomicity)
+        self.assertEqual(before_base, (
+            tuple(self.base._db.execute("SELECT * FROM docker_create_attempts").fetchall()),
+            tuple(self.base._db.execute("SELECT * FROM docker_create_attempt_resolutions").fetchall()),
+        ))
+        self.assertEqual(before_obs, tuple(self.obs._db.execute(
+            "SELECT * FROM docker_create_attempt_observations"
+        ).fetchall()))
+
+    def test_resolution_without_observation_is_only_an_audit_gap(self):
+        self.base.record_resolution(
+            self.intent.attempt_id, candidate_ids=(), inventory_complete=True,
+            observed_daemon_id="daemon-1", resolved_at=101,
+        )
+        report = audit_docker_recovery_journals(self.base, self.obs)
+        gap = [i for i in report.issues if i.code == "resolution_without_observation"]
+        self.assertEqual(len(gap), 1)
+        self.assertIn("predate", gap[0].detail)
+
+    def test_orphan_observation_is_reported(self):
+        self.append()
+        self.obs._db.execute(
+            "UPDATE docker_create_attempt_observations SET attempt_id=?",
+            ("c" * 32,),
+        ) if False else None
+        # Simulate an out-of-band orphan while retaining valid evidence:
+        self.obs._db.execute("DROP TRIGGER docker_create_attempt_observations_no_update")
+        import hashlib, json
+        evidence = {
+            "observation_id": "2" * 32, "attempt_id": "c" * 32,
+            "status": "not_found", "candidate_ids": [],
+            "inventory_complete": True, "observed_daemon_id": "daemon-1",
+            "observed_at": 101, "source": "resolver", "reason": "",
+        }
+        digest = hashlib.sha256(json.dumps(
+            evidence, sort_keys=True, separators=(",", ":")
+        ).encode()).hexdigest()
+        self.obs._db.execute(
+            "INSERT INTO docker_create_attempt_observations VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("2" * 32, "c" * 32, "not_found", "[]", 1, "daemon-1", 101,
+             "resolver", "", digest),
+        )
+        report = audit_docker_recovery_journals(self.base, self.obs)
+        self.assertIn("orphan_observation", {i.code for i in report.issues})
+
+    def test_corrupt_digest_is_reported_without_aborting_audit(self):
+        self.append()
+        self.obs._db.execute("DROP TRIGGER docker_create_attempt_observations_no_update")
+        self.obs._db.execute(
+            "UPDATE docker_create_attempt_observations SET reason='tampered'"
+        )
+        report = audit_docker_recovery_journals(self.base, self.obs)
+        self.assertIn("corrupt_observation", {i.code for i in report.issues})
+
+
+if __name__ == "__main__":
+    unittest.main()
