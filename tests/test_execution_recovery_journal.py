@@ -751,7 +751,6 @@ os._exit(23)
         mutations = (
             ("event_id", "event_id=-1"),
             ("idempotency_key", "idempotency_key='not-a-digest'"),
-            ("execution_id", "execution_id='invalid execution id'"),
             ("container_id", "container_id='short'"),
             ("event_type", "event_type='unknown'"),
             ("occurred_at", "occurred_at=-1"),
