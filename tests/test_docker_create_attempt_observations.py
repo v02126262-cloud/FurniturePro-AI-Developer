@@ -299,5 +299,38 @@ class DockerCreateAttemptObservationTests(unittest.TestCase):
             self.append(observation_id="4" * 32, source="docker-mutator")
 
 
+    def test_startup_rejects_replaced_observation_table_definition(self):
+        self.journal.close()
+        with sqlite3.connect(self.observation_path) as connection:
+            connection.execute(
+                "DROP TRIGGER docker_create_attempt_observations_no_update"
+            )
+            connection.execute(
+                "DROP TRIGGER docker_create_attempt_observations_no_delete"
+            )
+            connection.execute("DROP TABLE docker_create_attempt_observations")
+            connection.execute("""
+                CREATE TABLE docker_create_attempt_observations (
+                    observation_id TEXT PRIMARY KEY
+                )
+            """)
+            connection.execute("""
+                CREATE TRIGGER docker_create_attempt_observations_no_update
+                BEFORE UPDATE ON docker_create_attempt_observations
+                BEGIN SELECT RAISE(ABORT, 'recovery observations are immutable'); END
+            """)
+            connection.execute("""
+                CREATE TRIGGER docker_create_attempt_observations_no_delete
+                BEFORE DELETE ON docker_create_attempt_observations
+                BEGIN SELECT RAISE(ABORT, 'recovery observations are immutable'); END
+            """)
+
+        with self.assertRaisesRegex(
+            DockerCreateObservationError, "table definition is invalid"
+        ):
+            SQLiteDockerCreateObservationJournal(self.observation_path)
+        self.journal = None
+
+
 if __name__ == "__main__":
     unittest.main()
