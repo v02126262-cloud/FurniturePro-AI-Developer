@@ -207,7 +207,7 @@ Therefore, the current building blocks provide durable evidence and transactiona
 
 The current `SQLiteDockerCreateAttemptJournal` stores at most one immutable resolution row per create attempt. Exact replay of the same evidence is idempotent, while any changed evidence for that attempt is rejected. This is conservative against silently rewriting history, but it also means a first observation recorded as `ambiguous` (for example, because inventory was incomplete or the daemon was temporarily unavailable) cannot later be upgraded in place when a subsequent read-only inventory becomes complete. The same limitation applies to a first `not_found` observation if later evidence changes.
 
-A future reconciliation design must preserve the original observation and append a separately identified, immutable observation/event with its own timestamp, daemon identity, inventory completeness, candidate set, and operator/reconciler provenance.
+A supplemental append-only observation journal has now been implemented in a separate SQLite database. It preserves the original one-shot resolution and appends independently identified observations with timestamps, daemon identity, inventory completeness, candidate set, source classification, bounded reason, and evidence digest. It does not yet bridge resolver output automatically or provide cross-database atomicity; those remain explicit integration blockers.
 
 ### Recovery resolver limitation: a match does not prove an unstarted container
 
