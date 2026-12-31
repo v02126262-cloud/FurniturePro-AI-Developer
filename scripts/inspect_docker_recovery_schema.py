@@ -13,6 +13,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+# Direct script execution places scripts/, not the repository root, on sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from orchestrator.docker_create_attempt_journal import (
     DockerCreateIntent,
     SQLiteDockerCreateAttemptJournal,
