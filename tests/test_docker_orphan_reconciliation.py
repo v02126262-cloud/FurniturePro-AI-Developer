@@ -69,6 +69,12 @@ class DockerOrphanReconciliationTests(unittest.TestCase):
         self.assertEqual({x.reason for x in plan.rejected},
                          {"invalid_container_id", "missing_or_invalid_execution_id"})
 
+    def test_unhashable_container_state_is_rejected_without_raising(self):
+        malformed = self.item("a", state=["exited"])
+        result = self.plan([malformed])
+        self.assertEqual(result.candidates, ())
+        self.assertEqual(result.rejected[0].reason, "unknown_container_state")
+
     def test_future_creation_time_is_rejected(self):
         item = ContainerInventoryItem(
             "a" * 64,
