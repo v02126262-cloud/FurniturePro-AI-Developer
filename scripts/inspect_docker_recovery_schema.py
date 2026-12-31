@@ -283,6 +283,8 @@ def verify_read_only(path: Path, expected_sha256: str) -> None:
 
 
 def main() -> None:
+    sqlite_runtime_floor = verify_sqlite_runtime_floor()
+    virtual_table_probe = verify_virtual_table_descriptor()
     with tempfile.TemporaryDirectory(prefix="docker-recovery-schema-") as temp:
         root = Path(temp)
         primary_path = root / "primary.sqlite"
@@ -350,6 +352,8 @@ def main() -> None:
                 "sha256_by_variant": semantic_fingerprints,
             },
             "sqlite_version": sqlite3.sqlite_version,
+            "sqlite_runtime_floor": {"required": "3.37.0", "actual": sqlite_runtime_floor, "pass": True},
+            "virtual_table_descriptor": virtual_table_probe,
             "sqlite_source_id": sqlite_source_id,
             "primary_empty": primary_empty,
             "primary_populated": primary_populated,
