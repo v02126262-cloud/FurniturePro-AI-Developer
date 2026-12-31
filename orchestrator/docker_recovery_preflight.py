@@ -65,7 +65,7 @@ def _parse_docker_created(value: object) -> int:
 
 
 def _require_live_state(value: object) -> str:
-    if value not in {"created", "running", "paused", "restarting"}:
+    if not isinstance(value, str) or value not in {"created", "running", "paused", "restarting"}:
         raise DockerRecoveryPreflightError("The exact Docker container is no longer in an approved live state.")
     return str(value)
 

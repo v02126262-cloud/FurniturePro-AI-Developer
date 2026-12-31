@@ -157,6 +157,14 @@ class DockerRecoveryFinalPreflightTests(unittest.TestCase):
             self.preflight(probe=probe)
         self.assert_approval_unconsumed()
 
+    def test_malformed_unhashable_container_state_fails_closed_before_approval_consumption(self):
+        changed = self.inspection()
+        changed["State"] = {"Status": ["running"]}
+        probe = FakeReadOnlyDockerProbe("daemon-preflight", changed)
+        with self.assertRaisesRegex(DockerRecoveryPreflightError, "approved live state"):
+            self.preflight(probe=probe)
+        self.assert_approval_unconsumed()
+
     def test_container_state_or_creation_drift_fails_closed(self):
         changed = self.inspection()
         changed["State"] = {"Status": "paused"}
