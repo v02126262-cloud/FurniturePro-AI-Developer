@@ -64,6 +64,8 @@ class DockerCreateAttemptAuditTests(unittest.TestCase):
         self.assertEqual(before_obs, tuple(self.obs._db.execute(
             "SELECT * FROM docker_create_attempt_observations"
         ).fetchall()))
+        self.assertFalse(self.base._db.in_transaction)
+        self.assertFalse(self.obs._db.in_transaction)
 
     def test_resolution_without_observation_is_only_an_audit_gap(self):
         self.base.record_resolution(
@@ -77,10 +79,6 @@ class DockerCreateAttemptAuditTests(unittest.TestCase):
 
     def test_orphan_observation_is_reported(self):
         self.append()
-        self.obs._db.execute(
-            "UPDATE docker_create_attempt_observations SET attempt_id=?",
-            ("c" * 32,),
-        ) if False else None
         # Simulate an out-of-band orphan while retaining valid evidence:
         self.obs._db.execute("DROP TRIGGER docker_create_attempt_observations_no_update")
         import hashlib, json
@@ -130,6 +128,13 @@ class DockerCreateAttemptAuditTests(unittest.TestCase):
         report = audit_docker_recovery_journals(self.base, self.obs)
         self.assertIn("timestamp_before_intent", {i.code for i in report.issues})
 
+
+    def test_read_transactions_close_when_a_journal_query_fails(self):
+        self.obs._db.execute("DROP TABLE docker_create_attempt_observations")
+        with self.assertRaises(sqlite3.OperationalError):
+            audit_docker_recovery_journals(self.base, self.obs)
+        self.assertFalse(self.base._db.in_transaction)
+        self.assertFalse(self.obs._db.in_transaction)
 
 if __name__ == "__main__":
     unittest.main()
