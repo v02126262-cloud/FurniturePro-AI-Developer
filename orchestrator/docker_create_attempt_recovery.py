@@ -105,6 +105,16 @@ def resolve_docker_create_attempt(
     }
     ownership_matches = all(labels.get(key) == value for key, value in expected_labels.items())
     created_after_intent = item.created_at >= intent.created_at
+    # A unique label match identifies the attempt, not its lifecycle state.
+    # Only a container still in Docker's initial "created" state can be
+    # reported as a create-only recovery match; every other state is blocked.
+    if item.state != "created":
+        return journal.record_resolution(
+            attempt_id, candidate_ids=candidate_ids, inventory_complete=True,
+            observed_daemon_id=expected_daemon_id, resolved_at=now_epoch,
+            force_ambiguous=True,
+        )
+
     if not ownership_matches or not created_after_intent or item.daemon_id != intent.daemon_id:
         return journal.record_resolution(
             attempt_id, candidate_ids=candidate_ids, inventory_complete=True,
