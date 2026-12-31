@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from orchestrator.sqlite_execution_store import (
     SQLiteExecutionStoreError,
     SQLiteFencedExecutionStore,
 )
+from orchestrator.worker_fleet import SQLiteWorkerFleet
 from orchestrator.task_contract import TaskSpec
 
 
@@ -69,6 +71,55 @@ class SQLiteFencedExecutionStoreTests(unittest.TestCase):
             with self.assertRaises(SQLiteExecutionStoreError):
                 store.persist_run(run, stale, now=now + timedelta(seconds=63))
             self.assertEqual(store.load_run(run.task_id), run)
+
+    def test_exposes_read_only_task_and_worker_ownership_snapshot(self):
+        run = make_run()
+        now = datetime.now(timezone.utc)
+        with closing(SQLiteWorkerFleet(self.path)) as fleet, SQLiteFencedExecutionStore(self.path) as store:
+            registration = fleet.register("worker-snapshot", now=now)
+            store.enqueue(run.task_id, {
+                "task": run.spec.task,
+                "project": run.spec.project,
+                "allowed_paths": list(run.spec.allowed_paths),
+            }, now=now)
+            claim = store.claim_next_fenced("worker-snapshot", lease_seconds=60, now=now)
+            snapshot = store.inspect_execution_ownership(run.task_id, "worker-snapshot")
+            self.assertTrue(snapshot.task_exists)
+            self.assertEqual(snapshot.task_status, "claimed")
+            self.assertEqual(snapshot.task_worker_id, claim.worker_id)
+            self.assertEqual(snapshot.task_lease_generation, claim.lease_generation)
+            self.assertTrue(snapshot.worker_exists)
+            self.assertEqual(snapshot.worker_generation, registration.generation)
+            self.assertEqual(snapshot.worker_state, "active")
+
+            fleet.stop(registration, now=now + timedelta(seconds=1))
+            stopped = store.inspect_execution_ownership(run.task_id, "worker-snapshot")
+            self.assertEqual(stopped.worker_state, "stopped")
+            # The snapshot is evidence only; it does not authorize or mutate a claim.
+
+    def test_snapshot_detects_worker_registration_replacement_after_claim(self):
+        run = make_run()
+        now = datetime.now(timezone.utc)
+        with closing(SQLiteWorkerFleet(self.path)) as fleet, SQLiteFencedExecutionStore(self.path) as store:
+            original = fleet.register("worker-replaced", now=now)
+            store.enqueue(run.task_id, {
+                "task": run.spec.task,
+                "project": run.spec.project,
+                "allowed_paths": list(run.spec.allowed_paths),
+            }, now=now)
+            claim = store.claim_next_fenced("worker-replaced", lease_seconds=120, now=now)
+            fleet.stop(original, now=now + timedelta(seconds=1))
+            replacement = fleet.register("worker-replaced", now=now + timedelta(seconds=2))
+            self.assertGreater(replacement.generation, original.generation)
+
+            snapshot = store.inspect_execution_ownership(run.task_id, "worker-replaced")
+            self.assertEqual(snapshot.task_status, "claimed")
+            self.assertEqual(snapshot.task_worker_id, claim.worker_id)
+            self.assertEqual(snapshot.task_lease_generation, claim.lease_generation)
+            self.assertEqual(snapshot.worker_generation, replacement.generation)
+            self.assertNotEqual(snapshot.worker_generation, original.generation)
+            self.assertEqual(snapshot.worker_state, "active")
+            # A matching worker_id is insufficient when its registration generation changed.
 
     def test_backend_exposes_all_fenced_terminal_and_retry_operations(self):
         run = make_run()

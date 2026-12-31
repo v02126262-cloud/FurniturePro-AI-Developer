@@ -81,6 +81,7 @@ class DockerSandboxInvocation:
     cpu_count: int
     pids_limit: int
     execution_identity: DockerExecutionIdentity | None = None
+    create_attempt_id: str | None = None
 
 
 def _container_path(relative: str) -> str:
@@ -104,6 +105,7 @@ def build_docker_invocation(
     cpu_count: int = 1,
     pids_limit: int = 64,
     execution_identity: DockerExecutionIdentity | None = None,
+    create_attempt_id: str | None = None,
 ) -> DockerSandboxInvocation:
     """Create a hardened docker run argv tuple; never starts Docker."""
     if not isinstance(spec, TaskSpec) or not isinstance(plan, SandboxPlan):
@@ -113,6 +115,12 @@ def build_docker_invocation(
             raise DockerSandboxError("A validated DockerExecutionIdentity is required.")
         if execution_identity.task_id != plan.task_id:
             raise DockerSandboxError("Execution identity task_id differs from the sandbox plan.")
+    if create_attempt_id is not None:
+        if (not isinstance(create_attempt_id, str)
+                or not re.fullmatch(r"[0-9a-f]{32}", create_attempt_id)):
+            raise DockerSandboxError("create_attempt_id must be 32 lowercase hexadecimal characters.")
+        if execution_identity is None:
+            raise DockerSandboxError("A create attempt ID requires a generation-fenced execution identity.")
     try:
         canonical = build_sandbox_plan(
             spec, plan.task_id, plan.argv, plan.write_paths,
@@ -171,6 +179,12 @@ def build_docker_invocation(
         "--tmpfs", f"/tmp:rw,noexec,nosuid,nodev,size={min(plan.memory_mb, 128)}m",
         "--mount", workspace_mount,
     ]
+    if create_attempt_id is not None:
+        workdir_index = args.index("--workdir")
+        args[workdir_index:workdir_index] = [
+            "--label",
+            "com.furniturepro.ai-developer.create-attempt-id=" + create_attempt_id,
+        ]
     if execution_identity is not None:
         identity_labels = (
             ("task-id", execution_identity.task_id),
@@ -192,7 +206,34 @@ def build_docker_invocation(
         writable_mounts=tuple(writable_mounts), workspace_root=root,
         cpu_count=cpu_count, pids_limit=pids_limit,
         execution_identity=execution_identity,
+        create_attempt_id=create_attempt_id,
     )
+
+
+def docker_invocation_fingerprint(invocation: DockerSandboxInvocation) -> str:
+    """Return a canonical SHA-256 digest of the exact immutable Docker invocation."""
+    if not isinstance(invocation, DockerSandboxInvocation):
+        raise DockerSandboxError("A DockerSandboxInvocation is required.")
+    payload = {
+        "argv": list(invocation.argv),
+        "image": invocation.image,
+        "workspace_mount": invocation.workspace_mount,
+        "writable_mounts": list(invocation.writable_mounts),
+        "workspace_root": invocation.workspace_root,
+        "cpu_count": invocation.cpu_count,
+        "pids_limit": invocation.pids_limit,
+        "execution_identity": (
+            None if invocation.execution_identity is None else {
+                "task_id": invocation.execution_identity.task_id,
+                "worker_id": invocation.execution_identity.worker_id,
+                "lease_generation": invocation.execution_identity.lease_generation,
+                "worker_registration_generation": invocation.execution_identity.worker_registration_generation,
+            }
+        ),
+        "create_attempt_id": invocation.create_attempt_id,
+    }
+    encoded = json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def docker_sandbox_fingerprint(
@@ -208,6 +249,7 @@ def docker_sandbox_fingerprint(
         spec, plan, invocation.workspace_root, invocation.image,
         cpu_count=invocation.cpu_count, pids_limit=invocation.pids_limit,
         execution_identity=invocation.execution_identity,
+        create_attempt_id=invocation.create_attempt_id,
     )
     if expected != invocation:
         raise DockerSandboxError("Docker invocation differs from the canonical hardened command.")
@@ -228,6 +270,7 @@ def docker_sandbox_fingerprint(
         "workspace_root": invocation.workspace_root,
         "workspace_content_digest": workspace_content_digest,
         "docker_argv": list(invocation.argv),
+        "create_attempt_id": invocation.create_attempt_id,
         "execution_identity": (None if invocation.execution_identity is None else {
             "task_id": invocation.execution_identity.task_id,
             "worker_id": invocation.execution_identity.worker_id,

@@ -44,6 +44,38 @@ class DockerSandboxBuilderTests(unittest.TestCase):
         self.assertEqual(len(result.writable_mounts), 1)
         self.assertIn("dst=/workspace/src/feature.py,rw", result.writable_mounts[0])
 
+    def test_create_attempt_id_is_bound_to_labels_and_fingerprint(self):
+        identity = DockerExecutionIdentity("docker-task-1", "worker-a", 1, 1)
+        attempt_id = "d" * 32
+        invocation = build_docker_invocation(
+            self.spec, self.plan, "/srv/work", self.image,
+            execution_identity=identity, create_attempt_id=attempt_id,
+        )
+        self.assertIn(
+            "com.furniturepro.ai-developer.create-attempt-id=" + attempt_id,
+            invocation.argv,
+        )
+        without_attempt = build_docker_invocation(
+            self.spec, self.plan, "/srv/work", self.image,
+            execution_identity=identity,
+        )
+        self.assertNotEqual(
+            docker_sandbox_fingerprint(self.spec, self.plan, invocation, "c" * 64),
+            docker_sandbox_fingerprint(self.spec, self.plan, without_attempt, "c" * 64),
+        )
+
+    def test_create_attempt_id_requires_canonical_value_and_execution_identity(self):
+        with self.assertRaises(DockerSandboxError):
+            build_docker_invocation(
+                self.spec, self.plan, "/srv/work", self.image,
+                create_attempt_id="not-canonical",
+            )
+        with self.assertRaises(DockerSandboxError):
+            build_docker_invocation(
+                self.spec, self.plan, "/srv/work", self.image,
+                create_attempt_id="d" * 32,
+            )
+
     def test_requires_digest_pinned_image(self):
         with self.assertRaises(DockerSandboxError):
             build_docker_invocation(self.spec, self.plan, "/srv/work", "python:latest")

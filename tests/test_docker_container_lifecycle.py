@@ -1,14 +1,23 @@
+import tempfile
 import unittest
+from dataclasses import replace
+from pathlib import Path
 from unittest.mock import patch
 
 from orchestrator.docker_container_lifecycle import (
     DockerCleanupError,
     DockerCliBackend,
     DockerContainerTimeout,
+    DockerCreateRecoveryRequired,
     DockerLifecycleError,
     execute_docker_container,
 )
-from orchestrator.docker_sandbox import DockerSandboxInvocation
+from orchestrator.docker_sandbox import (
+    DockerSandboxInvocation, DockerExecutionIdentity, docker_invocation_fingerprint,
+)
+from orchestrator.docker_create_attempt_journal import (
+    DockerCreateIntent, SQLiteDockerCreateAttemptJournal,
+)
 from orchestrator.process_supervisor import ProcessResult
 
 
@@ -203,6 +212,164 @@ class DockerContainerLifecycleTests(unittest.TestCase):
                     self.invocation, self.backend, **limits,
                 )
         self.assertEqual(self.backend.calls, [])
+
+
+class DockerCreateAttemptLifecycleIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        image = "registry.example/sandbox@sha256:" + "a" * 64
+        self.invocation = DockerSandboxInvocation(
+            argv=("docker", "run", "--rm", "--pull=never", image, "python"),
+            image=image, workspace_mount="readonly", writable_mounts=(),
+            workspace_root="/srv/work", cpu_count=1, pids_limit=64,
+            execution_identity=DockerExecutionIdentity("task-1", "worker-a", 2, 4),
+            create_attempt_id="d" * 32,
+        )
+        self.intent = DockerCreateIntent(
+            attempt_id="d" * 32, daemon_id="pinned-daemon",
+            execution_id="task-1", task_id="task-1", worker_id="worker-a",
+            lease_generation=2, worker_registration_generation=4,
+            invocation_fingerprint=docker_invocation_fingerprint(self.invocation), created_at=100,
+        )
+
+    def test_intent_is_committed_before_backend_create(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with SQLiteDockerCreateAttemptJournal(Path(temp) / "attempt.sqlite") as journal:
+                class InspectingBackend(FakeBackend):
+                    def create(inner_self, invocation, timeout_seconds):
+                        row = journal._db.execute(
+                            "SELECT attempt_id FROM docker_create_attempts"
+                        ).fetchone()
+                        if row is None:
+                            raise AssertionError("Docker create ran before durable intent commit")
+                        return super(InspectingBackend, inner_self).create(invocation, timeout_seconds)
+
+                backend = InspectingBackend()
+                report = execute_docker_container(
+                    self.invocation, backend, timeout_seconds=30,
+                    output_limit_bytes=1024, create_attempt_journal=journal,
+                    create_attempt_intent=self.intent,
+                )
+                self.assertEqual(report.container_id, "a" * 64)
+                self.assertEqual(
+                    journal._db.execute("SELECT COUNT(*) FROM docker_create_attempts").fetchone()[0],
+                    1,
+                )
+
+    def test_create_timeout_invokes_read_only_recovery_and_never_mutates_container(self):
+        from datetime import datetime, timezone
+        from orchestrator.docker_create_attempt_recovery import (
+            ATTEMPT_LABEL, LEASE_GENERATION_LABEL, TASK_LABEL,
+            WORKER_GENERATION_LABEL, WORKER_LABEL,
+        )
+
+        container_id = "a" * 64
+        created = 110
+        labels = {
+            "com.furniturepro.ai-developer.managed": "true",
+            "com.furniturepro.ai-developer.namespace": "worker-sandbox-v1",
+            "com.furniturepro.ai-developer.execution-id": "task-1",
+            ATTEMPT_LABEL: self.intent.attempt_id,
+            TASK_LABEL: self.intent.task_id,
+            WORKER_LABEL: self.intent.worker_id,
+            LEASE_GENERATION_LABEL: str(self.intent.lease_generation),
+            WORKER_GENERATION_LABEL: str(self.intent.worker_registration_generation),
+        }
+        created_iso = datetime.fromtimestamp(created, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+
+        class ReadOnlyProbe:
+            def daemon_info(self):
+                return {"ID": self_outer.intent.daemon_id}
+            def list_containers(self, *, all_containers=True, limit=100):
+                return ({
+                    "Id": container_id, "State": "created", "Created": created,
+                    "Labels": labels,
+                },)
+            def inspect_container(self, exact_id):
+                if exact_id != container_id:
+                    raise AssertionError("recovery must inspect the exact full ID")
+                return {
+                    "Id": container_id, "Created": created_iso,
+                    "State": {"Status": "created"}, "Config": {"Labels": labels},
+                }
+
+        self_outer = self
+        class TimeoutBackend(FakeBackend):
+            def create(inner_self, invocation, timeout_seconds):
+                inner_self._call("create", timeout_seconds)
+                raise DockerContainerTimeout("CLI lost the created container ID")
+
+        with tempfile.TemporaryDirectory() as temp:
+            with SQLiteDockerCreateAttemptJournal(Path(temp) / "attempt.sqlite") as journal:
+                backend = TimeoutBackend()
+                with self.assertRaises(DockerCreateRecoveryRequired) as raised:
+                    execute_docker_container(
+                        self.invocation, backend, timeout_seconds=30,
+                        output_limit_bytes=1024, create_attempt_journal=journal,
+                        create_attempt_intent=self.intent,
+                        create_attempt_recovery_probe=ReadOnlyProbe(),
+                        create_attempt_recovery_now_epoch=200,
+                    )
+                self.assertEqual(raised.exception.resolution.status, "matched")
+                self.assertEqual(raised.exception.resolution.container_id, container_id)
+                self.assertEqual([call[0] for call in backend.calls], ["create"])
+                self.assertEqual(journal.get_resolution(self.intent.attempt_id).status, "matched")
+
+    def test_create_timeout_leaves_durable_intent_and_never_guesses_cleanup_id(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with SQLiteDockerCreateAttemptJournal(Path(temp) / "attempt.sqlite") as journal:
+                class TimeoutBackend(FakeBackend):
+                    def create(inner_self, invocation, timeout_seconds):
+                        inner_self._call("create", timeout_seconds)
+                        raise DockerContainerTimeout("create timed out before returning ID")
+
+                backend = TimeoutBackend()
+                with self.assertRaises(DockerContainerTimeout):
+                    execute_docker_container(
+                        self.invocation, backend, timeout_seconds=30,
+                        output_limit_bytes=1024, create_attempt_journal=journal,
+                        create_attempt_intent=self.intent,
+                    )
+                self.assertEqual([call[0] for call in backend.calls], ["create"])
+                row = journal._db.execute(
+                    "SELECT attempt_id,daemon_id,lease_generation "
+                    "FROM docker_create_attempts WHERE attempt_id=?",
+                    (self.intent.attempt_id,),
+                ).fetchone()
+                self.assertEqual(tuple(row), (self.intent.attempt_id, "pinned-daemon", 2))
+
+    def test_mismatched_invocation_fingerprint_is_rejected_before_backend_create(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with SQLiteDockerCreateAttemptJournal(Path(temp) / "attempt.sqlite") as journal:
+                backend = FakeBackend()
+                changed = replace(self.invocation, argv=self.invocation.argv + ("--different",))
+                with self.assertRaises(DockerLifecycleError):
+                    execute_docker_container(
+                        changed, backend, timeout_seconds=30,
+                        output_limit_bytes=1024, create_attempt_journal=journal,
+                        create_attempt_intent=self.intent,
+                    )
+                self.assertEqual(backend.calls, [])
+                self.assertEqual(
+                    journal._db.execute("SELECT COUNT(*) FROM docker_create_attempts").fetchone()[0],
+                    0,
+                )
+
+    def test_mismatched_intent_is_rejected_before_backend_create(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with SQLiteDockerCreateAttemptJournal(Path(temp) / "attempt.sqlite") as journal:
+                backend = FakeBackend()
+                bad_intent = replace(self.intent, attempt_id="f" * 32)
+                with self.assertRaises(DockerLifecycleError):
+                    execute_docker_container(
+                        self.invocation, backend, timeout_seconds=30,
+                        output_limit_bytes=1024, create_attempt_journal=journal,
+                        create_attempt_intent=bad_intent,
+                    )
+                self.assertEqual(backend.calls, [])
+                self.assertEqual(
+                    journal._db.execute("SELECT COUNT(*) FROM docker_create_attempts").fetchone()[0],
+                    0,
+                )
 
 
 if __name__ == "__main__":
