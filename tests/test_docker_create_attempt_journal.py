@@ -189,6 +189,31 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
                     with self.assertRaisesRegex(DockerCreateAttemptError, message):
                         journal.get_resolution(self.intent.attempt_id)
 
+    def test_readback_rejects_inconsistent_not_found_and_ambiguous_rows(self):
+        cases = (
+            ("not_found", (), None, ("candidate_ids_json", '["' + "c" * 64 + '"]'), "not-found resolution"),
+            ("ambiguous", ("c" * 64,), None, ("container_id", "d" * 64), "ambiguous resolution"),
+        )
+        for status, candidates, container_id, mutation, message in cases:
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "attempts.sqlite"
+                with SQLiteDockerCreateAttemptJournal(path) as journal:
+                    journal.record_intent(self.intent)
+                    journal.record_resolution(
+                        self.intent.attempt_id, candidate_ids=candidates,
+                        inventory_complete=(status == "not_found"),
+                        observed_daemon_id="daemon-pinned-001", resolved_at=101,
+                        force_ambiguous=(status == "ambiguous"),
+                    )
+                    journal._db.execute("DROP TRIGGER docker_create_attempt_resolutions_no_update")
+                    column, value = mutation
+                    journal._db.execute(
+                        f"UPDATE docker_create_attempt_resolutions SET {column}=? WHERE attempt_id=?",
+                        (value, self.intent.attempt_id),
+                    )
+                    with self.assertRaisesRegex(DockerCreateAttemptError, message):
+                        journal.get_resolution(self.intent.attempt_id)
+
     def test_resolution_is_immutable_and_exact_replay_is_idempotent(self):
         with SQLiteDockerCreateAttemptJournal(self.path) as journal:
             journal.record_intent(self.intent)
