@@ -184,6 +184,65 @@ class DockerCreateAttemptObservationTests(unittest.TestCase):
         self.assertEqual(len(stored), 2)
         self.assertEqual({item.observation_id for item in stored}, {"5" * 32, "6" * 32})
 
+    def test_concurrent_exact_replay_with_same_id_is_idempotent(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+
+        barrier = threading.Barrier(2)
+
+        def write():
+            with SQLiteDockerCreateAttemptJournal(self.base_path) as base:
+                with SQLiteDockerCreateObservationJournal(self.observation_path) as journal:
+                    barrier.wait(timeout=5)
+                    return journal.append_observation(
+                        base, self.intent.attempt_id,
+                        observation_id="7" * 32, candidate_ids=(),
+                        inventory_complete=True, observed_daemon_id="daemon-pinned-001",
+                        observed_at=120, source="reconciler",
+                    )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(write)
+            second = pool.submit(write)
+            results = (first.result(timeout=10), second.result(timeout=10))
+
+        self.assertEqual(results[0], results[1])
+        stored = self.journal.list_observations(self.intent.attempt_id)
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(stored[0].observation_id, "7" * 32)
+
+    def test_concurrent_conflicting_replay_with_same_id_fails_closed(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+
+        barrier = threading.Barrier(2)
+
+        def write(candidate):
+            with SQLiteDockerCreateAttemptJournal(self.base_path) as base:
+                with SQLiteDockerCreateObservationJournal(self.observation_path) as journal:
+                    barrier.wait(timeout=5)
+                    try:
+                        result = journal.append_observation(
+                            base, self.intent.attempt_id,
+                            observation_id="8" * 32, candidate_ids=(candidate * 64,),
+                            inventory_complete=True, observed_daemon_id="daemon-pinned-001",
+                            observed_at=121, source="reconciler",
+                        )
+                        return ("stored", result.candidate_ids)
+                    except DockerCreateObservationError:
+                        return ("rejected", candidate)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(write, "c")
+            second = pool.submit(write, "d")
+            results = (first.result(timeout=10), second.result(timeout=10))
+
+        self.assertEqual(sum(result[0] == "stored" for result in results), 1)
+        self.assertEqual(sum(result[0] == "rejected" for result in results), 1)
+        stored = self.journal.list_observations(self.intent.attempt_id)
+        self.assertEqual(len(stored), 1)
+        self.assertIn(stored[0].candidate_ids, (("c" * 64,), ("d" * 64,)))
+
     def test_readback_detects_tampered_observation_payload(self):
         self.append()
         self.journal._db.execute(
