@@ -143,6 +143,37 @@ class TaskQueueRecoveryTests(unittest.TestCase):
         self.assertFalse(report["automatic_recovery"])
         self.assertIn("invalid_event_transition", {item["code"] for item in report["issues"]})
 
+    def test_claim_event_must_increment_attempt_and_generation(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("counter-task", TASK, now=self.now)
+            queue.claim_next("worker-a", now=self.now, lease_seconds=300)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER queue_events_no_update")
+            connection.execute(
+                "UPDATE queue_events SET attempt=0, lease_generation=0 "
+                "WHERE event_type='claimed'"
+            )
+        report = inspect_task_queue_recovery(self.path, now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertFalse(report["automatic_recovery"])
+        codes = {item["code"] for item in report["issues"]}
+        self.assertIn("invalid_event_attempt_sequence", codes)
+        self.assertIn("invalid_event_generation_sequence", codes)
+
+    def test_non_claim_event_cannot_advance_attempt_counter(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("counter-task", TASK, now=self.now)
+            claim = queue.claim_next("worker-a", now=self.now, lease_seconds=300)
+            queue.complete(claim.task_id, "worker-a", now=self.now + timedelta(seconds=1))
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER queue_events_no_update")
+            connection.execute(
+                "UPDATE queue_events SET attempt=2 WHERE event_type='completed'"
+            )
+        report = inspect_task_queue_recovery(self.path, now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertIn("invalid_event_attempt_sequence", {item["code"] for item in report["issues"]})
+
     def test_invalid_time_and_limits_are_rejected(self):
         with SQLiteTaskQueue(self.path):
             pass
