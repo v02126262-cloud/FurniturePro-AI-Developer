@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -74,7 +75,7 @@ class SQLiteFencedExecutionStoreTests(unittest.TestCase):
     def test_exposes_read_only_task_and_worker_ownership_snapshot(self):
         run = make_run()
         now = datetime.now(timezone.utc)
-        with SQLiteWorkerFleet(self.path) as fleet, SQLiteFencedExecutionStore(self.path) as store:
+        with closing(SQLiteWorkerFleet(self.path)) as fleet, SQLiteFencedExecutionStore(self.path) as store:
             registration = fleet.register("worker-snapshot", now=now)
             store.enqueue(run.task_id, {
                 "task": run.spec.task,
@@ -99,7 +100,7 @@ class SQLiteFencedExecutionStoreTests(unittest.TestCase):
     def test_snapshot_detects_worker_registration_replacement_after_claim(self):
         run = make_run()
         now = datetime.now(timezone.utc)
-        with SQLiteWorkerFleet(self.path) as fleet, SQLiteFencedExecutionStore(self.path) as store:
+        with closing(SQLiteWorkerFleet(self.path)) as fleet, SQLiteFencedExecutionStore(self.path) as store:
             original = fleet.register("worker-replaced", now=now)
             store.enqueue(run.task_id, {
                 "task": run.spec.task,
