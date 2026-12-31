@@ -116,6 +116,35 @@ def verify_creation_order_invariance() -> str:
     return descriptors[0]
 
 
+def verify_semantic_schema_differences() -> dict:
+    """Ensure the descriptor changes for meaningful schema differences."""
+    variants = {
+        "baseline": (
+            "CREATE TABLE item (id INTEGER PRIMARY KEY, value TEXT NOT NULL)",
+            "CREATE INDEX item_value_idx ON item(value)",
+        ),
+        "column_order": (
+            "CREATE TABLE item (value TEXT NOT NULL, id INTEGER PRIMARY KEY)",
+            "CREATE INDEX item_value_idx ON item(value)",
+        ),
+        "unique_index": (
+            "CREATE TABLE item (id INTEGER PRIMARY KEY, value TEXT NOT NULL)",
+            "CREATE UNIQUE INDEX item_value_idx ON item(value)",
+        ),
+    }
+    fingerprints = {}
+    for name, statements in variants.items():
+        with sqlite3.connect(":memory:") as connection:
+            for statement in statements:
+                connection.execute(statement)
+            fingerprints[name] = schema_descriptor(connection)["sha256"]
+    if len(set(fingerprints.values())) != len(fingerprints):
+        raise SystemExit(
+            "Canonical schema descriptor failed to distinguish a meaningful schema change."
+        )
+    return fingerprints
+
+
 def verify_read_only(path: Path, expected_sha256: str) -> None:
     """Prove mode=ro permits inspection but rejects DDL without changing bytes."""
     before = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -197,11 +226,16 @@ def main() -> None:
         with sqlite3.connect(":memory:") as probe:
             sqlite_source_id = probe.execute("SELECT sqlite_source_id()").fetchone()[0]
         creation_order_fingerprint = verify_creation_order_invariance()
+        semantic_fingerprints = verify_semantic_schema_differences()
         print(json.dumps({
             "python_version": sys.version,
             "creation_order_invariance": {
                 "pass": True,
                 "sha256": creation_order_fingerprint,
+            },
+            "semantic_schema_differences": {
+                "pass": True,
+                "sha256_by_variant": semantic_fingerprints,
             },
             "sqlite_version": sqlite3.sqlite_version,
             "sqlite_source_id": sqlite_source_id,
