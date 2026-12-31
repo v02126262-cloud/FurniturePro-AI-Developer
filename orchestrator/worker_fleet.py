@@ -44,6 +44,12 @@ def _worker_id(value: str) -> str:
     return value
 
 
+def _stored_generation(value: object) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise WorkerFleetError("Persisted worker generation is malformed.")
+    return value
+
+
 def _registration(value: WorkerRegistration) -> WorkerRegistration:
     if not isinstance(value, WorkerRegistration):
         raise WorkerFleetError("An exact WorkerRegistration is required.")
@@ -124,7 +130,7 @@ class SQLiteWorkerFleet:
                 ).fetchone()[0]
                 if int(active) >= max_active_workers:
                     raise WorkerFleetError("Global active worker capacity is exhausted.")
-            generation = (int(row["generation"]) + 1) if row else 1
+            generation = (_stored_generation(row["generation"]) + 1) if row else 1
             self._connection.execute(
                 """INSERT INTO worker_presence(worker_id,generation,state,started_at,last_seen_at)
                    VALUES(?,?,'active',?,?)
@@ -210,7 +216,7 @@ class SQLiteWorkerFleet:
                 if state == "active" and row["last_seen_at"] <= cutoff:
                     state = "stale"
                 result.append(WorkerPresence(
-                    row["worker_id"], row["generation"], state,
+                    row["worker_id"], _stored_generation(row["generation"]), state,
                     row["started_at"], row["last_seen_at"],
                 ))
             return tuple(result)
