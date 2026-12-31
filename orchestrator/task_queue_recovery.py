@@ -146,7 +146,10 @@ def inspect_task_queue_recovery(
             if not isinstance(actor_id, str) or not actor_id.strip() or len(actor_id) > 100:
                 issues.append({"code": "invalid_event_actor", "detail": f"event_id={event_id}"})
             previous_status = row["previous_status"]
-            if previous_status is not None and previous_status not in _STATUSES:
+            if (
+                (row["event_type"] == "enqueued" and previous_status is not None)
+                or (row["event_type"] != "enqueued" and previous_status not in _STATUSES)
+            ):
                 issues.append({"code": "invalid_event_previous_status", "detail": f"event_id={event_id}"})
             if row["new_status"] not in _STATUSES:
                 issues.append({"code": "invalid_event_status", "detail": f"event_id={event_id}"})
