@@ -143,6 +143,8 @@ def inspect_task_queue_recovery(
                 issues.append({"code": "invalid_task_record", "detail": f"{str(task_id)[:80]}:{type(exc).__name__}"})
 
         last_event_id = 0
+        last_event_counters: dict[str, tuple[int, int]] = {}
+        last_event_state: dict[str, tuple[str, int, int]] = {}
         for row in events:
             event_id = row["event_id"]
             if not isinstance(event_id, int) or event_id <= last_event_id:
@@ -172,10 +174,49 @@ def inspect_task_queue_recovery(
                     or row["attempt"] < 0 or isinstance(row["lease_generation"], bool)
                     or not isinstance(row["lease_generation"], int) or row["lease_generation"] < 0):
                 issues.append({"code": "invalid_event_counters", "detail": f"event_id={event_id}"})
+            elif row["task_id"] in task_by_id:
+                attempt = row["attempt"]
+                generation = row["lease_generation"]
+                previous = last_event_counters.get(row["task_id"])
+                if previous is not None:
+                    previous_attempt, previous_generation = previous
+                    claim_event = row["event_type"] in {"claimed", "reclaimed"}
+                    expected_attempt = previous_attempt + 1 if claim_event else previous_attempt
+                    if attempt != expected_attempt:
+                        issues.append({"code": "invalid_event_attempt_sequence", "detail": f"event_id={event_id}"})
+                    # Pre-generation journal rows are migrated with generation=0.
+                    # Keep that legacy prefix readable; enforce fencing increments
+                    # once a non-zero generation has been recorded.
+                    if previous_generation > 0 or generation > 0:
+                        expected_generation = previous_generation + 1 if claim_event else previous_generation
+                        if generation != expected_generation:
+                            issues.append({"code": "invalid_event_generation_sequence", "detail": f"event_id={event_id}"})
+                elif row["event_type"] == "enqueued" and (attempt != 0 or generation != 0):
+                    issues.append({"code": "invalid_event_counters", "detail": f"event_id={event_id}"})
+                last_event_counters[row["task_id"]] = (attempt, generation)
+                if row["new_status"] in _STATUSES:
+                    last_event_state[row["task_id"]] = (
+                        row["new_status"], attempt, generation,
+                    )
             try:
                 _timestamp(row["occurred_at"], "occurred_at")
             except (TypeError, ValueError):
                 issues.append({"code": "invalid_event_timestamp", "detail": f"event_id={event_id}"})
+
+        # Queue mutations and journal appends are committed atomically. For any
+        # task with recorded history, its latest event must therefore describe
+        # the persisted task row. Legacy tasks with no journal remain compatible.
+        for task_id, (event_status, event_attempt, event_generation) in last_event_state.items():
+            task = task_by_id[task_id]
+            if (
+                task["status"] != event_status
+                or task["attempts"] != event_attempt
+                or task["lease_generation"] != event_generation
+            ):
+                issues.append({
+                    "code": "task_event_state_mismatch",
+                    "detail": str(task_id)[:80],
+                })
 
         if issues:
             return {
