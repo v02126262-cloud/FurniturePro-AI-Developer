@@ -210,11 +210,27 @@ class SQLiteDockerCreateObservationJournal:
 
     @staticmethod
     def _from_row(row: sqlite3.Row) -> DockerCreateObservation:
+        if not isinstance(row["observation_id"], str) or not _OBSERVATION_ID.fullmatch(row["observation_id"]):
+            raise DockerCreateObservationError("Persisted observation ID is invalid.")
+        if not isinstance(row["attempt_id"], str) or not _ATTEMPT_ID.fullmatch(row["attempt_id"]):
+            raise DockerCreateObservationError("Persisted attempt ID is invalid.")
+        if row["status"] not in ("matched", "not_found", "ambiguous"):
+            raise DockerCreateObservationError("Persisted observation status is invalid.")
+        if row["source"] not in _ALLOWED_SOURCES:
+            raise DockerCreateObservationError("Persisted observation source is invalid.")
+        if row["inventory_complete"] not in (0, 1):
+            raise DockerCreateObservationError("Persisted inventory-completeness flag is invalid.")
+        if isinstance(row["observed_at"], bool) or not isinstance(row["observed_at"], int) or not 0 <= row["observed_at"] <= _MAX_SQLITE_INTEGER:
+            raise DockerCreateObservationError("Persisted observation timestamp is invalid.")
+        if not isinstance(row["observed_daemon_id"], str) or not row["observed_daemon_id"].strip() or len(row["observed_daemon_id"]) > 256:
+            raise DockerCreateObservationError("Persisted daemon identity is invalid.")
+        if not isinstance(row["reason"], str) or len(row["reason"]) > 512:
+            raise DockerCreateObservationError("Persisted observation reason is invalid.")
         try:
             ids = json.loads(row["candidate_ids_json"])
         except (TypeError, ValueError) as exc:
             raise DockerCreateObservationError("Persisted candidate evidence is malformed.") from exc
-        if not isinstance(ids, list) or any(
+        if not isinstance(ids, list) or len(ids) > 100 or any(
             not isinstance(cid, str) or not _CONTAINER_ID.fullmatch(cid) for cid in ids
         ) or len(set(ids)) != len(ids):
             raise DockerCreateObservationError("Persisted candidate evidence is invalid.")
