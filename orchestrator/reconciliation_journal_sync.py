@@ -25,6 +25,48 @@ class JournalSyncResult:
     plan_fingerprint: str
 
 
+def _matches_completed_evidence(
+    history, *, journal, execution_id, container_id, generation,
+    event_type, payload,
+) -> bool:
+    """Require one and only one evidence record in the completed generation."""
+    reserved_events = [
+        event for event in history
+        if event.event_type == "reserved"
+        and event.payload.get("generation") == generation
+    ]
+    completion = history[-1] if history else None
+    if len(reserved_events) != 1 or completion is None:
+        return False
+    expected_completion_key = journal._event_key(
+        execution_id, generation, "completed",
+    )
+    if (
+        completion.event_type != "completed"
+        or completion.idempotency_key != expected_completion_key
+        or completion.container_id != container_id
+        or completion.payload.get("generation") != generation
+    ):
+        return False
+    reservation = reserved_events[0]
+    generation_evidence = [
+        event for event in history
+        if reservation.event_id < event.event_id < completion.event_id
+        and event.event_type in ("candidate_recorded", "rejected_recorded")
+    ]
+    if len(generation_evidence) != 1:
+        return False
+    evidence = generation_evidence[0]
+    return (
+        evidence.event_type == event_type
+        and evidence.idempotency_key == journal._event_key(
+            execution_id, generation, event_type,
+        )
+        and evidence.container_id == container_id
+        and evidence.payload == payload
+    )
+
+
 def journal_reconciliation_plan(
     journal: SQLiteDockerRecoveryJournal,
     plan: DockerReconciliationPlan,
@@ -106,28 +148,10 @@ def journal_reconciliation_plan(
                     continue
                 if execution.status == "completed":
                     history = journal.events(execution_id)
-                    evidence = next(
-                        (event for event in reversed(history)
-                         if event.event_type == event_type),
-                        None,
-                    )
-                    completion = history[-1] if history else None
-                    expected_evidence_key = journal._event_key(
-                        execution_id, execution.generation, event_type,
-                    )
-                    expected_completion_key = journal._event_key(
-                        execution_id, execution.generation, "completed",
-                    )
-                    if (
-                        completion is not None
-                        and completion.event_type == "completed"
-                        and completion.idempotency_key == expected_completion_key
-                        and completion.container_id == container_id
-                        and completion.payload.get("generation") == execution.generation
-                        and evidence is not None
-                        and evidence.idempotency_key == expected_evidence_key
-                        and evidence.container_id == container_id
-                        and evidence.payload == payload
+                    if _matches_completed_evidence(
+                        history, journal=journal, execution_id=execution_id,
+                        container_id=container_id, generation=execution.generation,
+                        event_type=event_type, payload=payload,
                     ):
                         skipped.append(execution_id)
                     else:
@@ -258,28 +282,10 @@ def journal_docker_lease_reconciliation_plan(
                     continue
                 if execution.status == "completed":
                     history = journal.events(execution_key)
-                    matching_evidence = next(
-                        (event for event in reversed(history)
-                         if event.event_type == event_type),
-                        None,
-                    )
-                    completed_event = history[-1] if history else None
-                    expected_evidence_key = journal._event_key(
-                        execution_key, execution.generation, event_type,
-                    )
-                    expected_completion_key = journal._event_key(
-                        execution_key, execution.generation, "completed",
-                    )
-                    if (
-                        completed_event is not None
-                        and completed_event.event_type == "completed"
-                        and completed_event.idempotency_key == expected_completion_key
-                        and completed_event.container_id == container_id
-                        and completed_event.payload.get("generation") == execution.generation
-                        and matching_evidence is not None
-                        and matching_evidence.idempotency_key == expected_evidence_key
-                        and matching_evidence.container_id == container_id
-                        and matching_evidence.payload == payload
+                    if _matches_completed_evidence(
+                        history, journal=journal, execution_id=execution_key,
+                        container_id=container_id, generation=execution.generation,
+                        event_type=event_type, payload=payload,
                     ):
                         skipped.append(execution_key)
                     else:
