@@ -128,6 +128,33 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
             )
             self.assertEqual(result.status, "not_found")
 
+    def test_observed_daemon_identity_is_bounded_before_persistence(self):
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            journal.record_intent(self.intent)
+            with self.assertRaisesRegex(DockerCreateAttemptError, "at most 256"):
+                journal.record_resolution(
+                    self.intent.attempt_id, candidate_ids=(),
+                    inventory_complete=True, observed_daemon_id="d" * 257,
+                    resolved_at=101,
+                )
+            self.assertIsNone(journal.get_resolution(self.intent.attempt_id))
+
+    def test_exact_replay_does_not_bypass_persisted_row_validation(self):
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            journal.record_intent(self.intent)
+            kwargs = dict(
+                candidate_ids=("c" * 64,), inventory_complete=True,
+                observed_daemon_id="daemon-pinned-001", resolved_at=101,
+            )
+            journal.record_resolution(self.intent.attempt_id, **kwargs)
+            journal._db.execute("DROP TRIGGER docker_create_attempt_resolutions_no_update")
+            journal._db.execute(
+                "UPDATE docker_create_attempt_resolutions SET resolved_at=? WHERE attempt_id=?",
+                ("corrupt-timestamp", self.intent.attempt_id),
+            )
+            with self.assertRaisesRegex(DockerCreateAttemptError, "timestamp"):
+                journal.record_resolution(self.intent.attempt_id, **kwargs)
+
     def test_resolution_time_cannot_precede_create_intent(self):
         with SQLiteDockerCreateAttemptJournal(self.path) as journal:
             journal.record_intent(self.intent)
