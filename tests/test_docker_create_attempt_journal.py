@@ -458,6 +458,19 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
         with self.assertRaises(sqlite3.DatabaseError):
             SQLiteDockerCreateAttemptJournal(corrupt_path)
 
+    def test_startup_rejects_replaced_immutable_trigger(self):
+        with SQLiteDockerCreateAttemptJournal(self.path):
+            pass
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER docker_create_attempts_no_update")
+            connection.execute("""
+                CREATE TRIGGER docker_create_attempts_no_update
+                BEFORE UPDATE ON docker_create_attempts
+                BEGIN SELECT 1; END
+            """)
+        with self.assertRaisesRegex(DockerCreateAttemptError, "trigger definition is invalid"):
+            SQLiteDockerCreateAttemptJournal(self.path)
+
     def test_startup_rejects_unexpected_schema_objects(self):
         with SQLiteDockerCreateAttemptJournal(self.path):
             pass
