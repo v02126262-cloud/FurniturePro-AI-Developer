@@ -212,8 +212,12 @@ class SQLiteDockerCreateAttemptJournal:
             raise DockerCreateAttemptError("Duplicate candidate IDs make inventory ambiguous.")
         if not isinstance(inventory_complete, bool) or not isinstance(force_ambiguous, bool):
             raise DockerCreateAttemptError("Inventory and ambiguity evidence flags must be boolean.")
-        if not isinstance(observed_daemon_id, str) or not observed_daemon_id.strip():
-            raise DockerCreateAttemptError("Observed daemon identity is required.")
+        if (
+            not isinstance(observed_daemon_id, str)
+            or not observed_daemon_id.strip()
+            or len(observed_daemon_id) > 256
+        ):
+            raise DockerCreateAttemptError("Observed daemon identity must be non-empty and at most 256 characters.")
         if isinstance(resolved_at, bool) or not isinstance(resolved_at, int) or not 0 <= resolved_at <= _MAX_SQLITE_INTEGER:
             raise DockerCreateAttemptError("resolved_at must be a non-negative SQLite INTEGER.")
         try:
@@ -250,13 +254,13 @@ class SQLiteDockerCreateAttemptJournal:
                 requested_evidence = values[:-1]
                 if existing_evidence != requested_evidence:
                     raise DockerCreateAttemptError("Attempt already has a different immutable resolution.")
+                # Validate the persisted row even on the idempotent replay path;
+                # a matching subset of fields must not bypass readback validation.
+                persisted = self.get_resolution(attempt_id)
+                if persisted is None:
+                    raise DockerCreateAttemptError("Persisted resolution disappeared during replay.")
                 self._db.commit()
-                return DockerCreateResolution(
-                    existing["attempt_id"], existing["status"], existing["container_id"],
-                    tuple(json.loads(existing["candidate_ids_json"])),
-                    bool(existing["inventory_complete"]), existing["observed_daemon_id"],
-                    existing["resolved_at"],
-                )
+                return persisted
             self._db.execute("""
                 INSERT INTO docker_create_attempt_resolutions
                 (attempt_id,status,container_id,candidate_ids_json,inventory_complete,
