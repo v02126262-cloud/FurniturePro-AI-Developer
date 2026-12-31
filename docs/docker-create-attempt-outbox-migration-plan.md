@@ -108,3 +108,30 @@ The worker must never delete outbox rows or mutate the original resolution. No a
 ## Acceptance gates
 
 Do not enable the delivery worker until migration compatibility and all deterministic failure-injection tests pass on the exact branch HEAD. Do not connect this protocol to Docker lifecycle operations. Production enablement additionally requires real-daemon evidence, a separate authorization design for cleanup, and independent security review.
+
+## Explicit journal identity and pairing contract (required before implementation)
+
+The current journals do not persist a journal identity, and a filesystem path is not a safe identity. Therefore the version-1 `attempt_id`-as-event-ID shortcut is permitted only when the one-primary/one-supplemental topology is established and validated; it must not be inferred from paths, caller conventions, or the presence of matching attempt IDs.
+
+For any topology that supports more than one primary journal, use the following namespaced identity contract:
+
+- Each primary journal has one immutable `primary_journal_id`; each supplemental journal has one immutable `supplemental_journal_id`. Both are generated once as 32-character lowercase hexadecimal identifiers during an explicit, versioned migration/initialization operation. Ordinary journal construction must never create or replace them.
+- A primary journal stores its configured `target_supplemental_journal_id`; a supplemental journal stores its configured `paired_primary_journal_id`. Delivery is enabled only when both values exist and the two records are reciprocal. A one-sided or mismatched pairing is an unavailable topology, not a condition to repair automatically.
+- Pairing is an explicit administrative operation performed while both journals are quiescent. Because the databases cannot commit atomically together, write and validate the primary-side binding and supplemental-side binding separately; until reciprocal readback succeeds, delivery remains disabled. A crash between writes leaves a detectable incomplete pairing. Re-running the same pairing operation may complete that exact binding; changing either identity or rebinding after any outbox event/receipt exists is forbidden.
+- A supplemental journal may pair with exactly one primary journal in this protocol version. A primary journal may target exactly one supplemental journal. Many-to-one and one-to-many topologies are rejected until a separately versioned protocol defines their semantics and tests them.
+- Derive the event ID deterministically as the first 32 lowercase hexadecimal characters of SHA-256 over the UTF-8 bytes of the domain-separated canonical string `furniturepro/docker-create-resolution/v1:<primary_journal_id>:<attempt_id>`. Store the full primary journal ID and attempt ID in the outbox payload, enforce the event ID primary key, and verify the derivation on every read. A detected collision or mismatch is a hard integrity error. This gives independent primary journals distinct event namespaces without using paths or random IDs on replay.
+- The supplemental observation stores/validates the source primary journal ID alongside the event ID (either as an explicit immutable column or as a required, versioned payload field). The acknowledgement records both journal identities. Audit correlation requires exact event ID, reciprocal journal identity, and full semantic payload equality; attempt ID remains a payload field, never the cross-journal key by itself.
+- Legacy journals with no identity remain unpaired. Do not silently mint an identity during ordinary open, backfill historical observations, or infer a pairing from matching rows. The explicit migration/administrative pairing step must report the generated IDs for operator custody and require a deliberate pairing request. Unknown, partial, one-sided, or conflicting identity state fails closed.
+
+### Pairing acceptance tests
+
+1. Opening either legacy journal does not create identity or pairing rows and does not change its schema.
+2. Explicit initialization creates one stable identity; repeated exact initialization returns it, while replacement is rejected.
+3. Pairing succeeds only after reciprocal readback; a failure between the two database writes leaves delivery disabled and is safely resumable only for the same pair.
+4. A wrong target ID, missing counterpart, changed identity, or attempted rebind fails closed without mutation.
+5. Two primary journals paired to two supplemental journals derive distinct event IDs for the same attempt ID; duplicate event delivery remains idempotent within the correct pair.
+6. Cross-pair delivery, an observation with the right attempt ID but wrong primary identity, and an acknowledgement naming the wrong supplemental identity are reported as conflicts.
+7. A supplemental journal already paired to one primary rejects a second primary; a primary rejects a second target.
+8. No migration or pairing test contacts a Docker daemon or changes Docker lifecycle state.
+
+This section narrows the earlier version-1 topology assumption: the implementation must choose either (a) enforce and test the strict one-primary/one-supplemental pairing, or (b) implement the namespaced identity protocol above. It must not mix the two identity schemes or fall back between them at runtime.
