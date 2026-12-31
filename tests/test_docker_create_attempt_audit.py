@@ -289,13 +289,14 @@ class DockerCreateAttemptAuditTests(unittest.TestCase):
         from unittest.mock import patch
 
         class FailingRollbackConnection:
-            in_transaction = True
-
             def __init__(self):
                 self.statements = []
+                self.in_transaction = False
 
             def execute(self, statement):
                 self.statements.append(statement)
+                if statement == "BEGIN":
+                    self.in_transaction = True
                 class Result:
                     def fetchone(self):
                         return (0,)
