@@ -334,6 +334,30 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
             self.assertEqual(reopened.get_intent(self.intent.attempt_id), self.intent)
             self.assertIsNone(reopened.get_resolution(self.intent.attempt_id))
 
+    def test_failed_resolution_insert_rolls_back_and_can_be_retried_after_reopen(self):
+        kwargs = dict(
+            candidate_ids=("c" * 64,), inventory_complete=True,
+            observed_daemon_id="daemon-pinned-001", resolved_at=101,
+        )
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            journal.record_intent(self.intent)
+            journal._db.execute("""
+                CREATE TRIGGER reject_resolution_insert
+                BEFORE INSERT ON docker_create_attempt_resolutions
+                BEGIN SELECT RAISE(ABORT, 'injected resolution write failure'); END
+            """)
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "injected resolution write failure"):
+                journal.record_resolution(self.intent.attempt_id, **kwargs)
+            self.assertFalse(journal._db.in_transaction)
+
+        with SQLiteDockerCreateAttemptJournal(self.path) as reopened:
+            self.assertEqual(reopened.get_intent(self.intent.attempt_id), self.intent)
+            self.assertIsNone(reopened.get_resolution(self.intent.attempt_id))
+            reopened._db.execute("DROP TRIGGER reject_resolution_insert")
+            result = reopened.record_resolution(self.intent.attempt_id, **kwargs)
+            self.assertEqual(result.status, "matched")
+            self.assertEqual(reopened.get_resolution(self.intent.attempt_id), result)
+
     def test_resolution_is_immutable_and_exact_replay_is_idempotent(self):
         with SQLiteDockerCreateAttemptJournal(self.path) as journal:
             journal.record_intent(self.intent)
