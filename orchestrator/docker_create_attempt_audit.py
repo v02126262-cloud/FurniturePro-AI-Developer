@@ -191,5 +191,7 @@ def audit_docker_recovery_journals(
         )
     finally:
         _restore_audit_connection_state(
-            base._db, observations._db, base_query_only, observations_query_only
+            base._db, observations._db, base_query_only, observations_query_only,
+            rollback_base=base_transaction_owned,
+            rollback_observations=observations_transaction_owned,
         )
