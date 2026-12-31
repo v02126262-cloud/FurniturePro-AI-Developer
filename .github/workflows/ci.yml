@@ -39,5 +39,8 @@ jobs:
       - name: Inspect Docker recovery SQLite schema descriptors
         run: python scripts/inspect_docker_recovery_schema.py
 
+      - name: Inspect historical Docker recovery SQLite schema fixtures
+        run: python scripts/inspect_docker_recovery_legacy_fixtures.py
+
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
