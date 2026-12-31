@@ -51,7 +51,7 @@ def schema_descriptor(connection: sqlite3.Connection) -> dict:
             index_name = index[1]
             quoted_index = _quote_identifier(index_name)
             indexes.append({
-                "list": index,
+                "list": index[1:],  # omit PRAGMA sequence ordinal; retain name/unique/origin/partial.
                 # xinfo includes expression/rowid slots, collation, sort order,
                 # and whether each column participates in the index key.
                 "columns": connection.execute(
