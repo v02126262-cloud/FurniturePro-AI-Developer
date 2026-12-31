@@ -68,6 +68,7 @@ class SQLiteDockerCreateAttemptJournal:
         self._db.row_factory = sqlite3.Row
         try:
             self._db.execute("PRAGMA busy_timeout=10000")
+            self._db.execute("PRAGMA foreign_keys=ON")
             deadline = time.monotonic() + 10
             while True:
                 try:
@@ -83,6 +84,7 @@ class SQLiteDockerCreateAttemptJournal:
                 "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
             )}
             expected = {"docker_create_attempts", "docker_create_attempt_resolutions",
+                        "docker_create_attempts_no_update", "docker_create_attempts_no_delete",
                         "docker_create_attempt_resolutions_no_update",
                         "docker_create_attempt_resolutions_no_delete"}
             if existing and not expected.issubset(existing):
@@ -110,6 +112,16 @@ class SQLiteDockerCreateAttemptJournal:
                     observed_daemon_id TEXT NOT NULL,
                     resolved_at INTEGER NOT NULL
                 )
+            """)
+            self._db.execute("""
+                CREATE TRIGGER IF NOT EXISTS docker_create_attempts_no_update
+                BEFORE UPDATE ON docker_create_attempts
+                BEGIN SELECT RAISE(ABORT, 'create attempt intents are immutable'); END
+            """)
+            self._db.execute("""
+                CREATE TRIGGER IF NOT EXISTS docker_create_attempts_no_delete
+                BEFORE DELETE ON docker_create_attempts
+                BEGIN SELECT RAISE(ABORT, 'create attempt intents are immutable'); END
             """)
             self._db.execute("""
                 CREATE TRIGGER IF NOT EXISTS docker_create_attempt_resolutions_no_update
