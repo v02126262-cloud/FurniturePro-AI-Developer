@@ -125,11 +125,17 @@ def _audit_journal_snapshots(
                 "corrupt_observation", attempt_id, str(exc)[:512]
             ))
 
-    for attempt_id in sorted(resolutions - valid_observation_attempts):
-        issues.append(DockerJournalAuditIssue(
-            "resolution_without_observation", attempt_id,
-            "Audit gap only: older resolutions may predate the supplemental observation journal.",
-        ))
+    for attempt_id in sorted(resolutions):
+        if attempt_id in valid_observation_attempts:
+            issues.append(DockerJournalAuditIssue(
+                "resolution_observation_unverified", attempt_id,
+                "A valid observation exists for this attempt, but the journals have no stable event reference; semantic correlation cannot be proven.",
+            ))
+        else:
+            issues.append(DockerJournalAuditIssue(
+                "resolution_without_observation", attempt_id,
+                "No valid observation exists for this attempt; older resolutions may predate the supplemental journal.",
+            ))
 
     return DockerJournalAuditReport(
         intent_count=len(intent_ids),
