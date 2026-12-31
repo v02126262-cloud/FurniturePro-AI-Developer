@@ -69,11 +69,12 @@ class SQLiteWorkerFleet:
             raise WorkerFleetError("An explicit non-empty SQLite database path is required.")
         self.stale_after_seconds = stale_after_seconds
         self.db_path = str(db_path)
+        connection = None
         try:
-            self._connection = sqlite3.connect(str(db_path), timeout=5)
-            self._connection.row_factory = sqlite3.Row
-            self._connection.execute("PRAGMA busy_timeout=5000")
-            self._connection.execute("""
+            connection = sqlite3.connect(str(db_path), timeout=5)
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA busy_timeout=5000")
+            connection.execute("""
                 CREATE TABLE IF NOT EXISTS worker_presence (
                     worker_id TEXT PRIMARY KEY,
                     generation INTEGER NOT NULL CHECK(generation >= 1),
@@ -82,8 +83,14 @@ class SQLiteWorkerFleet:
                     last_seen_at TEXT NOT NULL
                 )
             """)
-            self._connection.commit()
+            connection.commit()
+            self._connection = connection
         except (sqlite3.Error, OSError) as exc:
+            if connection is not None:
+                try:
+                    connection.close()
+                except sqlite3.Error:
+                    pass
             raise WorkerFleetError(f"Could not initialize worker registry: {type(exc).__name__}") from exc
 
     def close(self) -> None:
