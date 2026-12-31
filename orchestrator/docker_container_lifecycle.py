@@ -15,6 +15,7 @@ from .docker_sandbox import DockerSandboxInvocation, docker_invocation_fingerpri
 from .docker_create_attempt_journal import (
     DockerCreateIntent, SQLiteDockerCreateAttemptJournal,
 )
+from .docker_create_attempt_recovery import resolve_docker_create_attempt
 from .process_supervisor import ProcessResult, supervise_process
 from .process_supervisor import ProcessHandle
 from .subprocess_adapter import PosixSubprocessLauncher
@@ -30,6 +31,17 @@ class DockerLifecycleError(RuntimeError):
 
 class DockerContainerTimeout(DockerLifecycleError):
     """The container did not finish before its approved deadline."""
+
+
+class DockerCreateRecoveryRequired(DockerLifecycleError):
+    """A create timeout was reconciled to durable read-only evidence."""
+
+    def __init__(self, resolution):
+        self.resolution = resolution
+        super().__init__(
+            "Docker create timed out; recovery evidence was persisted with status "
+            + resolution.status + ". No container lifecycle action was attempted."
+        )
 
 
 class DockerCleanupError(DockerLifecycleError):
@@ -74,6 +86,8 @@ def execute_docker_container(
     cleanup_timeout_seconds: float = 10.0,
     create_attempt_journal: SQLiteDockerCreateAttemptJournal | None = None,
     create_attempt_intent: DockerCreateIntent | None = None,
+    create_attempt_recovery_probe=None,
+    create_attempt_recovery_now_epoch: int | None = None,
     clock=time.monotonic,
 ) -> DockerContainerReport:
     """Create, start, wait, collect bounded logs, and always remove one container."""
@@ -113,6 +127,16 @@ def execute_docker_container(
         # Commit the durable intent before any Docker create request can occur.
         create_attempt_journal.record_intent(create_attempt_intent)
 
+    if create_attempt_recovery_probe is not None:
+        if invocation.create_attempt_id is None or create_attempt_journal is None:
+            raise DockerLifecycleError("Read-only create recovery requires a durable attempt journal.")
+        if (isinstance(create_attempt_recovery_now_epoch, bool)
+                or not isinstance(create_attempt_recovery_now_epoch, int)
+                or create_attempt_recovery_now_epoch < create_attempt_intent.created_at):
+            raise DockerLifecycleError("A valid recovery observation epoch is required.")
+    elif create_attempt_recovery_now_epoch is not None:
+        raise DockerLifecycleError("A recovery observation epoch requires a recovery probe.")
+
     deadline = clock() + float(timeout_seconds)
     container_id = ""
     started = False
@@ -123,7 +147,18 @@ def execute_docker_container(
     log_result = ProcessResult(None, b"", b"", 0, False, False, False)
     timed_out = False
     try:
-        created_id = backend.create(invocation, _remaining(deadline, clock))
+        try:
+            created_id = backend.create(invocation, _remaining(deadline, clock))
+        except DockerContainerTimeout as create_error:
+            if create_attempt_recovery_probe is not None:
+                resolution = resolve_docker_create_attempt(
+                    create_attempt_recovery_probe, create_attempt_journal,
+                    invocation.create_attempt_id,
+                    expected_daemon_id=create_attempt_intent.daemon_id,
+                    now_epoch=create_attempt_recovery_now_epoch,
+                )
+                raise DockerCreateRecoveryRequired(resolution) from create_error
+            raise
         if not isinstance(created_id, str) or not _CONTAINER_ID.fullmatch(created_id):
             # Never pass an untrusted create response to stop/rm as a CLI
             # argument. No canonical identity is available for safe cleanup.
