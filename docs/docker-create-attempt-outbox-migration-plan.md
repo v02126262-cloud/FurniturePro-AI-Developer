@@ -156,3 +156,24 @@ The primary schema version adds the immutable outbox and immutable acknowledgeme
 7. On rollback, disable delivery first and restore both verified backups as a coordinated operator action. Do not downgrade one file independently while the other remains paired or contains protocol events/receipts.
 
 A successful one-file migration does not imply the pair is ready. A mixed legacy/new state, partial pair, unknown schema, or mismatched backup identity is an explicit blocked state. There is no automatic cross-file rollback or repair.
+
+
+### Exact identity metadata records and legacy observation compatibility
+
+Identity and pairing are represented as separate append-only records, not mutable columns with nullable values:
+
+- Primary identity table: `docker_create_attempt_journal_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1), journal_id TEXT NOT NULL UNIQUE CHECK(length(journal_id)=32)` plus a lowercase-hex validation CHECK. It contains exactly one row once explicitly initialized.
+- Supplemental identity table: `docker_create_observation_journal_identity` with the same singleton/journal-ID constraints.
+- Primary pairing table: `docker_create_attempt_journal_pairing(singleton INTEGER PRIMARY KEY CHECK(singleton=1), target_supplemental_journal_id TEXT NOT NULL` plus unique and lowercase-hex validation constraints.
+- Supplemental pairing table: `docker_create_observation_journal_pairing(singleton INTEGER PRIMARY KEY CHECK(singleton=1), paired_primary_journal_id TEXT NOT NULL` with the same constraints.
+- Each table has immutable UPDATE and DELETE triggers. An absent identity or pairing row means uninitialized/unpaired; no placeholder or NULL row is inserted. Exact same-value initialization/pairing replay is idempotent after readback; any different existing value is a hard conflict.
+- Generate each journal ID only during explicit initialization using a cryptographically secure random 128-bit value (equivalent to Python `secrets.token_hex(16)`). Persist it transactionally and return it for the deliberate reciprocal pairing operation. Never generate an ID during normal construction or recovery.
+
+The supplemental table already contains historical observations and has immutable triggers. Adding a NOT NULL source identity column in-place would either fail for existing rows or require fabricating provenance. Therefore the migration must rebuild the supplemental observation table transactionally, preserving every historical row and its existing evidence digest unchanged, while adding:
+
+- `evidence_schema_version INTEGER NOT NULL CHECK(evidence_schema_version IN (1,2))`;
+- `source_primary_journal_id TEXT`, nullable only for legacy version-1 observations, with a CHECK requiring NULL for version 1 and a valid 32-character lowercase hexadecimal value for version 2.
+
+Historical rows are copied as `evidence_schema_version=1` and `source_primary_journal_id=NULL`; their original digest bytes are preserved and validated using the existing v1 canonicalization. New outbox-projected rows are written as evidence schema version 2, require a non-NULL source primary journal ID, and include that identity in the v2 canonical digest. Readers dispatch only on the explicit version and reject unknown versions or invalid version/identity combinations. A v1 row is never upgraded or relabeled as v2 merely because a matching attempt ID exists.
+
+The rebuild must preserve primary keys, row values, ordering semantics, all existing CHECK constraints, indexes, and immutable trigger behavior. Create the replacement table and indexes, copy rows, validate counts and per-row v1 digest/readback, replace the old table, and recreate exact immutable triggers inside one `BEGIN IMMEDIATE` transaction. Inject a failure at every DDL/copy/swap/trigger boundary and prove rollback leaves the exact original table and all rows intact. This is a design requirement only; do not implement until the complete legacy schema fingerprint is pinned.
