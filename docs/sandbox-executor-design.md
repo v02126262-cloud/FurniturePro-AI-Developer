@@ -100,3 +100,73 @@ Minimum launch contract, in order:
 The existing queue and run store share a SQLite database for fenced run persistence, but the Docker attempt journal, approval ledger, Worker Fleet registration, and Docker daemon do not currently participate in one atomic transaction. A production backend must not describe a sequence of independent reads as an atomic cross-system fence. It must define and test the narrow launch-time race boundary, crash semantics, and restart reconciliation before enabling execution. Required tests include stale lease before launch, worker-registration replacement, approval revocation, daemon substitution, crash after create before start, timeout after daemon-side create, supervisor death while container is running, and stale-claim rejection before result persistence.
 
 Until these conditions are implemented and independently reviewed, the Worker Fleet dispatcher must not invoke the Docker lifecycle. Docker execution remains opt-in and disabled in the production worker path.
+
+
+## Docker launch fencing protocol (design proposal)
+
+This section defines a conservative protocol for a future Worker Fleet adapter. It is a design contract, not an authorization to enable Docker execution. The existing combined `execute_docker_container()` helper is not a suitable launch coordinator: it performs create, start, wait, log collection, and exception cleanup in one call.
+
+### Required state machine
+
+The coordinator must persist and expose these states as monotonic, auditable transitions:
+
+- `PREPARED`: immutable request, exact staged-manifest digest, approval reference/revision, original `LeaseClaim`, original `WorkerRegistration`, pinned daemon identity, and invocation fingerprint have been validated.
+- `CREATE_INTENT_COMMITTED`: unique attempt ID and immutable intent are durable before the daemon request.
+- `CREATE_OUTCOME_UNKNOWN`: create timed out or the caller lost its response. No retry or lifecycle mutation is permitted. Resolve only through the read-only attempt journal/inventory protocol.
+- `CREATED_UNSTARTED`: exactly one canonical container ID is bound to the attempt, and daemon/list/inspect evidence is complete and consistent. This state is not permission to start.
+- `START_AUTHORIZED`: a fresh start authorization record is committed after revalidating all required generations, approval revision/revocation state, manifest digest, daemon identity, and exact container-to-attempt binding.
+- `RUNNING`, `EXITED`, `RESULT_COMMITTED`: each transition records bounded evidence and is fenced against the same task claim and worker registration.
+- `RECONCILIATION_REQUIRED`: any ambiguity, stale generation, process death, daemon substitution, or evidence mismatch. This state is terminal for automatic progress; operator reconciliation is required.
+
+No transition may move backward. Replays must be idempotent and reject a different payload for an existing attempt ID.
+
+### Create-only boundary
+
+The create-only adapter must be a narrow operation that:
+1. Accepts only a validated immutable launch request and the durable create intent.
+2. Calls Docker create once with the canonical invocation and attempt label.
+3. Returns only a validated full container ID plus daemon evidence.
+4. Never calls start, wait, logs, stop, remove, retry, or cleanup.
+5. On timeout or process death, leaves the attempt unresolved for read-only reconciliation.
+
+The existing `execute_docker_container()` must not be used for this transition because its control flow automatically advances to start and its `finally` block may stop/remove a known container.
+
+### Start authorization boundary
+
+A separate start operation must require:
+- The exact original claim and registration tokens, not reconstructed IDs.
+- A live task lease and matching worker-registration generation.
+- The latest approval record, with no revocation and exact manifest/runtime fingerprint match.
+- A complete, consistent read-only inspection that binds the exact container ID to the durable attempt and pinned daemon.
+- A durable start-authorization record tied to the above evidence.
+
+A check followed by an unprotected Docker call still has a time-of-check/time-of-use race. The implementation must explicitly define how a concurrent lease expiry, claim replacement, worker registration replacement, or approval revocation is serialized against daemon acceptance. SQLite snapshot reads alone do not provide this guarantee. Holding a SQLite write transaction over Docker I/O is not presumed safe: it can block heartbeats and queue progress and requires measured deadlines, crash recovery, lock-contention tests, and a proven expiry policy. If a serialization/fencing mechanism cannot be demonstrated, the start operation must fail closed and remain disabled.
+
+### Failure and crash rules
+
+- Crash before create: retain the intent; no container is assumed to exist.
+- Create accepted but response lost: mark outcome unknown; read-only resolver only.
+- Create confirmed, process dies before start: retain the unstarted container as evidence; never auto-start or auto-remove it.
+- Ownership or approval changes before start: reject start and require reconciliation.
+- Worker dies while running: do not infer that the container is safe to stop/remove; use a separately reviewed recovery procedure.
+- Stale worker attempts to publish output: reject artifact/result persistence and task completion using the original generation-bearing tokens.
+- Any partial inventory, daemon mismatch, multiple candidates, inspect/list disagreement, or expired ownership: preserve evidence and require operator action.
+
+### Required deterministic tests before implementation approval
+
+1. Replace the worker registration after preparation but immediately before create.
+2. Expire/replace the lease while create is blocked at a controllable backend barrier.
+3. Accept create at the fake daemon and then simulate caller timeout and process death.
+4. Kill the coordinator after confirmed create and before start; assert no start/stop/remove call occurs during recovery.
+5. Revoke or supersede approval between preparation and start.
+6. Replace the worker registration or lease immediately before start.
+7. Substitute the daemon between create resolution and start.
+8. Race lease expiry and heartbeat renewal against the proposed serialization mechanism; assert bounded lock waits and no heartbeat starvation.
+9. Kill the supervisor while the container is running; assert no implicit cleanup or result publication.
+10. Attempt stale-generation artifact publication and task completion; assert both are rejected.
+11. Replay every transition and assert exact idempotency; altered replay payloads must fail.
+12. Exercise partial inventory, multiple candidates, list/inspect disagreement, and daemon identity changes.
+
+### Acceptance gate
+
+This proposal does not claim that a safe cross-system fence already exists. Before production enablement, implementation must provide a reviewed serialization argument for the exact Docker acceptance boundary, deterministic failure-injection tests, read-only restart reconciliation, separate explicit cleanup authorization, real-daemon integration evidence, and an independent safety review. Until all gates pass, Worker Fleet remains provider-only and Docker execution remains disabled.
