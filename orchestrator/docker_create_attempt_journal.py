@@ -367,6 +367,24 @@ class SQLiteDockerCreateAttemptJournal:
             bool(row["inventory_complete"]), observed_daemon_id, resolved_at,
         )
 
+    def list_intent_ids_for_audit(self) -> tuple[object, ...]:
+        """Return persisted intent keys for a diagnostic audit.
+
+        Rows remain subject to get_intent() validation; this method deliberately
+        preserves malformed SQLite values so the auditor can report corruption.
+        """
+        rows = self._db.execute(
+            "SELECT attempt_id FROM docker_create_attempts ORDER BY attempt_id"
+        ).fetchall()
+        return tuple(row["attempt_id"] for row in rows)
+
+    def list_resolution_ids_for_audit(self) -> tuple[object, ...]:
+        """Return persisted resolution keys for a diagnostic audit."""
+        rows = self._db.execute(
+            "SELECT attempt_id FROM docker_create_attempt_resolutions ORDER BY attempt_id"
+        ).fetchall()
+        return tuple(row["attempt_id"] for row in rows)
+
     def close(self) -> None:
         self._db.close()
 
