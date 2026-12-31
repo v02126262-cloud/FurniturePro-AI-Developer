@@ -292,6 +292,66 @@ class DockerCreateAttemptObservationTests(unittest.TestCase):
         with self.assertRaisesRegex(DockerCreateObservationError, "status"):
             self.journal.list_observations(self.intent.attempt_id)
 
+    def test_readback_rejects_matched_observation_with_incomplete_inventory_even_with_valid_digest(self):
+        import hashlib
+        import json
+
+        self.append(candidate_ids=("c" * 64,))
+        self.journal._db.execute(
+            "DROP TRIGGER docker_create_attempt_observations_no_update"
+        )
+        evidence = {
+            "observation_id": "1" * 32,
+            "attempt_id": self.intent.attempt_id,
+            "status": "matched",
+            "candidate_ids": ["c" * 64],
+            "inventory_complete": False,
+            "observed_daemon_id": "daemon-pinned-001",
+            "observed_at": 101,
+            "source": "resolver",
+            "reason": "",
+        }
+        digest = hashlib.sha256(json.dumps(
+            evidence, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")).hexdigest()
+        self.journal._db.execute(
+            "UPDATE docker_create_attempt_observations "
+            "SET inventory_complete=0, evidence_sha256=? WHERE observation_id=?",
+            (digest, "1" * 32),
+        )
+        with self.assertRaisesRegex(DockerCreateObservationError, "matched observation"):
+            self.journal.list_observations(self.intent.attempt_id)
+
+    def test_readback_rejects_not_found_observation_with_candidates_even_with_valid_digest(self):
+        import hashlib
+        import json
+
+        self.append()
+        self.journal._db.execute(
+            "DROP TRIGGER docker_create_attempt_observations_no_update"
+        )
+        evidence = {
+            "observation_id": "1" * 32,
+            "attempt_id": self.intent.attempt_id,
+            "status": "not_found",
+            "candidate_ids": ["c" * 64],
+            "inventory_complete": True,
+            "observed_daemon_id": "daemon-pinned-001",
+            "observed_at": 101,
+            "source": "resolver",
+            "reason": "",
+        }
+        digest = hashlib.sha256(json.dumps(
+            evidence, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")).hexdigest()
+        self.journal._db.execute(
+            "UPDATE docker_create_attempt_observations "
+            "SET candidate_ids_json=?, evidence_sha256=? WHERE observation_id=?",
+            ('["' + "c" * 64 + '"]', digest, "1" * 32),
+        )
+        with self.assertRaisesRegex(DockerCreateObservationError, "not-found observation"):
+            self.journal.list_observations(self.intent.attempt_id)
+
     def test_invalid_candidate_and_source_are_rejected(self):
         with self.assertRaises(DockerCreateObservationError):
             self.append(candidate_ids=("short",))
