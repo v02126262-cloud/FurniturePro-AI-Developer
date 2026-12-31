@@ -213,10 +213,18 @@ class DockerCliBackend:
             raise DockerLifecycleError("Docker create returned an invalid container identifier.")
         return container_id
 
+    @staticmethod
+    def _require_container_id(container_id: str) -> str:
+        if not isinstance(container_id, str) or not _CONTAINER_ID.fullmatch(container_id):
+            raise DockerLifecycleError("A canonical Docker container ID is required.")
+        return container_id
+
     def start(self, container_id: str, timeout_seconds: float) -> None:
+        container_id = self._require_container_id(container_id)
         self._run(("docker", "start", container_id), timeout_seconds, 256)
 
     def wait(self, container_id: str, timeout_seconds: float) -> int:
+        container_id = self._require_container_id(container_id)
         result = self._run(("docker", "wait", container_id), timeout_seconds, 64)
         value = result.stdout.decode("ascii", errors="strict").strip()
         if not _EXIT_CODE.fullmatch(value):
@@ -227,6 +235,7 @@ class DockerCliBackend:
         return code
 
     def logs(self, container_id: str, timeout_seconds: float, output_limit_bytes: int) -> ProcessResult:
+        container_id = self._require_container_id(container_id)
         result = self._run_result(
             ("docker", "logs", container_id), timeout_seconds, output_limit_bytes,
         )
@@ -239,7 +248,9 @@ class DockerCliBackend:
         return result
 
     def stop(self, container_id: str, timeout_seconds: float) -> None:
+        container_id = self._require_container_id(container_id)
         self._run(("docker", "stop", "--time", "1", container_id), timeout_seconds, self._cleanup_output_limit)
 
     def remove(self, container_id: str, timeout_seconds: float) -> None:
+        container_id = self._require_container_id(container_id)
         self._run(("docker", "rm", "--force", container_id), timeout_seconds, self._cleanup_output_limit)
