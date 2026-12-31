@@ -178,6 +178,38 @@ class WorkerFleetTests(unittest.TestCase):
         with self.assertRaises(WorkerFleetError):
             self.fleet.heartbeat(registration, now=self.now + timedelta(seconds=1))
 
+    def test_active_corrupt_timestamp_cannot_bypass_global_capacity(self):
+        self.fleet._connection.execute("PRAGMA ignore_check_constraints=ON")
+        self.fleet._connection.execute(
+            """INSERT INTO worker_presence(
+                   worker_id,generation,state,started_at,last_seen_at
+               ) VALUES(?,1,'active',?,?)""",
+            ("worker-corrupt-capacity", self.now.isoformat(), "invalid"),
+        )
+        self.fleet._connection.commit()
+        with self.assertRaises(WorkerFleetError):
+            self.fleet.register(
+                "worker-capacity-bypass", now=self.now,
+                max_active_workers=1,
+            )
+
+    def test_mark_stale_fails_closed_on_corrupt_active_presence(self):
+        self.fleet._connection.execute("PRAGMA ignore_check_constraints=ON")
+        self.fleet._connection.execute(
+            """INSERT INTO worker_presence(
+                   worker_id,generation,state,started_at,last_seen_at
+               ) VALUES(?,1,'active',?,?)""",
+            ("worker-corrupt-stale", "invalid", self.now.isoformat()),
+        )
+        self.fleet._connection.commit()
+        with self.assertRaises(WorkerFleetError):
+            self.fleet.mark_stale(now=self.now + timedelta(seconds=31))
+        state = self.fleet._connection.execute(
+            "SELECT state FROM worker_presence WHERE worker_id=?",
+            ("worker-corrupt-stale",),
+        ).fetchone()[0]
+        self.assertEqual(state, "active")
+
     def test_register_heartbeat_and_stop(self):
         registration = self.fleet.register("worker-a", now=self.now)
         presence = self.fleet.heartbeat(
