@@ -33,7 +33,7 @@ class WorkerFleetStaleScanConcurrencyTests(unittest.TestCase):
                 # immediately before this SELECT executes. Pausing here proves
                 # the write reservation is already held, without monkeypatching
                 # the helper that the production method happens to call.
-                if "SELECT * FROM worker_presence WHERE state='active'" in statement:
+                if "SELECT * FROM worker_presence WHERE state='active'" in statement.replace("\n", " "):
                     scan_paused.set()
                     allow_scan_to_finish.wait(5)
 
