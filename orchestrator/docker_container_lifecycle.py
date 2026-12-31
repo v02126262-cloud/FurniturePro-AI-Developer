@@ -85,6 +85,9 @@ def execute_docker_container(
         if not callable(getattr(backend, method, None)):
             raise TypeError("A complete Docker container lifecycle backend is required.")
 
+    if isinstance(output_limit_bytes, bool) or not isinstance(output_limit_bytes, int):
+        raise ValueError("output_limit_bytes must be an integer number of bytes.")
+
     deadline = clock() + float(timeout_seconds)
     container_id = ""
     started = False
