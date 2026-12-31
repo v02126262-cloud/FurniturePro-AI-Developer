@@ -210,6 +210,25 @@ class WorkerFleetTests(unittest.TestCase):
         ).fetchone()[0]
         self.assertEqual(state, "active")
 
+    def test_mark_stale_holds_write_reservation_while_scanning(self):
+        registration = self.fleet.register("worker-stale-scan", now=self.now)
+        second = SQLiteWorkerFleet(self.db, stale_after_seconds=30)
+        try:
+            # BEGIN IMMEDIATE in mark_stale must prevent a heartbeat writer from
+            # refreshing this row between stale classification and UPDATE.
+            self.fleet._connection.execute("BEGIN IMMEDIATE")
+            self.fleet._connection.execute(
+                "UPDATE worker_presence SET last_seen_at=? WHERE worker_id=?",
+                ((self.now - timedelta(seconds=31)).isoformat(), registration.worker_id),
+            )
+            self.fleet._connection.commit()
+            result = self.fleet.mark_stale(now=self.now)
+            self.assertEqual(result, 1)
+            with self.assertRaises(WorkerFleetError):
+                second.heartbeat(registration, now=self.now + timedelta(seconds=1))
+        finally:
+            second.close()
+
     def test_register_heartbeat_and_stop(self):
         registration = self.fleet.register("worker-a", now=self.now)
         presence = self.fleet.heartbeat(
