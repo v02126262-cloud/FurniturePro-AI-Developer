@@ -32,12 +32,12 @@ The event ID must be deterministically derived from the resolution identity (or 
 
 ### Version 1 resolution-to-observation mapping
 
-For the existing one-shot resolution model, version 1 uses the globally unique `attempt_id` as both the outbox `event_id` and supplemental `observation_id`. This is deterministic and does not generate a new identity on retry. The mapping is exact and fixed:
+For the existing one-shot resolution model, version 1 uses the globally unique `attempt_id` as both the outbox `event_id` and supplemental `observation_id`. This is deterministic and does not generate a new identity on retry. This version-1 identity mapping assumes one primary create-attempt journal is paired with a given supplemental observation journal; if multiple primary journals can share one supplemental journal, the event/observation ID must instead be a deterministic namespaced digest of a stable primary-journal identity and attempt_id, and that topology must be validated before enabling delivery. The mapping is exact and fixed:
 
 - `attempt_id` → `attempt_id`
 - `status` → `status`
-- `container_id` → sole element of `candidate_ids` when status is `matched`; otherwise an empty list for `not_found` or `ambiguous`
-- `candidate_ids_json` → parsed and validated candidate list, preserved as the canonical compact JSON array
+- `container_id` → the sole candidate ID when status is `matched`; otherwise `null`
+- `candidate_ids_json` → parsed and validated candidate list, preserved exactly as semantic evidence and re-encoded as the canonical compact JSON array for the observation payload. In particular, retain candidate IDs on `ambiguous` resolutions; do not erase partial or conflicting inventory evidence.
 - `inventory_complete` → `inventory_complete`
 - `observed_daemon_id` → `observed_daemon_id`
 - `resolved_at` → `observed_at`
