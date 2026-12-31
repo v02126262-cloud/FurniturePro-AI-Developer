@@ -81,6 +81,58 @@ class ReconciliationJournalSyncTests(unittest.TestCase):
         self.assertIn("exec-candidate", replay.blocked)
         self.assertNotIn("exec-candidate", replay.skipped)
 
+    def test_replay_with_extra_conflicting_evidence_is_blocked(self):
+        import hashlib
+        import json
+
+        plan = self.make_plan()
+        candidate = plan.candidates[0]
+        canonical = {
+            "daemon_id": plan.daemon_id,
+            "candidates": [{
+                "container_id": candidate.container_id,
+                "execution_id": candidate.execution_id,
+                "age_seconds": candidate.age_seconds,
+                "reason": candidate.reason,
+            }],
+            "rejected": [{
+                "container_id": item.container_id,
+                "reason": item.reason,
+            } for item in plan.rejected],
+        }
+        fingerprint = hashlib.sha256(json.dumps(
+            canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+        ).encode("utf-8")).hexdigest()
+        claim = self.journal.claim(
+            candidate.execution_id, candidate.container_id, "planner-1",
+            now_epoch=self.now,
+        )
+        expected_payload = {
+            "daemon_id": plan.daemon_id,
+            "plan_fingerprint": fingerprint,
+            "age_seconds": candidate.age_seconds,
+            "reason": candidate.reason,
+        }
+        self.journal.record(
+            claim, "candidate_recorded", payload=expected_payload,
+            now_epoch=self.now,
+        )
+        self.journal.record(
+            claim, "rejected_recorded",
+            payload={"reason": "contradictory evidence"},
+            now_epoch=self.now,
+        )
+        self.journal.finish(
+            claim, outcome="completed", now_epoch=self.now,
+            reason="conflicting evidence fixture",
+        )
+
+        replay = journal_reconciliation_plan(
+            self.journal, plan, worker_id="planner-2", now_epoch=self.now + 1,
+        )
+        self.assertIn(candidate.execution_id, replay.blocked)
+        self.assertNotIn(candidate.execution_id, replay.skipped)
+
     def test_mutating_or_non_dry_run_plan_is_rejected(self):
         plan = self.make_plan()
         invalid = type(plan)(plan.daemon_id, False, plan.candidates, plan.rejected, ())
