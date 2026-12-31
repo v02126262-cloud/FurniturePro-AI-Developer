@@ -44,6 +44,16 @@ def _worker_id(value: str) -> str:
     return value
 
 
+def _registration(value: WorkerRegistration) -> WorkerRegistration:
+    if not isinstance(value, WorkerRegistration):
+        raise WorkerFleetError("An exact WorkerRegistration is required.")
+    _worker_id(value.worker_id)
+    if (not isinstance(value.generation, int)
+            or isinstance(value.generation, bool) or value.generation < 1):
+        raise WorkerFleetError("Worker registration generation must be a positive integer.")
+    return value
+
+
 class SQLiteWorkerFleet:
     """Track active/stopped/stale worker processes in a durable SQLite table.
 
@@ -128,8 +138,7 @@ class SQLiteWorkerFleet:
     def heartbeat(
         self, registration: WorkerRegistration, *, now: datetime | None = None,
     ) -> WorkerPresence:
-        if not isinstance(registration, WorkerRegistration):
-            raise WorkerFleetError("An exact WorkerRegistration is required.")
+        _registration(registration)
         moment = _utc(now)
         stamp = moment.isoformat()
         cutoff = (moment - timedelta(seconds=self.stale_after_seconds)).isoformat()
@@ -162,8 +171,7 @@ class SQLiteWorkerFleet:
     def stop(
         self, registration: WorkerRegistration, *, now: datetime | None = None,
     ) -> None:
-        if not isinstance(registration, WorkerRegistration):
-            raise WorkerFleetError("An exact WorkerRegistration is required.")
+        _registration(registration)
         stamp = _utc(now).isoformat()
         try:
             self._connection.execute("BEGIN IMMEDIATE")
@@ -222,6 +230,7 @@ class _FleetHeartbeatThread:
     def __init__(self, db_path: str, registration: WorkerRegistration,
                  stale_after_seconds: int, interval_seconds: float):
         import threading
+        _registration(registration)
         if (not isinstance(interval_seconds, (int, float))
                 or isinstance(interval_seconds, bool) or interval_seconds <= 0
                 or interval_seconds >= stale_after_seconds):
