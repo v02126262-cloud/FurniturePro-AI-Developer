@@ -123,6 +123,30 @@ class RecoveryJournalVerifierTests(unittest.TestCase):
             {issue["code"] for issue in report["issues"]},
         )
 
+    def test_expiration_event_must_name_reserved_worker(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim(
+                "exec-a", "a" * 64, "worker-a", now_epoch=100,
+                lease_seconds=30,
+            )
+            journal.claim(
+                "exec-a", "a" * 64, "worker-b", now_epoch=130,
+                lease_seconds=30,
+            )
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER docker_recovery_events_no_update")
+            connection.execute(
+                "UPDATE docker_recovery_events SET payload_json=? "
+                "WHERE event_type='lease_expired'",
+                ('{"generation":1,"previous_worker":"worker-forged"}',),
+            )
+        report = verify_recovery_journal(self.path)
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "lease_expiration_owner_mismatch",
+            {issue["code"] for issue in report["issues"]},
+        )
+
     def test_expired_generation_history_passes(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100, lease_seconds=30)
