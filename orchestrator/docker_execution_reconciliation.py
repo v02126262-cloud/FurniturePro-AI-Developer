@@ -192,8 +192,10 @@ def plan_docker_execution_reconciliation(
                     or isinstance(snapshot.worker_generation, bool)
                     or snapshot.worker_generation < worker_generation):
                 raise DockerExecutionReconciliationError("container_worker_generation_is_ahead_of_registry")
-            if snapshot.worker_state not in {"active", "stopped", "stale"}:
+            if not isinstance(snapshot.worker_state, str) or snapshot.worker_state not in {"active", "stopped", "stale"}:
                 raise DockerExecutionReconciliationError("invalid_worker_registry_state")
+            if not isinstance(snapshot.task_status, str) or snapshot.task_status not in {"pending", "claimed", "completed", "blocked"}:
+                raise DockerExecutionReconciliationError("invalid_authoritative_task_status")
             last_seen = _timestamp(snapshot.worker_last_seen_at)
             if last_seen > moment:
                 raise DockerExecutionReconciliationError("worker_heartbeat_timestamp_is_in_future")
@@ -386,8 +388,10 @@ def inspect_running_docker_execution_recovery(
                     or isinstance(snapshot.worker_generation, bool)
                     or snapshot.worker_generation < worker_generation):
                 raise DockerExecutionReconciliationError("container_worker_generation_is_ahead_of_registry")
-            if snapshot.worker_state not in {"active", "stopped", "stale"}:
+            if not isinstance(snapshot.worker_state, str) or snapshot.worker_state not in {"active", "stopped", "stale"}:
                 raise DockerExecutionReconciliationError("invalid_worker_registry_state")
+            if not isinstance(snapshot.task_status, str) or snapshot.task_status not in {"pending", "claimed", "completed", "blocked"}:
+                raise DockerExecutionReconciliationError("invalid_authoritative_task_status")
             last_seen = _timestamp(snapshot.worker_last_seen_at)
             if last_seen > moment:
                 raise DockerExecutionReconciliationError("worker_heartbeat_timestamp_is_in_future")
