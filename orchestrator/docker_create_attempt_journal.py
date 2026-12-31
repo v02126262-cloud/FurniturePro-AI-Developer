@@ -223,6 +223,12 @@ class SQLiteDockerCreateAttemptJournal:
             ).fetchone()
             if intent is None:
                 raise DockerCreateAttemptError("Create intent must be persisted before resolution.")
+            if resolved_at < self._db.execute(
+                "SELECT created_at FROM docker_create_attempts WHERE attempt_id=?", (attempt_id,)
+            ).fetchone()["created_at"]:
+                raise DockerCreateAttemptError(
+                    "Resolution time must not precede the persisted create intent."
+                )
             same_daemon = intent["daemon_id"] == observed_daemon_id
             if force_ambiguous or not inventory_complete or not same_daemon or len(candidate_ids) > 1:
                 status, container_id = "ambiguous", None
@@ -298,6 +304,25 @@ class SQLiteDockerCreateAttemptJournal:
             raise DockerCreateAttemptError("Persisted candidate inventory is invalid.")
         if row["status"] not in ("matched", "not_found", "ambiguous"):
             raise DockerCreateAttemptError("Persisted resolution status is invalid.")
+        if len(set(ids)) != len(ids):
+            raise DockerCreateAttemptError("Persisted candidate inventory contains duplicates.")
+        intent = self.get_intent(attempt_id)
+        if intent is None or row["resolved_at"] < intent.created_at:
+            raise DockerCreateAttemptError("Persisted resolution predates its create intent.")
+        status = row["status"]
+        container_id = row["container_id"]
+        complete = bool(row["inventory_complete"])
+        same_daemon = row["observed_daemon_id"] == intent.daemon_id
+        if status == "matched" and not (
+            complete and same_daemon and len(ids) == 1 and container_id == ids[0]
+        ):
+            raise DockerCreateAttemptError("Persisted matched resolution has inconsistent evidence.")
+        if status == "not_found" and not (
+            complete and same_daemon and not ids and container_id is None
+        ):
+            raise DockerCreateAttemptError("Persisted not-found resolution has inconsistent evidence.")
+        if status == "ambiguous" and container_id is not None:
+            raise DockerCreateAttemptError("Persisted ambiguous resolution cannot authorize a container ID.")
         return DockerCreateResolution(
             row["attempt_id"], row["status"], row["container_id"], tuple(ids),
             bool(row["inventory_complete"]), row["observed_daemon_id"], row["resolved_at"],
