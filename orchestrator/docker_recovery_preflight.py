@@ -151,6 +151,8 @@ def consume_docker_recovery_preflight(
             raise DockerRecoveryPreflightError("Task lease generation changed since the approved plan.")
         if snapshot.worker_generation != assessment.current_worker_generation:
             raise DockerRecoveryPreflightError("Worker registration generation changed since the approved plan.")
+        if not isinstance(snapshot.worker_state, str) or snapshot.worker_state not in {"active", "stopped", "stale"}:
+            raise DockerRecoveryPreflightError("Authoritative worker state is invalid.")
         if snapshot.worker_state != assessment.current_worker_state:
             raise DockerRecoveryPreflightError("Worker registration state changed since the approved plan.")
         last_seen = _timestamp(snapshot.worker_last_seen_at)
@@ -168,10 +170,7 @@ def consume_docker_recovery_preflight(
                 or isinstance(snapshot.worker_generation, bool)
                 or snapshot.worker_generation < assessment.worker_registration_generation):
             raise DockerRecoveryPreflightError("Container worker generation is ahead of the authoritative registry.")
-        if snapshot.worker_state not in {"active", "stopped", "stale"}:
-            raise DockerRecoveryPreflightError("Authoritative worker state is invalid.")
-
-        if snapshot.task_status not in {"pending", "claimed", "completed", "blocked"}:
+        if not isinstance(snapshot.task_status, str) or snapshot.task_status not in {"pending", "claimed", "completed", "blocked"}:
             raise DockerRecoveryPreflightError("Authoritative task status is invalid.")
 
         exact_claim = (
