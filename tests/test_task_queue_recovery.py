@@ -110,6 +110,23 @@ class TaskQueueRecoveryTests(unittest.TestCase):
             {item["code"] for item in report["issues"]},
         )
 
+    def test_non_enqueue_event_requires_previous_status(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("known-task", TASK, now=self.now)
+            queue.claim_next("worker-a", now=self.now, lease_seconds=300)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER queue_events_no_update")
+            connection.execute(
+                "UPDATE queue_events SET previous_status=NULL WHERE event_type='claimed'"
+            )
+        report = inspect_task_queue_recovery(self.path, now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertFalse(report["automatic_recovery"])
+        self.assertIn(
+            "invalid_event_previous_status",
+            {item["code"] for item in report["issues"]},
+        )
+
     def test_invalid_time_and_limits_are_rejected(self):
         with SQLiteTaskQueue(self.path):
             pass
