@@ -113,12 +113,29 @@ def plan_docker_execution_reconciliation(
     if not isinstance(inventory, Sequence) or isinstance(inventory, (str, bytes)) or len(inventory) > 100:
         raise DockerExecutionReconciliationError("A bounded Docker inventory is required.")
 
-    by_id = {item.container_id: item for item in inventory if isinstance(item, ContainerInventoryItem)}
-    if len(by_id) != len(inventory):
-        raise DockerExecutionReconciliationError("Inventory contains duplicate or unsupported records.")
+    by_id: dict[str, ContainerInventoryItem] = {}
+    for item in inventory:
+        if (not isinstance(item, ContainerInventoryItem)
+                or not isinstance(item.container_id, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", item.container_id)):
+            raise DockerExecutionReconciliationError(
+                "Inventory contains an unsupported record or non-canonical container ID."
+            )
+        if item.container_id in by_id:
+            raise DockerExecutionReconciliationError("Inventory contains duplicate container IDs.")
+        by_id[item.container_id] = item
 
-    if len({candidate.container_id for candidate in stopped_plan.candidates}) != len(stopped_plan.candidates):
-        raise DockerExecutionReconciliationError("Stopped plan contains duplicate container candidates.")
+    stopped_ids: set[str] = set()
+    for candidate in stopped_plan.candidates:
+        if (not isinstance(candidate, ReconciliationCandidate)
+                or not isinstance(candidate.container_id, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", candidate.container_id)):
+            raise DockerExecutionReconciliationError(
+                "Stopped plan contains an unsupported candidate or non-canonical container ID."
+            )
+        if candidate.container_id in stopped_ids:
+            raise DockerExecutionReconciliationError("Stopped plan contains duplicate container candidates.")
+        stopped_ids.add(candidate.container_id)
     moment = now.astimezone(timezone.utc)
     worker_cutoff = moment - timedelta(seconds=worker_stale_after_seconds)
     candidates: list[DockerLeaseCandidate] = []
@@ -294,10 +311,17 @@ def inspect_running_docker_execution_recovery(
         raise DockerExecutionReconciliationError("max_recommendations is outside its permitted range.")
     if not isinstance(inventory, Sequence) or isinstance(inventory, (str, bytes)) or len(inventory) > max_inventory:
         raise DockerExecutionReconciliationError("A bounded Docker inventory is required.")
-    if any(not isinstance(item, ContainerInventoryItem) for item in inventory):
-        raise DockerExecutionReconciliationError("Inventory contains an unsupported record.")
-    if len({item.container_id for item in inventory}) != len(inventory):
-        raise DockerExecutionReconciliationError("Inventory contains duplicate container IDs.")
+    seen_container_ids: set[str] = set()
+    for item in inventory:
+        if (not isinstance(item, ContainerInventoryItem)
+                or not isinstance(item.container_id, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", item.container_id)):
+            raise DockerExecutionReconciliationError(
+                "Inventory contains an unsupported record or non-canonical container ID."
+            )
+        if item.container_id in seen_container_ids:
+            raise DockerExecutionReconciliationError("Inventory contains duplicate container IDs.")
+        seen_container_ids.add(item.container_id)
 
     moment = now.astimezone(timezone.utc)
     worker_cutoff = moment - timedelta(seconds=worker_stale_after_seconds)
