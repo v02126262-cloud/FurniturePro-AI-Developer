@@ -544,12 +544,29 @@ class SQLiteDockerRecoveryJournal:
             """SELECT * FROM docker_recovery_events WHERE execution_id=? ORDER BY event_id""",
             (execution_id,),
         ).fetchall()
-        return tuple(RecoveryEvent(
-            row["event_id"], row["idempotency_key"], row["execution_id"],
-            row["container_id"], row["event_type"],
-            self._decode_event_payload(row["payload_json"]),
-            row["occurred_at"],
-        ) for row in rows)
+        events = []
+        for row in rows:
+            event_id = row["event_id"]
+            key = row["idempotency_key"]
+            row_execution_id = row["execution_id"]
+            container_id = row["container_id"]
+            event_type = row["event_type"]
+            occurred_at = row["occurred_at"]
+            if (isinstance(event_id, bool) or not isinstance(event_id, int) or event_id < 1
+                    or not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key)
+                    or row_execution_id != execution_id
+                    or not isinstance(row_execution_id, str)
+                    or not _EXECUTION_ID.fullmatch(row_execution_id)
+                    or not isinstance(container_id, str) or not _CONTAINER_ID.fullmatch(container_id)
+                    or not isinstance(event_type, str) or event_type not in _EVENT_TYPES
+                    or isinstance(occurred_at, bool) or not isinstance(occurred_at, int)
+                    or not 0 <= occurred_at <= _MAX_SQLITE_INTEGER):
+                raise RecoveryJournalError("Persisted recovery event metadata is invalid.")
+            events.append(RecoveryEvent(
+                event_id, key, row_execution_id, container_id, event_type,
+                self._decode_event_payload(row["payload_json"]), occurred_at,
+            ))
+        return tuple(events)
 
     def close(self) -> None:
         self._db.close()

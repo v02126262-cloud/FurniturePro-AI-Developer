@@ -303,5 +303,36 @@ class DockerExecutionReconciliationTests(unittest.TestCase):
                     "invalid_worker_registry_state", "invalid_authoritative_task_status",
                 ))
 
+
+    def test_running_reconciliation_rejects_unknown_and_removing_container_states(self):
+        from orchestrator.docker_execution_reconciliation import inspect_running_docker_execution_recovery
+
+        for state in ("unknown", "removing"):
+            item = ContainerInventoryItem(
+                container_id=self.container_id, labels=self.labels(),
+                state=state, created_at=int(self.now.timestamp()) - 10,
+                daemon_id="daemon-A",
+            )
+            result = inspect_running_docker_execution_recovery(
+                (item,), self.queue, expected_daemon_id="daemon-A", now=self.now,
+            )
+            self.assertEqual(result.active, ())
+            self.assertEqual(result.approval_required, ())
+            self.assertEqual(result.rejected[0].reason, "unsupported_container_state")
+
+    def test_running_reconciliation_ignores_only_known_terminal_container_states(self):
+        from orchestrator.docker_execution_reconciliation import inspect_running_docker_execution_recovery
+
+        items = tuple(ContainerInventoryItem(
+            container_id=char * 64, labels=self.labels(), state=state,
+            created_at=int(self.now.timestamp()) - 10, daemon_id="daemon-A",
+        ) for char, state in (("a", "exited"), ("b", "dead")))
+        result = inspect_running_docker_execution_recovery(
+            items, self.queue, expected_daemon_id="daemon-A", now=self.now,
+        )
+        self.assertEqual(result.active, ())
+        self.assertEqual(result.approval_required, ())
+        self.assertEqual(result.rejected, ())
+
 if __name__ == "__main__":
     unittest.main()

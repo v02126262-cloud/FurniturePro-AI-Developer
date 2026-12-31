@@ -746,5 +746,29 @@ os._exit(23)
                 journal.claim(self.execution, self.container, "worker-b", now_epoch=500)
 
 
+
+    def test_events_rejects_corrupted_persisted_event_metadata(self):
+        mutations = (
+            ("event_id", "event_id=-1"),
+            ("idempotency_key", "idempotency_key='not-a-digest'"),
+            ("container_id", "container_id='short'"),
+            ("event_type", "event_type='unknown'"),
+            ("occurred_at", "occurred_at=-1"),
+        )
+        for name, assignment in mutations:
+            with self.subTest(field=name):
+                path = Path(self.temp.name) / f"corrupt-event-{name}.sqlite"
+                with SQLiteDockerRecoveryJournal(path) as journal:
+                    journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+                    journal._db.execute("DROP TRIGGER docker_recovery_events_no_update")
+                    journal._db.execute("PRAGMA ignore_check_constraints=ON")
+                    journal._db.execute(
+                        f"UPDATE docker_recovery_events SET {assignment}"
+                    )
+                    with self.assertRaisesRegex(
+                        RecoveryJournalError, "event metadata is invalid"
+                    ):
+                        journal.events(self.execution)
+
 if __name__ == "__main__":
     unittest.main()
