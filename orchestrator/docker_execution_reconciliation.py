@@ -414,7 +414,13 @@ def inspect_running_docker_execution_recovery(
             ):
                 raise DockerExecutionReconciliationError("non_claimed_task_retains_lease_owner")
 
-            if exact_claim:
+            if item.state == "created":
+                # Docker's created state means the container has not started.
+                # A matching lease is not proof that execution began; require
+                # explicit recovery review rather than reporting it as active.
+                reason = "container_created_but_not_started_recovery_required"
+                target = approval_required
+            elif exact_claim:
                 expiry = _timestamp(snapshot.task_lease_until)
                 if (expiry > moment and snapshot.worker_generation == worker_generation
                         and snapshot.worker_state == "active" and heartbeat_fresh):
