@@ -210,6 +210,32 @@ def build_docker_invocation(
     )
 
 
+def docker_invocation_fingerprint(invocation: DockerSandboxInvocation) -> str:
+    """Return a canonical SHA-256 digest of the exact immutable Docker invocation."""
+    if not isinstance(invocation, DockerSandboxInvocation):
+        raise DockerSandboxError("A DockerSandboxInvocation is required.")
+    payload = {
+        "argv": list(invocation.argv),
+        "image": invocation.image,
+        "workspace_mount": invocation.workspace_mount,
+        "writable_mounts": list(invocation.writable_mounts),
+        "workspace_root": invocation.workspace_root,
+        "cpu_count": invocation.cpu_count,
+        "pids_limit": invocation.pids_limit,
+        "execution_identity": (
+            None if invocation.execution_identity is None else {
+                "task_id": invocation.execution_identity.task_id,
+                "worker_id": invocation.execution_identity.worker_id,
+                "lease_generation": invocation.execution_identity.lease_generation,
+                "worker_registration_generation": invocation.execution_identity.worker_registration_generation,
+            }
+        ),
+        "create_attempt_id": invocation.create_attempt_id,
+    }
+    encoded = json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def docker_sandbox_fingerprint(
     spec: TaskSpec, plan: SandboxPlan, invocation: DockerSandboxInvocation,
     workspace_content_digest: str,
