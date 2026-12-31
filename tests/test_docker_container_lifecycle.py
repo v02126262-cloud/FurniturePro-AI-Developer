@@ -8,6 +8,7 @@ from orchestrator.docker_container_lifecycle import (
     DockerCleanupError,
     DockerCliBackend,
     DockerContainerTimeout,
+    DockerCreateRecoveryRequired,
     DockerLifecycleError,
     execute_docker_container,
 )
@@ -253,6 +254,65 @@ class DockerCreateAttemptLifecycleIntegrationTests(unittest.TestCase):
                     journal._db.execute("SELECT COUNT(*) FROM docker_create_attempts").fetchone()[0],
                     1,
                 )
+
+    def test_create_timeout_invokes_read_only_recovery_and_never_mutates_container(self):
+        from datetime import datetime, timezone
+        from orchestrator.docker_create_attempt_recovery import (
+            ATTEMPT_LABEL, LEASE_GENERATION_LABEL, TASK_LABEL,
+            WORKER_GENERATION_LABEL, WORKER_LABEL,
+        )
+
+        container_id = "a" * 64
+        created = 110
+        labels = {
+            "com.furniturepro.ai-developer.managed": "true",
+            "com.furniturepro.ai-developer.namespace": "worker-sandbox-v1",
+            "com.furniturepro.ai-developer.execution-id": "task-1",
+            ATTEMPT_LABEL: self.intent.attempt_id,
+            TASK_LABEL: self.intent.task_id,
+            WORKER_LABEL: self.intent.worker_id,
+            LEASE_GENERATION_LABEL: str(self.intent.lease_generation),
+            WORKER_GENERATION_LABEL: str(self.intent.worker_registration_generation),
+        }
+        created_iso = datetime.fromtimestamp(created, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+
+        class ReadOnlyProbe:
+            def daemon_info(self):
+                return {"ID": self_outer.intent.daemon_id}
+            def list_containers(self, *, all_containers=True, limit=100):
+                return ({
+                    "Id": container_id, "State": "created", "Created": created,
+                    "Labels": labels,
+                },)
+            def inspect_container(self, exact_id):
+                if exact_id != container_id:
+                    raise AssertionError("recovery must inspect the exact full ID")
+                return {
+                    "Id": container_id, "Created": created_iso,
+                    "State": {"Status": "created"}, "Config": {"Labels": labels},
+                }
+
+        self_outer = self
+        class TimeoutBackend(FakeBackend):
+            def create(inner_self, invocation, timeout_seconds):
+                inner_self._call("create", timeout_seconds)
+                raise DockerContainerTimeout("CLI lost the created container ID")
+
+        with tempfile.TemporaryDirectory() as temp:
+            with SQLiteDockerCreateAttemptJournal(Path(temp) / "attempt.sqlite") as journal:
+                backend = TimeoutBackend()
+                with self.assertRaises(DockerCreateRecoveryRequired) as raised:
+                    execute_docker_container(
+                        self.invocation, backend, timeout_seconds=30,
+                        output_limit_bytes=1024, create_attempt_journal=journal,
+                        create_attempt_intent=self.intent,
+                        create_attempt_recovery_probe=ReadOnlyProbe(),
+                        create_attempt_recovery_now_epoch=200,
+                    )
+                self.assertEqual(raised.exception.resolution.status, "matched")
+                self.assertEqual(raised.exception.resolution.container_id, container_id)
+                self.assertEqual([call[0] for call in backend.calls], ["create"])
+                self.assertEqual(journal.get_resolution(self.intent.attempt_id).status, "matched")
 
     def test_create_timeout_leaves_durable_intent_and_never_guesses_cleanup_id(self):
         with tempfile.TemporaryDirectory() as temp:
