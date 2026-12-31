@@ -220,6 +220,56 @@ class DockerReconciliationJournalSyncTests(unittest.TestCase):
             )
             self.assertEqual(events[1].payload["reason"], self.candidate.reason)
 
+    def test_replay_with_extra_conflicting_evidence_is_blocked(self):
+        import hashlib
+
+        identity = (
+            f"{self.candidate.task_id}\\0{self.candidate.worker_id}\\0"
+            f"{self.candidate.lease_generation}\\0{self.candidate.worker_registration_generation}"
+        )
+        execution_key = "docker-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        payload = {
+            "daemon_id": self.plan.daemon_id,
+            "plan_fingerprint": self.plan.plan_fingerprint,
+            "container_id": self.candidate.container_id,
+            "container_created_at": self.candidate.created_at,
+            "container_age_seconds": self.candidate.age_seconds,
+            "task_id": self.candidate.task_id,
+            "worker_id": self.candidate.worker_id,
+            "container_lease_generation": self.candidate.lease_generation,
+            "container_worker_registration_generation": self.candidate.worker_registration_generation,
+            "current_task_generation": self.candidate.current_task_generation,
+            "current_worker_generation": self.candidate.current_worker_generation,
+            "current_worker_state": self.candidate.current_worker_state,
+            "worker_heartbeat_fresh": self.candidate.worker_heartbeat_fresh,
+            "reason": self.candidate.reason,
+        }
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim(
+                execution_key, self.container_id, "journal-worker",
+                now_epoch=self.now_epoch,
+            )
+            journal.record(
+                claim, "candidate_recorded", payload=payload,
+                now_epoch=self.now_epoch + 1,
+            )
+            journal.record(
+                claim, "rejected_recorded",
+                payload={"reason": "contradictory evidence"},
+                now_epoch=self.now_epoch + 1,
+            )
+            journal.finish(
+                claim, outcome="completed", now_epoch=self.now_epoch + 1,
+                reason="conflicting evidence fixture",
+            )
+
+            replay = journal_docker_lease_reconciliation_plan(
+                journal, self.plan, worker_id="journal-worker",
+                now_epoch=self.now_epoch + 2,
+            )
+            self.assertIn(execution_key, replay.blocked)
+            self.assertNotIn(execution_key, replay.skipped)
+
     def test_completed_row_without_terminal_event_is_reported_as_conflict(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             identity = (
