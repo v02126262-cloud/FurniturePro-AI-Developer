@@ -39,14 +39,17 @@ def _restore_audit_connection_state(
     observations_db: object,
     base_query_only: int,
     observations_query_only: int,
+    *,
+    rollback_base: bool = False,
+    rollback_observations: bool = False,
 ) -> None:
-    """Close only audit-owned transactions and attempt both setting restores."""
+    """Close audit-owned transactions and attempt both setting restores."""
     try:
-        if observations_db.in_transaction:
+        if rollback_observations and observations_db.in_transaction:
             observations_db.rollback()
     finally:
         try:
-            if base_db.in_transaction:
+            if rollback_base and base_db.in_transaction:
                 base_db.rollback()
         finally:
             try:
@@ -81,19 +84,27 @@ def audit_docker_recovery_journals(
         observations._db.execute("PRAGMA query_only=ON")
     except Exception:
         _restore_audit_connection_state(
-            base._db, observations._db, base_query_only, observations_query_only
+            base._db, observations._db, base_query_only, observations_query_only,
+            rollback_base=base_transaction_owned,
+            rollback_observations=observations_transaction_owned,
         )
         raise
 
     # Deferred read transactions provide stable per-file reads, not a shared
     # cross-database snapshot. Always close owned transactions and restore
     # both connection settings, even if one cleanup operation itself fails.
+    base_transaction_owned = False
+    observations_transaction_owned = False
     try:
         base._db.execute("BEGIN")
+        base_transaction_owned = True
         observations._db.execute("BEGIN")
+        observations_transaction_owned = True
     except Exception:
         _restore_audit_connection_state(
-            base._db, observations._db, base_query_only, observations_query_only
+            base._db, observations._db, base_query_only, observations_query_only,
+            rollback_base=base_transaction_owned,
+            rollback_observations=observations_transaction_owned,
         )
         raise
 
