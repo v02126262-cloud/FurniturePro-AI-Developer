@@ -170,3 +170,16 @@ A check followed by an unprotected Docker call still has a time-of-check/time-of
 ### Acceptance gate
 
 This proposal does not claim that a safe cross-system fence already exists. Before production enablement, implementation must provide a reviewed serialization argument for the exact Docker acceptance boundary, deterministic failure-injection tests, read-only restart reconciliation, separate explicit cleanup authorization, real-daemon integration evidence, and an independent safety review. Until all gates pass, Worker Fleet remains provider-only and Docker execution remains disabled.
+
+
+### Repository implementation audit: current approval and ownership primitives
+
+The current code confirms that the above protocol is not yet implemented as a cross-system launch fence:
+
+- `SQLiteApprovalLedger.record_decision()` appends an immutable approval event. A later negative decision supersedes an earlier positive decision because `latest()` selects the highest `approval_id`; this is the current revocation mechanism.
+- `require_approved()` performs a read of the latest event and returns the record. It does not reserve that approval revision, hold a transaction through a Docker request, or prevent a later negative decision from being committed before daemon acceptance.
+- `SQLiteTaskQueue.assert_fenced_claim()` opens a read transaction, checks the exact lease and worker generations, then commits before returning. It is a point-in-time assertion, not a held lock.
+- `SQLiteTaskQueue.renew_claim()`, `finish_claim()`, and `SQLiteWorkerFleet.register()/heartbeat()/stop()` use SQLite write transactions to serialize their own database updates. Those transactions end before any external Docker API request in the current architecture.
+- The combined Docker lifecycle still invokes create and start consecutively and can stop/remove in its cleanup path; it does not accept a start authorization token tied to an approval revision and queue/worker generations.
+
+Therefore, the current building blocks provide durable evidence and transactional fencing for individual SQLite updates, but not a linearizable authorization decision at Docker daemon acceptance. Append-only approval history, generation-bearing claim objects, and a single-snapshot read are necessary evidence, not sufficient serialization. A future implementation must either introduce a proven launch gate that serializes revocation, lease/registration replacement, and daemon acceptance, or keep the production start operation disabled. Do not treat a new journal state named `START_AUTHORIZED` as proof that the daemon accepted the request under that authorization.
