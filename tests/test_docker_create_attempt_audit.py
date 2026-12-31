@@ -111,5 +111,25 @@ class DockerCreateAttemptAuditTests(unittest.TestCase):
         self.assertIn("corrupt_observation", {i.code for i in report.issues})
 
 
+    def test_observation_timestamp_before_intent_is_reported(self):
+        import hashlib, json
+        evidence = {
+            "observation_id": "3" * 32, "attempt_id": self.intent.attempt_id,
+            "status": "not_found", "candidate_ids": [],
+            "inventory_complete": True, "observed_daemon_id": "daemon-1",
+            "observed_at": 99, "source": "resolver", "reason": "",
+        }
+        digest = hashlib.sha256(json.dumps(
+            evidence, sort_keys=True, separators=(",", ":")
+        ).encode()).hexdigest()
+        self.obs._db.execute(
+            "INSERT INTO docker_create_attempt_observations VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("3" * 32, self.intent.attempt_id, "not_found", "[]", 1,
+             "daemon-1", 99, "resolver", "", digest),
+        )
+        report = audit_docker_recovery_journals(self.base, self.obs)
+        self.assertIn("timestamp_before_intent", {i.code for i in report.issues})
+
+
 if __name__ == "__main__":
     unittest.main()
