@@ -141,6 +141,86 @@ def build_supplemental(path: Path) -> dict:
         return schema_descriptor(connection)
 
 
+def _assert_immutable(connection: sqlite3.Connection, statement: str, expected_fragment: str) -> None:
+    connection.execute("SAVEPOINT immutability_probe")
+    try:
+        try:
+            connection.execute(statement)
+        except sqlite3.IntegrityError as exc:
+            if expected_fragment not in str(exc):
+                raise SystemExit(f"Unexpected immutable-trigger error: {exc}") from exc
+        else:
+            raise SystemExit(f"Expected immutable trigger to reject: {statement}")
+    finally:
+        connection.execute("ROLLBACK TO immutability_probe")
+        connection.execute("RELEASE immutability_probe")
+
+
+def verify_primary_fixture(path: Path, *, intent_triggers: bool, expected_sha256: str) -> None:
+    with sqlite3.connect(path) as connection:
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys=ON")
+        descriptor = schema_descriptor(connection)
+        if descriptor["sha256"] != expected_sha256:
+            raise SystemExit(f"Primary schema changed after reopen: {path.name}")
+        intent = connection.execute(
+            "SELECT * FROM docker_create_attempts WHERE attempt_id=?", ("a" * 32,)
+        ).fetchone()
+        resolution = connection.execute(
+            "SELECT * FROM docker_create_attempt_resolutions WHERE attempt_id=?", ("a" * 32,)
+        ).fetchone()
+        if intent is None or intent["created_at"] != 100:
+            raise SystemExit(f"Primary intent fixture was not preserved: {path.name}")
+        if resolution is None or resolution["resolved_at"] != 101:
+            raise SystemExit(f"Primary resolution fixture was not preserved: {path.name}")
+        if connection.execute("PRAGMA foreign_key_check").fetchall():
+            raise SystemExit(f"Primary fixture has a foreign-key violation: {path.name}")
+        _assert_immutable(
+            connection,
+            "UPDATE docker_create_attempt_resolutions SET resolved_at=102 WHERE attempt_id=?".replace("?", "'" + "a" * 32 + "'"),
+            "create attempt resolutions are immutable",
+        )
+        _assert_immutable(
+            connection,
+            "DELETE FROM docker_create_attempt_resolutions WHERE attempt_id='" + "a" * 32 + "'",
+            "create attempt resolutions are immutable",
+        )
+        if intent_triggers:
+            _assert_immutable(
+                connection,
+                "UPDATE docker_create_attempts SET created_at=102 WHERE attempt_id='" + "a" * 32 + "'",
+                "create attempt intents are immutable",
+            )
+            _assert_immutable(
+                connection,
+                "DELETE FROM docker_create_attempts WHERE attempt_id='" + "a" * 32 + "'",
+                "create attempt intents are immutable",
+            )
+
+
+def verify_supplemental_fixture(path: Path, expected_sha256: str) -> None:
+    with sqlite3.connect(path) as connection:
+        descriptor = schema_descriptor(connection)
+        if descriptor["sha256"] != expected_sha256:
+            raise SystemExit("Supplemental schema changed after reopen.")
+        row = connection.execute(
+            "SELECT * FROM docker_create_attempt_observations WHERE observation_id=?",
+            ("1" * 32,),
+        ).fetchone()
+        if row is None or row[6] != 101 or row[9] != "d" * 64:
+            raise SystemExit("Supplemental observation fixture was not preserved.")
+        _assert_immutable(
+            connection,
+            "UPDATE docker_create_attempt_observations SET observed_at=102 WHERE observation_id='" + "1" * 32 + "'",
+            "recovery observations are immutable",
+        )
+        _assert_immutable(
+            connection,
+            "DELETE FROM docker_create_attempt_observations WHERE observation_id='" + "1" * 32 + "'",
+            "recovery observations are immutable",
+        )
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="docker-recovery-legacy-") as temp:
         root = Path(temp)
@@ -154,6 +234,10 @@ def main() -> None:
 
         if p0["sha256"] == p1["sha256"]:
             raise SystemExit("Primary P0 and P1 must have distinct schema fingerprints.")
+
+        verify_primary_fixture(primary_p0, intent_triggers=False, expected_sha256=p0["sha256"])
+        verify_primary_fixture(primary_p1, intent_triggers=True, expected_sha256=p1["sha256"])
+        verify_supplemental_fixture(supplemental_s0, s0["sha256"])
 
         verify_read_only(primary_p0, p0["sha256"])
         verify_read_only(primary_p1, p1["sha256"])
@@ -174,7 +258,9 @@ def main() -> None:
                 "primary_generations_have_distinct_fingerprints": True,
                 "read_only_ddl_rejected": True,
                 "database_bytes_unchanged": True,
-                "rows_preserved_in_fixture_creation": True,
+                "rows_preserved_after_reopen": True,
+                "immutable_triggers_enforced": True,
+                "primary_foreign_keys_valid": True,
             },
             "warning": (
                 "Historical source snapshots only; not a production allowlist. "
