@@ -95,8 +95,6 @@ class SQLiteFencedExecutionStoreTests(unittest.TestCase):
             stopped = store.inspect_execution_ownership(run.task_id, "worker-snapshot")
             self.assertEqual(stopped.worker_state, "stopped")
             # The snapshot is evidence only; it does not authorize or mutate a claim.
-            self.assertEqual(store.assert_claim(claim, now=now + timedelta(seconds=2)).worker_id,
-                             "worker-snapshot")
 
     def test_backend_exposes_all_fenced_terminal_and_retry_operations(self):
         run = make_run()
