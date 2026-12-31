@@ -570,6 +570,21 @@ class WorkerFleetTests(unittest.TestCase):
                 self.fleet.heartbeat(registration, now=self.now + timedelta(seconds=1))
         self.assertEqual(self.fleet.heartbeat(valid, now=self.now + timedelta(seconds=2)).generation, 1)
 
+    def test_stop_rejects_corrupt_persisted_timestamp_without_mutating_row(self):
+        registration = self.fleet.register("worker-corrupt-stop", now=self.now)
+        self.fleet._connection.execute(
+            "UPDATE worker_presence SET last_seen_at='invalid' WHERE worker_id=?",
+            (registration.worker_id,),
+        )
+        self.fleet._connection.commit()
+        with self.assertRaises(WorkerFleetError):
+            self.fleet.stop(registration, now=self.now + timedelta(seconds=1))
+        row = self.fleet._connection.execute(
+            "SELECT state,last_seen_at FROM worker_presence WHERE worker_id=?",
+            (registration.worker_id,),
+        ).fetchone()
+        self.assertEqual((row["state"], row["last_seen_at"]), ("active", "invalid"))
+
     def test_stop_rejects_boolean_generation_without_stopping_live_registration(self):
         valid = self.fleet.register("worker-a", now=self.now)
         with self.assertRaises(WorkerFleetError):
