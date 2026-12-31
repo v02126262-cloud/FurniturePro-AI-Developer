@@ -141,11 +141,17 @@ class DockerContainerLifecycleTests(unittest.TestCase):
         with self.assertRaises(DockerCleanupError):
             self.run_lifecycle()
 
-    def test_invalid_container_id_fails_closed(self):
+    def test_invalid_container_id_fails_closed_without_using_it_for_cleanup(self):
         self.backend.create = lambda invocation, timeout: "not-an-id"
         with self.assertRaises(DockerLifecycleError):
             self.run_lifecycle()
-        self.assertEqual(len(self.backend.calls), 1)
+        self.assertEqual(self.backend.calls, [])
+
+    def test_non_string_container_id_fails_closed_without_cleanup_attempt(self):
+        self.backend.create = lambda invocation, timeout: object()
+        with self.assertRaises(DockerLifecycleError):
+            self.run_lifecycle()
+        self.assertEqual(self.backend.calls, [])
 
     def test_invalid_backend_result_is_rejected(self):
         self.backend.exit_code = True

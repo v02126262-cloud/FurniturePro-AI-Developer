@@ -95,9 +95,12 @@ def execute_docker_container(
     log_result = ProcessResult(None, b"", b"", 0, False, False, False)
     timed_out = False
     try:
-        container_id = backend.create(invocation, _remaining(deadline, clock))
-        if not isinstance(container_id, str) or not _CONTAINER_ID.fullmatch(container_id):
+        created_id = backend.create(invocation, _remaining(deadline, clock))
+        if not isinstance(created_id, str) or not _CONTAINER_ID.fullmatch(created_id):
+            # Never pass an untrusted create response to stop/rm as a CLI
+            # argument. No canonical identity is available for safe cleanup.
             raise DockerLifecycleError("Docker create did not return a canonical container ID.")
+        container_id = created_id
         # A failed start may still have partially started the container.
         # From this point onward, always attempt stop before removal.
         started = True
