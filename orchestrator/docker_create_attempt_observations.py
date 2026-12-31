@@ -104,6 +104,25 @@ class SQLiteDockerCreateObservationJournal:
                 raise DockerCreateObservationError(
                     "Observation journal has unexpected schema objects."
                 )
+            required_trigger_fragments = {
+                "docker_create_attempt_observations_no_update": (
+                    "before update on docker_create_attempt_observations",
+                    "raise(abort, 'recovery observations are immutable')",
+                ),
+                "docker_create_attempt_observations_no_delete": (
+                    "before delete on docker_create_attempt_observations",
+                    "raise(abort, 'recovery observations are immutable')",
+                ),
+            }
+            trigger_sql = {r["name"]: r["sql"] for r in self._db.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type='trigger'"
+            )}
+            for name, fragments in required_trigger_fragments.items():
+                sql = " ".join((trigger_sql.get(name) or "").lower().split())
+                if any(fragment not in sql for fragment in fragments):
+                    raise DockerCreateObservationError(
+                        f"Observation journal trigger definition is invalid: {name}."
+                    )
             self._db.commit()
         except Exception:
             if self._db.in_transaction:
