@@ -163,6 +163,31 @@ class TaskQueueRecoveryTests(unittest.TestCase):
         self.assertIn("invalid_event_attempt_sequence", codes)
         self.assertIn("invalid_event_generation_sequence", codes)
 
+    def test_persisted_task_state_must_match_latest_event(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("state-task", TASK, now=self.now)
+            queue.claim_next("worker-a", now=self.now, lease_seconds=300)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                "UPDATE queued_tasks SET attempts=attempts+1 WHERE task_id='state-task'"
+            )
+        report = inspect_task_queue_recovery(self.path, now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertFalse(report["automatic_recovery"])
+        self.assertIn(
+            "task_event_state_mismatch",
+            {item["code"] for item in report["issues"]},
+        )
+
+    def test_legacy_task_without_event_history_remains_compatible(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("legacy-task", TASK, now=self.now)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DELETE FROM queue_events WHERE task_id='legacy-task'")
+        report = inspect_task_queue_recovery(self.path, now=self.now)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["items"][0]["task_id"], "legacy-task")
+
     def test_non_claim_event_cannot_advance_attempt_counter(self):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("counter-task", TASK, now=self.now)
