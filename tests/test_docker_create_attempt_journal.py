@@ -356,7 +356,6 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
         with SQLiteDockerCreateAttemptJournal(self.path) as reopened:
             self.assertEqual(reopened.get_intent(self.intent.attempt_id), self.intent)
             self.assertIsNone(reopened.get_resolution(self.intent.attempt_id))
-            reopened._db.execute("DROP TRIGGER reject_resolution_insert")
             result = reopened.record_resolution(self.intent.attempt_id, **kwargs)
             self.assertEqual(result.status, "matched")
             self.assertEqual(reopened.get_resolution(self.intent.attempt_id), result)
