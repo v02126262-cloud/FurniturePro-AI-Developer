@@ -171,8 +171,7 @@ class SQLiteWorkerFleet:
     def stop(
         self, registration: WorkerRegistration, *, now: datetime | None = None,
     ) -> None:
-        if not isinstance(registration, WorkerRegistration):
-            raise WorkerFleetError("An exact WorkerRegistration is required.")
+        _registration(registration)
         stamp = _utc(now).isoformat()
         try:
             self._connection.execute("BEGIN IMMEDIATE")
