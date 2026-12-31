@@ -277,22 +277,31 @@ class SQLiteWorkerFleet:
         moment = _utc(now)
         cutoff = (moment - timedelta(seconds=self.stale_after_seconds)).isoformat()
         try:
-            with self._connection:
-                active = _active_presences(self._connection)
-                stale_ids = [
-                    presence.worker_id for presence in active
-                    if presence.last_seen_at <= cutoff
-                ]
-                if not stale_ids:
-                    return 0
-                placeholders = ",".join("?" for _ in stale_ids)
-                cursor = self._connection.execute(
-                    f"UPDATE worker_presence SET state='stale' "
-                    f"WHERE state='active' AND worker_id IN ({placeholders})",
-                    stale_ids,
-                )
-                return int(cursor.rowcount)
+            # Acquire the write reservation before reading heartbeats. A deferred
+            # read followed by UPDATE could stale a worker whose heartbeat commits
+            # between the scan and the state transition.
+            self._connection.execute("BEGIN IMMEDIATE")
+            active = _active_presences(self._connection)
+            stale_ids = [
+                presence.worker_id for presence in active
+                if presence.last_seen_at <= cutoff
+            ]
+            if not stale_ids:
+                self._connection.commit()
+                return 0
+            placeholders = ",".join("?" for _ in stale_ids)
+            cursor = self._connection.execute(
+                f"UPDATE worker_presence SET state='stale' "
+                f"WHERE state='active' AND worker_id IN ({placeholders})",
+                stale_ids,
+            )
+            self._connection.commit()
+            return int(cursor.rowcount)
+        except WorkerFleetError:
+            self._connection.rollback()
+            raise
         except sqlite3.Error as exc:
+            self._connection.rollback()
             raise WorkerFleetError(f"Could not mark stale workers: {type(exc).__name__}") from exc
 
 
