@@ -84,6 +84,7 @@ def plan_orphan_reconciliation(
 
     rejected: list[ReconciliationRejection] = []
     eligible: list[tuple[ContainerInventoryItem, str, int]] = []
+    execution_counts: dict[str, int] = {}
     for item in inventory:
         if not isinstance(item, ContainerInventoryItem):
             raise DockerReconciliationError("Inventory contains an unsupported record.")
@@ -102,10 +103,15 @@ def plan_orphan_reconciliation(
         if not isinstance(execution_id, str) or not _EXECUTION_ID.fullmatch(execution_id):
             rejected.append(ReconciliationRejection(cid, "missing_or_invalid_execution_id"))
             continue
+        # Count every container owned by this app on the pinned daemon, not
+        # just stopped/stale candidates. A live or recent sibling with the
+        # same execution ID makes orphan classification ambiguous.
+        execution_counts[execution_id] = execution_counts.get(execution_id, 0) + 1
         if not isinstance(item.state, str) or item.state not in _ALLOWED_STATES:
             rejected.append(ReconciliationRejection(cid, "unknown_container_state"))
             continue
-        if isinstance(item.created_at, bool) or not isinstance(item.created_at, int) or item.created_at > now_epoch:
+        if (isinstance(item.created_at, bool) or not isinstance(item.created_at, int)
+                or item.created_at < 0 or item.created_at > now_epoch):
             rejected.append(ReconciliationRejection(cid, "invalid_creation_time"))
             continue
         age = now_epoch - item.created_at
@@ -117,12 +123,9 @@ def plan_orphan_reconciliation(
             continue
         eligible.append((item, execution_id, age))
 
-    counts: dict[str, int] = {}
-    for _, execution_id, _ in eligible:
-        counts[execution_id] = counts.get(execution_id, 0) + 1
     candidates: list[ReconciliationCandidate] = []
     for item, execution_id, age in eligible:
-        if counts[execution_id] != 1:
+        if execution_counts[execution_id] != 1:
             rejected.append(ReconciliationRejection(item.container_id, "duplicate_execution_id"))
         elif len(candidates) >= max_candidates:
             rejected.append(ReconciliationRejection(item.container_id, "candidate_limit_reached"))
