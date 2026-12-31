@@ -34,6 +34,29 @@ class DockerJournalAuditReport:
     cross_database_atomicity: bool = False
 
 
+def _restore_audit_connection_state(
+    base_db: object,
+    observations_db: object,
+    base_query_only: int,
+    observations_query_only: int,
+) -> None:
+    """Close only audit-owned transactions and attempt both setting restores."""
+    try:
+        if observations_db.in_transaction:
+            observations_db.rollback()
+    finally:
+        try:
+            if base_db.in_transaction:
+                base_db.rollback()
+        finally:
+            try:
+                observations_db.execute(
+                    f"PRAGMA query_only={int(bool(observations_query_only))}"
+                )
+            finally:
+                base_db.execute(f"PRAGMA query_only={int(bool(base_query_only))}")
+
+
 def audit_docker_recovery_journals(
     base: SQLiteDockerCreateAttemptJournal,
     observations: SQLiteDockerCreateObservationJournal,
@@ -53,23 +76,25 @@ def audit_docker_recovery_journals(
     # caller settings and use independent snapshots (not a shared DB snapshot).
     base_query_only = base._db.execute("PRAGMA query_only").fetchone()[0]
     observations_query_only = observations._db.execute("PRAGMA query_only").fetchone()[0]
-    base._db.execute("PRAGMA query_only=ON")
     try:
+        base._db.execute("PRAGMA query_only=ON")
         observations._db.execute("PRAGMA query_only=ON")
     except Exception:
-        base._db.execute(f"PRAGMA query_only={int(bool(base_query_only))}")
+        _restore_audit_connection_state(
+            base._db, observations._db, base_query_only, observations_query_only
+        )
         raise
 
     # Deferred read transactions provide stable per-file reads, not a shared
-    # cross-database snapshot. Always roll them back on success or failure.
+    # cross-database snapshot. Always close owned transactions and restore
+    # both connection settings, even if one cleanup operation itself fails.
     try:
         base._db.execute("BEGIN")
         observations._db.execute("BEGIN")
     except Exception:
-        if base._db.in_transaction:
-            base._db.rollback()
-        base._db.execute(f"PRAGMA query_only={int(bool(base_query_only))}")
-        observations._db.execute(f"PRAGMA query_only={int(bool(observations_query_only))}")
+        _restore_audit_connection_state(
+            base._db, observations._db, base_query_only, observations_query_only
+        )
         raise
 
     try:
@@ -156,7 +181,6 @@ def audit_docker_recovery_journals(
             issues=tuple(issues),
         )
     finally:
-        observations._db.rollback()
-        base._db.rollback()
-        observations._db.execute(f"PRAGMA query_only={int(bool(observations_query_only))}")
-        base._db.execute(f"PRAGMA query_only={int(bool(base_query_only))}")
+        _restore_audit_connection_state(
+            base._db, observations._db, base_query_only, observations_query_only
+        )
