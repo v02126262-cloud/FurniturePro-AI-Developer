@@ -8,6 +8,7 @@ import tempfile
 import textwrap
 import time
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -324,6 +325,32 @@ class SQLiteTaskQueueTests(unittest.TestCase):
                     pass
             queue.close()
             fleet.close()
+
+    def test_lease_heartbeat_queue_close_failure_is_reported_on_stop(self):
+        closed = threading.Event()
+
+        class CloseFailingQueue:
+            def __init__(self, db_path):
+                pass
+
+            def close(self):
+                closed.set()
+                raise sqlite3.OperationalError("close failed")
+
+        heartbeat = LeaseHeartbeat(
+            str(self.path), "cleanup-task", "worker-cleanup",
+            lease_seconds=30, interval_seconds=0.01,
+        )
+        with patch("orchestrator.task_queue.SQLiteTaskQueue", CloseFailingQueue):
+            heartbeat.start()
+            self.assertTrue(heartbeat._ready.is_set())
+            with self.assertRaisesRegex(QueueError, "heartbeat failed"):
+                heartbeat.stop()
+
+        self.assertTrue(closed.is_set())
+        self.assertFalse(heartbeat._thread.is_alive())
+        self.assertTrue(heartbeat._lost.is_set())
+        self.assertIn("cleanup failed", str(heartbeat._error))
 
     def test_claim_prefers_higher_priority_then_fifo_and_keeps_legacy_default(self):
         with SQLiteTaskQueue(self.path) as queue:
