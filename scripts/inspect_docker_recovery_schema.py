@@ -191,6 +191,72 @@ def verify_semantic_schema_differences() -> dict:
     return fingerprints
 
 
+
+def verify_sqlite_runtime_floor() -> str:
+    """Fail closed when required table_list/STRICT metadata is unavailable."""
+    if sqlite3.sqlite_version_info < (3, 37, 0):
+        raise SystemExit(
+            "SQLite >= 3.37.0 is required for PRAGMA table_list and STRICT schema checks; "
+            f"found {sqlite3.sqlite_version}."
+        )
+    with sqlite3.connect(":memory:") as connection:
+        connection.execute("PRAGMA table_list").fetchall()
+    return sqlite3.sqlite_version
+
+
+def verify_virtual_table_descriptor() -> dict:
+    """Check virtual-table and shadow-table metadata when FTS5 is available."""
+    with sqlite3.connect(":memory:") as connection:
+        connection.execute(
+            "CREATE TABLE ordinary_item (id INTEGER PRIMARY KEY, value TEXT)"
+        )
+        ordinary_fingerprint = schema_descriptor(connection)["sha256"]
+        try:
+            connection.execute(
+                "CREATE VIRTUAL TABLE searchable_item USING fts5(value)"
+            )
+        except sqlite3.OperationalError as exc:
+            if "no such module: fts5" not in str(exc).lower():
+                raise
+            return {
+                "available": False,
+                "skipped": "SQLite build does not provide FTS5",
+            }
+
+        descriptor = schema_descriptor(connection)
+        objects = descriptor["descriptor"]["objects"]
+        table_list = descriptor["descriptor"]["table_list"]
+        virtual_names = {
+            row[1] for row in table_list if row[2] == "virtual"
+        }
+        shadow_names = {
+            row[1] for row in table_list if row[2] == "shadow"
+        }
+        expected_shadows = {
+            "searchable_item_data",
+            "searchable_item_idx",
+            "searchable_item_content",
+            "searchable_item_docsize",
+            "searchable_item_config",
+        }
+        object_names = {row[1] for row in objects}
+        if "searchable_item" not in virtual_names:
+            raise SystemExit("FTS5 virtual table is missing from PRAGMA table_list.")
+        if not expected_shadows.issubset(shadow_names):
+            raise SystemExit("FTS5 shadow tables are missing from PRAGMA table_list.")
+        if not expected_shadows.issubset(object_names):
+            raise SystemExit("FTS5 shadow tables are missing from sqlite_master objects.")
+        if descriptor["sha256"] == ordinary_fingerprint:
+            raise SystemExit("Virtual-table schema did not change the descriptor.")
+        return {
+            "available": True,
+            "pass": True,
+            "virtual_table": "searchable_item",
+            "shadow_tables": sorted(expected_shadows),
+            "sha256": descriptor["sha256"],
+        }
+
+
 def verify_read_only(path: Path, expected_sha256: str) -> None:
     """Prove mode=ro permits inspection but rejects DDL without changing bytes."""
     before = hashlib.sha256(path.read_bytes()).hexdigest()
