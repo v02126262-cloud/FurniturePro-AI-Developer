@@ -3,7 +3,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -115,7 +115,7 @@ class WorkerFleetTests(unittest.TestCase):
         self.temp.cleanup()
 
     def test_initialization_failure_closes_opened_connection(self):
-        connection = unittest.mock.Mock()
+        connection = Mock()
         connection.execute.side_effect = sqlite3.OperationalError("schema setup failed")
         with patch("orchestrator.worker_fleet.sqlite3.connect", return_value=connection):
             with self.assertRaises(WorkerFleetError):
