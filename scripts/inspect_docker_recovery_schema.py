@@ -69,8 +69,15 @@ def schema_descriptor(connection: sqlite3.Connection) -> dict:
                 f"PRAGMA foreign_key_list({quoted_table})"
             ).fetchall(),
         }
+    # table_list exposes SQLite's STRICT and WITHOUT ROWID flags directly;
+    # retain these semantic properties rather than relying on SQL text alone.
+    table_list = connection.execute("PRAGMA table_list").fetchall()
     payload = {
         "objects": [list(row) for row in objects],
+        "table_list": sorted(
+            [list(row) for row in table_list if not row[1].startswith("sqlite_")],
+            key=lambda row: (row[0], row[1], row[2]),
+        ),
         "tables": tables,
         "user_version": connection.execute("PRAGMA user_version").fetchone()[0],
         "application_id": connection.execute("PRAGMA application_id").fetchone()[0],
@@ -160,6 +167,14 @@ def verify_semantic_schema_differences() -> dict:
         ),
         "table_unique_constraint": (
             "CREATE TABLE item (id INTEGER PRIMARY KEY, value TEXT NOT NULL UNIQUE)",
+            "CREATE INDEX item_value_idx ON item(value)",
+        ),
+        "strict_table": (
+            "CREATE TABLE item (id INTEGER PRIMARY KEY, value TEXT NOT NULL) STRICT",
+            "CREATE INDEX item_value_idx ON item(value)",
+        ),
+        "without_rowid": (
+            "CREATE TABLE item (id TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID",
             "CREATE INDEX item_value_idx ON item(value)",
         ),
     }
