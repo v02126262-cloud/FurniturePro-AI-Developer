@@ -85,6 +85,23 @@ class DockerCreateAttemptRecoveryTests(unittest.TestCase):
             self.assertEqual(result.status, "matched")
             self.assertEqual(result.container_id, self.container_id)
 
+    def test_recovery_resolves_persisted_intent_after_journal_reopen(self):
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            journal.record_intent(self.intent)
+
+        # Simulate a process restart: close and reopen the SQLite journal before
+        # performing the read-only Docker inventory resolution.
+        with SQLiteDockerCreateAttemptJournal(self.path) as reopened:
+            result = resolve_docker_create_attempt(
+                self.make_probe(), reopened, self.attempt_id,
+                expected_daemon_id="daemon-A", now_epoch=1_700_000_100,
+            )
+            self.assertEqual(result.status, "matched")
+            self.assertEqual(result.container_id, self.container_id)
+            self.assertEqual(
+                reopened.get_resolution(self.attempt_id), result,
+            )
+
     def test_missing_attempt_label_is_not_found_only_after_complete_inventory(self):
         labels = dict(self.labels)
         labels.pop(ATTEMPT_LABEL)
