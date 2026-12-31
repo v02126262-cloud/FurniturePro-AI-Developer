@@ -1,5 +1,7 @@
 import tempfile
 import unittest
+from dataclasses import replace
+from unittest.mock import patch
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -257,6 +259,49 @@ class DockerExecutionReconciliationTests(unittest.TestCase):
         self.assertTrue(snapshot.worker_exists)
         self.assertEqual(before, after)
 
+
+
+    def test_malformed_queue_state_and_task_status_are_rejected_in_stopped_reconciliation(self):
+        snapshot = self.queue.inspect_execution_ownership(self.task_id, self.worker_id)
+        malformed_values = (
+            replace(snapshot, worker_state=[]),
+            replace(snapshot, task_status=[]),
+        )
+        for malformed in malformed_values:
+            with self.subTest(snapshot=malformed):
+                with patch.object(self.queue, "inspect_execution_ownership", return_value=malformed):
+                    result = plan_docker_execution_reconciliation(
+                        self.inventory(), self.stopped_plan(), self.queue, now=self.now,
+                    )
+                self.assertEqual(result.candidates, ())
+                self.assertIn(result.rejected[0].reason, (
+                    "invalid_worker_registry_state", "invalid_authoritative_task_status",
+                ))
+
+    def test_malformed_queue_state_and_task_status_are_rejected_in_running_reconciliation(self):
+        from orchestrator.docker_execution_reconciliation import inspect_running_docker_execution_recovery
+
+        snapshot = self.queue.inspect_execution_ownership(self.task_id, self.worker_id)
+        running = (ContainerInventoryItem(
+            container_id=self.container_id, labels=self.labels(),
+            state="running", created_at=int(self.now.timestamp()) - 10,
+            daemon_id="daemon-A",
+        ),)
+        malformed_values = (
+            replace(snapshot, worker_state=[]),
+            replace(snapshot, task_status=[]),
+        )
+        for malformed in malformed_values:
+            with self.subTest(snapshot=malformed):
+                with patch.object(self.queue, "inspect_execution_ownership", return_value=malformed):
+                    result = inspect_running_docker_execution_recovery(
+                        running, self.queue, expected_daemon_id="daemon-A", now=self.now,
+                    )
+                self.assertEqual(result.active, ())
+                self.assertEqual(result.approval_required, ())
+                self.assertIn(result.rejected[0].reason, (
+                    "invalid_worker_registry_state", "invalid_authoritative_task_status",
+                ))
 
 if __name__ == "__main__":
     unittest.main()
