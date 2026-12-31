@@ -224,8 +224,8 @@ class DockerReconciliationJournalSyncTests(unittest.TestCase):
         import hashlib
 
         identity = (
-            f"{self.candidate.task_id}\\0{self.candidate.worker_id}\\0"
-            f"{self.candidate.lease_generation}\\0{self.candidate.worker_registration_generation}"
+            f"{self.candidate.task_id}\0{self.candidate.worker_id}\0"
+            f"{self.candidate.lease_generation}\0{self.candidate.worker_registration_generation}"
         )
         execution_key = "docker-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
         payload = {
