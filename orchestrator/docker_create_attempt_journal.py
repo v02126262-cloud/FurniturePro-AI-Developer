@@ -143,6 +143,37 @@ class SQLiteDockerCreateAttemptJournal:
             )}
             if actual != expected:
                 raise DockerCreateAttemptError("Create-attempt journal has unexpected schema objects.")
+            expected_columns = {
+                "docker_create_attempts": (
+                    ("attempt_id", "TEXT", 0, 1),
+                    ("daemon_id", "TEXT", 1, 0),
+                    ("execution_id", "TEXT", 1, 0),
+                    ("task_id", "TEXT", 1, 0),
+                    ("worker_id", "TEXT", 1, 0),
+                    ("lease_generation", "INTEGER", 1, 0),
+                    ("worker_registration_generation", "INTEGER", 1, 0),
+                    ("invocation_fingerprint", "TEXT", 1, 0),
+                    ("created_at", "INTEGER", 1, 0),
+                ),
+                "docker_create_attempt_resolutions": (
+                    ("attempt_id", "TEXT", 0, 1),
+                    ("status", "TEXT", 1, 0),
+                    ("container_id", "TEXT", 0, 0),
+                    ("candidate_ids_json", "TEXT", 1, 0),
+                    ("inventory_complete", "INTEGER", 1, 0),
+                    ("observed_daemon_id", "TEXT", 1, 0),
+                    ("resolved_at", "INTEGER", 1, 0),
+                ),
+            }
+            for table, expected_shape in expected_columns.items():
+                actual_shape = tuple(
+                    (row["name"], row["type"].upper(), row["notnull"], row["pk"])
+                    for row in self._db.execute(f"PRAGMA table_info({table})")
+                )
+                if actual_shape != expected_shape:
+                    raise DockerCreateAttemptError(
+                        f"Create-attempt journal table definition is invalid: {table}."
+                    )
             required_trigger_fragments = {
                 "docker_create_attempts_no_update": ("before update on docker_create_attempts", "raise(abort, 'create attempt intents are immutable')"),
                 "docker_create_attempts_no_delete": ("before delete on docker_create_attempts", "raise(abort, 'create attempt intents are immutable')"),
