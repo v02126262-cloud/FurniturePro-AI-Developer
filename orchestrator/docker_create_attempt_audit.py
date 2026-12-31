@@ -64,7 +64,13 @@ def audit_docker_recovery_journals(
     base: SQLiteDockerCreateAttemptJournal,
     observations: SQLiteDockerCreateObservationJournal,
 ) -> DockerJournalAuditReport:
-    """Compare persisted records using independent SELECT-only transactions."""
+    """Compare journals using independent SELECT-only transactions.
+
+    The caller must provide exclusive use of both journal connections for the
+    full duration of this call. The idle-transaction preflight is fail-closed,
+    but it is not a cross-thread lock and cannot prevent another user of the
+    same connection from racing the audit's PRAGMA/BEGIN/cleanup sequence.
+    """
     if not isinstance(base, SQLiteDockerCreateAttemptJournal):
         raise TypeError("base must be a SQLiteDockerCreateAttemptJournal")
     if not isinstance(observations, SQLiteDockerCreateObservationJournal):
