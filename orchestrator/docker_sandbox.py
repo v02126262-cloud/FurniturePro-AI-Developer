@@ -128,6 +128,7 @@ def build_docker_invocation(
         not isinstance(workspace_root, str)
         or not workspace_root.startswith("/")
         or not _SAFE_HOST_PATH.fullmatch(workspace_root)
+        or PurePosixPath(workspace_root).as_posix() != workspace_root
         or ".." in PurePosixPath(workspace_root).parts
         or len(PurePosixPath(workspace_root).parts) < 2
     ):
