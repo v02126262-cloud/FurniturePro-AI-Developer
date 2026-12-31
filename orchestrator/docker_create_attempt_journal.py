@@ -7,7 +7,6 @@ container. Callers must still pin and re-check the Docker daemon identity.
 from __future__ import annotations
 
 from dataclasses import dataclass
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -133,6 +132,11 @@ class SQLiteDockerCreateAttemptJournal:
                 BEFORE DELETE ON docker_create_attempt_resolutions
                 BEGIN SELECT RAISE(ABORT, 'create attempt resolutions are immutable'); END
             """)
+            actual = {r["name"] for r in self._db.execute(
+                "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+            )}
+            if actual != expected:
+                raise DockerCreateAttemptError("Create-attempt journal has unexpected schema objects.")
             self._db.commit()
         except Exception:
             if self._db.in_transaction:
