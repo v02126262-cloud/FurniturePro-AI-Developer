@@ -339,19 +339,22 @@ class DockerCreateAttemptAuditTests(unittest.TestCase):
                     raise sqlite3.OperationalError("injected rollback failure")
                 self.in_transaction = False
 
-        base_connection = SnapshotConnection(fail_rollback=True)
-        observation_connection = SnapshotConnection()
+        base_connection = SnapshotConnection()
+        observation_connection = SnapshotConnection(fail_rollback=True)
         with patch.object(self.base, "_db", base_connection), patch.object(
             self.obs, "_db", observation_connection
         ):
             with self.assertRaisesRegex(sqlite3.OperationalError, "injected rollback failure"):
                 audit_docker_recovery_journals(self.base, self.obs)
 
-        self.assertIn("ROLLBACK", base_connection.statements)
+        # ExitStack must still attempt the earlier-entered base snapshot after
+        # the later-entered observation snapshot fails during cleanup.
         self.assertIn("ROLLBACK", observation_connection.statements)
-        self.assertIn("PRAGMA query_only=0", base_connection.statements)
+        self.assertIn("ROLLBACK", base_connection.statements)
         self.assertIn("PRAGMA query_only=0", observation_connection.statements)
-        self.assertFalse(observation_connection.in_transaction)
+        self.assertIn("PRAGMA query_only=0", base_connection.statements)
+        self.assertFalse(base_connection.in_transaction)
+        self.assertTrue(observation_connection.in_transaction)
 
     def test_snapshot_restores_query_only_when_setup_fails(self):
         from unittest.mock import patch
