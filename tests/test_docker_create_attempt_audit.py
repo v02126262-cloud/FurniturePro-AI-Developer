@@ -151,12 +151,41 @@ class DockerCreateAttemptAuditTests(unittest.TestCase):
         base = FakeConnection()
         observations = FakeConnection(fail_rollback=True)
         with self.assertRaisesRegex(sqlite3.OperationalError, "injected rollback failure"):
-            _restore_audit_connection_state(base, observations, 0, 1)
+            _restore_audit_connection_state(
+                base, observations, 0, 1,
+                rollback_base=True, rollback_observations=True,
+            )
         self.assertIn("rollback", observations.calls)
         self.assertIn("rollback", base.calls)
         self.assertIn("PRAGMA query_only=1", observations.calls)
         self.assertIn("PRAGMA query_only=0", base.calls)
         self.assertFalse(base.in_transaction)
+
+    def test_cleanup_does_not_rollback_a_transaction_not_owned_by_audit(self):
+        class FakeConnection:
+            def __init__(self):
+                self.in_transaction = True
+                self.calls = []
+
+            def rollback(self):
+                self.calls.append("rollback")
+                self.in_transaction = False
+
+            def execute(self, statement):
+                self.calls.append(statement)
+                return self
+
+        base = FakeConnection()
+        observations = FakeConnection()
+        _restore_audit_connection_state(
+            base, observations, 0, 1,
+            rollback_base=True, rollback_observations=False,
+        )
+        self.assertIn("rollback", base.calls)
+        self.assertNotIn("rollback", observations.calls)
+        self.assertTrue(observations.in_transaction)
+        self.assertIn("PRAGMA query_only=1", observations.calls)
+        self.assertIn("PRAGMA query_only=0", base.calls)
 
     def test_audit_rejects_preexisting_transaction_without_rolling_it_back(self):
         self.base._db.execute("BEGIN")
