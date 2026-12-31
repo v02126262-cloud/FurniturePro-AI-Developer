@@ -1,3 +1,4 @@
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -149,7 +150,7 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
     def test_intent_rows_are_immutable(self):
         with SQLiteDockerCreateAttemptJournal(self.path) as journal:
             journal.record_intent(self.intent)
-            with self.assertRaisesRegex(Exception, "immutable"):
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "immutable"):
                 journal._db.execute(
                     "UPDATE docker_create_attempts SET worker_id='worker-b' WHERE attempt_id=?",
                     (self.intent.attempt_id,),
