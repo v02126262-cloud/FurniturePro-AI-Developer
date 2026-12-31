@@ -307,7 +307,11 @@ def inspect_running_docker_execution_recovery(
     live_states = {"created", "running", "paused", "restarting"}
 
     for item in inventory:
-        if not isinstance(item.state, str) or item.state not in live_states:
+        if not isinstance(item.state, str):
+            cid = item.container_id if isinstance(item.container_id, str) else "<invalid>"
+            rejected.append(RunningContainerRejection(cid, "unknown_container_state"))
+            continue
+        if item.state not in live_states:
             continue
         cid = item.container_id
         try:
