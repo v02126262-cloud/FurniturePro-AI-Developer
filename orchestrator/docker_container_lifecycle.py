@@ -12,6 +12,9 @@ import time
 from typing import Protocol
 
 from .docker_sandbox import DockerSandboxInvocation
+from .docker_create_attempt_journal import (
+    DockerCreateIntent, SQLiteDockerCreateAttemptJournal,
+)
 from .process_supervisor import ProcessResult, supervise_process
 from .process_supervisor import ProcessHandle
 from .subprocess_adapter import PosixSubprocessLauncher
@@ -69,6 +72,8 @@ def execute_docker_container(
     timeout_seconds: float,
     output_limit_bytes: int,
     cleanup_timeout_seconds: float = 10.0,
+    create_attempt_journal: SQLiteDockerCreateAttemptJournal | None = None,
+    create_attempt_intent: DockerCreateIntent | None = None,
     clock=time.monotonic,
 ) -> DockerContainerReport:
     """Create, start, wait, collect bounded logs, and always remove one container."""
@@ -87,6 +92,25 @@ def execute_docker_container(
 
     if isinstance(output_limit_bytes, bool) or not isinstance(output_limit_bytes, int):
         raise ValueError("output_limit_bytes must be an integer number of bytes.")
+
+    if invocation.create_attempt_id is None:
+        if create_attempt_journal is not None or create_attempt_intent is not None:
+            raise DockerLifecycleError("A create-attempt journal requires an invocation attempt ID.")
+    else:
+        identity = invocation.execution_identity
+        if (not isinstance(create_attempt_journal, SQLiteDockerCreateAttemptJournal)
+                or not isinstance(create_attempt_intent, DockerCreateIntent)):
+            raise DockerLifecycleError("A durable create-attempt journal and typed intent are required.")
+        if (create_attempt_intent.attempt_id != invocation.create_attempt_id
+                or identity is None
+                or create_attempt_intent.execution_id != identity.task_id
+                or create_attempt_intent.task_id != identity.task_id
+                or create_attempt_intent.worker_id != identity.worker_id
+                or create_attempt_intent.lease_generation != identity.lease_generation
+                or create_attempt_intent.worker_registration_generation != identity.worker_registration_generation):
+            raise DockerLifecycleError("Create-attempt intent does not match the invocation's fenced identity.")
+        # Commit the durable intent before any Docker create request can occur.
+        create_attempt_journal.record_intent(create_attempt_intent)
 
     deadline = clock() + float(timeout_seconds)
     container_id = ""
