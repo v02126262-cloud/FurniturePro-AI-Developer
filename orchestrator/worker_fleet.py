@@ -77,6 +77,13 @@ def _stored_presence(row: sqlite3.Row) -> WorkerPresence:
     )
 
 
+def _active_presences(connection: sqlite3.Connection) -> tuple[WorkerPresence, ...]:
+    rows = connection.execute(
+        "SELECT * FROM worker_presence WHERE state='active' ORDER BY worker_id"
+    ).fetchall()
+    return tuple(_stored_presence(row) for row in rows)
+
+
 def _registration(value: WorkerRegistration) -> WorkerRegistration:
     if not isinstance(value, WorkerRegistration):
         raise WorkerFleetError("An exact WorkerRegistration is required.")
@@ -153,11 +160,11 @@ class SQLiteWorkerFleet:
             if row and row["state"] == "active" and row["last_seen_at"] > cutoff:
                 raise WorkerFleetError("Worker ID is already registered and has a fresh heartbeat.")
             if max_active_workers is not None:
-                active = self._connection.execute(
-                    "SELECT COUNT(*) FROM worker_presence WHERE state='active' AND last_seen_at>?",
-                    (cutoff,),
-                ).fetchone()[0]
-                if int(active) >= max_active_workers:
+                active = sum(
+                    presence.last_seen_at > cutoff
+                    for presence in _active_presences(self._connection)
+                )
+                if active >= max_active_workers:
                     raise WorkerFleetError("Global active worker capacity is exhausted.")
             generation = (_stored_generation(row["generation"]) + 1) if row else 1
             self._connection.execute(
@@ -261,9 +268,18 @@ class SQLiteWorkerFleet:
         cutoff = (moment - timedelta(seconds=self.stale_after_seconds)).isoformat()
         try:
             with self._connection:
+                active = _active_presences(self._connection)
+                stale_ids = [
+                    presence.worker_id for presence in active
+                    if presence.last_seen_at <= cutoff
+                ]
+                if not stale_ids:
+                    return 0
+                placeholders = ",".join("?" for _ in stale_ids)
                 cursor = self._connection.execute(
-                    "UPDATE worker_presence SET state='stale' WHERE state='active' AND last_seen_at<=?",
-                    (cutoff,),
+                    f"UPDATE worker_presence SET state='stale' "
+                    f"WHERE state='active' AND worker_id IN ({placeholders})",
+                    stale_ids,
                 )
                 return int(cursor.rowcount)
         except sqlite3.Error as exc:
