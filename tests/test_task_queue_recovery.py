@@ -147,11 +147,14 @@ class TaskQueueRecoveryTests(unittest.TestCase):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("counter-task", TASK, now=self.now)
             queue.claim_next("worker-a", now=self.now, lease_seconds=300)
+            queue.claim_next(
+                "worker-b", now=self.now + timedelta(seconds=301), lease_seconds=300
+            )
         with sqlite3.connect(self.path) as connection:
             connection.execute("DROP TRIGGER queue_events_no_update")
             connection.execute(
-                "UPDATE queue_events SET attempt=0, lease_generation=0 "
-                "WHERE event_type='claimed'"
+                "UPDATE queue_events SET attempt=1, lease_generation=1 "
+                "WHERE event_type='reclaimed'"
             )
         report = inspect_task_queue_recovery(self.path, now=self.now)
         self.assertFalse(report["ok"])
