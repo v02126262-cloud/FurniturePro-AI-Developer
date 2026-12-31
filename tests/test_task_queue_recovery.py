@@ -127,6 +127,22 @@ class TaskQueueRecoveryTests(unittest.TestCase):
             {item["code"] for item in report["issues"]},
         )
 
+    def test_event_status_transition_must_match_event_type(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("known-task", TASK, now=self.now)
+            claim = queue.claim_next("worker-a", now=self.now, lease_seconds=300)
+            queue.complete(claim.task_id, "worker-a", now=self.now + timedelta(seconds=1))
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER queue_events_no_update")
+            connection.execute(
+                "UPDATE queue_events SET previous_status='pending' "
+                "WHERE event_type='completed'"
+            )
+        report = inspect_task_queue_recovery(self.path, now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertFalse(report["automatic_recovery"])
+        self.assertIn("invalid_event_transition", {item["code"] for item in report["issues"]})
+
     def test_invalid_time_and_limits_are_rejected(self):
         with SQLiteTaskQueue(self.path):
             pass

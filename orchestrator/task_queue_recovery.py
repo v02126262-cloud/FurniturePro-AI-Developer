@@ -27,6 +27,17 @@ _EVENT_TYPES = {
     "completed", "blocked", "requeued", "retry_scheduled",
 }
 
+_EVENT_TRANSITIONS = {
+    "enqueued": {(None, "pending")},
+    "claimed": {("pending", "claimed")},
+    "reclaimed": {("claimed", "claimed")},
+    "lease_renewed": {("claimed", "claimed")},
+    "completed": {("claimed", "completed")},
+    "blocked": {("claimed", "blocked")},
+    "requeued": {("blocked", "pending")},
+    "retry_scheduled": {("claimed", "pending")},
+}
+
 
 def _timestamp(value: object, field: str) -> datetime:
     if not isinstance(value, str):
@@ -153,6 +164,10 @@ def inspect_task_queue_recovery(
                 issues.append({"code": "invalid_event_previous_status", "detail": f"event_id={event_id}"})
             if row["new_status"] not in _STATUSES:
                 issues.append({"code": "invalid_event_status", "detail": f"event_id={event_id}"})
+            elif row["event_type"] in _EVENT_TRANSITIONS and (
+                previous_status, row["new_status"]
+            ) not in _EVENT_TRANSITIONS[row["event_type"]]:
+                issues.append({"code": "invalid_event_transition", "detail": f"event_id={event_id}"})
             if (isinstance(row["attempt"], bool) or not isinstance(row["attempt"], int)
                     or row["attempt"] < 0 or isinstance(row["lease_generation"], bool)
                     or not isinstance(row["lease_generation"], int) or row["lease_generation"] < 0):
