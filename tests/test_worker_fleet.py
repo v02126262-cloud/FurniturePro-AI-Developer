@@ -149,6 +149,35 @@ class WorkerFleetTests(unittest.TestCase):
         with self.assertRaises(WorkerFleetError):
             self.fleet.list_workers(now=self.now)
 
+    def test_list_workers_rejects_malformed_persisted_state_and_timestamps(self):
+        self.fleet._connection.execute("PRAGMA ignore_check_constraints=ON")
+        rows = (
+            ("worker-corrupt-state", 1, "unknown", self.now.isoformat(), self.now.isoformat()),
+            ("worker-corrupt-started-at", 1, "stopped", "not-a-timestamp", self.now.isoformat()),
+            ("worker-corrupt-last-seen", 1, "stopped", self.now.isoformat(), "not-a-timestamp"),
+            ("worker-naive-timestamp", 1, "stopped", "2026-12-19T12:00:00", self.now.isoformat()),
+        )
+        self.fleet._connection.executemany(
+            """INSERT INTO worker_presence(
+                   worker_id,generation,state,started_at,last_seen_at
+               ) VALUES(?,?,?,?,?)""",
+            rows,
+        )
+        self.fleet._connection.commit()
+        for worker_id, *_ in rows:
+            with self.subTest(worker_id=worker_id), self.assertRaises(WorkerFleetError):
+                self.fleet.list_workers(now=self.now)
+
+    def test_heartbeat_rejects_malformed_persisted_timestamp(self):
+        registration = self.fleet.register("worker-corrupt-heartbeat", now=self.now)
+        self.fleet._connection.execute(
+            "UPDATE worker_presence SET started_at='invalid' WHERE worker_id=?",
+            (registration.worker_id,),
+        )
+        self.fleet._connection.commit()
+        with self.assertRaises(WorkerFleetError):
+            self.fleet.heartbeat(registration, now=self.now + timedelta(seconds=1))
+
     def test_register_heartbeat_and_stop(self):
         registration = self.fleet.register("worker-a", now=self.now)
         presence = self.fleet.heartbeat(
