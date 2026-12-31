@@ -145,6 +145,30 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
                         resolved_at=101,
                     )
 
+
+    def test_intent_rows_are_immutable(self):
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            journal.record_intent(self.intent)
+            with self.assertRaisesRegex(Exception, "immutable"):
+                journal._db.execute(
+                    "UPDATE docker_create_attempts SET worker_id='worker-b' WHERE attempt_id=?",
+                    (self.intent.attempt_id,),
+                )
+            with self.assertRaisesRegex(Exception, "immutable"):
+                journal._db.execute(
+                    "DELETE FROM docker_create_attempts WHERE attempt_id=?",
+                    (self.intent.attempt_id,),
+                )
+
+    def test_resolution_cannot_exist_without_parent_intent(self):
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            with self.assertRaises(DockerCreateAttemptError):
+                journal.record_resolution(
+                    self.intent.attempt_id, candidate_ids=("c" * 64,),
+                    inventory_complete=True, observed_daemon_id="daemon-pinned-001",
+                    resolved_at=101,
+                )
+
     def test_attempt_label_is_namespaced_and_exact(self):
         self.assertEqual(
             docker_create_attempt_label("a" * 32),
