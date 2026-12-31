@@ -6,6 +6,7 @@ execution or Worker Fleet authorization.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
@@ -316,6 +317,27 @@ class SQLiteDockerCreateObservationJournal:
             except (DockerCreateObservationError, ValueError, TypeError, KeyError) as exc:
                 entries.append((raw_attempt_id, None, str(exc)[:512]))
         return tuple(entries)
+
+    @contextmanager
+    def audit_snapshot(self):
+        """Own a read-only transaction for one diagnostic snapshot."""
+        if self._db.in_transaction:
+            raise RuntimeError("recovery journal audit requires idle SQLite connections")
+        previous_query_only = self._db.execute("PRAGMA query_only").fetchone()[0]
+        transaction_started = False
+        try:
+            self._db.execute("PRAGMA query_only=ON")
+            self._db.execute("BEGIN")
+            transaction_started = True
+            yield
+        finally:
+            try:
+                if transaction_started and self._db.in_transaction:
+                    self._db.rollback()
+            finally:
+                self._db.execute(
+                    f"PRAGMA query_only={int(bool(previous_query_only))}"
+                )
 
     def close(self) -> None:
         self._db.close()
