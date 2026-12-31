@@ -60,6 +60,27 @@ class ReconciliationJournalSyncTests(unittest.TestCase):
         self.assertEqual(second.recorded_candidates, ())
         self.assertEqual(len(self.journal.events("exec-candidate")), 3)
 
+
+    def test_replay_with_same_execution_and_container_but_changed_evidence_is_blocked(self):
+        plan = self.make_plan()
+        first = journal_reconciliation_plan(
+            self.journal, plan, worker_id="planner-1", now_epoch=self.now,
+        )
+        self.assertEqual(first.recorded_candidates, ("exec-candidate",))
+        candidate = plan.candidates[0]
+        changed_candidate = type(candidate)(
+            candidate.container_id, candidate.execution_id,
+            candidate.age_seconds + 1, "changed-reason",
+        )
+        conflicting = type(plan)(
+            plan.daemon_id, True, (changed_candidate,), plan.rejected, (),
+        )
+        replay = journal_reconciliation_plan(
+            self.journal, conflicting, worker_id="planner-2", now_epoch=self.now + 1,
+        )
+        self.assertIn("exec-candidate", replay.blocked)
+        self.assertNotIn("exec-candidate", replay.skipped)
+
     def test_mutating_or_non_dry_run_plan_is_rejected(self):
         plan = self.make_plan()
         invalid = type(plan)(plan.daemon_id, False, plan.candidates, plan.rejected, ())

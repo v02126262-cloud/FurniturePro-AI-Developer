@@ -770,5 +770,27 @@ os._exit(23)
                     ):
                         journal.events(self.execution)
 
+
+    def test_execution_reads_reject_corrupted_persisted_identity_and_timestamp(self):
+        mutations = (
+            ("container_id", "container_id='short'"),
+            ("updated_at", "updated_at=-1"),
+            ("updated_at_type", "updated_at='not-an-integer'"),
+        )
+        for name, assignment in mutations:
+            with self.subTest(field=name):
+                path = Path(self.temp.name) / f"corrupt-execution-{name}.sqlite"
+                with SQLiteDockerRecoveryJournal(path) as journal:
+                    journal.claim(self.execution, self.container, "worker-a", now_epoch=100)
+                    journal._db.execute("PRAGMA ignore_check_constraints=ON")
+                    journal._db.execute(
+                        f"UPDATE docker_recovery_executions SET {assignment} WHERE execution_id=?",
+                        (self.execution,),
+                    )
+                    with self.assertRaisesRegex(
+                        RecoveryJournalError, "Persisted execution (identity|update timestamp) is invalid"
+                    ):
+                        journal.get_execution(self.execution)
+
 if __name__ == "__main__":
     unittest.main()
