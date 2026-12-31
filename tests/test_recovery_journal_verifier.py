@@ -276,6 +276,29 @@ class RecoveryJournalVerifierTests(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertIn("invalid_execution_timestamp", {x["code"] for x in report["issues"]})
 
+    def test_active_execution_timestamp_must_match_reservation_event(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                "UPDATE docker_recovery_executions SET updated_at=101 WHERE execution_id='exec-a'"
+            )
+        report = verify_recovery_journal(self.path)
+        self.assertFalse(report["ok"])
+        self.assertIn("execution_timestamp_mismatch", {x["code"] for x in report["issues"]})
+
+    def test_terminal_execution_timestamp_must_match_completion_event(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            claim = journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)
+            journal.finish(claim, outcome="completed", now_epoch=102)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                "UPDATE docker_recovery_executions SET updated_at=103 WHERE execution_id='exec-a'"
+            )
+        report = verify_recovery_journal(self.path)
+        self.assertFalse(report["ok"])
+        self.assertIn("execution_timestamp_mismatch", {x["code"] for x in report["issues"]})
+
     def test_row_limit_fails_closed_without_materializing_history(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             claim = journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100)

@@ -272,6 +272,7 @@ def verify_recovery_journal(
             if any(item["container_id"] != container_id for item in history):
                 issues.append({"code": "container_identity_mismatch", "detail": execution_id})
             by_generation: dict[int, list[str]] = {}
+            lifecycle_event_times: dict[int, dict[str, list[object]]] = {}
             active_generation: int | None = None
             last_reserved_generation = 0
             for item in history:
@@ -288,6 +289,9 @@ def verify_recovery_journal(
                 if event_type in ("reserved", "lease_expired", "completed", "blocked"):
                     if valid_generation:
                         by_generation.setdefault(event_generation, []).append(event_type)
+                        lifecycle_event_times.setdefault(event_generation, {}).setdefault(
+                            event_type, []
+                        ).append(item["occurred_at"])
                     else:
                         issues.append({"code": "missing_event_generation", "detail": f"{execution_id}:{item['event_id']}"})
                 expected_key = None
@@ -337,6 +341,9 @@ def verify_recovery_journal(
             if current.count("reserved") != 1:
                 issues.append({"code": "missing_or_duplicate_current_reservation", "detail": execution_id})
             if status == "reserved":
+                reserved_times = lifecycle_event_times.get(generation, {}).get("reserved", [])
+                if len(reserved_times) == 1 and reserved_times[0] != updated_at:
+                    issues.append({"code": "execution_timestamp_mismatch", "detail": execution_id})
                 if current.count("completed") or current.count("blocked"):
                     issues.append({"code": "terminal_event_for_active_execution", "detail": execution_id})
                 if current.count("lease_expired"):
@@ -352,6 +359,9 @@ def verify_recovery_journal(
                 ):
                     issues.append({"code": "invalid_active_lease", "detail": execution_id})
             else:
+                terminal_times = lifecycle_event_times.get(generation, {}).get(status, [])
+                if len(terminal_times) == 1 and terminal_times[0] != updated_at:
+                    issues.append({"code": "execution_timestamp_mismatch", "detail": execution_id})
                 if current.count(status) != 1:
                     issues.append({"code": "missing_or_duplicate_terminal_event", "detail": execution_id})
                 if execution["worker_id"] is not None or execution["lease_until"] is not None:
