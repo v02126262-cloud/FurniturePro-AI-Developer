@@ -106,3 +106,21 @@ Protocol v1 requires every new supplemental evidence-v2 observation to persist `
 ### Supplemental evidence digest versioning
 
 The existing observation digest format is retained as evidence schema version 1 for historical rows. The transactional table-rebuild migration preserves each legacy row and its original digest unchanged, marks it version 1, and leaves `source_primary_journal_id` NULL. New outbox-projected observations use evidence schema version 2, require a valid `source_primary_journal_id`, and include that field in the canonical digest. Readers must dispatch by the explicit evidence schema version and reject unknown versions or invalid version/identity combinations. Never recalculate a legacy digest as version 2 or infer its source identity from `attempt_id`.
+
+
+## Required read-only audit classifications
+
+The future event-aware auditor must preserve the current legacy diagnostics and add explicit event-level classifications. These classifications are computed from validated public readers only; they never mutate either database:
+
+- `legacy_unpaired_resolution`: a resolution exists in a journal without initialized reciprocal identity/pairing or without a corresponding outbox event because it predates the protocol. This is historical state, not an automatic migration candidate.
+- `outbox_pending`: a valid outbox event exists, the pair is reciprocal, and no acknowledgement exists. This is a delivery obligation, not a Docker action authorization.
+- `delivered_verified`: the outbox event, derived event ID, reciprocal pair, supplemental evidence-v2 row, complete semantic projection, evidence digest, and acknowledgement all validate.
+- `acknowledgement_missing`: the supplemental evidence-v2 row validates exactly, but the acknowledgement is absent. Delivery may be replayed and acknowledged only by the separately authorized delivery worker; the auditor itself remains read-only.
+- `acknowledgement_without_observation`: an acknowledgement exists but the corresponding supplemental row is absent. This is corruption; never infer delivery or recreate evidence during audit.
+- `orphan_protocol_observation`: an evidence-v2 observation has no matching outbox event in the reciprocal primary journal. Do not classify legacy evidence-v1 observations this way.
+- `event_identity_mismatch`: event ID derivation, source primary identity, target supplemental identity, or reciprocal pairing differs. Hard integrity failure.
+- `event_payload_mismatch`: canonical payload, digest, or semantic projection differs between outbox and supplemental observation. Hard integrity failure.
+- `duplicate_or_conflicting_acknowledgement`: more than one acknowledgement or an acknowledgement with conflicting immutable identity/evidence is found. Hard integrity failure.
+- `cross_database_snapshot_inconclusive`: either database changed during the audit window such that the two independent snapshots cannot support a reliable cross-file conclusion. Report inconclusive and retry; do not label it corruption or success.
+
+The report must include each database's schema fingerprint and snapshot-start marker (for example, a locally captured transaction-start timestamp plus the validated journal identity); these markers are diagnostic metadata, not a claim of a globally atomic snapshot. If the auditor cannot establish that the relevant records were stable for the entire read window, it must emit `cross_database_snapshot_inconclusive`. A clean audit must never suppress pre-existing legacy/unverified classifications, and an event-level `delivered_verified` result must never be represented as proof of container state, lease ownership, approval, or permission to call Docker.
