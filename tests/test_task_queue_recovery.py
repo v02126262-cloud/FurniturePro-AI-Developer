@@ -81,6 +81,19 @@ class TaskQueueRecoveryTests(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertIn("orphan_queue_event", {item["code"] for item in report["issues"]})
 
+    def test_empty_event_actor_fails_closed(self):
+        with SQLiteTaskQueue(self.path) as queue:
+            queue.enqueue("known-task", TASK, now=self.now)
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER queue_events_no_update")
+            connection.execute(
+                "UPDATE queue_events SET actor_id='' WHERE event_type='enqueued'"
+            )
+        report = inspect_task_queue_recovery(self.path, now=self.now)
+        self.assertFalse(report["ok"])
+        self.assertFalse(report["automatic_recovery"])
+        self.assertIn("invalid_event_actor", {item["code"] for item in report["issues"]})
+
     def test_invalid_time_and_limits_are_rejected(self):
         with SQLiteTaskQueue(self.path):
             pass
