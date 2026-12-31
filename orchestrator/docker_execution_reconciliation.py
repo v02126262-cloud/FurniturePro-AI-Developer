@@ -347,7 +347,12 @@ def inspect_running_docker_execution_recovery(
             cid = item.container_id if isinstance(item.container_id, str) else "<invalid>"
             rejected.append(RunningContainerRejection(cid, "unknown_container_state"))
             continue
+        if item.state in {"exited", "dead"}:
+            # Known terminal states are outside the live-container assessment.
+            continue
         if item.state not in live_states:
+            cid = item.container_id
+            rejected.append(RunningContainerRejection(cid, "unsupported_container_state"))
             continue
         cid = item.container_id
         try:
