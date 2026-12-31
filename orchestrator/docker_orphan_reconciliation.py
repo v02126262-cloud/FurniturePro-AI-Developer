@@ -102,7 +102,7 @@ def plan_orphan_reconciliation(
         if not isinstance(execution_id, str) or not _EXECUTION_ID.fullmatch(execution_id):
             rejected.append(ReconciliationRejection(cid, "missing_or_invalid_execution_id"))
             continue
-        if item.state not in _ALLOWED_STATES:
+        if not isinstance(item.state, str) or item.state not in _ALLOWED_STATES:
             rejected.append(ReconciliationRejection(cid, "unknown_container_state"))
             continue
         if isinstance(item.created_at, bool) or not isinstance(item.created_at, int) or item.created_at > now_epoch:
