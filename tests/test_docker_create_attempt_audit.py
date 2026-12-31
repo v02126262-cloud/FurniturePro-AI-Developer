@@ -295,5 +295,28 @@ class DockerCreateAttemptAuditTests(unittest.TestCase):
         self.assertFalse(self.base._db.in_transaction)
         self.assertFalse(self.obs._db.in_transaction)
 
+    def test_journal_audit_readers_expose_validated_data(self):
+        self.append()
+        self.assertEqual(
+            self.base.list_intent_ids_for_audit(), (self.intent.attempt_id,)
+        )
+        self.assertEqual(self.base.list_resolution_ids_for_audit(), ())
+        entries = self.obs.read_all_for_audit()
+        self.assertEqual(len(entries), 1)
+        raw_attempt_id, item, error = entries[0]
+        self.assertEqual(raw_attempt_id, self.intent.attempt_id)
+        self.assertIsNotNone(item)
+        self.assertIsNone(error)
+
+    def test_diagnostic_auditor_uses_public_observation_reader(self):
+        import inspect
+        import orchestrator.docker_create_attempt_audit as audit_module
+        source = inspect.getsource(audit_module.audit_docker_recovery_journals)
+        self.assertNotIn("._from_row(", source)
+        self.assertNotIn("SELECT * FROM docker_create_attempt_observations", source)
+        self.assertIn("read_all_for_audit()", source)
+        self.assertIn("list_intent_ids_for_audit()", source)
+        self.assertIn("list_resolution_ids_for_audit()", source)
+
 if __name__ == "__main__":
     unittest.main()
