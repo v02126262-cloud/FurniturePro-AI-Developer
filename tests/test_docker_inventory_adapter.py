@@ -80,6 +80,15 @@ class DockerInventoryAdapterTests(unittest.TestCase):
         self.assertEqual(probe.inspect_calls, [self.container_id])
         self.assertEqual(probe.daemon_calls, 2)
 
+    def test_accepts_native_docker_engine_api_summary_label_mapping(self):
+        summary = dict(self.summary, Labels=dict(self.labels))
+        probe = FakeDockerProbe([summary], {self.container_id: self.inspect})
+        inventory = build_docker_inventory(
+            probe, expected_daemon_id="daemon-A"
+        )
+        self.assertEqual(len(inventory), 1)
+        self.assertEqual(inventory[0].labels, self.labels)
+
     def test_empty_inventory_is_valid_and_daemon_is_rechecked(self):
         probe = FakeDockerProbe([], {})
         self.assertEqual(
