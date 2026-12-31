@@ -1,6 +1,8 @@
 import sqlite3
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from pathlib import Path
 
 from orchestrator.docker_create_attempt_journal import (
@@ -240,6 +242,59 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
                     )
                     with self.assertRaisesRegex(DockerCreateAttemptError, message):
                         journal.get_resolution(self.intent.attempt_id)
+
+    def test_concurrent_identical_resolution_writers_are_idempotent(self):
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            journal.record_intent(self.intent)
+
+        barrier = Barrier(2)
+        kwargs = dict(
+            candidate_ids=("c" * 64,), inventory_complete=True,
+            observed_daemon_id="daemon-pinned-001", resolved_at=101,
+        )
+
+        def write():
+            with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+                barrier.wait(timeout=5)
+                return journal.record_resolution(self.intent.attempt_id, **kwargs)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = [future.result(timeout=15) for future in (
+                pool.submit(write), pool.submit(write)
+            )]
+        self.assertEqual(first, second)
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            self.assertEqual(journal.get_resolution(self.intent.attempt_id), first)
+
+    def test_concurrent_conflicting_resolution_writers_fail_closed(self):
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            journal.record_intent(self.intent)
+
+        barrier = Barrier(2)
+        candidates = (("c" * 64,), ("d" * 64,))
+
+        def write(candidate_ids):
+            with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+                barrier.wait(timeout=5)
+                try:
+                    result = journal.record_resolution(
+                        self.intent.attempt_id, candidate_ids=candidate_ids,
+                        inventory_complete=True, observed_daemon_id="daemon-pinned-001",
+                        resolved_at=101,
+                    )
+                    return ("success", result)
+                except DockerCreateAttemptError as exc:
+                    return ("rejected", str(exc))
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = [future.result(timeout=15) for future in (
+                pool.submit(write, candidates[0]), pool.submit(write, candidates[1])
+            )]
+        self.assertEqual(sum(kind == "success" for kind, _ in outcomes), 1)
+        self.assertEqual(sum(kind == "rejected" for kind, _ in outcomes), 1)
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            persisted = journal.get_resolution(self.intent.attempt_id)
+            self.assertIn(persisted.candidate_ids, candidates)
 
     def test_resolution_is_immutable_and_exact_replay_is_idempotent(self):
         with SQLiteDockerCreateAttemptJournal(self.path) as journal:
