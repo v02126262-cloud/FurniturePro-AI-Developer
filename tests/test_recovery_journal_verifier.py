@@ -82,6 +82,47 @@ class RecoveryJournalVerifierTests(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertIn("invalid_active_lease", {x["code"] for x in report["issues"]})
 
+    def test_active_lease_must_match_reservation_event(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim(
+                "exec-a", "a" * 64, "worker-a", now_epoch=100,
+                lease_seconds=60,
+            )
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                "UPDATE docker_recovery_executions SET lease_until=999 "
+                "WHERE execution_id='exec-a'"
+            )
+        report = verify_recovery_journal(self.path)
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "reservation_lease_mismatch",
+            {issue["code"] for issue in report["issues"]},
+        )
+
+    def test_expired_event_cannot_precede_reservation_deadline(self):
+        with SQLiteDockerRecoveryJournal(self.path) as journal:
+            journal.claim(
+                "exec-a", "a" * 64, "worker-a", now_epoch=100,
+                lease_seconds=30,
+            )
+            journal.claim(
+                "exec-a", "a" * 64, "worker-b", now_epoch=130,
+                lease_seconds=30,
+            )
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER docker_recovery_events_no_update")
+            connection.execute(
+                "UPDATE docker_recovery_events SET occurred_at=129 "
+                "WHERE event_type='lease_expired'"
+            )
+        report = verify_recovery_journal(self.path)
+        self.assertFalse(report["ok"])
+        self.assertIn(
+            "lease_expired_before_deadline",
+            {issue["code"] for issue in report["issues"]},
+        )
+
     def test_expired_generation_history_passes(self):
         with SQLiteDockerRecoveryJournal(self.path) as journal:
             journal.claim("exec-a", "a" * 64, "worker-a", now_epoch=100, lease_seconds=30)
