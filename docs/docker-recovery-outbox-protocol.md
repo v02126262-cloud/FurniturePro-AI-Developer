@@ -1,0 +1,83 @@
+# Docker recovery cross-journal outbox protocol (design only)
+
+Status: proposed contract; not implemented and not authorized for production use.
+
+## Decision
+
+Do not try to make two SQLite databases behave like one transaction. The base create-attempt database is the sole source of truth for the one-shot resolution and for a durable outbox event describing that resolution. The supplemental observation database is an append-only projection of that event. A reconciler may replay the projection, but it may not create or change a base resolution.
+
+This protocol is diagnostic/evidence plumbing only. It does not authorize container adoption, deletion, stop, restart, or any Docker lifecycle operation.
+
+## Required records
+
+### Base database: atomic resolution + outbox
+
+A future schema revision may add an append-only `docker_create_attempt_outbox` table with at least:
+
+- `event_id`: stable, globally unique 32-character lowercase hex identifier generated before the base transaction;
+- `attempt_id`: FK to the immutable create intent;
+- the exact resolution evidence: status, canonical candidate ID list, inventory-complete flag, observed daemon ID, and resolved timestamp;
+- `payload_sha256`: SHA-256 over a canonical serialization of all immutable event fields.
+
+The resolution row and its outbox row MUST be inserted in the same `BEGIN IMMEDIATE` transaction and committed together. An existing resolution replay MUST return the original event only when its immutable evidence matches exactly; it MUST NOT mint a second event ID for a replay. A conflicting resolution remains rejected.
+
+Outbox payload rows are immutable. Delivery bookkeeping, if needed, belongs in a separate append-only receipt table (for example, `event_id`, verified observation digest, receipt timestamp). Do not mutate an outbox row from pending to delivered.
+
+### Supplemental database: idempotent projection
+
+The supplemental observation's `observation_id` MUST equal the outbox `event_id`. The observation payload must be constructed from the outbox record, not from a fresh Docker inventory or current wall clock. It must preserve the exact attempt ID, status, candidate IDs, completeness flag, daemon ID, and event timestamp; source is `resolver`. Any additional reason/context must itself be fixed in the outbox payload if it is required for exact replay.
+
+The existing append API's exact-ID replay rule is a useful primitive, but the current API does not yet accept or verify a base outbox event. Do not treat its current ability to append observations as implementation of this protocol.
+
+## Reconciliation algorithm
+
+1. Read a bounded batch of base outbox events lacking a valid delivery receipt. Validate each payload and its digest through public journal readers.
+2. For each event, call the supplemental append operation using `event_id` as `observation_id` and only the persisted outbox payload.
+3. Read the supplemental record back by event ID. Verify its digest and exact semantic equality with the outbox event. A matching row is success; a different row under the same ID is a hard conflict.
+4. Only after successful readback, append an immutable delivery receipt in the base database. Receipt insertion is idempotent for the same event and observation digest; a conflicting receipt fails closed.
+5. On restart, repeat from step 1. If the observation already exists and exactly matches, step 3 succeeds and the missing receipt can be written. Never rewrite either journal to make a mismatch disappear.
+
+A receipt is not a claim that the two databases are permanently consistent. The diagnostic audit must still verify that each receipt has its matching supplemental record and that every outbox event has either a matching observation or a reported delivery gap.
+
+## State and crash matrix
+
+| Failure point | Durable state allowed | Restart behavior |
+|---|---|---|
+| Before base transaction commit | Neither resolution nor outbox event | Re-evaluate only under the caller's existing fenced attempt protocol; no event is presumed |
+| After atomic base commit, before supplemental append | Resolution + outbox event | Append the exact projection |
+| Supplemental append fails busy/locked/unavailable | Resolution + outbox event; no receipt | Retry with bounded backoff; preserve base evidence |
+| Supplemental commit succeeds, process exits before readback | Resolution + outbox event + observation; no receipt | Exact-ID replay, read back, then append receipt |
+| Readback finds same event ID with different payload | Both original histories retained; no receipt | Raise a durable audit conflict; never overwrite |
+| Receipt commit fails after verified observation | Resolution + outbox event + observation; no receipt | Re-read and verify observation, then retry receipt |
+| Two reconcilers process one event concurrently | At most one exact observation; receipt idempotent | Exact replay converges; different payload is rejected |
+| Either database is corrupt or fails integrity validation | Existing bytes preserved; no inferred success | Stop reconciliation and surface corruption |
+| Later independent observation differs | Both observations retained separately | Compare only the explicitly linked outbox event; later observations are not silently treated as its replacement |
+
+## Audit invariants
+
+- Correlation is by exact `event_id`/observation ID, never by attempt ID alone, timestamp proximity, row order, or `source` label.
+- For a correlated event, compare attempt ID, status, canonical candidate IDs, inventory completeness, daemon ID, and event timestamp. A mismatch is a semantic conflict.
+- Other observations for the same attempt are independent history and must not be compared as if they were the original resolver event.
+- A legacy resolution with no outbox event is reported as legacy/unlinked, not retroactively correlated to an arbitrary observation.
+- An observation with no matching outbox event remains an orphan or independently sourced observation; it is not authorization.
+- A delivery receipt without an exact matching observation is an audit error.
+- The comparator remains read-only. Reconciliation is a separately invoked, narrowly scoped evidence projection; it never repairs or mutates a base resolution.
+
+## Required tests before implementation can be considered
+
+1. Atomic base transaction: injected failure before commit leaves neither resolution nor outbox event; successful commit leaves both.
+2. Exact event replay returns the same event ID and payload; conflicting replay is rejected.
+3. Crash after base commit but before supplemental append is recovered from the outbox.
+4. Crash after supplemental commit but before receipt converges through exact-ID replay.
+5. Receipt-write failure is retried without duplicating observations.
+6. Same event ID with a different payload is rejected and reported without mutation.
+7. Two concurrent reconcilers converge on one observation and one logical receipt.
+8. Busy/locked errors, process termination, malformed payload, bad digest, and database corruption fail closed.
+9. A later observation with different evidence remains valid history and is not misclassified as the outbox projection.
+10. Legacy resolution rows without outbox events remain explicitly unlinked.
+11. The diagnostic auditor verifies event-to-observation semantics and receipt integrity using public read APIs only.
+12. No test starts, stops, inspects, removes, or otherwise contacts a real Docker daemon.
+
+## Migration and rollout constraints
+
+No schema migration is included in this design commit. Before implementation, inspect every supported journal schema version and its strict schema fingerprint/catalog, define an additive migration and downgrade/backup behavior, and test reopen/replay from every supported prior version. Keep the current comparator diagnostic-only. Keep Docker execution disabled until independent security review and the separate daemon-acceptance fencing proof are complete.
