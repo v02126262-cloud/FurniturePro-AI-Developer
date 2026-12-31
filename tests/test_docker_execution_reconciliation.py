@@ -304,6 +304,42 @@ class DockerExecutionReconciliationTests(unittest.TestCase):
                 ))
 
 
+    def test_created_container_with_live_lease_requires_recovery_review(self):
+        from orchestrator.docker_execution_reconciliation import inspect_running_docker_execution_recovery
+
+        created = (ContainerInventoryItem(
+            container_id=self.container_id, labels=self.labels(),
+            state="created", created_at=int(self.now.timestamp()) - 10,
+            daemon_id="daemon-A",
+        ),)
+        result = inspect_running_docker_execution_recovery(
+            created, self.queue, expected_daemon_id="daemon-A", now=self.now,
+        )
+        self.assertEqual(result.active, ())
+        self.assertEqual(len(result.approval_required), 1)
+        self.assertEqual(
+            result.approval_required[0].reason,
+            "container_created_but_not_started_recovery_required",
+        )
+        self.assertEqual(result.rejected, ())
+        self.assertEqual(result.actions, ())
+        self.assertTrue(result.dry_run)
+
+    def test_running_container_with_live_lease_remains_active(self):
+        from orchestrator.docker_execution_reconciliation import inspect_running_docker_execution_recovery
+
+        running = (ContainerInventoryItem(
+            container_id=self.container_id, labels=self.labels(),
+            state="running", created_at=int(self.now.timestamp()) - 10,
+            daemon_id="daemon-A",
+        ),)
+        result = inspect_running_docker_execution_recovery(
+            running, self.queue, expected_daemon_id="daemon-A", now=self.now,
+        )
+        self.assertEqual(len(result.active), 1)
+        self.assertEqual(result.approval_required, ())
+        self.assertEqual(result.active[0].reason, "exact_task_and_worker_generations_are_live")
+
     def test_running_reconciliation_rejects_unknown_and_removing_container_states(self):
         from orchestrator.docker_execution_reconciliation import inspect_running_docker_execution_recovery
 
