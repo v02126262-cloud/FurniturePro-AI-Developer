@@ -85,6 +85,31 @@ def schema_descriptor(connection: sqlite3.Connection) -> dict:
     }
 
 
+def verify_read_only(path: Path, expected_sha256: str) -> None:
+    """Prove mode=ro permits inspection but rejects DDL without changing bytes."""
+    before = hashlib.sha256(path.read_bytes()).hexdigest()
+    uri = path.resolve().as_uri() + "?mode=ro"
+    with sqlite3.connect(uri, uri=True) as connection:
+        actual = schema_descriptor(connection)["sha256"]
+        if actual != expected_sha256:
+            raise SystemExit(f"Read-only descriptor mismatch for {path.name}.")
+        try:
+            connection.execute(
+                'CREATE TABLE "__read_only_probe" (value INTEGER)'
+            )
+        except sqlite3.OperationalError as exc:
+            if "readonly" not in str(exc).lower():
+                raise SystemExit(
+                    f"Read-only DDL failed for an unexpected reason: {exc}"
+                ) from exc
+        else:
+            raise SystemExit("Read-only connection unexpectedly accepted DDL.")
+
+    after = hashlib.sha256(path.read_bytes()).hexdigest()
+    if before != after:
+        raise SystemExit(f"Read-only inspection changed {path.name} bytes.")
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="docker-recovery-schema-") as temp:
         root = Path(temp)
@@ -133,6 +158,11 @@ def main() -> None:
         if supplemental_empty["sha256"] != supplemental_populated["sha256"]:
             raise SystemExit("Supplemental schema changed after inserting fixture rows.")
 
+        # Use only disposable fixture files. This is a probe of SQLite's read-only
+        # URI mode, not a migration preflight against a user's database.
+        verify_read_only(primary_path, primary_populated["sha256"])
+        verify_read_only(supplemental_path, supplemental_populated["sha256"])
+
         with sqlite3.connect(":memory:") as probe:
             sqlite_source_id = probe.execute("SELECT sqlite_source_id()").fetchone()[0]
         print(json.dumps({
@@ -143,6 +173,12 @@ def main() -> None:
             "primary_populated": primary_populated,
             "supplemental_empty": supplemental_empty,
             "supplemental_populated": supplemental_populated,
+            "read_only_preflight": {
+                "primary": "pass",
+                "supplemental": "pass",
+                "ddl_rejected": True,
+                "database_bytes_unchanged": True,
+            },
             "row_counts": {
                 "primary_intents": 1,
                 "primary_resolutions": 1,
