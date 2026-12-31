@@ -68,6 +68,11 @@ class SQLiteDockerCreateAttemptJournal:
         try:
             self._db.execute("PRAGMA busy_timeout=10000")
             self._db.execute("PRAGMA foreign_keys=ON")
+            integrity_rows = self._db.execute("PRAGMA integrity_check").fetchall()
+            if len(integrity_rows) != 1 or integrity_rows[0][0] != "ok":
+                raise DockerCreateAttemptError(
+                    "SQLite journal failed integrity_check."
+                )
             deadline = time.monotonic() + 10
             while True:
                 try:
