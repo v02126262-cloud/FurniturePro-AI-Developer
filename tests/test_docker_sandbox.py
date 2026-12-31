@@ -49,7 +49,10 @@ class DockerSandboxBuilderTests(unittest.TestCase):
             build_docker_invocation(self.spec, self.plan, "/srv/work", "python:latest")
 
     def test_rejects_non_absolute_or_ambiguous_workspace_path(self):
-        for path in ("relative/work", "/", "/srv/../outside", "/srv/work,ro", "/srv/work:tag"):
+        for path in (
+            "relative/work", "/", "/srv/../outside", "/srv/work,ro", "/srv/work:tag",
+            "/srv/./work", "/srv//work", "/srv/work/",
+        ):
             with self.subTest(path=path), self.assertRaises(DockerSandboxError):
                 build_docker_invocation(self.spec, self.plan, path, self.image)
 
