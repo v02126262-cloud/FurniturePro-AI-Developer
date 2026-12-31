@@ -364,10 +364,10 @@ class DockerCreateAttemptAuditTests(unittest.TestCase):
 
             def execute(self, statement):
                 self.statements.append(statement)
-                if statement == "BEGIN":
-                    self.in_transaction = True
                 if statement == self.fail_statement:
                     raise sqlite3.OperationalError("injected setup failure")
+                if statement == "BEGIN":
+                    self.in_transaction = True
                 class Result:
                     def fetchone(self):
                         return (0,)
