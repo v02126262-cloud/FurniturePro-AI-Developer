@@ -1,0 +1,256 @@
+"""Append-only supplemental observations for Docker create-attempt recovery.
+
+This journal preserves every read-only observation without mutating the
+original one-shot resolution record. It is intentionally not wired to Docker
+execution or Worker Fleet authorization.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import json
+from pathlib import Path
+import re
+import sqlite3
+
+from .docker_create_attempt_journal import (
+    DockerCreateAttemptError,
+    SQLiteDockerCreateAttemptJournal,
+)
+
+_ATTEMPT_ID = re.compile(r"^[0-9a-f]{32}$")
+_CONTAINER_ID = re.compile(r"^[0-9a-f]{64}$")
+_OBSERVATION_ID = re.compile(r"^[0-9a-f]{32}$")
+_MAX_SQLITE_INTEGER = (1 << 63) - 1
+_ALLOWED_SOURCES = {"resolver", "operator", "reconciler"}
+
+
+class DockerCreateObservationError(RuntimeError):
+    """Raised when an immutable recovery observation is invalid or unavailable."""
+
+
+@dataclass(frozen=True)
+class DockerCreateObservation:
+    observation_id: str
+    attempt_id: str
+    status: str
+    candidate_ids: tuple[str, ...]
+    inventory_complete: bool
+    observed_daemon_id: str
+    observed_at: int
+    source: str
+    reason: str
+
+
+class SQLiteDockerCreateObservationJournal:
+    """Append-only history separate from the immutable first-resolution table."""
+
+    def __init__(self, db_path: str | Path):
+        if not isinstance(db_path, (str, Path)) or not str(db_path).strip():
+            raise DockerCreateObservationError("An explicit observation journal path is required.")
+        self._db = sqlite3.connect(str(db_path), timeout=10, isolation_level=None)
+        self._db.row_factory = sqlite3.Row
+        try:
+            self._db.execute("PRAGMA busy_timeout=10000")
+            self._db.execute("PRAGMA foreign_keys=ON")
+            self._db.execute("PRAGMA journal_mode=WAL")
+            self._db.execute("PRAGMA synchronous=FULL")
+            self._db.execute("BEGIN IMMEDIATE")
+            existing = {r["name"] for r in self._db.execute(
+                "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+            )}
+            expected = {
+                "docker_create_attempt_observations",
+                "docker_create_attempt_observations_no_update",
+                "docker_create_attempt_observations_no_delete",
+            }
+            if existing and existing != expected:
+                raise DockerCreateObservationError(
+                    "Observation journal has unexpected schema objects."
+                )
+            self._db.execute("""
+                CREATE TABLE IF NOT EXISTS docker_create_attempt_observations (
+                    observation_id TEXT PRIMARY KEY,
+                    attempt_id TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('matched','not_found','ambiguous')),
+                    candidate_ids_json TEXT NOT NULL,
+                    inventory_complete INTEGER NOT NULL CHECK(inventory_complete IN (0,1)),
+                    observed_daemon_id TEXT NOT NULL,
+                    observed_at INTEGER NOT NULL,
+                    source TEXT NOT NULL CHECK(source IN ('resolver','operator','reconciler')),
+                    reason TEXT NOT NULL,
+                    evidence_sha256 TEXT NOT NULL CHECK(length(evidence_sha256)=64)
+                )
+            """)
+            self._db.execute("""
+                CREATE TRIGGER IF NOT EXISTS docker_create_attempt_observations_no_update
+                BEFORE UPDATE ON docker_create_attempt_observations
+                BEGIN SELECT RAISE(ABORT, 'recovery observations are immutable'); END
+            """)
+            self._db.execute("""
+                CREATE TRIGGER IF NOT EXISTS docker_create_attempt_observations_no_delete
+                BEFORE DELETE ON docker_create_attempt_observations
+                BEGIN SELECT RAISE(ABORT, 'recovery observations are immutable'); END
+            """)
+            actual = {r["name"] for r in self._db.execute(
+                "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+            )}
+            if actual != expected:
+                raise DockerCreateObservationError(
+                    "Observation journal has unexpected schema objects."
+                )
+            self._db.commit()
+        except Exception:
+            if self._db.in_transaction:
+                self._db.rollback()
+            self._db.close()
+            raise
+
+    @staticmethod
+    def _validate(
+        observation_id: str, attempt_id: str, candidate_ids: tuple[str, ...],
+        inventory_complete: bool, observed_daemon_id: str, observed_at: int,
+        source: str, reason: str,
+    ) -> None:
+        if not isinstance(observation_id, str) or not _OBSERVATION_ID.fullmatch(observation_id):
+            raise DockerCreateObservationError("Invalid observation_id.")
+        if not isinstance(attempt_id, str) or not _ATTEMPT_ID.fullmatch(attempt_id):
+            raise DockerCreateObservationError("Invalid attempt_id.")
+        if not isinstance(candidate_ids, tuple) or len(candidate_ids) > 100:
+            raise DockerCreateObservationError("A bounded tuple of candidate IDs is required.")
+        if any(not isinstance(cid, str) or not _CONTAINER_ID.fullmatch(cid) for cid in candidate_ids):
+            raise DockerCreateObservationError("Candidate IDs must be canonical full container IDs.")
+        if len(set(candidate_ids)) != len(candidate_ids):
+            raise DockerCreateObservationError("Duplicate candidate IDs are not valid evidence.")
+        if not isinstance(inventory_complete, bool):
+            raise DockerCreateObservationError("inventory_complete must be boolean.")
+        if not isinstance(observed_daemon_id, str) or not observed_daemon_id.strip() or len(observed_daemon_id) > 256:
+            raise DockerCreateObservationError("Observed daemon identity is required and bounded.")
+        if isinstance(observed_at, bool) or not isinstance(observed_at, int) or not 0 <= observed_at <= _MAX_SQLITE_INTEGER:
+            raise DockerCreateObservationError("observed_at must be a non-negative SQLite INTEGER.")
+        if source not in _ALLOWED_SOURCES:
+            raise DockerCreateObservationError("Unsupported observation source.")
+        if not isinstance(reason, str) or len(reason) > 512:
+            raise DockerCreateObservationError("Observation reason must be a string of at most 512 characters.")
+
+    def append_observation(
+        self, base_journal: SQLiteDockerCreateAttemptJournal, attempt_id: str, *,
+        observation_id: str, candidate_ids: tuple[str, ...],
+        inventory_complete: bool, observed_daemon_id: str, observed_at: int,
+        source: str, reason: str = "", force_ambiguous: bool = False,
+    ) -> DockerCreateObservation:
+        """Append one observation; identical IDs replay idempotently, conflicts fail closed."""
+        if not isinstance(base_journal, SQLiteDockerCreateAttemptJournal):
+            raise DockerCreateObservationError("The original durable create-attempt journal is required.")
+        self._validate(
+            observation_id, attempt_id, candidate_ids, inventory_complete,
+            observed_daemon_id, observed_at, source, reason,
+        )
+        if not isinstance(force_ambiguous, bool):
+            raise DockerCreateObservationError("force_ambiguous must be boolean.")
+        intent = base_journal.get_intent(attempt_id)
+        if intent is None:
+            raise DockerCreateObservationError("Observation requires an existing create intent.")
+        if observed_at < intent.created_at:
+            raise DockerCreateObservationError("Observation cannot predate the create intent.")
+        same_daemon = observed_daemon_id == intent.daemon_id
+        if force_ambiguous or not inventory_complete or not same_daemon or len(candidate_ids) > 1:
+            status = "ambiguous"
+        elif len(candidate_ids) == 1:
+            status = "matched"
+        else:
+            status = "not_found"
+        if status == "matched" and reason:
+            # A positive match may carry context, but no caller-supplied claim of authorization.
+            if len(reason) > 512:
+                raise DockerCreateObservationError("Reason is too long.")
+        encoded = json.dumps(list(candidate_ids), separators=(",", ":"))
+        evidence = {
+            "observation_id": observation_id, "attempt_id": attempt_id,
+            "status": status, "candidate_ids": list(candidate_ids),
+            "inventory_complete": inventory_complete,
+            "observed_daemon_id": observed_daemon_id, "observed_at": observed_at,
+            "source": source, "reason": reason,
+        }
+        digest = hashlib.sha256(json.dumps(
+            evidence, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")).hexdigest()
+        values = (
+            observation_id, attempt_id, status, encoded, int(inventory_complete),
+            observed_daemon_id, observed_at, source, reason, digest,
+        )
+        try:
+            self._db.execute("BEGIN IMMEDIATE")
+            existing = self._db.execute(
+                "SELECT * FROM docker_create_attempt_observations WHERE observation_id=?",
+                (observation_id,),
+            ).fetchone()
+            if existing is not None:
+                if tuple(existing) != values:
+                    raise DockerCreateObservationError(
+                        "observation_id already exists with different evidence."
+                    )
+                self._db.commit()
+                return self._from_row(existing)
+            self._db.execute("""
+                INSERT INTO docker_create_attempt_observations
+                (observation_id,attempt_id,status,candidate_ids_json,inventory_complete,
+                 observed_daemon_id,observed_at,source,reason,evidence_sha256)
+                VALUES(?,?,?,?,?,?,?,?,?,?)
+            """, values)
+            self._db.commit()
+            return DockerCreateObservation(
+                observation_id, attempt_id, status, candidate_ids,
+                inventory_complete, observed_daemon_id, observed_at, source, reason,
+            )
+        except Exception:
+            if self._db.in_transaction:
+                self._db.rollback()
+            raise
+
+    @staticmethod
+    def _from_row(row: sqlite3.Row) -> DockerCreateObservation:
+        try:
+            ids = json.loads(row["candidate_ids_json"])
+        except (TypeError, ValueError) as exc:
+            raise DockerCreateObservationError("Persisted candidate evidence is malformed.") from exc
+        if not isinstance(ids, list) or any(
+            not isinstance(cid, str) or not _CONTAINER_ID.fullmatch(cid) for cid in ids
+        ) or len(set(ids)) != len(ids):
+            raise DockerCreateObservationError("Persisted candidate evidence is invalid.")
+        evidence = {
+            "observation_id": row["observation_id"], "attempt_id": row["attempt_id"],
+            "status": row["status"], "candidate_ids": ids,
+            "inventory_complete": bool(row["inventory_complete"]),
+            "observed_daemon_id": row["observed_daemon_id"],
+            "observed_at": row["observed_at"], "source": row["source"],
+            "reason": row["reason"],
+        }
+        digest = hashlib.sha256(json.dumps(
+            evidence, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")).hexdigest()
+        if digest != row["evidence_sha256"]:
+            raise DockerCreateObservationError("Persisted observation digest does not match.")
+        return DockerCreateObservation(
+            row["observation_id"], row["attempt_id"], row["status"], tuple(ids),
+            bool(row["inventory_complete"]), row["observed_daemon_id"],
+            row["observed_at"], row["source"], row["reason"],
+        )
+
+    def list_observations(self, attempt_id: str) -> tuple[DockerCreateObservation, ...]:
+        if not isinstance(attempt_id, str) or not _ATTEMPT_ID.fullmatch(attempt_id):
+            raise DockerCreateObservationError("Invalid attempt_id.")
+        rows = self._db.execute(
+            "SELECT * FROM docker_create_attempt_observations WHERE attempt_id=? ORDER BY observed_at, observation_id",
+            (attempt_id,),
+        ).fetchall()
+        return tuple(self._from_row(row) for row in rows)
+
+    def close(self) -> None:
+        self._db.close()
+
+    def __enter__(self) -> "SQLiteDockerCreateObservationJournal":
+        return self
+
+    def __exit__(self, exc_type, exc, traceback) -> None:
+        self.close()
