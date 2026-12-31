@@ -91,6 +91,22 @@ The worker must never delete outbox rows or mutate the original resolution. No a
 - Inject failures before DDL, between each DDL statement, during backfill (if any), and before COMMIT; after restart the database must be either the exact legacy schema or the exact new schema, never a partial accepted state.
 - Preserve all intent and resolution rows byte-for-byte at the logical field level.
 
+## Historical schema lineage discovered in repository history
+
+The journal implementation history provides source-backed schema generations, but the repository evidence reviewed so far does not establish that each generation was a production release. Treat these as historical implementation snapshots until release/deployment provenance is independently confirmed.
+
+| Snapshot | Source commit | Persisted objects / change | Migration implication |
+|---|---|---|---|
+| Primary P0 | `7402b98e` (2026-12-31) | `docker_create_attempts`, `docker_create_attempt_resolutions`, and the two immutable-resolution triggers. No immutable-intent triggers. | Recognize only as a historical schema snapshot; do not silently add triggers on open. |
+| Primary P1 | `251b0eab` (2026-12-31) | Adds `docker_create_attempts_no_update` and `docker_create_attempts_no_delete`; enables `PRAGMA foreign_keys=ON` on the connection. The two table definitions remain unchanged in the reviewed diff. | Distinct persisted-object fingerprint from P0. The connection pragma is runtime configuration, not a persisted schema object. |
+| Supplemental S0 | `f4c62ee7` (2026-12-31) | First `docker_create_attempt_observations` table with immutable update/delete triggers; 10 columns including `evidence_sha256`. | Historical supplemental snapshot; no journal identity, source-primary identity, or event/ack tables. |
+| Primary P2+ | `025dbd7b`, `aac7ac83`, `8fffdc06` | Adds stricter constructor object-set, column-layout, CHECK-fragment and FK validation. The reviewed diffs add validation code, not new persisted schema objects. | Validation hardening is not a schema migration and must not be mistaken for a new schema version. |
+| Supplemental S1+ | `10706925`, `df60aa19`, `2123e32a`, `a122aa54` | Adds persisted-row validation, table-layout/constraint checks, and stronger readback semantics. The reviewed diffs do not add persisted columns or tables. | Same initial S0 object layout in the reviewed history; preserve exact trigger/table SQL when building fixtures. |
+
+The primary journal history was enumerated from the file-specific Git commit history (initial schema commit `7402b98e`; intent-trigger change `251b0eab`; later validation commits). The supplemental history was enumerated separately (initial schema commit `f4c62ee7`; later validation commits). This is a repository-history inventory, not evidence that all deployed databases are represented.
+
+**Important compatibility consequence:** current constructors are not safe migration probes. They configure WAL and execute `CREATE ... IF NOT EXISTS` before their final schema checks. A historical P0 database is not equivalent to current P1, and an S0 database must not be assigned protocol-v2 provenance. Build fixtures from the exact DDL at the cited source commits, preserve representative rows, and fingerprint each snapshot through the separate read-only descriptor path before deciding which snapshots are supported.
+
 ## Required tests before implementation can be accepted
 
 1. Legacy empty database migration.
