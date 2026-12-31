@@ -136,6 +136,21 @@ class SQLiteDockerCreateObservationJournal:
                 raise DockerCreateObservationError(
                     "Observation journal table definition is invalid."
                 )
+            table_row = self._db.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' "
+                "AND name='docker_create_attempt_observations'"
+            ).fetchone()
+            table_sql = " ".join((table_row["sql"] if table_row else "").lower().split())
+            required_table_fragments = (
+                "check(status in ('matched','not_found','ambiguous'))",
+                "check(inventory_complete in (0,1))",
+                "check(source in ('resolver','operator','reconciler'))",
+                "check(length(evidence_sha256)=64)",
+            )
+            if any(fragment not in table_sql for fragment in required_table_fragments):
+                raise DockerCreateObservationError(
+                    "Observation journal table constraints are invalid."
+                )
             required_trigger_fragments = {
                 "docker_create_attempt_observations_no_update": (
                     "before update on docker_create_attempt_observations",
