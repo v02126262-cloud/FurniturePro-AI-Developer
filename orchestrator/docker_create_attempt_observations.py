@@ -128,7 +128,7 @@ class SQLiteDockerCreateObservationJournal:
             raise DockerCreateObservationError("Observed daemon identity is required and bounded.")
         if isinstance(observed_at, bool) or not isinstance(observed_at, int) or not 0 <= observed_at <= _MAX_SQLITE_INTEGER:
             raise DockerCreateObservationError("observed_at must be a non-negative SQLite INTEGER.")
-        if source not in _ALLOWED_SOURCES:
+        if not isinstance(source, str) or source not in _ALLOWED_SOURCES:
             raise DockerCreateObservationError("Unsupported observation source.")
         if not isinstance(reason, str) or len(reason) > 512:
             raise DockerCreateObservationError("Observation reason must be a string of at most 512 characters.")
