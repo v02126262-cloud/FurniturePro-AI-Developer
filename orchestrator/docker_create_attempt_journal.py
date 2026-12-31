@@ -1,0 +1,273 @@
+"""Durable, fail-closed intent journal for ambiguous Docker create outcomes.
+
+This module records an attempt before Docker create is called and stores only
+read-only discovery evidence afterward. It never starts, stops, or removes a
+container. Callers must still pin and re-check the Docker daemon identity.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import json
+from pathlib import Path
+import re
+import sqlite3
+import time
+from typing import Sequence
+
+_ATTEMPT_ID = re.compile(r"^[0-9a-f]{32}$")
+_EXECUTION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_WORKER_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+_CONTAINER_ID = re.compile(r"^[0-9a-f]{64}$")
+_DIGEST = re.compile(r"^[0-9a-f]{64}$")
+_MAX_SQLITE_INTEGER = (1 << 63) - 1
+
+
+class DockerCreateAttemptError(RuntimeError):
+    """Raised when durable create-attempt evidence is invalid or unavailable."""
+
+
+@dataclass(frozen=True)
+class DockerCreateIntent:
+    attempt_id: str
+    daemon_id: str
+    execution_id: str
+    task_id: str
+    worker_id: str
+    lease_generation: int
+    worker_registration_generation: int
+    invocation_fingerprint: str
+    created_at: int
+
+
+@dataclass(frozen=True)
+class DockerCreateResolution:
+    attempt_id: str
+    status: str
+    container_id: str | None
+    candidate_ids: tuple[str, ...]
+    inventory_complete: bool
+    observed_daemon_id: str
+    resolved_at: int
+
+
+def docker_create_attempt_label(attempt_id: str) -> str:
+    """Return the exact Docker label value for a validated attempt identifier."""
+    if not isinstance(attempt_id, str) or not _ATTEMPT_ID.fullmatch(attempt_id):
+        raise DockerCreateAttemptError("attempt_id must be 32 lowercase hexadecimal characters.")
+    return "com.furniturepro.ai-developer.create-attempt-id=" + attempt_id
+
+
+class SQLiteDockerCreateAttemptJournal:
+    """Append-only intent/resolution records with idempotent, exact replay."""
+
+    def __init__(self, db_path: str | Path):
+        if not isinstance(db_path, (str, Path)) or not str(db_path).strip():
+            raise DockerCreateAttemptError("An explicit journal database path is required.")
+        self._db = sqlite3.connect(str(db_path), timeout=10, isolation_level=None)
+        self._db.row_factory = sqlite3.Row
+        try:
+            self._db.execute("PRAGMA busy_timeout=10000")
+            deadline = time.monotonic() + 10
+            while True:
+                try:
+                    self._db.execute("PRAGMA journal_mode=WAL")
+                    break
+                except sqlite3.OperationalError as exc:
+                    if not any(x in str(exc).lower() for x in ("locked", "busy")) or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.025)
+            self._db.execute("PRAGMA synchronous=FULL")
+            self._db.execute("BEGIN IMMEDIATE")
+            existing = {r["name"] for r in self._db.execute(
+                "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+            )}
+            expected = {"docker_create_attempts", "docker_create_attempt_resolutions",
+                        "docker_create_attempt_resolutions_no_update",
+                        "docker_create_attempt_resolutions_no_delete"}
+            if existing and not expected.issubset(existing):
+                raise DockerCreateAttemptError("Existing create-attempt journal schema is incomplete.")
+            self._db.execute("""
+                CREATE TABLE IF NOT EXISTS docker_create_attempts (
+                    attempt_id TEXT PRIMARY KEY,
+                    daemon_id TEXT NOT NULL,
+                    execution_id TEXT NOT NULL,
+                    task_id TEXT NOT NULL,
+                    worker_id TEXT NOT NULL,
+                    lease_generation INTEGER NOT NULL CHECK(lease_generation >= 1),
+                    worker_registration_generation INTEGER NOT NULL CHECK(worker_registration_generation >= 1),
+                    invocation_fingerprint TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                )
+            """)
+            self._db.execute("""
+                CREATE TABLE IF NOT EXISTS docker_create_attempt_resolutions (
+                    attempt_id TEXT PRIMARY KEY REFERENCES docker_create_attempts(attempt_id),
+                    status TEXT NOT NULL CHECK(status IN ('matched','not_found','ambiguous')),
+                    container_id TEXT,
+                    candidate_ids_json TEXT NOT NULL,
+                    inventory_complete INTEGER NOT NULL CHECK(inventory_complete IN (0,1)),
+                    observed_daemon_id TEXT NOT NULL,
+                    resolved_at INTEGER NOT NULL
+                )
+            """)
+            self._db.execute("""
+                CREATE TRIGGER IF NOT EXISTS docker_create_attempt_resolutions_no_update
+                BEFORE UPDATE ON docker_create_attempt_resolutions
+                BEGIN SELECT RAISE(ABORT, 'create attempt resolutions are immutable'); END
+            """)
+            self._db.execute("""
+                CREATE TRIGGER IF NOT EXISTS docker_create_attempt_resolutions_no_delete
+                BEFORE DELETE ON docker_create_attempt_resolutions
+                BEGIN SELECT RAISE(ABORT, 'create attempt resolutions are immutable'); END
+            """)
+            self._db.commit()
+        except Exception:
+            if self._db.in_transaction:
+                self._db.rollback()
+            self._db.close()
+            raise
+
+    @staticmethod
+    def _validate_intent(intent: DockerCreateIntent) -> None:
+        if not isinstance(intent, DockerCreateIntent):
+            raise DockerCreateAttemptError("A typed DockerCreateIntent is required.")
+        if not isinstance(intent.attempt_id, str) or not _ATTEMPT_ID.fullmatch(intent.attempt_id):
+            raise DockerCreateAttemptError("Invalid attempt_id.")
+        if not isinstance(intent.daemon_id, str) or not intent.daemon_id.strip() or len(intent.daemon_id) > 256:
+            raise DockerCreateAttemptError("A pinned Docker daemon ID is required.")
+        if not isinstance(intent.execution_id, str) or not _EXECUTION_ID.fullmatch(intent.execution_id):
+            raise DockerCreateAttemptError("Invalid execution_id.")
+        if not isinstance(intent.task_id, str) or not _EXECUTION_ID.fullmatch(intent.task_id):
+            raise DockerCreateAttemptError("Invalid task_id.")
+        if not isinstance(intent.worker_id, str) or not _WORKER_ID.fullmatch(intent.worker_id):
+            raise DockerCreateAttemptError("Invalid worker_id.")
+        for name, value in (("lease_generation", intent.lease_generation),
+                            ("worker_registration_generation", intent.worker_registration_generation)):
+            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= _MAX_SQLITE_INTEGER:
+                raise DockerCreateAttemptError(name + " must be a positive SQLite INTEGER.")
+        if not isinstance(intent.invocation_fingerprint, str) or not _DIGEST.fullmatch(intent.invocation_fingerprint):
+            raise DockerCreateAttemptError("A canonical invocation SHA-256 fingerprint is required.")
+        if isinstance(intent.created_at, bool) or not isinstance(intent.created_at, int) or not 0 <= intent.created_at <= _MAX_SQLITE_INTEGER:
+            raise DockerCreateAttemptError("created_at must be a non-negative SQLite INTEGER.")
+
+    def record_intent(self, intent: DockerCreateIntent) -> bool:
+        """Persist intent before create; identical retry is a no-op, conflicting retry fails."""
+        self._validate_intent(intent)
+        values = (intent.attempt_id, intent.daemon_id, intent.execution_id, intent.task_id,
+                  intent.worker_id, intent.lease_generation, intent.worker_registration_generation,
+                  intent.invocation_fingerprint, intent.created_at)
+        try:
+            self._db.execute("BEGIN IMMEDIATE")
+            row = self._db.execute(
+                "SELECT * FROM docker_create_attempts WHERE attempt_id=?", (intent.attempt_id,)
+            ).fetchone()
+            if row is not None:
+                if tuple(row) != values:
+                    raise DockerCreateAttemptError("attempt_id already exists with different intent.")
+                self._db.commit()
+                return False
+            self._db.execute("""
+                INSERT INTO docker_create_attempts
+                (attempt_id,daemon_id,execution_id,task_id,worker_id,lease_generation,
+                 worker_registration_generation,invocation_fingerprint,created_at)
+                VALUES(?,?,?,?,?,?,?,?,?)
+            """, values)
+            self._db.commit()
+            return True
+        except Exception:
+            if self._db.in_transaction:
+                self._db.rollback()
+            raise
+
+    def record_resolution(
+        self, attempt_id: str, *, candidate_ids: Sequence[str],
+        inventory_complete: bool, observed_daemon_id: str, resolved_at: int,
+    ) -> DockerCreateResolution:
+        """Persist a single conservative inventory result; never guess on partial data."""
+        if not isinstance(attempt_id, str) or not _ATTEMPT_ID.fullmatch(attempt_id):
+            raise DockerCreateAttemptError("Invalid attempt_id.")
+        if not isinstance(candidate_ids, Sequence) or isinstance(candidate_ids, (str, bytes)) or len(candidate_ids) > 100:
+            raise DockerCreateAttemptError("A bounded candidate ID sequence is required.")
+        if any(not isinstance(cid, str) or not _CONTAINER_ID.fullmatch(cid) for cid in candidate_ids):
+            raise DockerCreateAttemptError("Every candidate must be a canonical full container ID.")
+        if len(set(candidate_ids)) != len(candidate_ids):
+            raise DockerCreateAttemptError("Duplicate candidate IDs make inventory ambiguous.")
+        if not isinstance(inventory_complete, bool):
+            raise DockerCreateAttemptError("inventory_complete must be boolean.")
+        if not isinstance(observed_daemon_id, str) or not observed_daemon_id.strip():
+            raise DockerCreateAttemptError("Observed daemon identity is required.")
+        if isinstance(resolved_at, bool) or not isinstance(resolved_at, int) or not 0 <= resolved_at <= _MAX_SQLITE_INTEGER:
+            raise DockerCreateAttemptError("resolved_at must be a non-negative SQLite INTEGER.")
+        try:
+            self._db.execute("BEGIN IMMEDIATE")
+            intent = self._db.execute(
+                "SELECT daemon_id FROM docker_create_attempts WHERE attempt_id=?", (attempt_id,)
+            ).fetchone()
+            if intent is None:
+                raise DockerCreateAttemptError("Create intent must be persisted before resolution.")
+            same_daemon = intent["daemon_id"] == observed_daemon_id
+            if not inventory_complete or not same_daemon or len(candidate_ids) > 1:
+                status, container_id = "ambiguous", None
+            elif len(candidate_ids) == 1:
+                status, container_id = "matched", candidate_ids[0]
+            else:
+                status, container_id = "not_found", None
+            encoded = json.dumps(list(candidate_ids), separators=(",", ":"))
+            existing = self._db.execute(
+                "SELECT * FROM docker_create_attempt_resolutions WHERE attempt_id=?", (attempt_id,)
+            ).fetchone()
+            values = (attempt_id, status, container_id, encoded, int(inventory_complete),
+                      observed_daemon_id, resolved_at)
+            if existing is not None:
+                if tuple(existing) != values:
+                    raise DockerCreateAttemptError("Attempt already has a different immutable resolution.")
+                self._db.commit()
+                return DockerCreateResolution(
+                    attempt_id, status, container_id, tuple(candidate_ids),
+                    inventory_complete, observed_daemon_id, resolved_at,
+                )
+            self._db.execute("""
+                INSERT INTO docker_create_attempt_resolutions
+                (attempt_id,status,container_id,candidate_ids_json,inventory_complete,
+                 observed_daemon_id,resolved_at) VALUES(?,?,?,?,?,?,?)
+            """, values)
+            self._db.commit()
+            return DockerCreateResolution(
+                attempt_id, status, container_id, tuple(candidate_ids),
+                inventory_complete, observed_daemon_id, resolved_at,
+            )
+        except Exception:
+            if self._db.in_transaction:
+                self._db.rollback()
+            raise
+
+    def get_resolution(self, attempt_id: str) -> DockerCreateResolution | None:
+        if not isinstance(attempt_id, str) or not _ATTEMPT_ID.fullmatch(attempt_id):
+            raise DockerCreateAttemptError("Invalid attempt_id.")
+        row = self._db.execute(
+            "SELECT * FROM docker_create_attempt_resolutions WHERE attempt_id=?", (attempt_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            ids = json.loads(row["candidate_ids_json"])
+        except (TypeError, ValueError) as exc:
+            raise DockerCreateAttemptError("Persisted candidate inventory is malformed.") from exc
+        if not isinstance(ids, list) or any(not isinstance(cid, str) or not _CONTAINER_ID.fullmatch(cid) for cid in ids):
+            raise DockerCreateAttemptError("Persisted candidate inventory is invalid.")
+        if row["status"] not in ("matched", "not_found", "ambiguous"):
+            raise DockerCreateAttemptError("Persisted resolution status is invalid.")
+        return DockerCreateResolution(
+            row["attempt_id"], row["status"], row["container_id"], tuple(ids),
+            bool(row["inventory_complete"]), row["observed_daemon_id"], row["resolved_at"],
+        )
+
+    def close(self) -> None:
+        self._db.close()
+
+    def __enter__(self) -> "SQLiteDockerCreateAttemptJournal":
+        return self
+
+    def __exit__(self, exc_type, exc, traceback) -> None:
+        self.close()
