@@ -171,6 +171,24 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
                     resolved_at=102,
                 )
 
+    def test_ambiguous_first_resolution_cannot_be_upgraded_in_place(self):
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            journal.record_intent(self.intent)
+            first = journal.record_resolution(
+                self.intent.attempt_id, candidate_ids=(),
+                inventory_complete=False, observed_daemon_id="daemon-pinned-001",
+                resolved_at=101, force_ambiguous=True,
+            )
+            self.assertEqual(first.status, "ambiguous")
+            with self.assertRaisesRegex(DockerCreateAttemptError, "different immutable"):
+                journal.record_resolution(
+                    self.intent.attempt_id, candidate_ids=("c" * 64,),
+                    inventory_complete=True, observed_daemon_id="daemon-pinned-001",
+                    resolved_at=102,
+                )
+            persisted = journal.get_resolution(self.intent.attempt_id)
+            self.assertEqual(persisted, first)
+
     def test_identical_resolution_replay_ignores_later_observation_time(self):
         with SQLiteDockerCreateAttemptJournal(self.path) as journal:
             journal.record_intent(self.intent)
