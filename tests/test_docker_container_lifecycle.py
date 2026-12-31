@@ -83,6 +83,21 @@ class DockerCliBackendTests(unittest.TestCase):
         supervise.assert_not_called()
 
     @patch("orchestrator.docker_container_lifecycle.supervise_process")
+    def test_create_preserves_rm_token_in_application_arguments(self, supervise):
+        image = "registry.example/sandbox@sha256:" + "a" * 64
+        invocation = DockerSandboxInvocation(
+            argv=("docker", "run", "--rm", "--pull=never", image, "python", "--rm", "script.py"),
+            image=image, workspace_mount="ro", writable_mounts=(),
+            workspace_root="/srv/work", cpu_count=1, pids_limit=64,
+        )
+        supervise.return_value = ProcessResult(0, b"a" * 64, b"", 64, False, False, False)
+        self.backend.create(invocation, 5)
+        self.assertEqual(
+            supervise.call_args.args[0],
+            ("docker", "create", "--pull=never", image, "python", "--rm", "script.py"),
+        )
+
+    @patch("orchestrator.docker_container_lifecycle.supervise_process")
     def test_logs_preserves_bounded_partial_output_after_output_limit(self, supervise):
         expected = ProcessResult(-15, b"partial", b"", 7, False, True, True)
         supervise.return_value = expected

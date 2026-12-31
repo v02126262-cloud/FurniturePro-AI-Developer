@@ -204,9 +204,14 @@ class DockerCliBackend:
         return result
 
     def create(self, invocation: DockerSandboxInvocation, timeout_seconds: float) -> str:
-        if not invocation.argv or invocation.argv[:2] != ("docker", "run"):
+        if (
+            not invocation.argv or invocation.argv[:2] != ("docker", "run")
+            or len(invocation.argv) < 4 or invocation.argv[2] != "--rm"
+        ):
             raise DockerLifecycleError("Only a canonical docker run invocation can be converted to create.")
-        args = tuple(item for item in invocation.argv[2:] if item != "--rm")
+        # Remove only the builder-owned auto-remove flag. Application arguments
+        # may legitimately contain the same token and must remain unchanged.
+        args = invocation.argv[3:]
         result = self._run(("docker", "create", *args), timeout_seconds, 256)
         container_id = result.stdout.decode("ascii", errors="strict").strip()
         if not _CONTAINER_ID.fullmatch(container_id):
