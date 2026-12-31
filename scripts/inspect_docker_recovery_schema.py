@@ -100,7 +100,7 @@ def verify_creation_order_invariance() -> str:
     descriptors = []
     for reverse in (False, True):
         with sqlite3.connect(":memory:") as connection:
-            table_statements = schemas[0] if not reverse else tuple(reversed(schemas[0]))
+            table_statements = schemas if not reverse else tuple(reversed(schemas))
             for statement in table_statements:
                 connection.execute(statement)
             ordered_indexes = index_statements if not reverse else tuple(reversed(index_statements))
