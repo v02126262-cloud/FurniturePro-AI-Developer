@@ -5,9 +5,6 @@ import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import patch
-
-from orchestrator import worker_fleet
 from orchestrator.worker_fleet import SQLiteWorkerFleet, WorkerFleetError
 
 
@@ -31,17 +28,13 @@ class WorkerFleetStaleScanConcurrencyTests(unittest.TestCase):
             heartbeat_finished = threading.Event()
             outcomes = {}
 
-            original_active_presences = worker_fleet._active_presences
-
-            def pause_after_stale_scan(connection):
-                # mark_stale acquires BEGIN IMMEDIATE before calling this
-                # helper. Pause after its read, while the write reservation is
-                # still held and immediately before the state transition.
-                rows = original_active_presences(connection)
-                scan_paused.set()
-                if not allow_scan_to_finish.wait(5):
-                    raise AssertionError("test did not release paused stale scan")
-                return rows
+            def pause_after_write_reservation(statement):
+                # sqlite trace callbacks run after BEGIN IMMEDIATE has acquired
+                # the write reservation and before mark_stale performs its read.
+                if statement.strip().upper() == "BEGIN IMMEDIATE":
+                    scan_paused.set()
+                    if not allow_scan_to_finish.wait(5):
+                        raise AssertionError("test did not release paused stale scan")
 
             def run_stale_scan():
                 try:
@@ -64,24 +57,22 @@ class WorkerFleetStaleScanConcurrencyTests(unittest.TestCase):
                     heartbeat_finished.set()
 
             try:
-                with patch.object(
-                    worker_fleet, "_active_presences", side_effect=pause_after_stale_scan
-                ):
-                    stale_thread = threading.Thread(target=run_stale_scan)
-                    stale_thread.start()
-                    self.assertTrue(scan_paused.wait(5), "stale scan did not pause after its protected read")
+                scanner._connection.set_trace_callback(pause_after_write_reservation)
+                stale_thread = threading.Thread(target=run_stale_scan)
+                stale_thread.start()
+                self.assertTrue(scan_paused.wait(5), "stale scan did not acquire its write reservation")
 
-                    heartbeat_thread = threading.Thread(target=run_heartbeat)
-                    heartbeat_thread.start()
-                    self.assertTrue(heartbeat_started.wait(5))
-                    self.assertFalse(
-                        heartbeat_finished.wait(0.15),
-                        "heartbeat committed while stale scan held its write reservation",
-                    )
+                heartbeat_thread = threading.Thread(target=run_heartbeat)
+                heartbeat_thread.start()
+                self.assertTrue(heartbeat_started.wait(5))
+                self.assertFalse(
+                    heartbeat_finished.wait(0.15),
+                    "heartbeat committed while stale scan held its write reservation",
+                )
 
-                    allow_scan_to_finish.set()
-                    stale_thread.join(5)
-                    heartbeat_thread.join(5)
+                allow_scan_to_finish.set()
+                stale_thread.join(5)
+                heartbeat_thread.join(5)
 
                 self.assertFalse(stale_thread.is_alive(), "stale scan thread leaked")
                 self.assertFalse(heartbeat_thread.is_alive(), "heartbeat thread leaked")
@@ -93,6 +84,7 @@ class WorkerFleetStaleScanConcurrencyTests(unittest.TestCase):
                 self.assertEqual(persisted.state, "stale")
             finally:
                 allow_scan_to_finish.set()
+                scanner._connection.set_trace_callback(None)
                 scanner.close()
                 heartbeater.close()
 
