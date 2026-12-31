@@ -170,6 +170,17 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
                     resolved_at=101,
                 )
 
+    def test_startup_rejects_unexpected_schema_objects(self):
+        with SQLiteDockerCreateAttemptJournal(self.path):
+            pass
+        with sqlite3.connect(self.path) as connection:
+            connection.execute(
+                "CREATE VIEW unexpected_attempt_view AS "
+                "SELECT attempt_id FROM docker_create_attempts"
+            )
+        with self.assertRaisesRegex(DockerCreateAttemptError, "unexpected schema objects"):
+            SQLiteDockerCreateAttemptJournal(self.path)
+
     def test_attempt_label_is_namespaced_and_exact(self):
         self.assertEqual(
             docker_create_attempt_label("a" * 32),
