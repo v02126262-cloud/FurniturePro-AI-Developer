@@ -114,6 +114,28 @@ class SQLiteDockerCreateObservationJournal:
                 raise DockerCreateObservationError(
                     "Observation journal has unexpected schema objects."
                 )
+            expected_columns = (
+                ("observation_id", "TEXT", 0, 1),
+                ("attempt_id", "TEXT", 1, 0),
+                ("status", "TEXT", 1, 0),
+                ("candidate_ids_json", "TEXT", 1, 0),
+                ("inventory_complete", "INTEGER", 1, 0),
+                ("observed_daemon_id", "TEXT", 1, 0),
+                ("observed_at", "INTEGER", 1, 0),
+                ("source", "TEXT", 1, 0),
+                ("reason", "TEXT", 1, 0),
+                ("evidence_sha256", "TEXT", 1, 0),
+            )
+            actual_columns = tuple(
+                (row["name"], row["type"].upper(), row["notnull"], row["pk"])
+                for row in self._db.execute(
+                    "PRAGMA table_info(docker_create_attempt_observations)"
+                )
+            )
+            if actual_columns != expected_columns:
+                raise DockerCreateObservationError(
+                    "Observation journal table definition is invalid."
+                )
             required_trigger_fragments = {
                 "docker_create_attempt_observations_no_update": (
                     "before update on docker_create_attempt_observations",
