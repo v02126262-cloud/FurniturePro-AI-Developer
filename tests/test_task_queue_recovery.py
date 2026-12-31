@@ -183,6 +183,7 @@ class TaskQueueRecoveryTests(unittest.TestCase):
         with SQLiteTaskQueue(self.path) as queue:
             queue.enqueue("legacy-task", TASK, now=self.now)
         with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER queue_events_no_delete")
             connection.execute("DELETE FROM queue_events WHERE task_id='legacy-task'")
         report = inspect_task_queue_recovery(self.path, now=self.now)
         self.assertTrue(report["ok"])
