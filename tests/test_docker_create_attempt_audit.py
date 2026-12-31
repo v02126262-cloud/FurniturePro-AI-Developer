@@ -129,6 +129,25 @@ class DockerCreateAttemptAuditTests(unittest.TestCase):
         self.assertIn("timestamp_before_intent", {i.code for i in report.issues})
 
 
+    def test_audit_restores_query_only_settings_after_success(self):
+        self.base._db.execute("PRAGMA query_only=ON")
+        report = audit_docker_recovery_journals(self.base, self.obs)
+        self.assertTrue(report.diagnostic_only)
+        self.assertEqual(self.base._db.execute("PRAGMA query_only").fetchone()[0], 1)
+        self.assertEqual(self.obs._db.execute("PRAGMA query_only").fetchone()[0], 0)
+        self.assertFalse(self.base._db.in_transaction)
+        self.assertFalse(self.obs._db.in_transaction)
+
+    def test_audit_restores_query_only_settings_after_query_failure(self):
+        self.obs._db.execute("DROP TABLE docker_create_attempt_observations")
+        self.base._db.execute("PRAGMA query_only=ON")
+        with self.assertRaises(sqlite3.OperationalError):
+            audit_docker_recovery_journals(self.base, self.obs)
+        self.assertEqual(self.base._db.execute("PRAGMA query_only").fetchone()[0], 1)
+        self.assertEqual(self.obs._db.execute("PRAGMA query_only").fetchone()[0], 0)
+        self.assertFalse(self.base._db.in_transaction)
+        self.assertFalse(self.obs._db.in_transaction)
+
     def test_read_transactions_close_when_a_journal_query_fails(self):
         self.obs._db.execute("DROP TABLE docker_create_attempt_observations")
         with self.assertRaises(sqlite3.OperationalError):
