@@ -491,9 +491,6 @@ class WorkerFleetTests(unittest.TestCase):
     def test_invalid_global_capacity_is_rejected(self):
         with self.assertRaises(WorkerFleetError):
             self.fleet.register("worker-a", max_active_workers=True)
-    def test_invalid_global_capacity_is_rejected(self):
-        with self.assertRaises(WorkerFleetError):
-            self.fleet.register("worker-a", max_active_workers=True)
 
 
 if __name__ == "__main__":
