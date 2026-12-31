@@ -78,6 +78,16 @@ class SQLiteFencedExecutionStore:
         queue, _ = self._require_open()
         return queue.assert_claim(claim, now=now)
 
+    def inspect_execution_ownership(self, task_id: str, worker_id: str):
+        """Expose the queue's read-only, single-SQLite-snapshot ownership view.
+
+        This is diagnostic evidence for a prospective execution backend; it is
+        not a lock held across Docker calls and must not be treated as a durable
+        authorization lease.
+        """
+        queue, _ = self._require_open()
+        return queue.inspect_execution_ownership(task_id, worker_id)
+
     def heartbeat(
         self, claim: LeaseClaim, *, lease_seconds: int = 900,
         interval_seconds: float | None = None,
