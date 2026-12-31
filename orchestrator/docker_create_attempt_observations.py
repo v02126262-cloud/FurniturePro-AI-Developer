@@ -53,6 +53,11 @@ class SQLiteDockerCreateObservationJournal:
         try:
             self._db.execute("PRAGMA busy_timeout=10000")
             self._db.execute("PRAGMA foreign_keys=ON")
+            integrity_rows = self._db.execute("PRAGMA integrity_check").fetchall()
+            if len(integrity_rows) != 1 or integrity_rows[0][0] != "ok":
+                raise DockerCreateObservationError(
+                    "SQLite journal failed integrity_check."
+                )
             self._db.execute("PRAGMA journal_mode=WAL")
             self._db.execute("PRAGMA synchronous=FULL")
             self._db.execute("BEGIN IMMEDIATE")
