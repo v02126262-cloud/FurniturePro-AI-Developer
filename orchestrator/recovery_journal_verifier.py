@@ -342,6 +342,8 @@ def verify_recovery_journal(
                     item for item in history
                     if item["event_type"] == "lease_expired"
                     and isinstance(item["payload"], dict)
+                    and isinstance(item["payload"].get("generation"), int)
+                    and not isinstance(item["payload"].get("generation"), bool)
                     and item["payload"].get("generation") == reserved_generation
                 ]
                 if len(reservation_rows) != 1:
@@ -374,6 +376,14 @@ def verify_recovery_journal(
                             "code": "reservation_lease_mismatch",
                             "detail": execution_id,
                         })
+                if any(
+                    item["payload"].get("previous_worker") != reserved_worker
+                    for item in expiration_rows
+                ):
+                    issues.append({
+                        "code": "lease_expiration_owner_mismatch",
+                        "detail": f"{execution_id}:{reserved_generation}",
+                    })
                 if expiration_rows and any(
                     isinstance(item["occurred_at"], bool)
                     or not isinstance(item["occurred_at"], int)
