@@ -114,6 +114,14 @@ class WorkerFleetTests(unittest.TestCase):
         self.fleet.close()
         self.temp.cleanup()
 
+    def test_initialization_failure_closes_opened_connection(self):
+        connection = unittest.mock.Mock()
+        connection.execute.side_effect = sqlite3.OperationalError("schema setup failed")
+        with patch("orchestrator.worker_fleet.sqlite3.connect", return_value=connection):
+            with self.assertRaises(WorkerFleetError):
+                SQLiteWorkerFleet(self.db, stale_after_seconds=30)
+        connection.close.assert_called_once_with()
+
     def test_register_heartbeat_and_stop(self):
         registration = self.fleet.register("worker-a", now=self.now)
         presence = self.fleet.heartbeat(
