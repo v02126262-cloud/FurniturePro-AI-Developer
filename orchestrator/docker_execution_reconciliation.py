@@ -130,7 +130,7 @@ def plan_docker_execution_reconciliation(
                 or not re.fullmatch(r"[0-9a-f]{64}", item.container_id)):
             rejected.append(DockerLeaseRejection(stopped.container_id, "inventory_record_missing_or_daemon_mismatch"))
             continue
-        if item.state not in {"exited", "dead"}:
+        if not isinstance(item.state, str) or item.state not in {"exited", "dead"}:
             rejected.append(DockerLeaseRejection(stopped.container_id, "container_not_stopped"))
             continue
         actual_age = int(moment.timestamp()) - item.created_at
@@ -307,7 +307,7 @@ def inspect_running_docker_execution_recovery(
     live_states = {"created", "running", "paused", "restarting"}
 
     for item in inventory:
-        if item.state not in live_states:
+        if not isinstance(item.state, str) or item.state not in live_states:
             continue
         cid = item.container_id
         try:
