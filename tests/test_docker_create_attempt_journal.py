@@ -69,6 +69,22 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
             self.assertEqual(result.status, "matched")
             self.assertEqual(result.container_id, "c" * 64)
 
+    def test_intent_can_be_read_back_exactly(self):
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            journal.record_intent(self.intent)
+            self.assertEqual(journal.get_intent(self.intent.attempt_id), self.intent)
+
+    def test_explicit_ownership_mismatch_is_recorded_as_ambiguous(self):
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            journal.record_intent(self.intent)
+            result = journal.record_resolution(
+                self.intent.attempt_id, candidate_ids=("c" * 64,),
+                inventory_complete=True, observed_daemon_id="daemon-pinned-001",
+                resolved_at=101, force_ambiguous=True,
+            )
+            self.assertEqual(result.status, "ambiguous")
+            self.assertIsNone(result.container_id)
+
     def test_partial_inventory_never_yields_match_even_with_one_candidate(self):
         with SQLiteDockerCreateAttemptJournal(self.path) as journal:
             journal.record_intent(self.intent)
