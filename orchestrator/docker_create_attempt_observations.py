@@ -295,6 +295,28 @@ class SQLiteDockerCreateObservationJournal:
         ).fetchall()
         return tuple(self._from_row(row) for row in rows)
 
+    def read_all_for_audit(
+        self,
+    ) -> tuple[tuple[object, DockerCreateObservation | None, str | None], ...]:
+        """Read and validate every observation for the diagnostic auditor.
+
+        Each result preserves the raw attempt key and either a typed immutable
+        observation or a bounded validation error. The caller owns any
+        surrounding read transaction.
+        """
+        rows = self._db.execute(
+            "SELECT * FROM docker_create_attempt_observations ORDER BY observed_at, observation_id"
+        ).fetchall()
+        entries = []
+        for row in rows:
+            raw_attempt_id = row["attempt_id"]
+            try:
+                item = self._from_row(row)
+                entries.append((raw_attempt_id, item, None))
+            except (DockerCreateObservationError, ValueError, TypeError, KeyError) as exc:
+                entries.append((raw_attempt_id, None, str(exc)[:512]))
+        return tuple(entries)
+
     def close(self) -> None:
         self._db.close()
 
