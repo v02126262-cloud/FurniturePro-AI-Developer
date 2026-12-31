@@ -44,14 +44,27 @@ def audit_docker_recovery_journals(
     if not isinstance(observations, SQLiteDockerCreateObservationJournal):
         raise TypeError("observations must be a SQLiteDockerCreateObservationJournal")
 
-    # Separate deferred read transactions provide stable per-file reads, not a
-    # shared cross-database snapshot. Always roll them back to close the read
-    # transactions, including when malformed schema/data causes an exception.
-    base._db.execute("BEGIN")
+    # Enforce SQLite query-only mode for the duration of this audit. Preserve
+    # caller settings and use independent snapshots (not a shared DB snapshot).
+    base_query_only = base._db.execute("PRAGMA query_only").fetchone()[0]
+    observations_query_only = observations._db.execute("PRAGMA query_only").fetchone()[0]
+    base._db.execute("PRAGMA query_only=ON")
     try:
+        observations._db.execute("PRAGMA query_only=ON")
+    except Exception:
+        base._db.execute(f"PRAGMA query_only={int(bool(base_query_only))}")
+        raise
+
+    # Deferred read transactions provide stable per-file reads, not a shared
+    # cross-database snapshot. Always roll them back on success or failure.
+    try:
+        base._db.execute("BEGIN")
         observations._db.execute("BEGIN")
     except Exception:
-        base._db.rollback()
+        if base._db.in_transaction:
+            base._db.rollback()
+        base._db.execute(f"PRAGMA query_only={int(bool(base_query_only))}")
+        observations._db.execute(f"PRAGMA query_only={int(bool(observations_query_only))}")
         raise
 
     try:
@@ -140,3 +153,5 @@ def audit_docker_recovery_journals(
     finally:
         observations._db.rollback()
         base._db.rollback()
+        observations._db.execute(f"PRAGMA query_only={int(bool(observations_query_only))}")
+        base._db.execute(f"PRAGMA query_only={int(bool(base_query_only))}")
