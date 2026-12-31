@@ -334,6 +334,8 @@ def verify_recovery_journal(
                     item for item in history
                     if item["event_type"] == "reserved"
                     and isinstance(item["payload"], dict)
+                    and isinstance(item["payload"].get("generation"), int)
+                    and not isinstance(item["payload"].get("generation"), bool)
                     and item["payload"].get("generation") == reserved_generation
                 ]
                 expiration_rows = [
@@ -356,7 +358,7 @@ def verify_recovery_journal(
                     or not 0 <= reserved_deadline <= _MAX_SQLITE_INTEGER
                     or isinstance(reservation["occurred_at"], bool)
                     or not isinstance(reservation["occurred_at"], int)
-                    or reserved_deadline < reservation["occurred_at"]
+                    or not 30 <= reserved_deadline - reservation["occurred_at"] <= 3600
                 ):
                     issues.append({
                         "code": "invalid_reservation_lease",
