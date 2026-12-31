@@ -115,7 +115,7 @@ Do not enable the delivery worker until migration compatibility and all determin
 
 ## Explicit journal identity and pairing contract (required before implementation)
 
-The current journals do not persist a journal identity, and a filesystem path is not a safe identity. Therefore the version-1 `attempt_id`-as-event-ID shortcut is permitted only when the one-primary/one-supplemental topology is established and validated; it must not be inferred from paths, caller conventions, or the presence of matching attempt IDs.
+The current journals do not persist a journal identity, and a filesystem path is not a safe identity. Protocol v1 always uses the namespaced event-ID derivation below, even when only one journal pair exists. Raw `attempt_id` is never an event ID and must not be inferred as a safe key from topology, paths, caller conventions, or matching rows.
 
 For any topology that supports more than one primary journal, use the following namespaced identity contract:
 
@@ -138,4 +138,21 @@ For any topology that supports more than one primary journal, use the following 
 7. A supplemental journal already paired to one primary rejects a second primary; a primary rejects a second target.
 8. No migration or pairing test contacts a Docker daemon or changes Docker lifecycle state.
 
-This section narrows the earlier version-1 topology assumption: the implementation must choose either (a) enforce and test the strict one-primary/one-supplemental pairing, or (b) implement the namespaced identity protocol above. It must not mix the two identity schemes or fall back between them at runtime.
+This section supersedes every earlier raw-`attempt_id` event-ID shortcut in this document. Protocol v1 has one supported topology (exactly one primary paired with exactly one supplemental journal) and always uses the namespaced event-ID derivation above. It must not fall back to raw `attempt_id` at runtime.
+
+
+## Supplemental schema delta and two-database rollout order
+
+The current supplemental table has no source-primary identity column. Protocol v1 therefore requires a new supplemental schema version that adds immutable `source_primary_journal_id TEXT NOT NULL` to newly delivered protocol observations. The observation canonical digest must include this field. Do not populate it for historical observations: they remain legacy/unlinked. The supplemental journal's exact schema fingerprint must include the new column, its constraints, and all immutable trigger definitions. Existing observation readers must reject a protocol-linked row with a missing, malformed, or mismatched source identity.
+
+The primary schema version adds the immutable outbox and immutable acknowledgement tables plus journal identity/pair metadata. The supplemental schema version adds journal identity/pair metadata and the source-primary identity on protocol-linked observations. Each database migration is atomic within its own SQLite file, but the pair cannot be upgraded atomically across files. The safe rollout order is:
+
+1. Explicitly fingerprint both exact legacy schemas and verify the configured SQLite version floor before mutation.
+2. Back up both files and verify backup integrity. Record the backup identifiers outside the databases.
+3. Migrate the supplemental file in one transaction; verify exact new fingerprint and preserve every legacy row. It remains delivery-disabled and unpaired.
+4. Migrate the primary file in one transaction; verify exact new fingerprint and preserve every legacy row. It remains delivery-disabled and unpaired.
+5. Perform explicit pairing while both writers are quiescent: initialize/read back immutable IDs, write the same pair intent to both sides in separate transactions, and verify reciprocal pairing from fresh connections.
+6. Enable delivery only after reciprocal pairing and both exact schema fingerprints pass. Any crash or mismatch before step 6 leaves delivery disabled; resume only the exact same pair intent, never invent a replacement identity or infer success.
+7. On rollback, disable delivery first and restore both verified backups as a coordinated operator action. Do not downgrade one file independently while the other remains paired or contains protocol events/receipts.
+
+A successful one-file migration does not imply the pair is ready. A mixed legacy/new state, partial pair, unknown schema, or mismatched backup identity is an explicit blocked state. There is no automatic cross-file rollback or repair.
