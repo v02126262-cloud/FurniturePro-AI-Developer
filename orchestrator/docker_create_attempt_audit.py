@@ -84,9 +84,7 @@ def audit_docker_recovery_journals(
         observations._db.execute("PRAGMA query_only=ON")
     except Exception:
         _restore_audit_connection_state(
-            base._db, observations._db, base_query_only, observations_query_only,
-            rollback_base=base_transaction_owned,
-            rollback_observations=observations_transaction_owned,
+            base._db, observations._db, base_query_only, observations_query_only
         )
         raise
 
