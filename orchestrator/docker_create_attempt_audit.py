@@ -44,6 +44,11 @@ def audit_docker_recovery_journals(
     if not isinstance(observations, SQLiteDockerCreateObservationJournal):
         raise TypeError("observations must be a SQLiteDockerCreateObservationJournal")
 
+    # This function temporarily owns both connections. Never interfere with
+    # a caller transaction already in progress.
+    if base._db.in_transaction or observations._db.in_transaction:
+        raise RuntimeError("recovery journal audit requires idle SQLite connections")
+
     # Enforce SQLite query-only mode for the duration of this audit. Preserve
     # caller settings and use independent snapshots (not a shared DB snapshot).
     base_query_only = base._db.execute("PRAGMA query_only").fetchone()[0]
