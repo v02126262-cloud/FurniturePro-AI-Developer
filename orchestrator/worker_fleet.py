@@ -227,6 +227,16 @@ class SQLiteWorkerFleet:
         stamp = _utc(now).isoformat()
         try:
             self._connection.execute("BEGIN IMMEDIATE")
+            row = self._connection.execute(
+                "SELECT * FROM worker_presence WHERE worker_id=?",
+                (registration.worker_id,),
+            ).fetchone()
+            if row is None:
+                raise WorkerFleetError("Worker registration is no longer active.")
+            persisted = _stored_presence(row)
+            if (persisted.state != "active"
+                    or persisted.generation != registration.generation):
+                raise WorkerFleetError("Worker registration is no longer active.")
             cursor = self._connection.execute(
                 """UPDATE worker_presence SET state='stopped',last_seen_at=?
                    WHERE worker_id=? AND generation=? AND state='active'""",
