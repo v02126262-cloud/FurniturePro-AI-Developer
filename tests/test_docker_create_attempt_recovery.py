@@ -117,7 +117,7 @@ class DockerCreateAttemptRecoveryTests(unittest.TestCase):
             self.assertIsNone(result.container_id)
 
     def test_attempt_label_with_mismatched_generation_is_ambiguous(self):
-        labels = dict(self.labels, **{LEASE_GENERATION_LABEL: "2"})
+        labels = {**self.labels, LEASE_GENERATION_LABEL: "2"}
         summary = dict(self.summary, Labels=[f"{k}={v}" for k, v in labels.items()])
         inspected = dict(self.inspect, Config={"Labels": labels})
         with SQLiteDockerCreateAttemptJournal(self.path) as journal:
