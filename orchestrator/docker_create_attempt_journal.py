@@ -199,6 +199,7 @@ class SQLiteDockerCreateAttemptJournal:
     def record_resolution(
         self, attempt_id: str, *, candidate_ids: Sequence[str],
         inventory_complete: bool, observed_daemon_id: str, resolved_at: int,
+        force_ambiguous: bool = False,
     ) -> DockerCreateResolution:
         """Persist a single conservative inventory result; never guess on partial data."""
         if not isinstance(attempt_id, str) or not _ATTEMPT_ID.fullmatch(attempt_id):
@@ -209,8 +210,8 @@ class SQLiteDockerCreateAttemptJournal:
             raise DockerCreateAttemptError("Every candidate must be a canonical full container ID.")
         if len(set(candidate_ids)) != len(candidate_ids):
             raise DockerCreateAttemptError("Duplicate candidate IDs make inventory ambiguous.")
-        if not isinstance(inventory_complete, bool):
-            raise DockerCreateAttemptError("inventory_complete must be boolean.")
+        if not isinstance(inventory_complete, bool) or not isinstance(force_ambiguous, bool):
+            raise DockerCreateAttemptError("Inventory and ambiguity evidence flags must be boolean.")
         if not isinstance(observed_daemon_id, str) or not observed_daemon_id.strip():
             raise DockerCreateAttemptError("Observed daemon identity is required.")
         if isinstance(resolved_at, bool) or not isinstance(resolved_at, int) or not 0 <= resolved_at <= _MAX_SQLITE_INTEGER:
@@ -223,7 +224,7 @@ class SQLiteDockerCreateAttemptJournal:
             if intent is None:
                 raise DockerCreateAttemptError("Create intent must be persisted before resolution.")
             same_daemon = intent["daemon_id"] == observed_daemon_id
-            if not inventory_complete or not same_daemon or len(candidate_ids) > 1:
+            if force_ambiguous or not inventory_complete or not same_daemon or len(candidate_ids) > 1:
                 status, container_id = "ambiguous", None
             elif len(candidate_ids) == 1:
                 status, container_id = "matched", candidate_ids[0]
@@ -257,6 +258,22 @@ class SQLiteDockerCreateAttemptJournal:
             if self._db.in_transaction:
                 self._db.rollback()
             raise
+
+    def get_intent(self, attempt_id: str) -> DockerCreateIntent | None:
+        if not isinstance(attempt_id, str) or not _ATTEMPT_ID.fullmatch(attempt_id):
+            raise DockerCreateAttemptError("Invalid attempt_id.")
+        row = self._db.execute(
+            "SELECT * FROM docker_create_attempts WHERE attempt_id=?", (attempt_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        intent = DockerCreateIntent(
+            row["attempt_id"], row["daemon_id"], row["execution_id"], row["task_id"],
+            row["worker_id"], row["lease_generation"], row["worker_registration_generation"],
+            row["invocation_fingerprint"], row["created_at"],
+        )
+        self._validate_intent(intent)
+        return intent
 
     def get_resolution(self, attempt_id: str) -> DockerCreateResolution | None:
         if not isinstance(attempt_id, str) or not _ATTEMPT_ID.fullmatch(attempt_id):
