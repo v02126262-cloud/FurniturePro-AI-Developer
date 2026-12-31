@@ -99,8 +99,12 @@ def plan_docker_execution_reconciliation(
     """Correlate only stopped-plan candidates with authoritative SQLite rows."""
     if not isinstance(queue, SQLiteTaskQueue):
         raise DockerExecutionReconciliationError("A durable SQLiteTaskQueue is required.")
-    if not isinstance(stopped_plan, DockerReconciliationPlan) or stopped_plan.dry_run is not True or stopped_plan.actions:
-        raise DockerExecutionReconciliationError("A read-only stopped-container plan is required.")
+    if (not isinstance(stopped_plan, DockerReconciliationPlan)
+            or stopped_plan.dry_run is not True or stopped_plan.actions
+            or not isinstance(stopped_plan.daemon_id, str)
+            or not stopped_plan.daemon_id.strip()
+            or not isinstance(stopped_plan.candidates, tuple)):
+        raise DockerExecutionReconciliationError("A valid read-only stopped-container plan is required.")
     if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
         raise DockerExecutionReconciliationError("A timezone-aware reconciliation time is required.")
     if (not isinstance(worker_stale_after_seconds, int)
@@ -149,6 +153,11 @@ def plan_docker_execution_reconciliation(
             continue
         if not isinstance(item.state, str) or item.state not in {"exited", "dead"}:
             rejected.append(DockerLeaseRejection(stopped.container_id, "container_not_stopped"))
+            continue
+        if (isinstance(item.created_at, bool) or not isinstance(item.created_at, int)
+                or isinstance(stopped.age_seconds, bool)
+                or not isinstance(stopped.age_seconds, int) or stopped.age_seconds < 0):
+            rejected.append(DockerLeaseRejection(stopped.container_id, "container_age_evidence_invalid"))
             continue
         actual_age = int(moment.timestamp()) - item.created_at
         if item.created_at > int(moment.timestamp()) or actual_age != stopped.age_seconds:
