@@ -81,3 +81,14 @@ A receipt is not a claim that the two databases are permanently consistent. The 
 ## Migration and rollout constraints
 
 No schema migration is included in this design commit. Before implementation, inspect every supported journal schema version and its strict schema fingerprint/catalog, define an additive migration and downgrade/backup behavior, and test reopen/replay from every supported prior version. Keep the current comparator diagnostic-only. Keep Docker execution disabled until independent security review and the separate daemon-acceptance fencing proof are complete.
+
+
+## Journal identity prerequisite
+
+The event-ID and delivery rules above are conditional on an explicit, validated journal pairing. A matching `attempt_id` is not a journal identity and must never be used to infer which primary database owns an observation.
+
+Before any outbox event can be delivered, both databases must have immutable internal journal IDs and reciprocal pairing records as specified in `docker-create-attempt-outbox-migration-plan.md` under “Explicit journal identity and pairing contract”. The supported topology in protocol v1 is exactly one primary journal paired with exactly one supplemental journal. Missing, one-sided, mismatched, or changed pairing state disables delivery and is reported as an integrity/topology issue. Ordinary journal open must not initialize IDs or repair pairing.
+
+For protocol v1, derive the event ID from the domain-separated primary-journal identity and attempt ID as specified in the migration plan, then verify the derivation and reciprocal pair on every delivery, readback, receipt, and audit. Do not fall back to raw `attempt_id`, row order, timestamp proximity, or matching evidence fields when identity validation fails. Historical rows without pairing remain unlinked legacy history.
+
+The outbox worker and migration remain unimplemented. This identity prerequisite adds no authorization for Docker lifecycle actions and does not change the read-only nature of the diagnostic auditor.
