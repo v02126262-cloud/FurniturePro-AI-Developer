@@ -168,6 +168,32 @@ class DockerExecutionReconciliationTests(unittest.TestCase):
                 malformed, self.queue, expected_daemon_id="daemon-A", now=self.now,
             )
 
+    def test_malformed_creation_time_is_rejected_without_raising(self):
+        malformed = (ContainerInventoryItem(
+            container_id=self.container_id, labels=self.labels(),
+            state="exited", created_at=["not-an-int"],
+            daemon_id="daemon-A",
+        ),)
+        result = plan_docker_execution_reconciliation(
+            malformed, self.stopped_plan(), self.queue, now=self.now,
+        )
+        self.assertEqual(result.candidates, ())
+        self.assertEqual(result.rejected[0].reason, "container_age_evidence_invalid")
+
+    def test_malformed_stopped_age_is_rejected_without_raising(self):
+        malformed_plan = DockerReconciliationPlan(
+            daemon_id="daemon-A", dry_run=True,
+            candidates=(ReconciliationCandidate(
+                self.container_id, self.task_id, ["7200"],
+                "stale_owned_stopped_container",
+            ),), rejected=(), actions=(),
+        )
+        result = plan_docker_execution_reconciliation(
+            self.inventory(), malformed_plan, self.queue, now=self.now,
+        )
+        self.assertEqual(result.candidates, ())
+        self.assertEqual(result.rejected[0].reason, "container_age_evidence_invalid")
+
     def test_missing_generation_labels_are_rejected(self):
         result = plan_docker_execution_reconciliation(
             self.inventory(self.labels(include_all=False)), self.stopped_plan(),
