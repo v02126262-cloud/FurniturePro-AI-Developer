@@ -296,6 +296,44 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
             persisted = journal.get_resolution(self.intent.attempt_id)
             self.assertIn(persisted.candidate_ids, candidates)
 
+    def test_reopen_preserves_committed_intent_and_resolution(self):
+        kwargs = dict(
+            candidate_ids=("c" * 64,), inventory_complete=True,
+            observed_daemon_id="daemon-pinned-001", resolved_at=101,
+        )
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            journal.record_intent(self.intent)
+            expected = journal.record_resolution(self.intent.attempt_id, **kwargs)
+
+        with SQLiteDockerCreateAttemptJournal(self.path) as reopened:
+            self.assertEqual(reopened.get_intent(self.intent.attempt_id), self.intent)
+            self.assertEqual(reopened.get_resolution(self.intent.attempt_id), expected)
+            self.assertEqual(
+                reopened.record_resolution(self.intent.attempt_id, **kwargs), expected
+            )
+
+    def test_uncommitted_resolution_is_absent_after_connection_reopen(self):
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            journal.record_intent(self.intent)
+            journal._db.execute("BEGIN IMMEDIATE")
+            journal._db.execute(
+                """
+                INSERT INTO docker_create_attempt_resolutions
+                (attempt_id,status,container_id,candidate_ids_json,inventory_complete,
+                 observed_daemon_id,resolved_at)
+                VALUES(?,?,?,?,?,?,?)
+                """,
+                (self.intent.attempt_id, "not_found", None, "[]", 1,
+                 "daemon-pinned-001", 101),
+            )
+            # Simulate process interruption before commit: SQLite must roll back
+            # the open transaction when the connection is closed.
+            journal._db.close()
+
+        with SQLiteDockerCreateAttemptJournal(self.path) as reopened:
+            self.assertEqual(reopened.get_intent(self.intent.attempt_id), self.intent)
+            self.assertIsNone(reopened.get_resolution(self.intent.attempt_id))
+
     def test_resolution_is_immutable_and_exact_replay_is_idempotent(self):
         with SQLiteDockerCreateAttemptJournal(self.path) as journal:
             journal.record_intent(self.intent)
