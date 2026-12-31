@@ -177,10 +177,18 @@ class DockerCliBackend:
     ) -> None:
         if not callable(launcher):
             raise TypeError("A trusted POSIX subprocess launcher is required.")
-        if not 0.1 <= cleanup_timeout_seconds <= 30:
-            raise ValueError("Cleanup timeout must be between 0.1 and 30 seconds.")
-        if not 1 <= cleanup_output_limit_bytes <= 65536:
-            raise ValueError("Cleanup output limit is outside the permitted range.")
+        if (
+            isinstance(cleanup_timeout_seconds, bool)
+            or not isinstance(cleanup_timeout_seconds, (int, float))
+            or not 0.1 <= cleanup_timeout_seconds <= 30
+        ):
+            raise ValueError("Cleanup timeout must be a number between 0.1 and 30 seconds.")
+        if (
+            isinstance(cleanup_output_limit_bytes, bool)
+            or not isinstance(cleanup_output_limit_bytes, int)
+            or not 1 <= cleanup_output_limit_bytes <= 65536
+        ):
+            raise ValueError("Cleanup output limit must be an integer between 1 and 65536 bytes.")
         self._launcher = launcher
         self._cleanup_timeout = float(cleanup_timeout_seconds)
         self._cleanup_output_limit = int(cleanup_output_limit_bytes)
