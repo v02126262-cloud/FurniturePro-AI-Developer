@@ -299,6 +299,45 @@ class DockerCreateAttemptObservationTests(unittest.TestCase):
             self.append(observation_id="4" * 32, source="docker-mutator")
 
 
+    def test_startup_rejects_weakened_observation_constraints(self):
+        self.journal.close()
+        with sqlite3.connect(self.observation_path) as connection:
+            connection.execute("DROP TRIGGER docker_create_attempt_observations_no_update")
+            connection.execute("DROP TRIGGER docker_create_attempt_observations_no_delete")
+            connection.execute("ALTER TABLE docker_create_attempt_observations RENAME TO old_observations")
+            connection.execute("""
+                CREATE TABLE docker_create_attempt_observations (
+                    observation_id TEXT PRIMARY KEY,
+                    attempt_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    candidate_ids_json TEXT NOT NULL,
+                    inventory_complete INTEGER NOT NULL,
+                    observed_daemon_id TEXT NOT NULL,
+                    observed_at INTEGER NOT NULL,
+                    source TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    evidence_sha256 TEXT NOT NULL
+                )
+            """)
+            connection.execute("""
+                CREATE TRIGGER docker_create_attempt_observations_no_update
+                BEFORE UPDATE ON docker_create_attempt_observations
+                BEGIN SELECT RAISE(ABORT, 'recovery observations are immutable'); END
+            """)
+            connection.execute("""
+                CREATE TRIGGER docker_create_attempt_observations_no_delete
+                BEFORE DELETE ON docker_create_attempt_observations
+                BEGIN SELECT RAISE(ABORT, 'recovery observations are immutable'); END
+            """)
+            connection.execute("DROP TABLE old_observations")
+
+        with self.assertRaisesRegex(
+            DockerCreateObservationError, "table constraints are invalid"
+        ):
+            SQLiteDockerCreateObservationJournal(self.observation_path)
+        self.journal = None
+
+
     def test_startup_rejects_replaced_observation_table_definition(self):
         self.journal.close()
         with sqlite3.connect(self.observation_path) as connection:
