@@ -128,6 +128,32 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
             )
             self.assertEqual(result.status, "not_found")
 
+    def test_resolution_time_cannot_precede_create_intent(self):
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            journal.record_intent(self.intent)
+            with self.assertRaisesRegex(DockerCreateAttemptError, "must not precede"):
+                journal.record_resolution(
+                    self.intent.attempt_id, candidate_ids=(),
+                    inventory_complete=True, observed_daemon_id="daemon-pinned-001",
+                    resolved_at=99,
+                )
+
+    def test_readback_rejects_tampered_matched_evidence(self):
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            journal.record_intent(self.intent)
+            journal.record_resolution(
+                self.intent.attempt_id, candidate_ids=("c" * 64,),
+                inventory_complete=True, observed_daemon_id="daemon-pinned-001",
+                resolved_at=101,
+            )
+            journal._db.execute("DROP TRIGGER docker_create_attempt_resolutions_no_update")
+            journal._db.execute(
+                "UPDATE docker_create_attempt_resolutions SET container_id=? WHERE attempt_id=?",
+                ("d" * 64, self.intent.attempt_id),
+            )
+            with self.assertRaisesRegex(DockerCreateAttemptError, "inconsistent evidence"):
+                journal.get_resolution(self.intent.attempt_id)
+
     def test_resolution_is_immutable_and_exact_replay_is_idempotent(self):
         with SQLiteDockerCreateAttemptJournal(self.path) as journal:
             journal.record_intent(self.intent)
