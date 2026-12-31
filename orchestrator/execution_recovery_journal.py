@@ -277,6 +277,17 @@ class SQLiteDockerRecoveryJournal:
     @staticmethod
     def _validate_persisted_execution(row: sqlite3.Row) -> None:
         """Reject corrupted persisted lease state before comparing or incrementing it."""
+        execution_id = row["execution_id"]
+        container_id = row["container_id"]
+        updated_at = row["updated_at"]
+        if (not isinstance(execution_id, str)
+                or not _EXECUTION_ID.fullmatch(execution_id)
+                or not isinstance(container_id, str)
+                or not _CONTAINER_ID.fullmatch(container_id)):
+            raise RecoveryJournalError("Persisted execution identity is invalid.")
+        if (isinstance(updated_at, bool) or not isinstance(updated_at, int)
+                or not 0 <= updated_at <= _MAX_SQLITE_INTEGER):
+            raise RecoveryJournalError("Persisted execution update timestamp is invalid.")
         status = row["status"]
         generation = row["generation"]
         if status not in ("reserved", "completed", "blocked"):
@@ -454,7 +465,7 @@ class SQLiteDockerRecoveryJournal:
         if isinstance(now_epoch, bool) or not isinstance(now_epoch, int) or not 0 <= now_epoch <= _MAX_SQLITE_INTEGER:
             raise RecoveryJournalError("now_epoch must be a non-negative SQLite INTEGER.")
         row = self._db.execute(
-            "SELECT worker_id,lease_until,generation,status,container_id FROM docker_recovery_executions WHERE execution_id=?",
+            "SELECT * FROM docker_recovery_executions WHERE execution_id=?",
             (claim.execution_id,),
         ).fetchone()
         if row is not None:
