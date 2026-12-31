@@ -489,5 +489,35 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
         )
 
 
+    def test_startup_rejects_replaced_table_definition(self):
+        with SQLiteDockerCreateAttemptJournal(self.path):
+            pass
+
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER docker_create_attempts_no_update")
+            connection.execute("DROP TRIGGER docker_create_attempts_no_delete")
+            connection.execute("DROP TABLE docker_create_attempts")
+            connection.execute("""
+                CREATE TABLE docker_create_attempts (
+                    attempt_id TEXT PRIMARY KEY
+                )
+            """)
+            connection.execute("""
+                CREATE TRIGGER docker_create_attempts_no_update
+                BEFORE UPDATE ON docker_create_attempts
+                BEGIN SELECT RAISE(ABORT, 'create attempt intents are immutable'); END
+            """)
+            connection.execute("""
+                CREATE TRIGGER docker_create_attempts_no_delete
+                BEFORE DELETE ON docker_create_attempts
+                BEGIN SELECT RAISE(ABORT, 'create attempt intents are immutable'); END
+            """)
+
+        with self.assertRaisesRegex(
+            DockerCreateAttemptError, "table definition is invalid: docker_create_attempts"
+        ):
+            SQLiteDockerCreateAttemptJournal(self.path)
+
+
 if __name__ == "__main__":
     unittest.main()
