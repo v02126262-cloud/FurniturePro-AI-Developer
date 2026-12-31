@@ -311,12 +311,31 @@ class DockerCreateAttemptAuditTests(unittest.TestCase):
     def test_diagnostic_auditor_uses_public_observation_reader(self):
         import inspect
         import orchestrator.docker_create_attempt_audit as audit_module
-        source = inspect.getsource(audit_module.audit_docker_recovery_journals)
+        source = inspect.getsource(audit_module)
         self.assertNotIn("._from_row(", source)
+        self.assertNotIn("._db", source)
         self.assertNotIn("SELECT * FROM docker_create_attempt_observations", source)
         self.assertIn("read_all_for_audit()", source)
         self.assertIn("list_intent_ids_for_audit()", source)
         self.assertIn("list_resolution_ids_for_audit()", source)
+        self.assertIn("audit_snapshot()", source)
+
+    def test_journal_audit_snapshot_owns_and_restores_connection_state(self):
+        self.base._db.execute("PRAGMA query_only=ON")
+        with self.base.audit_snapshot():
+            self.assertTrue(self.base._db.in_transaction)
+            self.assertEqual(self.base._db.execute("PRAGMA query_only").fetchone()[0], 1)
+        self.assertFalse(self.base._db.in_transaction)
+        self.assertEqual(self.base._db.execute("PRAGMA query_only").fetchone()[0], 1)
+
+    def test_journal_audit_snapshot_rejects_foreign_transaction(self):
+        self.base._db.execute("BEGIN")
+        with self.assertRaisesRegex(RuntimeError, "requires idle SQLite connections"):
+            with self.base.audit_snapshot():
+                pass
+        self.assertTrue(self.base._db.in_transaction)
+        self.base._db.rollback()
+
 
 if __name__ == "__main__":
     unittest.main()
