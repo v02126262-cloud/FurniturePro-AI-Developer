@@ -160,11 +160,16 @@ class DockerContainerLifecycleTests(unittest.TestCase):
         self.assertEqual(self.backend.calls[-1][0], "remove")
 
     def test_rejects_bad_limits_before_backend_calls(self):
-        with self.assertRaises(ValueError):
-            execute_docker_container(
-                self.invocation, self.backend,
-                timeout_seconds=0, output_limit_bytes=1024,
-            )
+        invalid_limits = (
+            {"timeout_seconds": 0, "output_limit_bytes": 1024},
+            {"timeout_seconds": 30, "output_limit_bytes": 1.5},
+            {"timeout_seconds": 30, "output_limit_bytes": True},
+        )
+        for limits in invalid_limits:
+            with self.subTest(limits=limits), self.assertRaises(ValueError):
+                execute_docker_container(
+                    self.invocation, self.backend, **limits,
+                )
         self.assertEqual(self.backend.calls, [])
 
 
