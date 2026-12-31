@@ -10,7 +10,7 @@ from orchestrator.docker_create_attempt_observations import (
     SQLiteDockerCreateObservationJournal,
 )
 from orchestrator.docker_create_attempt_audit import (
-    _restore_audit_connection_state, audit_docker_recovery_journals,
+    audit_docker_recovery_journals,
 )
 
 
@@ -131,61 +131,18 @@ class DockerCreateAttemptAuditTests(unittest.TestCase):
         self.assertIn("timestamp_before_intent", {i.code for i in report.issues})
 
 
-    def test_cleanup_attempts_both_connections_when_first_rollback_fails(self):
-        class FakeConnection:
-            def __init__(self, fail_rollback=False):
-                self.in_transaction = True
-                self.fail_rollback = fail_rollback
-                self.calls = []
+    def test_first_snapshot_closes_when_second_snapshot_cannot_open(self):
+        from unittest.mock import patch
 
-            def rollback(self):
-                self.calls.append("rollback")
-                if self.fail_rollback:
-                    raise sqlite3.OperationalError("injected rollback failure")
-                self.in_transaction = False
-
-            def execute(self, statement):
-                self.calls.append(statement)
-                return self
-
-        base = FakeConnection()
-        observations = FakeConnection(fail_rollback=True)
-        with self.assertRaisesRegex(sqlite3.OperationalError, "injected rollback failure"):
-            _restore_audit_connection_state(
-                base, observations, 0, 1,
-                rollback_base=True, rollback_observations=True,
-            )
-        self.assertIn("rollback", observations.calls)
-        self.assertIn("rollback", base.calls)
-        self.assertIn("PRAGMA query_only=1", observations.calls)
-        self.assertIn("PRAGMA query_only=0", base.calls)
-        self.assertFalse(base.in_transaction)
-
-    def test_cleanup_does_not_rollback_a_transaction_not_owned_by_audit(self):
-        class FakeConnection:
-            def __init__(self):
-                self.in_transaction = True
-                self.calls = []
-
-            def rollback(self):
-                self.calls.append("rollback")
-                self.in_transaction = False
-
-            def execute(self, statement):
-                self.calls.append(statement)
-                return self
-
-        base = FakeConnection()
-        observations = FakeConnection()
-        _restore_audit_connection_state(
-            base, observations, 0, 1,
-            rollback_base=True, rollback_observations=False,
-        )
-        self.assertIn("rollback", base.calls)
-        self.assertNotIn("rollback", observations.calls)
-        self.assertTrue(observations.in_transaction)
-        self.assertIn("PRAGMA query_only=1", observations.calls)
-        self.assertIn("PRAGMA query_only=0", base.calls)
+        self.base._db.execute("PRAGMA query_only=ON")
+        with patch.object(
+            self.obs, "audit_snapshot",
+            side_effect=RuntimeError("injected second snapshot failure"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "injected second snapshot failure"):
+                audit_docker_recovery_journals(self.base, self.obs)
+        self.assertFalse(self.base._db.in_transaction)
+        self.assertEqual(self.base._db.execute("PRAGMA query_only").fetchone()[0], 1)
 
     def test_audit_rejects_preexisting_transaction_without_rolling_it_back(self):
         self.base._db.execute("BEGIN")
