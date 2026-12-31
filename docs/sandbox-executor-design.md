@@ -122,6 +122,22 @@ The coordinator must persist and expose these states as monotonic, auditable tra
 
 No transition may move backward. Replays must be idempotent and reject a different payload for an existing attempt ID.
 
+### Allowed transition edges
+
+The coordinator must enforce an explicit transition table rather than accepting arbitrary state updates:
+
+- `PREPARED -> CREATE_INTENT_COMMITTED`.
+- `CREATE_INTENT_COMMITTED -> CREATED_UNSTARTED` only with a validated successful create response and matching daemon/container evidence; otherwise `CREATE_OUTCOME_UNKNOWN` or `RECONCILIATION_REQUIRED`.
+- `CREATE_OUTCOME_UNKNOWN -> CREATED_UNSTARTED` only when read-only reconciliation proves exactly one matching container; unresolved or conflicting evidence goes to `RECONCILIATION_REQUIRED`.
+- `CREATED_UNSTARTED -> START_INTENT_COMMITTED` only after a fresh start authorization check and durable start intent.
+- `START_INTENT_COMMITTED -> START_ACCEPTED` only with confirmed daemon response plus consistent inspection; a lost response goes to `START_OUTCOME_UNKNOWN`.
+- `START_OUTCOME_UNKNOWN -> RECONCILIATION_REQUIRED` by default. A separate, reviewed reconciliation operation may record a proven running or non-running observation, but it must not issue another start request.
+- `START_ACCEPTED -> EXITED -> RESULT_COMMITTED` only with bounded wait/exit evidence and current ownership checks before result publication.
+- Any state may transition to `RECONCILIATION_REQUIRED` on stale ownership, approval revocation, daemon identity change, evidence mismatch, or an unrecoverable process boundary.
+
+No transition from `CREATE_OUTCOME_UNKNOWN`, `START_OUTCOME_UNKNOWN`, or `RECONCILIATION_REQUIRED` may automatically invoke create, start, stop, or remove. A later operator-approved recovery is a distinct workflow with its own authorization and audit record.
+
+
 ### Create-only boundary
 
 The create-only adapter must be a narrow operation that:
