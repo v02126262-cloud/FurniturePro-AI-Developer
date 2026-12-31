@@ -114,8 +114,10 @@ The coordinator must persist and expose these states as monotonic, auditable tra
 - `CREATE_INTENT_COMMITTED`: unique attempt ID and immutable intent are durable before the daemon request.
 - `CREATE_OUTCOME_UNKNOWN`: create timed out or the caller lost its response. No retry or lifecycle mutation is permitted. Resolve only through the read-only attempt journal/inventory protocol.
 - `CREATED_UNSTARTED`: exactly one canonical container ID is bound to the attempt, and daemon/list/inspect evidence is complete and consistent. This state is not permission to start.
-- `START_AUTHORIZED`: a fresh start authorization record is committed after revalidating all required generations, approval revision/revocation state, manifest digest, daemon identity, and exact container-to-attempt binding.
-- `RUNNING`, `EXITED`, `RESULT_COMMITTED`: each transition records bounded evidence and is fenced against the same task claim and worker registration.
+- `START_INTENT_COMMITTED`: a unique start request and the exact authorization evidence are durably recorded before issuing the Docker start request. This is not proof that Docker accepted the request.
+- `START_OUTCOME_UNKNOWN`: the start request timed out or the caller lost its response. Do not retry start and do not infer that the container is running; inspect read-only and reconcile the outcome.
+- `START_ACCEPTED`: enter only when the daemon response and subsequent read-only inspection provide consistent evidence that this exact container entered the running state under the pinned daemon identity.
+- `EXITED`, `RESULT_COMMITTED`: each transition records bounded evidence and is fenced against the same task claim and worker registration.
 - `RECONCILIATION_REQUIRED`: any ambiguity, stale generation, process death, daemon substitution, or evidence mismatch. This state is terminal for automatic progress; operator reconciliation is required.
 
 No transition may move backward. Replays must be idempotent and reject a different payload for an existing attempt ID.
@@ -147,6 +149,7 @@ A check followed by an unprotected Docker call still has a time-of-check/time-of
 - Crash before create: retain the intent; no container is assumed to exist.
 - Create accepted but response lost: mark outcome unknown; read-only resolver only.
 - Create confirmed, process dies before start: retain the unstarted container as evidence; never auto-start or auto-remove it.
+- Start request accepted but response lost, or process dies during start: mark start outcome unknown; never blindly retry start. Use read-only inspection to distinguish running, not-running, and ambiguous states; require operator reconciliation when evidence is incomplete.
 - Ownership or approval changes before start: reject start and require reconciliation.
 - Worker dies while running: do not infer that the container is safe to stop/remove; use a separately reviewed recovery procedure.
 - Stale worker attempts to publish output: reject artifact/result persistence and task completion using the original generation-bearing tokens.
