@@ -75,7 +75,10 @@ The worker must never delete outbox rows or mutate the original resolution. No a
 
 ## Migration requirements
 
-- Identify and fingerprint the exact known legacy schema before migration.
+- Identify and fingerprint the exact known legacy schema before migration. The current constructor checks object names, column shapes, selected CHECK/FK properties, and trigger SQL fragments; that is useful fail-closed validation but is not yet a complete schema fingerprint and must not be treated as sufficient migration authorization.
+- Define one canonical legacy-schema descriptor from sorted non-internal `sqlite_master` rows (`type`, `name`, `tbl_name`, normalized `sql`) plus ordered `PRAGMA table_info`, `foreign_key_list`, `index_list`, and `index_xinfo` results for every expected table/index. Include immutable trigger SQL in full. Compare against a reviewed, test-pinned descriptor or digest; reject any missing, extra, reordered, or semantically different object. Do not silently normalize away meaningful SQL differences.
+- Capture the descriptor from both a newly created legacy database and a fixture containing existing intent/resolution history. Verify that opening and closing the fixture does not change its logical rows or schema descriptor. Unknown/partial schemas must be rejected before the first migration DDL statement.
+- Keep migration explicit and separate from ordinary journal construction. A caller must invoke a dedicated migration operation; simply opening a legacy journal must not silently mutate its schema. The operation must acquire `BEGIN IMMEDIATE`, re-check the descriptor inside the write transaction, and only then issue DDL.
 - Reject unknown objects, partial outbox schemas, altered immutable triggers, and unsupported SQLite versions.
 - Use one explicit migration transaction; create outbox and acknowledgement tables plus triggers atomically.
 - Existing historical resolutions cannot be backfilled as if they were delivered events unless a deterministic, auditable mapping is proven. The default migration must leave historical rows untouched and classify them as pre-outbox history.
