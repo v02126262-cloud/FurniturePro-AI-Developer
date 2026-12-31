@@ -27,7 +27,7 @@ Outbox payload rows are immutable. Delivery bookkeeping, if needed, belongs in a
 
 ### Supplemental database: idempotent projection
 
-The supplemental observation's `observation_id` MUST equal the outbox `event_id`, and its `source_primary_journal_id` MUST equal the event's `primary_journal_id`. The observation payload must be constructed from the outbox record, not from a fresh Docker inventory or current wall clock. It must preserve the exact attempt ID, status, candidate IDs, completeness flag, daemon ID, and event timestamp; source is `resolver`. The supplemental evidence digest must cover the source primary journal identity. Any additional reason/context must itself be fixed in the outbox payload if it is required for exact replay.
+The supplemental observation's `observation_id` MUST equal the outbox `event_id`, and its evidence schema version MUST be 2 with `source_primary_journal_id` equal to the event's `primary_journal_id`. The observation payload must be constructed from the outbox record, not from a fresh Docker inventory or current wall clock. It must preserve the exact attempt ID, status, candidate IDs, completeness flag, daemon ID, and event timestamp; source is `resolver`. The supplemental evidence digest must cover the source primary journal identity. Any additional reason/context must itself be fixed in the outbox payload if it is required for exact replay.
 
 The existing append API's exact-ID replay rule is a useful primitive, but the current API does not yet accept or verify a base outbox event. Do not treat its current ability to append observations as implementation of this protocol.
 
@@ -100,7 +100,7 @@ The outbox worker and migration remain unimplemented. This identity prerequisite
 
 The two databases are migrated independently and cannot share an atomic commit. Both exact legacy fingerprints and the supported SQLite runtime floor must be verified before either migration begins. Back up and verify both files, migrate the supplemental schema and then the primary schema in separate transactions, verify each exact new fingerprint, and keep delivery disabled until explicit reciprocal pairing has been read back from fresh connections. A partial migration or one-sided pair is a blocked state, not a degraded operating mode. Rollback requires delivery to be disabled and coordinated restoration of both verified backups; never downgrade one side independently after pairing or event creation.
 
-Protocol v1 requires the supplemental observation schema to persist `source_primary_journal_id` and include it in the canonical evidence digest. Historical observations do not receive fabricated source identities and remain legacy/unlinked. A linked event is accepted only when the deterministic event ID, event payload, reciprocal journal pair, supplemental source-primary identity, and complete resolution semantics all match.
+Protocol v1 requires every new supplemental evidence-v2 observation to persist `source_primary_journal_id` and include it in the canonical evidence digest. The SQL column is nullable only for preserved evidence-v1 history; version/identity CHECK constraints require v1 rows to have NULL and v2 rows to have a valid non-NULL source identity. Historical observations do not receive fabricated source identities and remain legacy/unlinked. A linked event is accepted only when the deterministic event ID, event payload, reciprocal journal pair, supplemental source-primary identity, and complete resolution semantics all match.
 
 
 ### Supplemental evidence digest versioning
