@@ -70,6 +70,15 @@ PRIMARY_INTENT_TRIGGERS = (
     """,
 )
 
+# Test-owned fingerprints for the exact embedded historical source-snapshot DDL.
+# These detect accidental fixture drift; they are NOT production migration allowlists.
+EXPECTED_HISTORICAL_FIXTURE_SHA256 = {
+    "primary_p0": "38756dfe9c0f17fcdc6a286e46ebc19902e9120a7798d9d60d1a9640f2963e39",
+    "primary_p1": "ab15f1e4d3e51cc36f7f70cba2d122e904cd0a2da6ac86005dbb934f466aadc5",
+    "supplemental_s0": "2d743a279652e0538f53d101c22d60160cfad62f9b5b7d2b1a1655cc2d4aa864",
+}
+
+
 SUPPLEMENTAL_SCHEMA = (
     """
     CREATE TABLE docker_create_attempt_observations (
@@ -277,6 +286,16 @@ def main() -> None:
 
         if p0["sha256"] == p1["sha256"]:
             raise SystemExit("Primary P0 and P1 must have distinct schema fingerprints.")
+        actual_fingerprints = {
+            "primary_p0": p0["sha256"],
+            "primary_p1": p1["sha256"],
+            "supplemental_s0": s0["sha256"],
+        }
+        if actual_fingerprints != EXPECTED_HISTORICAL_FIXTURE_SHA256:
+            raise SystemExit(
+                "Historical fixture fingerprint drift: "
+                + json.dumps(actual_fingerprints, sort_keys=True)
+            )
 
         verify_primary_fixture(primary_p0, intent_triggers=False, expected_sha256=p0["sha256"])
         verify_primary_fixture(primary_p1, intent_triggers=True, expected_sha256=p1["sha256"])
