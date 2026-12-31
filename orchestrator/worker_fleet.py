@@ -50,6 +50,33 @@ def _stored_generation(value: object) -> int:
     return value
 
 
+def _stored_timestamp(value: object) -> str:
+    if not isinstance(value, str):
+        raise WorkerFleetError("Persisted worker timestamp is malformed.")
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise WorkerFleetError("Persisted worker timestamp is malformed.") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise WorkerFleetError("Persisted worker timestamp must be timezone-aware.")
+    if parsed.astimezone(timezone.utc).isoformat() != value:
+        raise WorkerFleetError("Persisted worker timestamp is not canonical UTC.")
+    return value
+
+
+def _stored_presence(row: sqlite3.Row) -> WorkerPresence:
+    worker_id = _worker_id(row["worker_id"])
+    generation = _stored_generation(row["generation"])
+    state = row["state"]
+    if state not in ("active", "stopped", "stale"):
+        raise WorkerFleetError("Persisted worker state is malformed.")
+    return WorkerPresence(
+        worker_id, generation, state,
+        _stored_timestamp(row["started_at"]),
+        _stored_timestamp(row["last_seen_at"]),
+    )
+
+
 def _registration(value: WorkerRegistration) -> WorkerRegistration:
     if not isinstance(value, WorkerRegistration):
         raise WorkerFleetError("An exact WorkerRegistration is required.")
@@ -118,9 +145,11 @@ class SQLiteWorkerFleet:
         try:
             self._connection.execute("BEGIN IMMEDIATE")
             row = self._connection.execute(
-                "SELECT generation,state,last_seen_at FROM worker_presence WHERE worker_id=?",
+                "SELECT * FROM worker_presence WHERE worker_id=?",
                 (worker_id,),
             ).fetchone()
+            if row is not None:
+                _stored_presence(row)
             if row and row["state"] == "active" and row["last_seen_at"] > cutoff:
                 raise WorkerFleetError("Worker ID is already registered and has a fresh heartbeat.")
             if max_active_workers is not None:
@@ -161,9 +190,12 @@ class SQLiteWorkerFleet:
                 "SELECT * FROM worker_presence WHERE worker_id=?",
                 (registration.worker_id,),
             ).fetchone()
-            if (row is None or row["state"] != "active"
-                    or row["generation"] != registration.generation
-                    or row["last_seen_at"] <= cutoff):
+            if row is None:
+                raise WorkerFleetError("Worker registration is stale or has been superseded.")
+            persisted = _stored_presence(row)
+            if (persisted.state != "active"
+                    or persisted.generation != registration.generation
+                    or persisted.last_seen_at <= cutoff):
                 raise WorkerFleetError("Worker registration is stale or has been superseded.")
             self._connection.execute(
                 "UPDATE worker_presence SET last_seen_at=? WHERE worker_id=? AND generation=? AND state='active'",
@@ -172,7 +204,7 @@ class SQLiteWorkerFleet:
             self._connection.commit()
             return WorkerPresence(
                 registration.worker_id, registration.generation, "active",
-                row["started_at"], stamp,
+                persisted.started_at, stamp,
             )
         except WorkerFleetError:
             self._connection.rollback()
@@ -212,12 +244,13 @@ class SQLiteWorkerFleet:
             ).fetchall()
             result = []
             for row in rows:
-                state = row["state"]
-                if state == "active" and row["last_seen_at"] <= cutoff:
+                presence = _stored_presence(row)
+                state = presence.state
+                if state == "active" and presence.last_seen_at <= cutoff:
                     state = "stale"
                 result.append(WorkerPresence(
-                    row["worker_id"], _stored_generation(row["generation"]), state,
-                    row["started_at"], row["last_seen_at"],
+                    presence.worker_id, presence.generation, state,
+                    presence.started_at, presence.last_seen_at,
                 ))
             return tuple(result)
         except sqlite3.Error as exc:
