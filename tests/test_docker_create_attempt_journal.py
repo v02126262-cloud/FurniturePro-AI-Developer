@@ -155,7 +155,7 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
                     "UPDATE docker_create_attempts SET worker_id='worker-b' WHERE attempt_id=?",
                     (self.intent.attempt_id,),
                 )
-            with self.assertRaisesRegex(Exception, "immutable"):
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "immutable"):
                 journal._db.execute(
                     "DELETE FROM docker_create_attempts WHERE attempt_id=?",
                     (self.intent.attempt_id,),
