@@ -30,6 +30,24 @@ Protect the table with BEFORE UPDATE and BEFORE DELETE abort triggers. Delivery 
 
 The event ID must be deterministically derived from the resolution identity (or be persisted as part of the resolution transaction); it must not be freshly generated on each retry. The event payload must include every semantic field needed to reconstruct the corresponding supplemental observation, excluding observation-only metadata such as operator reason if that metadata was not part of the original resolution. The mapping must be explicit and versioned.
 
+### Version 1 resolution-to-observation mapping
+
+For the existing one-shot resolution model, version 1 uses the globally unique `attempt_id` as both the outbox `event_id` and supplemental `observation_id`. This is deterministic and does not generate a new identity on retry. The mapping is exact and fixed:
+
+- `attempt_id` → `attempt_id`
+- `status` → `status`
+- `container_id` → sole element of `candidate_ids` when status is `matched`; otherwise an empty list for `not_found` or `ambiguous`
+- `candidate_ids_json` → parsed and validated candidate list, preserved as the canonical compact JSON array
+- `inventory_complete` → `inventory_complete`
+- `observed_daemon_id` → `observed_daemon_id`
+- `resolved_at` → `observed_at`
+- `source` → fixed literal `resolver`
+- `reason` → fixed empty string
+
+The mapping must validate the resolution row's status/container/candidate invariants before delivery. The supplemental journal's evidence digest is computed using its existing canonical JSON algorithm after mapping. The outbox payload format carries an explicit integer schema version; an unknown version is rejected, never guessed. This mapping does not claim that a supplemental observation existed before delivery.
+
+The acknowledgement's target identity must not be a filesystem path (paths can move and aliases can refer to the same database). Before delivery is implemented, define a stable journal identity stored and validated inside the supplemental database, with a one-time identity creation rule for legacy observation journals. If that identity cannot be established unambiguously, delivery and acknowledgement remain disabled.
+
 ## Atomic write protocol
 
 Within one primary-database BEGIN IMMEDIATE transaction:
