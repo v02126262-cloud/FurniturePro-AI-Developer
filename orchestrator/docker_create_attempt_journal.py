@@ -237,12 +237,19 @@ class SQLiteDockerCreateAttemptJournal:
             values = (attempt_id, status, container_id, encoded, int(inventory_complete),
                       observed_daemon_id, resolved_at)
             if existing is not None:
-                if tuple(existing) != values:
+                # Resolution time is first-write metadata, not part of the
+                # evidence identity. Replaying the same evidence later must be
+                # idempotent even when the caller's current clock has advanced.
+                existing_evidence = tuple(existing)[:-1]
+                requested_evidence = values[:-1]
+                if existing_evidence != requested_evidence:
                     raise DockerCreateAttemptError("Attempt already has a different immutable resolution.")
                 self._db.commit()
                 return DockerCreateResolution(
-                    attempt_id, status, container_id, tuple(candidate_ids),
-                    inventory_complete, observed_daemon_id, resolved_at,
+                    existing["attempt_id"], existing["status"], existing["container_id"],
+                    tuple(json.loads(existing["candidate_ids_json"])),
+                    bool(existing["inventory_complete"]), existing["observed_daemon_id"],
+                    existing["resolved_at"],
                 )
             self._db.execute("""
                 INSERT INTO docker_create_attempt_resolutions
