@@ -1,5 +1,7 @@
 import tempfile
 import unittest
+from dataclasses import replace
+from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -1791,6 +1793,20 @@ os._exit(74)
             "unexpected or missing schema objects",
         ):
             SQLiteDockerRecoveryPreflightAuditJournal(db_path)
+
+
+    def test_malformed_authoritative_worker_or_task_state_does_not_consume_approval(self):
+        snapshot = self.queue.inspect_execution_ownership(self.task_id, self.worker_id)
+        malformed_values = (
+            replace(snapshot, worker_state=[]),
+            replace(snapshot, task_status=[]),
+        )
+        for malformed in malformed_values:
+            with self.subTest(snapshot=malformed):
+                with patch.object(self.queue, "inspect_execution_ownership", return_value=malformed):
+                    with self.assertRaises(DockerRecoveryPreflightError):
+                        self.preflight()
+                self.assert_approval_unconsumed()
 
 if __name__ == "__main__":
     unittest.main()
