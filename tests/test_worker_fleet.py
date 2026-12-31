@@ -122,6 +122,33 @@ class WorkerFleetTests(unittest.TestCase):
                 SQLiteWorkerFleet(self.db, stale_after_seconds=30)
         connection.close.assert_called_once_with()
 
+    def test_register_rejects_malformed_persisted_generation(self):
+        for index, generation in enumerate(("corrupt", 1.5)):
+            worker_id = f"worker-corrupt-generation-{index}"
+            self.fleet._connection.execute(
+                """INSERT INTO worker_presence(
+                       worker_id,generation,state,started_at,last_seen_at
+                   ) VALUES(?,?,'stopped',?,?)""",
+                (worker_id, generation, self.now.isoformat(), self.now.isoformat()),
+            )
+        self.fleet._connection.commit()
+
+        for worker_id in ("worker-corrupt-generation-0", "worker-corrupt-generation-1"):
+            with self.subTest(worker_id=worker_id), self.assertRaises(WorkerFleetError):
+                self.fleet.register(worker_id, now=self.now + timedelta(seconds=1))
+
+    def test_list_workers_rejects_malformed_persisted_generation(self):
+        self.fleet._connection.execute(
+            """INSERT INTO worker_presence(
+                   worker_id,generation,state,started_at,last_seen_at
+               ) VALUES(?,?,'stopped',?,?)""",
+            ("worker-corrupt-generation-list", "not-an-integer",
+             self.now.isoformat(), self.now.isoformat()),
+        )
+        self.fleet._connection.commit()
+        with self.assertRaises(WorkerFleetError):
+            self.fleet.list_workers(now=self.now)
+
     def test_register_heartbeat_and_stop(self):
         registration = self.fleet.register("worker-a", now=self.now)
         presence = self.fleet.heartbeat(
