@@ -207,7 +207,15 @@ class LeaseHeartbeat:
             self._ready.set()
         finally:
             if queue is not None:
-                queue.close()
+                try:
+                    queue.close()
+                except Exception as exc:
+                    # A lost cleanup must not be mistaken for a healthy lease.
+                    if self._error is None:
+                        self._error = QueueError(
+                            f"Lease heartbeat cleanup failed: {type(exc).__name__}"
+                        )
+                    self._lost.set()
 
     def require_live(self) -> None:
         if self._lost.is_set():
