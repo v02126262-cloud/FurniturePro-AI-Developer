@@ -489,6 +489,44 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
         )
 
 
+    def test_startup_rejects_missing_table_constraints(self):
+        with SQLiteDockerCreateAttemptJournal(self.path):
+            pass
+
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("PRAGMA foreign_keys=OFF")
+            connection.execute("DROP TRIGGER docker_create_attempt_resolutions_no_update")
+            connection.execute("DROP TRIGGER docker_create_attempt_resolutions_no_delete")
+            connection.execute("ALTER TABLE docker_create_attempt_resolutions RENAME TO old_resolutions")
+            connection.execute("""
+                CREATE TABLE docker_create_attempt_resolutions (
+                    attempt_id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    container_id TEXT,
+                    candidate_ids_json TEXT NOT NULL,
+                    inventory_complete INTEGER NOT NULL,
+                    observed_daemon_id TEXT NOT NULL,
+                    resolved_at INTEGER NOT NULL
+                )
+            """)
+            connection.execute("""
+                CREATE TRIGGER docker_create_attempt_resolutions_no_update
+                BEFORE UPDATE ON docker_create_attempt_resolutions
+                BEGIN SELECT RAISE(ABORT, 'create attempt resolutions are immutable'); END
+            """)
+            connection.execute("""
+                CREATE TRIGGER docker_create_attempt_resolutions_no_delete
+                BEFORE DELETE ON docker_create_attempt_resolutions
+                BEGIN SELECT RAISE(ABORT, 'create attempt resolutions are immutable'); END
+            """)
+            connection.execute("DROP TABLE old_resolutions")
+
+        with self.assertRaisesRegex(
+            DockerCreateAttemptError, "constraints are invalid: docker_create_attempt_resolutions"
+        ):
+            SQLiteDockerCreateAttemptJournal(self.path)
+
+
     def test_startup_rejects_replaced_table_definition(self):
         with SQLiteDockerCreateAttemptJournal(self.path):
             pass
