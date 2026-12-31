@@ -452,6 +452,12 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
                     resolved_at=101,
                 )
 
+    def test_startup_rejects_non_sqlite_corrupt_database(self):
+        corrupt_path = Path(self.temp.name) / "corrupt.sqlite"
+        corrupt_path.write_bytes(b"not a sqlite database")
+        with self.assertRaises(sqlite3.DatabaseError):
+            SQLiteDockerCreateAttemptJournal(corrupt_path)
+
     def test_startup_rejects_unexpected_schema_objects(self):
         with SQLiteDockerCreateAttemptJournal(self.path):
             pass
