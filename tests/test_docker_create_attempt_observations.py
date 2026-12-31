@@ -78,6 +78,12 @@ class DockerCreateAttemptObservationTests(unittest.TestCase):
         self.assertEqual(first, replay)
         self.assertEqual(len(self.journal.list_observations(self.intent.attempt_id)), 1)
 
+    def test_startup_rejects_non_sqlite_corrupt_observation_database(self):
+        corrupt_path = Path(self.temp.name) / "corrupt-observations.sqlite"
+        corrupt_path.write_bytes(b"not a sqlite database")
+        with self.assertRaises(sqlite3.DatabaseError):
+            SQLiteDockerCreateObservationJournal(corrupt_path)
+
     def test_observation_id_conflict_fails_closed(self):
         self.append()
         with self.assertRaisesRegex(DockerCreateObservationError, "different evidence"):
