@@ -120,6 +120,18 @@ class DockerExecutionReconciliationTests(unittest.TestCase):
         self.assertEqual(len(result.candidates), 1)
         self.assertEqual(result.actions, ())
 
+    def test_unhashable_container_state_is_rejected_without_raising(self):
+        malformed = (ContainerInventoryItem(
+            container_id=self.container_id, labels=self.labels(),
+            state=["exited"], created_at=int(self.now.timestamp()) - 7200,
+            daemon_id="daemon-A",
+        ),)
+        result = plan_docker_execution_reconciliation(
+            malformed, self.stopped_plan(), self.queue, now=self.now,
+        )
+        self.assertEqual(result.candidates, ())
+        self.assertEqual(result.rejected[0].reason, "container_not_stopped")
+
     def test_missing_generation_labels_are_rejected(self):
         result = plan_docker_execution_reconciliation(
             self.inventory(self.labels(include_all=False)), self.stopped_plan(),
