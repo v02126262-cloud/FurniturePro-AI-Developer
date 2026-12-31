@@ -35,7 +35,8 @@ class DockerCreateAttemptObservationTests(unittest.TestCase):
         self.journal = SQLiteDockerCreateObservationJournal(self.observation_path)
 
     def tearDown(self):
-        self.journal.close()
+        if self.journal is not None:
+            self.journal.close()
         self.base.close()
         self.temp.cleanup()
 
@@ -99,11 +100,7 @@ class DockerCreateAttemptObservationTests(unittest.TestCase):
             DockerCreateObservationError, "trigger definition is invalid"
         ):
             SQLiteDockerCreateObservationJournal(self.observation_path)
-        self.journal = SQLiteDockerCreateObservationJournal.__new__(
-            SQLiteDockerCreateObservationJournal
-        )
-        self.journal._db = sqlite3.connect(":memory:")
-        self.journal.close()
+        self.journal = None
 
     def test_observation_id_conflict_fails_closed(self):
         self.append()
