@@ -94,3 +94,10 @@ Before any outbox event can be delivered, both databases must have immutable int
 For protocol v1, derive the event ID from the domain-separated primary-journal identity and attempt ID as specified in the migration plan, then verify the derivation and reciprocal pair on every delivery, readback, receipt, and audit. The supplemental observation schema must persist `source_primary_journal_id` and include it in the evidence digest; the existing schema does not yet do so, therefore supplemental schema migration is a prerequisite to delivery. Do not fall back to raw `attempt_id`, row order, timestamp proximity, or matching evidence fields when identity validation fails. Historical rows without pairing remain unlinked legacy history.
 
 The outbox worker and migration remain unimplemented. This identity prerequisite adds no authorization for Docker lifecycle actions and does not change the read-only nature of the diagnostic auditor.
+
+
+## Paired rollout and blocked states
+
+The two databases are migrated independently and cannot share an atomic commit. Both exact legacy fingerprints and the supported SQLite runtime floor must be verified before either migration begins. Back up and verify both files, migrate the supplemental schema and then the primary schema in separate transactions, verify each exact new fingerprint, and keep delivery disabled until explicit reciprocal pairing has been read back from fresh connections. A partial migration or one-sided pair is a blocked state, not a degraded operating mode. Rollback requires delivery to be disabled and coordinated restoration of both verified backups; never downgrade one side independently after pairing or event creation.
+
+Protocol v1 requires the supplemental observation schema to persist `source_primary_journal_id` and include it in the canonical evidence digest. Historical observations do not receive fabricated source identities and remain legacy/unlinked. A linked event is accepted only when the deterministic event ID, event payload, reciprocal journal pair, supplemental source-primary identity, and complete resolution semantics all match.
