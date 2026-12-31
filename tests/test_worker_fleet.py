@@ -459,6 +459,38 @@ class WorkerFleetTests(unittest.TestCase):
         self.assertFalse(heartbeat._thread.is_alive())
         self.assertIsInstance(heartbeat._cleanup_error, sqlite3.OperationalError)
 
+    def test_heartbeat_rejects_malformed_registration_handles_before_database_access(self):
+        valid = self.fleet.register("worker-a", now=self.now)
+        malformed = (
+            WorkerRegistration("worker-a", True),
+            WorkerRegistration("worker-a", False),
+            WorkerRegistration("worker-a", 0),
+            WorkerRegistration("worker-a", -1),
+            WorkerRegistration("bad worker", 1),
+            WorkerRegistration("", 1),
+        )
+        for registration in malformed:
+            with self.subTest(registration=registration), self.assertRaises(WorkerFleetError):
+                self.fleet.heartbeat(registration, now=self.now + timedelta(seconds=1))
+        self.assertEqual(self.fleet.heartbeat(valid, now=self.now + timedelta(seconds=2)).generation, 1)
+
+    def test_stop_rejects_boolean_generation_without_stopping_live_registration(self):
+        valid = self.fleet.register("worker-a", now=self.now)
+        with self.assertRaises(WorkerFleetError):
+            self.fleet.stop(WorkerRegistration("worker-a", True), now=self.now + timedelta(seconds=1))
+        self.assertEqual(self.fleet.list_workers(now=self.now + timedelta(seconds=1))[0].state, "active")
+        self.fleet.stop(valid, now=self.now + timedelta(seconds=2))
+
+    def test_heartbeat_thread_rejects_malformed_registration_at_construction(self):
+        with self.assertRaises(WorkerFleetError):
+            _FleetHeartbeatThread(
+                self.db, WorkerRegistration("worker-a", True),
+                stale_after_seconds=30, interval_seconds=1,
+            )
+
+    def test_invalid_global_capacity_is_rejected(self):
+        with self.assertRaises(WorkerFleetError):
+            self.fleet.register("worker-a", max_active_workers=True)
     def test_invalid_global_capacity_is_rejected(self):
         with self.assertRaises(WorkerFleetError):
             self.fleet.register("worker-a", max_active_workers=True)
