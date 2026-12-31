@@ -5,6 +5,7 @@ released or deployed. The script never opens user databases or calls Docker.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import sys
@@ -125,7 +126,27 @@ def build_primary(path: Path, *, intent_triggers: bool) -> dict:
         return schema_descriptor(connection)
 
 
+def _observation_evidence() -> dict:
+    return {
+        "observation_id": "1" * 32,
+        "attempt_id": "a" * 32,
+        "status": "matched",
+        "candidate_ids": ["c" * 64],
+        "inventory_complete": True,
+        "observed_daemon_id": "daemon-pinned-001",
+        "observed_at": 101,
+        "source": "resolver",
+        "reason": "",
+    }
+
+
+def _observation_digest(evidence: dict) -> str:
+    canonical = json.dumps(evidence, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def build_supplemental(path: Path) -> dict:
+    evidence = _observation_evidence()
     with sqlite3.connect(path) as connection:
         for statement in SUPPLEMENTAL_SCHEMA:
             connection.execute(statement)
@@ -134,8 +155,13 @@ def build_supplemental(path: Path) -> dict:
             INSERT INTO docker_create_attempt_observations VALUES
             (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            ("1" * 32, "a" * 32, "matched", json.dumps(["c" * 64], separators=(",", ":")),
-             1, "daemon-pinned-001", 101, "resolver", "", "d" * 64),
+            (
+                evidence["observation_id"], evidence["attempt_id"], evidence["status"],
+                json.dumps(evidence["candidate_ids"], separators=(",", ":")),
+                int(evidence["inventory_complete"]), evidence["observed_daemon_id"],
+                evidence["observed_at"], evidence["source"], evidence["reason"],
+                _observation_digest(evidence),
+            ),
         )
         connection.commit()
         return schema_descriptor(connection)
@@ -207,8 +233,25 @@ def verify_supplemental_fixture(path: Path, expected_sha256: str) -> None:
             "SELECT * FROM docker_create_attempt_observations WHERE observation_id=?",
             ("1" * 32,),
         ).fetchone()
-        if row is None or row[6] != 101 or row[9] != "d" * 64:
+        if row is None:
             raise SystemExit("Supplemental observation fixture was not preserved.")
+        try:
+            candidate_ids = json.loads(row[3])
+        except (TypeError, ValueError) as exc:
+            raise SystemExit("Supplemental candidate evidence is malformed.") from exc
+        evidence = {
+            "observation_id": row[0],
+            "attempt_id": row[1],
+            "status": row[2],
+            "candidate_ids": candidate_ids,
+            "inventory_complete": bool(row[4]),
+            "observed_daemon_id": row[5],
+            "observed_at": row[6],
+            "source": row[7],
+            "reason": row[8],
+        }
+        if evidence != _observation_evidence() or _observation_digest(evidence) != row[9]:
+            raise SystemExit("Supplemental observation evidence digest or payload is invalid.")
         _assert_immutable(
             connection,
             "UPDATE docker_create_attempt_observations SET observed_at=102 WHERE observation_id='" + "1" * 32 + "'",
