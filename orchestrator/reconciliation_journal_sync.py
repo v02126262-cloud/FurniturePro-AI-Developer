@@ -97,7 +97,48 @@ def journal_reconciliation_plan(
                 now_epoch=now_epoch, lease_seconds=lease_seconds,
             )
             if claim is None:
-                skipped.append(execution_id)
+                execution = journal.get_execution(execution_id)
+                if execution is None or execution.container_id != container_id:
+                    blocked.append(execution_id)
+                    continue
+                if execution.status == "blocked":
+                    blocked.append(execution_id)
+                    continue
+                if execution.status == "completed":
+                    history = journal.events(execution_id)
+                    evidence = next(
+                        (event for event in reversed(history)
+                         if event.event_type == event_type),
+                        None,
+                    )
+                    completion = history[-1] if history else None
+                    expected_evidence_key = journal._event_key(
+                        execution_id, execution.generation, event_type,
+                    )
+                    expected_completion_key = journal._event_key(
+                        execution_id, execution.generation, "completed",
+                    )
+                    if (
+                        completion is not None
+                        and completion.event_type == "completed"
+                        and completion.idempotency_key == expected_completion_key
+                        and completion.container_id == container_id
+                        and completion.payload.get("generation") == execution.generation
+                        and evidence is not None
+                        and evidence.idempotency_key == expected_evidence_key
+                        and evidence.container_id == container_id
+                        and evidence.payload == payload
+                    ):
+                        skipped.append(execution_id)
+                    else:
+                        blocked.append(execution_id)
+                    continue
+                if (execution.status == "reserved"
+                        and execution.lease_until is not None
+                        and execution.lease_until > now_epoch):
+                    skipped.append(execution_id)
+                    continue
+                blocked.append(execution_id)
                 continue
             journal.record(claim, event_type, payload=payload, now_epoch=now_epoch)
             journal.finish(claim, outcome="completed", now_epoch=now_epoch,
