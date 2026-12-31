@@ -32,21 +32,25 @@ The event ID must be deterministically derived from the resolution identity (or 
 
 ### Version 1 resolution-to-observation mapping
 
-For the existing one-shot resolution model, version 1 uses the globally unique `attempt_id` as both the outbox `event_id` and supplemental `observation_id`. This is deterministic and does not generate a new identity on retry. This version-1 identity mapping assumes one primary create-attempt journal is paired with a given supplemental observation journal; if multiple primary journals can share one supplemental journal, the event/observation ID must instead be a deterministic namespaced digest of a stable primary-journal identity and attempt_id, and that topology must be validated before enabling delivery. The mapping is exact and fixed:
+Protocol v1 uses the namespaced event identity defined in “Explicit journal identity and pairing contract” below. Raw `attempt_id` is never an event key. The event ID is the first 32 lowercase hexadecimal characters of SHA-256 over UTF-8 bytes of `furniturepro/docker-create-resolution/v1:<primary_journal_id>:<attempt_id>`. The same value is used as the supplemental `observation_id`; the full `primary_journal_id` is also persisted in the event payload and in the supplemental observation as `source_primary_journal_id`. Acknowledgements persist both primary and target supplemental journal IDs. All identities and the derived event ID are verified on every read and replay.
 
+The versioned canonical event payload contains: `schema_version=1`, `primary_journal_id`, `target_supplemental_journal_id`, `event_id`, `attempt_id`, `status`, `container_id`, `candidate_ids`, `inventory_complete`, `observed_daemon_id`, and `resolved_at`. Its SHA-256 digest covers the canonical UTF-8 serialization of all these fields except the digest itself. Unknown schema versions and non-canonical or semantically inconsistent payloads are rejected.
+
+The projection mapping is exact:
+
+- `event_id` → supplemental `observation_id`
+- `primary_journal_id` → supplemental `source_primary_journal_id`
 - `attempt_id` → `attempt_id`
 - `status` → `status`
 - `container_id` → the sole candidate ID when status is `matched`; otherwise `null`
-- `candidate_ids_json` → parsed and validated candidate list, preserved exactly as semantic evidence and re-encoded as the canonical compact JSON array for the observation payload. In particular, retain candidate IDs on `ambiguous` resolutions; do not erase partial or conflicting inventory evidence.
+- `candidate_ids` → parsed and validated candidate list, preserved exactly as semantic evidence and re-encoded as the canonical compact JSON array. Retain candidate IDs on `ambiguous` resolutions.
 - `inventory_complete` → `inventory_complete`
 - `observed_daemon_id` → `observed_daemon_id`
 - `resolved_at` → `observed_at`
 - `source` → fixed literal `resolver`
 - `reason` → fixed empty string
 
-The mapping must validate the resolution row's status/container/candidate invariants before delivery. The supplemental journal's evidence digest is computed using its existing canonical JSON algorithm after mapping. The outbox payload format carries an explicit integer schema version; an unknown version is rejected, never guessed. This mapping does not claim that a supplemental observation existed before delivery.
-
-The acknowledgement's target identity must not be a filesystem path (paths can move and aliases can refer to the same database). Before delivery is implemented, define a stable journal identity stored and validated inside the supplemental database, with a one-time identity creation rule for legacy observation journals. If that identity cannot be established unambiguously, delivery and acknowledgement remain disabled.
+The mapping validates all status/container/candidate invariants before delivery. The supplemental evidence digest must include `source_primary_journal_id` as part of its canonical payload. This requires an additive supplemental schema migration; the existing observation table does not yet have that field. Historical observations remain unchanged and unlinked. The outbox and supplemental migrations must be explicitly versioned and separately transactional; delivery remains disabled until reciprocal journal pairing is read back successfully.
 
 ## Atomic write protocol
 
