@@ -194,11 +194,18 @@ class DockerCreateAttemptObservationTests(unittest.TestCase):
         digest = hashlib.sha256(json.dumps(
             evidence, sort_keys=True, separators=(",", ":")
         ).encode("utf-8")).hexdigest()
-        self.journal._db.execute(
-            "UPDATE docker_create_attempt_observations "
-            "SET status='authorized', evidence_sha256=? WHERE observation_id=?",
-            (digest, "1" * 32),
-        )
+        # Simulate a database whose CHECK constraint was bypassed by
+        # corruption or an out-of-band writer; application readback must
+        # still reject the unknown status even when its digest is valid.
+        self.journal._db.execute("PRAGMA ignore_check_constraints=ON")
+        try:
+            self.journal._db.execute(
+                "UPDATE docker_create_attempt_observations "
+                "SET status='authorized', evidence_sha256=? WHERE observation_id=?",
+                (digest, "1" * 32),
+            )
+        finally:
+            self.journal._db.execute("PRAGMA ignore_check_constraints=OFF")
         with self.assertRaisesRegex(DockerCreateObservationError, "status"):
             self.journal.list_observations(self.intent.attempt_id)
 
