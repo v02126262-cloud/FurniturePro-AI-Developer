@@ -56,7 +56,10 @@ class DockerCreateAttemptAuditTests(unittest.TestCase):
             "SELECT * FROM docker_create_attempt_observations"
         ).fetchall())
         report = audit_docker_recovery_journals(self.base, self.obs)
-        self.assertEqual(report.issues, ())
+        self.assertEqual(
+            [issue.code for issue in report.issues],
+            ["resolution_observation_unverified"],
+        )
         self.assertTrue(report.diagnostic_only)
         self.assertFalse(report.cross_database_atomicity)
         self.assertEqual(before_base, (
@@ -68,6 +71,28 @@ class DockerCreateAttemptAuditTests(unittest.TestCase):
         ).fetchall()))
         self.assertFalse(self.base._db.in_transaction)
         self.assertFalse(self.obs._db.in_transaction)
+
+    def test_unrelated_observation_does_not_claim_resolution_correlation(self):
+        self.base.record_resolution(
+            self.intent.attempt_id, candidate_ids=(), inventory_complete=True,
+            observed_daemon_id="daemon-1", resolved_at=101,
+        )
+        self.obs.append_observation(
+            self.base, self.intent.attempt_id,
+            observation_id="9" * 32, candidate_ids=("c" * 64,),
+            inventory_complete=False, observed_daemon_id="other-daemon",
+            observed_at=102, source="operator", reason="independent diagnostic",
+        )
+        report = audit_docker_recovery_journals(self.base, self.obs)
+        matches = [
+            issue for issue in report.issues
+            if issue.code == "resolution_observation_unverified"
+        ]
+        self.assertEqual(len(matches), 1)
+        self.assertIn("cannot be proven", matches[0].detail)
+        self.assertNotIn("resolution_without_observation", {
+            issue.code for issue in report.issues
+        })
 
     def test_resolution_without_observation_is_only_an_audit_gap(self):
         self.base.record_resolution(
