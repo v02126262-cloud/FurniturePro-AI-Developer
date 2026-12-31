@@ -84,6 +84,27 @@ class DockerCreateAttemptObservationTests(unittest.TestCase):
         with self.assertRaises(sqlite3.DatabaseError):
             SQLiteDockerCreateObservationJournal(corrupt_path)
 
+    def test_startup_rejects_replaced_immutable_trigger(self):
+        self.journal.close()
+        with sqlite3.connect(self.observation_path) as connection:
+            connection.execute(
+                "DROP TRIGGER docker_create_attempt_observations_no_update"
+            )
+            connection.execute("""
+                CREATE TRIGGER docker_create_attempt_observations_no_update
+                BEFORE UPDATE ON docker_create_attempt_observations
+                BEGIN SELECT 1; END
+            """)
+        with self.assertRaisesRegex(
+            DockerCreateObservationError, "trigger definition is invalid"
+        ):
+            SQLiteDockerCreateObservationJournal(self.observation_path)
+        self.journal = SQLiteDockerCreateObservationJournal.__new__(
+            SQLiteDockerCreateObservationJournal
+        )
+        self.journal._db = sqlite3.connect(":memory:")
+        self.journal.close()
+
     def test_observation_id_conflict_fails_closed(self):
         self.append()
         with self.assertRaisesRegex(DockerCreateObservationError, "different evidence"):
