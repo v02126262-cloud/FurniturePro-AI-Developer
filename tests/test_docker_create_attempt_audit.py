@@ -129,6 +129,39 @@ class DockerCreateAttemptAuditTests(unittest.TestCase):
         self.assertIn("timestamp_before_intent", {i.code for i in report.issues})
 
 
+    def test_audit_rejects_preexisting_transaction_without_rolling_it_back(self):
+        self.base._db.execute("BEGIN")
+        self.base._db.execute(
+            "INSERT INTO docker_create_attempts VALUES(?,?,?,?,?,?,?,?,?)",
+            ("c" * 32, "daemon-1", "exec-2", "task-2", "worker-2",
+             1, 1, "d" * 64, 101),
+        )
+        with self.assertRaisesRegex(RuntimeError, "requires idle SQLite connections"):
+            audit_docker_recovery_journals(self.base, self.obs)
+        self.assertTrue(self.base._db.in_transaction)
+        self.assertEqual(
+            self.base._db.execute(
+                "SELECT COUNT(*) FROM docker_create_attempts WHERE attempt_id=?",
+                ("c" * 32,),
+            ).fetchone()[0],
+            1,
+        )
+        self.base._db.rollback()
+        self.assertFalse(self.base._db.in_transaction)
+
+    def test_audit_rejects_active_observation_transaction_without_rollback(self):
+        self.obs._db.execute("BEGIN")
+        self.obs._db.execute(
+            "INSERT INTO docker_create_attempt_observations VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("4" * 32, self.intent.attempt_id, "not_found", "[]", 1,
+             "daemon-1", 101, "resolver", "", "0" * 64),
+        )
+        with self.assertRaisesRegex(RuntimeError, "requires idle SQLite connections"):
+            audit_docker_recovery_journals(self.base, self.obs)
+        self.assertTrue(self.obs._db.in_transaction)
+        self.obs._db.rollback()
+        self.assertFalse(self.obs._db.in_transaction)
+
     def test_audit_restores_query_only_settings_after_success(self):
         self.base._db.execute("PRAGMA query_only=ON")
         report = audit_docker_recovery_journals(self.base, self.obs)
