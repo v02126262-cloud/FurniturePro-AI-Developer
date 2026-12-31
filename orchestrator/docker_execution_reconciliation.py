@@ -16,6 +16,7 @@ from typing import Mapping, Sequence
 from .docker_orphan_reconciliation import (
     DockerReconciliationPlan,
     ContainerInventoryItem,
+    ReconciliationCandidate,
     APP_LABEL,
     APP_NAMESPACE,
     EXECUTION_LABEL,
