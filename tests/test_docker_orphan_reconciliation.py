@@ -61,6 +61,25 @@ class DockerOrphanReconciliationTests(unittest.TestCase):
         self.assertEqual([x.reason for x in plan.rejected],
                          ["duplicate_execution_id", "duplicate_execution_id"])
 
+    def test_stopped_container_is_rejected_when_live_sibling_shares_execution_id(self):
+        plan = self.plan([
+            self.item("a", execution="same-execution", state="exited", age=7200),
+            self.item("b", execution="same-execution", state="running", age=60),
+        ])
+        self.assertEqual(plan.candidates, ())
+        self.assertIn(
+            ("a" * 64, "duplicate_execution_id"),
+            [(item.container_id, item.reason) for item in plan.rejected],
+        )
+
+    def test_negative_creation_time_is_rejected(self):
+        item = ContainerInventoryItem(
+            "a" * 64,
+            {APP_LABEL: "true", NAMESPACE_LABEL: APP_NAMESPACE, EXECUTION_LABEL: "task-1"},
+            "exited", -1, "daemon-A",
+        )
+        self.assertEqual(self.plan([item]).rejected[0].reason, "invalid_creation_time")
+
     def test_invalid_container_id_and_execution_id_fail_closed(self):
         bad_id = ContainerInventoryItem("not-an-id", {}, "exited", 1, "daemon-A")
         bad_exec = self.item("b", execution="../bad")
