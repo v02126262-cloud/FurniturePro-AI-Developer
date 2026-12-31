@@ -11,7 +11,9 @@ from orchestrator.docker_container_lifecycle import (
     DockerLifecycleError,
     execute_docker_container,
 )
-from orchestrator.docker_sandbox import DockerSandboxInvocation, DockerExecutionIdentity
+from orchestrator.docker_sandbox import (
+    DockerSandboxInvocation, DockerExecutionIdentity, docker_invocation_fingerprint,
+)
 from orchestrator.docker_create_attempt_journal import (
     DockerCreateIntent, SQLiteDockerCreateAttemptJournal,
 )
@@ -225,7 +227,7 @@ class DockerCreateAttemptLifecycleIntegrationTests(unittest.TestCase):
             attempt_id="d" * 32, daemon_id="pinned-daemon",
             execution_id="task-1", task_id="task-1", worker_id="worker-a",
             lease_generation=2, worker_registration_generation=4,
-            invocation_fingerprint="e" * 64, created_at=100,
+            invocation_fingerprint=docker_invocation_fingerprint(self.invocation), created_at=100,
         )
 
     def test_intent_is_committed_before_backend_create(self):
@@ -274,6 +276,23 @@ class DockerCreateAttemptLifecycleIntegrationTests(unittest.TestCase):
                     (self.intent.attempt_id,),
                 ).fetchone()
                 self.assertEqual(tuple(row), (self.intent.attempt_id, "pinned-daemon", 2))
+
+    def test_mismatched_invocation_fingerprint_is_rejected_before_backend_create(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with SQLiteDockerCreateAttemptJournal(Path(temp) / "attempt.sqlite") as journal:
+                backend = FakeBackend()
+                changed = replace(self.invocation, argv=self.invocation.argv + ("--different",))
+                with self.assertRaises(DockerLifecycleError):
+                    execute_docker_container(
+                        changed, backend, timeout_seconds=30,
+                        output_limit_bytes=1024, create_attempt_journal=journal,
+                        create_attempt_intent=self.intent,
+                    )
+                self.assertEqual(backend.calls, [])
+                self.assertEqual(
+                    journal._db.execute("SELECT COUNT(*) FROM docker_create_attempts").fetchone()[0],
+                    0,
+                )
 
     def test_mismatched_intent_is_rejected_before_backend_create(self):
         with tempfile.TemporaryDirectory() as temp:
