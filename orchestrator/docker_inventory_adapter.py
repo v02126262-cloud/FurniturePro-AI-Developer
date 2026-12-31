@@ -55,9 +55,22 @@ def _daemon_id(probe: DockerInventoryProbe, expected: str) -> str:
 def _summary_labels(value: object) -> dict[str, str]:
     if value is None:
         return {}
+    # Docker Engine API GET /containers/json returns Labels as a JSON object
+    # (mapping), not the docker-CLI key=value list representation.
+    if isinstance(value, Mapping):
+        result: dict[str, str] = {}
+        for key, label_value in value.items():
+            if (not isinstance(key, str) or not key
+                    or not isinstance(label_value, str) or key in result):
+                raise DockerInventoryAdapterError(
+                    "Container summary contains invalid or duplicate labels."
+                )
+            result[key] = label_value
+        return result
+    # Retain strict support for adapters that expose CLI-style label pairs.
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
         raise DockerInventoryAdapterError("Container summary labels have an invalid shape.")
-    result: dict[str, str] = {}
+    result = {}
     for entry in value:
         if not isinstance(entry, str) or "=" not in entry:
             raise DockerInventoryAdapterError("Container summary contains a malformed label.")
