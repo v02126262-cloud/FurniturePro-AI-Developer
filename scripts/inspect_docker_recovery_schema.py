@@ -131,6 +131,24 @@ def verify_semantic_schema_differences() -> dict:
             "CREATE TABLE item (id INTEGER PRIMARY KEY, value TEXT NOT NULL)",
             "CREATE UNIQUE INDEX item_value_idx ON item(value)",
         ),
+        "check_constraint": (
+            "CREATE TABLE item (id INTEGER PRIMARY KEY, value TEXT NOT NULL CHECK(length(value) > 0))",
+            "CREATE INDEX item_value_idx ON item(value)",
+        ),
+        "partial_index": (
+            "CREATE TABLE item (id INTEGER PRIMARY KEY, value TEXT NOT NULL)",
+            "CREATE INDEX item_value_idx ON item(value) WHERE id > 0",
+        ),
+        "foreign_key": (
+            "CREATE TABLE parent (id INTEGER PRIMARY KEY)",
+            "CREATE TABLE item (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id), value TEXT NOT NULL)",
+            "CREATE INDEX item_value_idx ON item(value)",
+        ),
+        "trigger": (
+            "CREATE TABLE item (id INTEGER PRIMARY KEY, value TEXT NOT NULL)",
+            "CREATE INDEX item_value_idx ON item(value)",
+            "CREATE TRIGGER item_no_delete BEFORE DELETE ON item BEGIN SELECT RAISE(ABORT, 'immutable'); END",
+        ),
     }
     fingerprints = {}
     for name, statements in variants.items():
