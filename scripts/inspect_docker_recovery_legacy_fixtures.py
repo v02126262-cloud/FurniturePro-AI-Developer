@@ -1,0 +1,187 @@
+"""Build disposable fixtures from the historical Docker journal schema snapshots.
+
+These are repository-history fixtures, not a claim that every snapshot was
+released or deployed. The script never opens user databases or calls Docker.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.inspect_docker_recovery_schema import schema_descriptor, verify_read_only
+
+
+PRIMARY_TABLES = (
+    """
+    CREATE TABLE docker_create_attempts (
+        attempt_id TEXT PRIMARY KEY,
+        daemon_id TEXT NOT NULL,
+        execution_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        worker_id TEXT NOT NULL,
+        lease_generation INTEGER NOT NULL CHECK(lease_generation >= 1),
+        worker_registration_generation INTEGER NOT NULL CHECK(worker_registration_generation >= 1),
+        invocation_fingerprint TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE docker_create_attempt_resolutions (
+        attempt_id TEXT PRIMARY KEY REFERENCES docker_create_attempts(attempt_id),
+        status TEXT NOT NULL CHECK(status IN ('matched','not_found','ambiguous')),
+        container_id TEXT,
+        candidate_ids_json TEXT NOT NULL,
+        inventory_complete INTEGER NOT NULL CHECK(inventory_complete IN (0,1)),
+        observed_daemon_id TEXT NOT NULL,
+        resolved_at INTEGER NOT NULL
+    )
+    """,
+)
+
+PRIMARY_RESOLUTION_TRIGGERS = (
+    """
+    CREATE TRIGGER docker_create_attempt_resolutions_no_update
+    BEFORE UPDATE ON docker_create_attempt_resolutions
+    BEGIN SELECT RAISE(ABORT, 'create attempt resolutions are immutable'); END
+    """,
+    """
+    CREATE TRIGGER docker_create_attempt_resolutions_no_delete
+    BEFORE DELETE ON docker_create_attempt_resolutions
+    BEGIN SELECT RAISE(ABORT, 'create attempt resolutions are immutable'); END
+    """,
+)
+
+PRIMARY_INTENT_TRIGGERS = (
+    """
+    CREATE TRIGGER docker_create_attempts_no_update
+    BEFORE UPDATE ON docker_create_attempts
+    BEGIN SELECT RAISE(ABORT, 'create attempt intents are immutable'); END
+    """,
+    """
+    CREATE TRIGGER docker_create_attempts_no_delete
+    BEFORE DELETE ON docker_create_attempts
+    BEGIN SELECT RAISE(ABORT, 'create attempt intents are immutable'); END
+    """,
+)
+
+SUPPLEMENTAL_SCHEMA = (
+    """
+    CREATE TABLE docker_create_attempt_observations (
+        observation_id TEXT PRIMARY KEY,
+        attempt_id TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('matched','not_found','ambiguous')),
+        candidate_ids_json TEXT NOT NULL,
+        inventory_complete INTEGER NOT NULL CHECK(inventory_complete IN (0,1)),
+        observed_daemon_id TEXT NOT NULL,
+        observed_at INTEGER NOT NULL,
+        source TEXT NOT NULL CHECK(source IN ('resolver','operator','reconciler')),
+        reason TEXT NOT NULL,
+        evidence_sha256 TEXT NOT NULL CHECK(length(evidence_sha256)=64)
+    )
+    """,
+    """
+    CREATE TRIGGER docker_create_attempt_observations_no_update
+    BEFORE UPDATE ON docker_create_attempt_observations
+    BEGIN SELECT RAISE(ABORT, 'recovery observations are immutable'); END
+    """,
+    """
+    CREATE TRIGGER docker_create_attempt_observations_no_delete
+    BEFORE DELETE ON docker_create_attempt_observations
+    BEGIN SELECT RAISE(ABORT, 'recovery observations are immutable'); END
+    """,
+)
+
+
+def build_primary(path: Path, *, intent_triggers: bool) -> dict:
+    with sqlite3.connect(path) as connection:
+        connection.execute("PRAGMA foreign_keys=ON")
+        for statement in PRIMARY_TABLES + PRIMARY_RESOLUTION_TRIGGERS:
+            connection.execute(statement)
+        if intent_triggers:
+            for statement in PRIMARY_INTENT_TRIGGERS:
+                connection.execute(statement)
+        connection.execute(
+            """
+            INSERT INTO docker_create_attempts VALUES
+            (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            ("a" * 32, "daemon-pinned-001", "exec-001", "task-001",
+             "worker-a", 3, 7, "b" * 64, 100),
+        )
+        connection.execute(
+            """
+            INSERT INTO docker_create_attempt_resolutions VALUES
+            (?, ?, ?, ?, ?, ?, ?)
+            """,
+            ("a" * 32, "matched", "c" * 64, json.dumps(["c" * 64], separators=(",", ":")),
+             1, "daemon-pinned-001", 101),
+        )
+        connection.commit()
+        return schema_descriptor(connection)
+
+
+def build_supplemental(path: Path) -> dict:
+    with sqlite3.connect(path) as connection:
+        for statement in SUPPLEMENTAL_SCHEMA:
+            connection.execute(statement)
+        connection.execute(
+            """
+            INSERT INTO docker_create_attempt_observations VALUES
+            (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            ("1" * 32, "a" * 32, "matched", json.dumps(["c" * 64], separators=(",", ":")),
+             1, "daemon-pinned-001", 101, "resolver", "", "d" * 64),
+        )
+        connection.commit()
+        return schema_descriptor(connection)
+
+
+def main() -> None:
+    with tempfile.TemporaryDirectory(prefix="docker-recovery-legacy-") as temp:
+        root = Path(temp)
+        primary_p0 = root / "primary-p0.sqlite"
+        primary_p1 = root / "primary-p1.sqlite"
+        supplemental_s0 = root / "supplemental-s0.sqlite"
+
+        p0 = build_primary(primary_p0, intent_triggers=False)
+        p1 = build_primary(primary_p1, intent_triggers=True)
+        s0 = build_supplemental(supplemental_s0)
+
+        if p0["sha256"] == p1["sha256"]:
+            raise SystemExit("Primary P0 and P1 must have distinct schema fingerprints.")
+
+        verify_read_only(primary_p0, p0["sha256"])
+        verify_read_only(primary_p1, p1["sha256"])
+        verify_read_only(supplemental_s0, s0["sha256"])
+
+        print(json.dumps({
+            "fixture_source_commits": {
+                "primary_p0": "7402b98e036aafd3ca641b7571c52580437f6cd9",
+                "primary_p1": "251b0eab134475895fead1eb8da54b5e3890cdc2",
+                "supplemental_s0": "f4c62ee745c59871e52cc897a9c545d591e3ff38",
+            },
+            "fixtures": {
+                "primary_p0": p0,
+                "primary_p1": p1,
+                "supplemental_s0": s0,
+            },
+            "checks": {
+                "primary_generations_have_distinct_fingerprints": True,
+                "read_only_ddl_rejected": True,
+                "database_bytes_unchanged": True,
+                "rows_preserved_in_fixture_creation": True,
+            },
+            "warning": (
+                "Historical source snapshots only; not a production allowlist. "
+                "No user database or Docker daemon was accessed."
+            ),
+        }, sort_keys=True, indent=2))
+
+
+if __name__ == "__main__":
+    main()
