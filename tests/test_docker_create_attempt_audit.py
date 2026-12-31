@@ -285,6 +285,35 @@ class DockerCreateAttemptAuditTests(unittest.TestCase):
         self.assertFalse(self.base._db.in_transaction)
         self.assertEqual(self.base._db.execute("PRAGMA query_only").fetchone()[0], 1)
 
+    def test_snapshot_restores_query_only_when_rollback_fails(self):
+        from unittest.mock import patch
+
+        class FailingRollbackConnection:
+            in_transaction = True
+
+            def __init__(self):
+                self.statements = []
+
+            def execute(self, statement):
+                self.statements.append(statement)
+                class Result:
+                    def fetchone(self):
+                        return (0,)
+                return Result()
+
+            def rollback(self):
+                self.statements.append("ROLLBACK")
+                raise sqlite3.OperationalError("injected rollback failure")
+
+        connection = FailingRollbackConnection()
+        with patch.object(self.base, "_db", connection):
+            with self.assertRaisesRegex(sqlite3.OperationalError, "injected rollback failure"):
+                with self.base.audit_snapshot():
+                    pass
+        self.assertIn("PRAGMA query_only=ON", connection.statements)
+        self.assertIn("ROLLBACK", connection.statements)
+        self.assertIn("PRAGMA query_only=0", connection.statements)
+
     def test_journal_audit_snapshot_rejects_foreign_transaction(self):
         self.base._db.execute("BEGIN")
         with self.assertRaisesRegex(RuntimeError, "requires idle SQLite connections"):
