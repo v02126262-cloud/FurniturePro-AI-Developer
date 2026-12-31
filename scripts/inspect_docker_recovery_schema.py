@@ -1,0 +1,134 @@
+"""Emit reproducible descriptors for the current Docker recovery SQLite schemas.
+
+This probe creates disposable databases only. It never opens user data and never
+performs Docker operations. Run it in the CI Python environment before designing
+a legacy-schema migration.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import sys
+import tempfile
+from pathlib import Path
+
+from orchestrator.docker_create_attempt_journal import (
+    DockerCreateIntent,
+    SQLiteDockerCreateAttemptJournal,
+)
+from orchestrator.docker_create_attempt_observations import (
+    SQLiteDockerCreateObservationJournal,
+)
+
+
+def schema_descriptor(connection: sqlite3.Connection) -> dict:
+    objects = connection.execute(
+        """
+        SELECT type, name, tbl_name, sql
+        FROM sqlite_master
+        WHERE name NOT LIKE 'sqlite_%'
+        ORDER BY type, name, tbl_name
+        """
+    ).fetchall()
+    tables = {}
+    for kind, name, _table_name, sql in objects:
+        if kind != "table":
+            continue
+        tables[name] = {
+            "sql": sql,
+            "columns": connection.execute(f"PRAGMA table_info({name})").fetchall(),
+            "indexes": [],
+            "foreign_keys": connection.execute(
+                f"PRAGMA foreign_key_list({name})"
+            ).fetchall(),
+        }
+        for index in connection.execute(f"PRAGMA index_list({name})").fetchall():
+            index_name = index[1]
+            tables[name]["indexes"].append({
+                "list": index,
+                "columns": connection.execute(
+                    f"PRAGMA index_info({index_name})"
+                ).fetchall(),
+            })
+    payload = {
+        "objects": [list(row) for row in objects],
+        "tables": tables,
+        "user_version": connection.execute("PRAGMA user_version").fetchone()[0],
+        "application_id": connection.execute("PRAGMA application_id").fetchone()[0],
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=list)
+    return {
+        "sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+        "descriptor": payload,
+    }
+
+
+def main() -> None:
+    with tempfile.TemporaryDirectory(prefix="docker-recovery-schema-") as temp:
+        root = Path(temp)
+        primary_path = root / "primary.sqlite"
+        supplemental_path = root / "supplemental.sqlite"
+        intent = DockerCreateIntent(
+            attempt_id="a" * 32,
+            daemon_id="daemon-pinned-001",
+            execution_id="task-001",
+            task_id="task-001",
+            worker_id="worker-a",
+            lease_generation=3,
+            worker_registration_generation=7,
+            invocation_fingerprint="b" * 64,
+            created_at=100,
+        )
+        with SQLiteDockerCreateAttemptJournal(primary_path) as primary:
+            primary_empty = schema_descriptor(primary._db)
+            primary.record_intent(intent)
+            primary.record_resolution(
+                intent.attempt_id,
+                candidate_ids=("c" * 64,),
+                inventory_complete=True,
+                observed_daemon_id="daemon-pinned-001",
+                resolved_at=101,
+            )
+            primary_populated = schema_descriptor(primary._db)
+
+        with SQLiteDockerCreateAttemptJournal(primary_path) as primary:
+            with SQLiteDockerCreateObservationJournal(supplemental_path) as supplemental:
+                supplemental_empty = schema_descriptor(supplemental._db)
+                supplemental.append_observation(
+                    primary,
+                    intent.attempt_id,
+                    observation_id="1" * 32,
+                    candidate_ids=("c" * 64,),
+                    inventory_complete=True,
+                    observed_daemon_id="daemon-pinned-001",
+                    observed_at=101,
+                    source="resolver",
+                )
+                supplemental_populated = schema_descriptor(supplemental._db)
+
+        if primary_empty["sha256"] != primary_populated["sha256"]:
+            raise SystemExit("Primary schema changed after inserting fixture rows.")
+        if supplemental_empty["sha256"] != supplemental_populated["sha256"]:
+            raise SystemExit("Supplemental schema changed after inserting fixture rows.")
+
+        with sqlite3.connect(":memory:") as probe:
+            sqlite_source_id = probe.execute("SELECT sqlite_source_id()").fetchone()[0]
+        print(json.dumps({
+            "python_version": sys.version,
+            "sqlite_version": sqlite3.sqlite_version,
+            "sqlite_source_id": sqlite_source_id,
+            "primary_empty": primary_empty,
+            "primary_populated": primary_populated,
+            "supplemental_empty": supplemental_empty,
+            "supplemental_populated": supplemental_populated,
+            "row_counts": {
+                "primary_intents": 1,
+                "primary_resolutions": 1,
+                "supplemental_observations": 1,
+            },
+        }, sort_keys=True, indent=2))
+
+
+if __name__ == "__main__":
+    main()
