@@ -231,3 +231,11 @@ The probe uses only temporary databases and synthetic fixtures. It does not open
 
 
 The disposable-fixture probe also verifies SQLite URI `mode=ro` behavior for both populated journals: it compares the read-only schema descriptor with the expected fingerprint, attempts a harmless CREATE TABLE statement and requires SQLite to reject it as read-only, then compares the database file SHA-256 before and after inspection. This is a focused test of the SQLite read-only mechanism only; it is not yet a production migration-preflight API and does not establish that a future caller has safely opened the correct user database. CI must pass this probe on the exact commit before the check is considered validated.
+
+## Read-only journal open contract (implemented prerequisite)
+
+Both SQLite journal constructors expose an explicit `read_only=True` mode for diagnostic readers. This mode opens the existing database through SQLite's read-only URI (`mode=ro`), enables `PRAGMA query_only=ON`, runs integrity and complete schema validation, and performs no schema initialization, migration, transaction commit, WAL-mode change, or synchronous-mode change. An empty, partial, unknown, or malformed database is rejected without being initialized or rewritten. Attempted writes through the returned connection fail at SQLite's read-only/query-only boundary.
+
+The default `read_only=False` constructor remains the write-enabled initialization path for the existing schema. It validates the complete resulting schema before committing initialization and changing persistent journal settings. It is not a migration API: schema evolution must remain an explicit, separately reviewed operation as specified above. Callers performing audits or comparisons must opt into read-only mode; they must not instantiate a write-enabled journal merely to inspect it.
+
+Regression coverage verifies byte-for-byte preservation when opening valid journals read-only, rejection without mutation for empty/partial schemas, and failure of write attempts. CI is the execution authority for these tests; passing this suite does not establish historical schema fingerprints or authorize outbox migration, reconciliation, or Docker execution.
