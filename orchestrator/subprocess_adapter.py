@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from .process_supervisor import ProcessHandle
+from .docker_endpoint import DockerDaemonEndpoint
 
 
 class SubprocessAdapterError(RuntimeError):
@@ -129,6 +130,7 @@ class PosixSubprocessLauncher:
         allowed_executables: Sequence[str],
         cwd: str,
         environment: Mapping[str, str] | None = None,
+        docker_endpoint: DockerDaemonEndpoint | None = None,
     ) -> None:
         if os.name != "posix":
             raise SubprocessAdapterError("The POSIX process adapter requires a POSIX host.")
@@ -146,9 +148,16 @@ class PosixSubprocessLauncher:
             raise ValueError("Subprocess environment values must be valid strings.")
         safe_env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
         safe_env.update(supplied)
+        if docker_endpoint is not None and not isinstance(docker_endpoint, DockerDaemonEndpoint):
+            raise TypeError("docker_endpoint must be a validated DockerDaemonEndpoint.")
         docker_host = safe_env.get("DOCKER_HOST")
         if docker_host is not None and not docker_host.startswith("unix:///"):
             raise ValueError("DOCKER_HOST must identify a local Unix socket.")
+        if docker_endpoint is not None:
+            if docker_host is not None and docker_host != docker_endpoint.docker_host:
+                raise ValueError("DOCKER_HOST differs from the trusted Docker endpoint.")
+            safe_env["DOCKER_HOST"] = docker_endpoint.docker_host
+        self.docker_endpoint = docker_endpoint
         self._allowed = frozenset(allowed_executables)
         self._cwd = str(root)
         self._environment = safe_env
