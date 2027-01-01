@@ -451,7 +451,7 @@ class DockerCreateAttemptObservationTests(unittest.TestCase):
             )
         before = partial.read_bytes()
         with self.assertRaisesRegex(
-            DockerCreateObservationError, "schema is incomplete"
+            DockerCreateObservationError, "unexpected schema objects"
         ):
             SQLiteDockerCreateObservationJournal(partial)
         self.assertEqual(partial.read_bytes(), before)
