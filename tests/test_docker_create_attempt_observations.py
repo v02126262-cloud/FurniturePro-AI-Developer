@@ -57,7 +57,7 @@ class DockerCreateAttemptObservationTests(unittest.TestCase):
         with SQLiteDockerCreateObservationJournal(
             self.observation_path, read_only=True
         ) as journal:
-            self.assertEqual(journal.list_observations(), ())
+            self.assertEqual(journal.list_observations(self.intent.attempt_id), ())
             with self.assertRaises(sqlite3.OperationalError):
                 journal.append_observation(
                     self.base, self.intent.attempt_id,
