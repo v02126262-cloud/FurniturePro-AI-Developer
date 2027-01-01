@@ -277,3 +277,12 @@ Required deterministic tests before reconsidering the gate:
 - The CLI path, if retained for non-privileged diagnostics, cannot be used as a fallback for create/start when the trusted Engine API transport is unavailable.
 
 This section records a design constraint, not an implemented mitigation. No socket inode pinning, live daemon validation, mutation transport, or Docker operation is introduced by this documentation change. Worker Fleet integration and production Docker start remain blocked.
+
+
+### Worker Fleet integration audit: current call graph
+
+A branch-level source audit checked `orchestrator/worker.py`, `orchestrator/worker_dispatcher.py`, `orchestrator/controller.py`, and `orchestrator/engine.py`. None references `execute_docker_container`, `DockerCliBackend`, `build_docker_invocation`, `execute_prepared_docker_command`, or the Docker endpoint. The Docker lifecycle remains isolated from the current Worker Fleet claim/execute path; the existence of fenced task identity and Docker sandbox helpers does not mean a worker invokes them.
+
+The lifecycle implementation itself still exposes one integrated `execute_docker_container()` flow that creates, starts, waits, collects logs, and performs cleanup. The CLI backend has separate low-level `create()` and `start()` methods, but that does not create independent durable authorization boundaries at the public lifecycle layer. The separate `docker_execution.py` wrapper supervises a prepared process command and does not provide the durable create-attempt recovery contract.
+
+This audit is a source-level call-graph check, not runtime proof. Before Worker Fleet integration, add an explicit worker-owned execution interface with durable claim/registration fencing, approval and manifest binding, create-only persistence, read-only reconciliation, and a separately authorized start transition. Until then, do not infer Docker execution capability from the existing worker or sandbox modules, and keep Docker production mutations disabled.
