@@ -47,20 +47,29 @@ class DockerCreateObservation:
 class SQLiteDockerCreateObservationJournal:
     """Append-only history separate from the immutable first-resolution table."""
 
-    def __init__(self, db_path: str | Path):
+    def __init__(self, db_path: str | Path, *, read_only: bool = False):
         if not isinstance(db_path, (str, Path)) or not str(db_path).strip():
             raise DockerCreateObservationError("An explicit observation journal path is required.")
-        self._db = sqlite3.connect(str(db_path), timeout=10, isolation_level=None)
+        if not isinstance(read_only, bool):
+            raise DockerCreateObservationError("read_only must be boolean.")
+        if read_only:
+            uri = Path(db_path).resolve().as_uri() + "?mode=ro"
+            self._db = sqlite3.connect(uri, uri=True, timeout=10, isolation_level=None)
+        else:
+            self._db = sqlite3.connect(str(db_path), timeout=10, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         try:
             self._db.execute("PRAGMA busy_timeout=10000")
             self._db.execute("PRAGMA foreign_keys=ON")
+            if read_only:
+                self._db.execute("PRAGMA query_only=ON")
             integrity_rows = self._db.execute("PRAGMA integrity_check").fetchall()
             if len(integrity_rows) != 1 or integrity_rows[0][0] != "ok":
                 raise DockerCreateObservationError(
                     "SQLite journal failed integrity_check."
                 )
-            self._db.execute("BEGIN IMMEDIATE")
+            if not read_only:
+                self._db.execute("BEGIN IMMEDIATE")
             existing = {r["name"] for r in self._db.execute(
                 "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
             )}
@@ -73,30 +82,31 @@ class SQLiteDockerCreateObservationJournal:
                 raise DockerCreateObservationError(
                     "Observation journal has unexpected schema objects."
                 )
-            self._db.execute("""
-                CREATE TABLE IF NOT EXISTS docker_create_attempt_observations (
-                    observation_id TEXT PRIMARY KEY,
-                    attempt_id TEXT NOT NULL,
-                    status TEXT NOT NULL CHECK(status IN ('matched','not_found','ambiguous')),
-                    candidate_ids_json TEXT NOT NULL,
-                    inventory_complete INTEGER NOT NULL CHECK(inventory_complete IN (0,1)),
-                    observed_daemon_id TEXT NOT NULL,
-                    observed_at INTEGER NOT NULL,
-                    source TEXT NOT NULL CHECK(source IN ('resolver','operator','reconciler')),
-                    reason TEXT NOT NULL,
-                    evidence_sha256 TEXT NOT NULL CHECK(length(evidence_sha256)=64)
-                )
-            """)
-            self._db.execute("""
-                CREATE TRIGGER IF NOT EXISTS docker_create_attempt_observations_no_update
-                BEFORE UPDATE ON docker_create_attempt_observations
-                BEGIN SELECT RAISE(ABORT, 'recovery observations are immutable'); END
-            """)
-            self._db.execute("""
-                CREATE TRIGGER IF NOT EXISTS docker_create_attempt_observations_no_delete
-                BEFORE DELETE ON docker_create_attempt_observations
-                BEGIN SELECT RAISE(ABORT, 'recovery observations are immutable'); END
-            """)
+            if not read_only:
+                self._db.execute("""
+                    CREATE TABLE IF NOT EXISTS docker_create_attempt_observations (
+                        observation_id TEXT PRIMARY KEY,
+                        attempt_id TEXT NOT NULL,
+                        status TEXT NOT NULL CHECK(status IN ('matched','not_found','ambiguous')),
+                        candidate_ids_json TEXT NOT NULL,
+                        inventory_complete INTEGER NOT NULL CHECK(inventory_complete IN (0,1)),
+                        observed_daemon_id TEXT NOT NULL,
+                        observed_at INTEGER NOT NULL,
+                        source TEXT NOT NULL CHECK(source IN ('resolver','operator','reconciler')),
+                        reason TEXT NOT NULL,
+                        evidence_sha256 TEXT NOT NULL CHECK(length(evidence_sha256)=64)
+                    )
+                """)
+                self._db.execute("""
+                    CREATE TRIGGER IF NOT EXISTS docker_create_attempt_observations_no_update
+                    BEFORE UPDATE ON docker_create_attempt_observations
+                    BEGIN SELECT RAISE(ABORT, 'recovery observations are immutable'); END
+                """)
+                self._db.execute("""
+                    CREATE TRIGGER IF NOT EXISTS docker_create_attempt_observations_no_delete
+                    BEFORE DELETE ON docker_create_attempt_observations
+                    BEGIN SELECT RAISE(ABORT, 'recovery observations are immutable'); END
+                """)
             actual = {r["name"] for r in self._db.execute(
                 "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
             )}
@@ -160,19 +170,20 @@ class SQLiteDockerCreateObservationJournal:
                     raise DockerCreateObservationError(
                         f"Observation journal trigger definition is invalid: {name}."
                     )
-            self._db.commit()
-            # Change persistent journal mode only after the complete schema has
-            # passed validation and its initialization transaction has committed.
-            deadline = time.monotonic() + 10
-            while True:
-                try:
-                    self._db.execute("PRAGMA journal_mode=WAL")
-                    break
-                except sqlite3.OperationalError as exc:
-                    if not any(x in str(exc).lower() for x in ("locked", "busy")) or time.monotonic() >= deadline:
-                        raise
-                    time.sleep(0.025)
-            self._db.execute("PRAGMA synchronous=FULL")
+            if not read_only:
+                self._db.commit()
+                # Change persistent journal mode only after the complete schema has
+                # passed validation and its initialization transaction has committed.
+                deadline = time.monotonic() + 10
+                while True:
+                    try:
+                        self._db.execute("PRAGMA journal_mode=WAL")
+                        break
+                    except sqlite3.OperationalError as exc:
+                        if not any(x in str(exc).lower() for x in ("locked", "busy")) or time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.025)
+                self._db.execute("PRAGMA synchronous=FULL")
         except Exception:
             if self._db.in_transaction:
                 self._db.rollback()
