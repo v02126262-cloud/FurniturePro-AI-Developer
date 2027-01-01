@@ -61,20 +61,29 @@ def docker_create_attempt_label(attempt_id: str) -> str:
 class SQLiteDockerCreateAttemptJournal:
     """Append-only intent/resolution records with idempotent, exact replay."""
 
-    def __init__(self, db_path: str | Path):
+    def __init__(self, db_path: str | Path, *, read_only: bool = False):
         if not isinstance(db_path, (str, Path)) or not str(db_path).strip():
             raise DockerCreateAttemptError("An explicit journal database path is required.")
-        self._db = sqlite3.connect(str(db_path), timeout=10, isolation_level=None)
+        if not isinstance(read_only, bool):
+            raise DockerCreateAttemptError("read_only must be boolean.")
+        if read_only:
+            uri = Path(db_path).resolve().as_uri() + "?mode=ro"
+            self._db = sqlite3.connect(uri, uri=True, timeout=10, isolation_level=None)
+        else:
+            self._db = sqlite3.connect(str(db_path), timeout=10, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         try:
             self._db.execute("PRAGMA busy_timeout=10000")
             self._db.execute("PRAGMA foreign_keys=ON")
+            if read_only:
+                self._db.execute("PRAGMA query_only=ON")
             integrity_rows = self._db.execute("PRAGMA integrity_check").fetchall()
             if len(integrity_rows) != 1 or integrity_rows[0][0] != "ok":
                 raise DockerCreateAttemptError(
                     "SQLite journal failed integrity_check."
                 )
-            self._db.execute("BEGIN IMMEDIATE")
+            if not read_only:
+                self._db.execute("BEGIN IMMEDIATE")
             existing = {r["name"] for r in self._db.execute(
                 "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
             )}
@@ -84,50 +93,51 @@ class SQLiteDockerCreateAttemptJournal:
                         "docker_create_attempt_resolutions_no_delete"}
             if existing and not expected.issubset(existing):
                 raise DockerCreateAttemptError("Existing create-attempt journal schema is incomplete.")
-            self._db.execute("""
-                CREATE TABLE IF NOT EXISTS docker_create_attempts (
-                    attempt_id TEXT PRIMARY KEY,
-                    daemon_id TEXT NOT NULL,
-                    execution_id TEXT NOT NULL,
-                    task_id TEXT NOT NULL,
-                    worker_id TEXT NOT NULL,
-                    lease_generation INTEGER NOT NULL CHECK(lease_generation >= 1),
-                    worker_registration_generation INTEGER NOT NULL CHECK(worker_registration_generation >= 1),
-                    invocation_fingerprint TEXT NOT NULL,
-                    created_at INTEGER NOT NULL
-                )
-            """)
-            self._db.execute("""
-                CREATE TABLE IF NOT EXISTS docker_create_attempt_resolutions (
-                    attempt_id TEXT PRIMARY KEY REFERENCES docker_create_attempts(attempt_id),
-                    status TEXT NOT NULL CHECK(status IN ('matched','not_found','ambiguous')),
-                    container_id TEXT,
-                    candidate_ids_json TEXT NOT NULL,
-                    inventory_complete INTEGER NOT NULL CHECK(inventory_complete IN (0,1)),
-                    observed_daemon_id TEXT NOT NULL,
-                    resolved_at INTEGER NOT NULL
-                )
-            """)
-            self._db.execute("""
-                CREATE TRIGGER IF NOT EXISTS docker_create_attempts_no_update
-                BEFORE UPDATE ON docker_create_attempts
-                BEGIN SELECT RAISE(ABORT, 'create attempt intents are immutable'); END
-            """)
-            self._db.execute("""
-                CREATE TRIGGER IF NOT EXISTS docker_create_attempts_no_delete
-                BEFORE DELETE ON docker_create_attempts
-                BEGIN SELECT RAISE(ABORT, 'create attempt intents are immutable'); END
-            """)
-            self._db.execute("""
-                CREATE TRIGGER IF NOT EXISTS docker_create_attempt_resolutions_no_update
-                BEFORE UPDATE ON docker_create_attempt_resolutions
-                BEGIN SELECT RAISE(ABORT, 'create attempt resolutions are immutable'); END
-            """)
-            self._db.execute("""
-                CREATE TRIGGER IF NOT EXISTS docker_create_attempt_resolutions_no_delete
-                BEFORE DELETE ON docker_create_attempt_resolutions
-                BEGIN SELECT RAISE(ABORT, 'create attempt resolutions are immutable'); END
-            """)
+            if not read_only:
+                self._db.execute("""
+                    CREATE TABLE IF NOT EXISTS docker_create_attempts (
+                        attempt_id TEXT PRIMARY KEY,
+                        daemon_id TEXT NOT NULL,
+                        execution_id TEXT NOT NULL,
+                        task_id TEXT NOT NULL,
+                        worker_id TEXT NOT NULL,
+                        lease_generation INTEGER NOT NULL CHECK(lease_generation >= 1),
+                        worker_registration_generation INTEGER NOT NULL CHECK(worker_registration_generation >= 1),
+                        invocation_fingerprint TEXT NOT NULL,
+                        created_at INTEGER NOT NULL
+                    )
+                """)
+                self._db.execute("""
+                    CREATE TABLE IF NOT EXISTS docker_create_attempt_resolutions (
+                        attempt_id TEXT PRIMARY KEY REFERENCES docker_create_attempts(attempt_id),
+                        status TEXT NOT NULL CHECK(status IN ('matched','not_found','ambiguous')),
+                        container_id TEXT,
+                        candidate_ids_json TEXT NOT NULL,
+                        inventory_complete INTEGER NOT NULL CHECK(inventory_complete IN (0,1)),
+                        observed_daemon_id TEXT NOT NULL,
+                        resolved_at INTEGER NOT NULL
+                    )
+                """)
+                self._db.execute("""
+                    CREATE TRIGGER IF NOT EXISTS docker_create_attempts_no_update
+                    BEFORE UPDATE ON docker_create_attempts
+                    BEGIN SELECT RAISE(ABORT, 'create attempt intents are immutable'); END
+                """)
+                self._db.execute("""
+                    CREATE TRIGGER IF NOT EXISTS docker_create_attempts_no_delete
+                    BEFORE DELETE ON docker_create_attempts
+                    BEGIN SELECT RAISE(ABORT, 'create attempt intents are immutable'); END
+                """)
+                self._db.execute("""
+                    CREATE TRIGGER IF NOT EXISTS docker_create_attempt_resolutions_no_update
+                    BEFORE UPDATE ON docker_create_attempt_resolutions
+                    BEGIN SELECT RAISE(ABORT, 'create attempt resolutions are immutable'); END
+                """)
+                self._db.execute("""
+                    CREATE TRIGGER IF NOT EXISTS docker_create_attempt_resolutions_no_delete
+                    BEFORE DELETE ON docker_create_attempt_resolutions
+                    BEGIN SELECT RAISE(ABORT, 'create attempt resolutions are immutable'); END
+                """)
             actual = {r["name"] for r in self._db.execute(
                 "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
             )}
@@ -209,19 +219,20 @@ class SQLiteDockerCreateAttemptJournal:
                     raise DockerCreateAttemptError(
                         f"Create-attempt journal trigger definition is invalid: {name}."
                     )
-            self._db.commit()
-            # Change persistent journal mode only after the complete schema has
-            # passed validation and its initialization transaction has committed.
-            deadline = time.monotonic() + 10
-            while True:
-                try:
-                    self._db.execute("PRAGMA journal_mode=WAL")
-                    break
-                except sqlite3.OperationalError as exc:
-                    if not any(x in str(exc).lower() for x in ("locked", "busy")) or time.monotonic() >= deadline:
-                        raise
-                    time.sleep(0.025)
-            self._db.execute("PRAGMA synchronous=FULL")
+            if not read_only:
+                self._db.commit()
+                # Change persistent journal mode only after the complete schema has
+                # passed validation and its initialization transaction has committed.
+                deadline = time.monotonic() + 10
+                while True:
+                    try:
+                        self._db.execute("PRAGMA journal_mode=WAL")
+                        break
+                    except sqlite3.OperationalError as exc:
+                        if not any(x in str(exc).lower() for x in ("locked", "busy")) or time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.025)
+                self._db.execute("PRAGMA synchronous=FULL")
         except Exception:
             if self._db.in_transaction:
                 self._db.rollback()
