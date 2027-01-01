@@ -24,7 +24,7 @@ class DockerDaemonEndpoint:
         path = self.socket_path
         if os.name != "posix":
             raise DockerDaemonEndpointError("Docker Unix-socket endpoints require a POSIX host.")
-        if not isinstance(path, str) or not path.startswith("/") or "\x00" in path:
+        if not isinstance(path, str) or not path.startswith("/") or path.startswith("//") or "\x00" in path:
             raise DockerDaemonEndpointError("Docker socket path must be an absolute valid path.")
         pure = PurePosixPath(path)
         if str(pure) != path or ".." in pure.parts or "." in pure.parts:
