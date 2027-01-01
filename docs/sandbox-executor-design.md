@@ -352,3 +352,21 @@ Derived state is a deterministic projection over immutable intent, event history
 A process crash after daemon acceptance but before event commit leaves only the durable intent; recovery must discover the exact attempt read-only. If a delayed response arrives after reconciliation has already recorded a different observation, append both observations and derive a blocked state. Never rewrite a prior immutable resolution or event to make the history look consistent. If SQLite is busy, corrupt, unavailable, or schema migration is incomplete, no Docker mutation is allowed.
 
 The event projection must be tested against permutations and crash points, not only happy-path calls: duplicate exact event; event ID collision; two distinct valid IDs for one attempt; response after `not_found`; response after `matched`; daemon swap; incomplete inventory; process exit after daemon success and before commit; process exit after event commit; and replay after restart. Each test must assert deterministic state and zero start/stop/remove calls. The event ledger is evidence storage only and cannot solve the daemon-acceptance lease race described above.
+
+
+### Supplemental journal boundary: cross-database correlation is diagnostic only
+
+A follow-up audit of `SQLiteDockerCreateAttemptJournal`, `SQLiteDockerCreateObservationJournal`, and `audit_docker_recovery_journals()` confirms that the supplemental observation journal is a separate SQLite database with its own connection, schema, WAL, and transaction. Its append operation checks that the base intent exists, but that check and the observation insert are not one atomic transaction. The audit opens independent read snapshots and deliberately emits `cross_database_snapshot_inconclusive`; it cannot establish a single point-in-time view across both files. A matching `attempt_id` is not a stable event correlation, and the base resolution has no observation/event reference.
+
+Consequences:
+
+- The supplemental observation journal is useful for immutable diagnostic history, but it is not the create-outcome ledger and cannot be treated as an atomic extension of the base journal.
+- An observation can be committed while a related base-journal write is absent, delayed, or independently changed. Conversely, a base resolution can exist without a correlated observation.
+- An auditor may report orphan records, corrupt evidence, timestamps before intent, and missing semantic correlation. Even a clean audit must retain the cross-database-inconclusive finding; it must not return a green consistency verdict.
+- Independent read transactions do not create a cross-database snapshot, and a caller's exclusive use of two connection objects does not prevent another process from writing either file.
+
+The create-outcome implementation must therefore use one authoritative SQLite database and one transaction boundary for intent, create-response events, and reconciliation events. The preferred path is a versioned migration of the existing base journal: preserve its current intent and resolution rows, add a versioned append-only event table with a foreign key to the intent table, install immutable triggers, validate the exact complete schema, and commit the migration atomically. Do not attach the supplemental database and do not rely on best-effort dual writes or a post-hoc cross-database audit as a substitute for atomicity.
+
+Before the migration is accepted, tests must cover: migration from every supported historical base-journal schema; rollback when any DDL, copy, validation, or trigger creation step fails; preservation of all existing rows; exact schema/fingerprint validation after migration; foreign-key enforcement; event append and projection in one transaction; crash/rollback before commit; restart/readback after commit; and rejection of the old schema in writable mode until migration succeeds. If the supplemental journal remains for diagnostics, its records must be explicitly classified as non-authoritative and must never override the authoritative event stream.
+
+This section narrows the earlier event-ledger proposal: its event table belongs in the existing authoritative create-attempt database, not in the separate supplemental observations database. No migration, event table, or runtime behavior is implemented by this documentation change.
