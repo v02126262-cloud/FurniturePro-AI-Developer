@@ -6,6 +6,7 @@ container. Callers must still pin and re-check the Docker daemon identity.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -60,25 +61,29 @@ def docker_create_attempt_label(attempt_id: str) -> str:
 class SQLiteDockerCreateAttemptJournal:
     """Append-only intent/resolution records with idempotent, exact replay."""
 
-    def __init__(self, db_path: str | Path):
+    def __init__(self, db_path: str | Path, *, read_only: bool = False):
         if not isinstance(db_path, (str, Path)) or not str(db_path).strip():
             raise DockerCreateAttemptError("An explicit journal database path is required.")
-        self._db = sqlite3.connect(str(db_path), timeout=10, isolation_level=None)
+        if not isinstance(read_only, bool):
+            raise DockerCreateAttemptError("read_only must be boolean.")
+        if read_only:
+            uri = Path(db_path).resolve().as_uri() + "?mode=ro"
+            self._db = sqlite3.connect(uri, uri=True, timeout=10, isolation_level=None)
+        else:
+            self._db = sqlite3.connect(str(db_path), timeout=10, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         try:
             self._db.execute("PRAGMA busy_timeout=10000")
             self._db.execute("PRAGMA foreign_keys=ON")
-            deadline = time.monotonic() + 10
-            while True:
-                try:
-                    self._db.execute("PRAGMA journal_mode=WAL")
-                    break
-                except sqlite3.OperationalError as exc:
-                    if not any(x in str(exc).lower() for x in ("locked", "busy")) or time.monotonic() >= deadline:
-                        raise
-                    time.sleep(0.025)
-            self._db.execute("PRAGMA synchronous=FULL")
-            self._db.execute("BEGIN IMMEDIATE")
+            if read_only:
+                self._db.execute("PRAGMA query_only=ON")
+            integrity_rows = self._db.execute("PRAGMA integrity_check").fetchall()
+            if len(integrity_rows) != 1 or integrity_rows[0][0] != "ok":
+                raise DockerCreateAttemptError(
+                    "SQLite journal failed integrity_check."
+                )
+            if not read_only:
+                self._db.execute("BEGIN IMMEDIATE")
             existing = {r["name"] for r in self._db.execute(
                 "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
             )}
@@ -88,56 +93,146 @@ class SQLiteDockerCreateAttemptJournal:
                         "docker_create_attempt_resolutions_no_delete"}
             if existing and not expected.issubset(existing):
                 raise DockerCreateAttemptError("Existing create-attempt journal schema is incomplete.")
-            self._db.execute("""
-                CREATE TABLE IF NOT EXISTS docker_create_attempts (
-                    attempt_id TEXT PRIMARY KEY,
-                    daemon_id TEXT NOT NULL,
-                    execution_id TEXT NOT NULL,
-                    task_id TEXT NOT NULL,
-                    worker_id TEXT NOT NULL,
-                    lease_generation INTEGER NOT NULL CHECK(lease_generation >= 1),
-                    worker_registration_generation INTEGER NOT NULL CHECK(worker_registration_generation >= 1),
-                    invocation_fingerprint TEXT NOT NULL,
-                    created_at INTEGER NOT NULL
-                )
-            """)
-            self._db.execute("""
-                CREATE TABLE IF NOT EXISTS docker_create_attempt_resolutions (
-                    attempt_id TEXT PRIMARY KEY REFERENCES docker_create_attempts(attempt_id),
-                    status TEXT NOT NULL CHECK(status IN ('matched','not_found','ambiguous')),
-                    container_id TEXT,
-                    candidate_ids_json TEXT NOT NULL,
-                    inventory_complete INTEGER NOT NULL CHECK(inventory_complete IN (0,1)),
-                    observed_daemon_id TEXT NOT NULL,
-                    resolved_at INTEGER NOT NULL
-                )
-            """)
-            self._db.execute("""
-                CREATE TRIGGER IF NOT EXISTS docker_create_attempts_no_update
-                BEFORE UPDATE ON docker_create_attempts
-                BEGIN SELECT RAISE(ABORT, 'create attempt intents are immutable'); END
-            """)
-            self._db.execute("""
-                CREATE TRIGGER IF NOT EXISTS docker_create_attempts_no_delete
-                BEFORE DELETE ON docker_create_attempts
-                BEGIN SELECT RAISE(ABORT, 'create attempt intents are immutable'); END
-            """)
-            self._db.execute("""
-                CREATE TRIGGER IF NOT EXISTS docker_create_attempt_resolutions_no_update
-                BEFORE UPDATE ON docker_create_attempt_resolutions
-                BEGIN SELECT RAISE(ABORT, 'create attempt resolutions are immutable'); END
-            """)
-            self._db.execute("""
-                CREATE TRIGGER IF NOT EXISTS docker_create_attempt_resolutions_no_delete
-                BEFORE DELETE ON docker_create_attempt_resolutions
-                BEGIN SELECT RAISE(ABORT, 'create attempt resolutions are immutable'); END
-            """)
+            if not read_only:
+                self._db.execute("""
+                    CREATE TABLE IF NOT EXISTS docker_create_attempts (
+                        attempt_id TEXT PRIMARY KEY,
+                        daemon_id TEXT NOT NULL,
+                        execution_id TEXT NOT NULL,
+                        task_id TEXT NOT NULL,
+                        worker_id TEXT NOT NULL,
+                        lease_generation INTEGER NOT NULL CHECK(lease_generation >= 1),
+                        worker_registration_generation INTEGER NOT NULL CHECK(worker_registration_generation >= 1),
+                        invocation_fingerprint TEXT NOT NULL,
+                        created_at INTEGER NOT NULL
+                    )
+                """)
+                self._db.execute("""
+                    CREATE TABLE IF NOT EXISTS docker_create_attempt_resolutions (
+                        attempt_id TEXT PRIMARY KEY REFERENCES docker_create_attempts(attempt_id),
+                        status TEXT NOT NULL CHECK(status IN ('matched','not_found','ambiguous')),
+                        container_id TEXT,
+                        candidate_ids_json TEXT NOT NULL,
+                        inventory_complete INTEGER NOT NULL CHECK(inventory_complete IN (0,1)),
+                        observed_daemon_id TEXT NOT NULL,
+                        resolved_at INTEGER NOT NULL
+                    )
+                """)
+                self._db.execute("""
+                    CREATE TRIGGER IF NOT EXISTS docker_create_attempts_no_update
+                    BEFORE UPDATE ON docker_create_attempts
+                    BEGIN SELECT RAISE(ABORT, 'create attempt intents are immutable'); END
+                """)
+                self._db.execute("""
+                    CREATE TRIGGER IF NOT EXISTS docker_create_attempts_no_delete
+                    BEFORE DELETE ON docker_create_attempts
+                    BEGIN SELECT RAISE(ABORT, 'create attempt intents are immutable'); END
+                """)
+                self._db.execute("""
+                    CREATE TRIGGER IF NOT EXISTS docker_create_attempt_resolutions_no_update
+                    BEFORE UPDATE ON docker_create_attempt_resolutions
+                    BEGIN SELECT RAISE(ABORT, 'create attempt resolutions are immutable'); END
+                """)
+                self._db.execute("""
+                    CREATE TRIGGER IF NOT EXISTS docker_create_attempt_resolutions_no_delete
+                    BEFORE DELETE ON docker_create_attempt_resolutions
+                    BEGIN SELECT RAISE(ABORT, 'create attempt resolutions are immutable'); END
+                """)
             actual = {r["name"] for r in self._db.execute(
                 "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
             )}
             if actual != expected:
                 raise DockerCreateAttemptError("Create-attempt journal has unexpected schema objects.")
-            self._db.commit()
+            expected_columns = {
+                "docker_create_attempts": (
+                    ("attempt_id", "TEXT", 0, 1),
+                    ("daemon_id", "TEXT", 1, 0),
+                    ("execution_id", "TEXT", 1, 0),
+                    ("task_id", "TEXT", 1, 0),
+                    ("worker_id", "TEXT", 1, 0),
+                    ("lease_generation", "INTEGER", 1, 0),
+                    ("worker_registration_generation", "INTEGER", 1, 0),
+                    ("invocation_fingerprint", "TEXT", 1, 0),
+                    ("created_at", "INTEGER", 1, 0),
+                ),
+                "docker_create_attempt_resolutions": (
+                    ("attempt_id", "TEXT", 0, 1),
+                    ("status", "TEXT", 1, 0),
+                    ("container_id", "TEXT", 0, 0),
+                    ("candidate_ids_json", "TEXT", 1, 0),
+                    ("inventory_complete", "INTEGER", 1, 0),
+                    ("observed_daemon_id", "TEXT", 1, 0),
+                    ("resolved_at", "INTEGER", 1, 0),
+                ),
+            }
+            for table, expected_shape in expected_columns.items():
+                actual_shape = tuple(
+                    (row["name"], row["type"].upper(), row["notnull"], row["pk"])
+                    for row in self._db.execute(f"PRAGMA table_info({table})")
+                )
+                if actual_shape != expected_shape:
+                    raise DockerCreateAttemptError(
+                        f"Create-attempt journal table definition is invalid: {table}."
+                    )
+            required_table_fragments = {
+                "docker_create_attempts": (
+                    "check(lease_generation >= 1)",
+                    "check(worker_registration_generation >= 1)",
+                ),
+                "docker_create_attempt_resolutions": (
+                    "references docker_create_attempts(attempt_id)",
+                    "check(status in ('matched','not_found','ambiguous'))",
+                    "check(inventory_complete in (0,1))",
+                ),
+            }
+            table_sql = {r["name"]: r["sql"] for r in self._db.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type='table'"
+            )}
+            for name, fragments in required_table_fragments.items():
+                sql = " ".join((table_sql.get(name) or "").lower().split())
+                if any(fragment not in sql for fragment in fragments):
+                    raise DockerCreateAttemptError(
+                        f"Create-attempt journal constraints are invalid: {name}."
+                    )
+            foreign_keys = tuple(
+                (row["table"], row["from"], row["to"])
+                for row in self._db.execute(
+                    "PRAGMA foreign_key_list(docker_create_attempt_resolutions)"
+                )
+            )
+            if foreign_keys != (("docker_create_attempts", "attempt_id", "attempt_id"),):
+                raise DockerCreateAttemptError(
+                    "Create-attempt resolution foreign key definition is invalid."
+                )
+            required_trigger_fragments = {
+                "docker_create_attempts_no_update": ("before update on docker_create_attempts", "raise(abort, 'create attempt intents are immutable')"),
+                "docker_create_attempts_no_delete": ("before delete on docker_create_attempts", "raise(abort, 'create attempt intents are immutable')"),
+                "docker_create_attempt_resolutions_no_update": ("before update on docker_create_attempt_resolutions", "raise(abort, 'create attempt resolutions are immutable')"),
+                "docker_create_attempt_resolutions_no_delete": ("before delete on docker_create_attempt_resolutions", "raise(abort, 'create attempt resolutions are immutable')"),
+            }
+            trigger_sql = {r["name"]: r["sql"] for r in self._db.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type='trigger'"
+            )}
+            for name, fragments in required_trigger_fragments.items():
+                sql = " ".join((trigger_sql.get(name) or "").lower().split())
+                if any(fragment not in sql for fragment in fragments):
+                    raise DockerCreateAttemptError(
+                        f"Create-attempt journal trigger definition is invalid: {name}."
+                    )
+            if not read_only:
+                self._db.commit()
+                # Change persistent journal mode only after the complete schema has
+                # passed validation and its initialization transaction has committed.
+                deadline = time.monotonic() + 10
+                while True:
+                    try:
+                        self._db.execute("PRAGMA journal_mode=WAL")
+                        break
+                    except sqlite3.OperationalError as exc:
+                        if not any(x in str(exc).lower() for x in ("locked", "busy")) or time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.025)
+                self._db.execute("PRAGMA synchronous=FULL")
         except Exception:
             if self._db.in_transaction:
                 self._db.rollback()
@@ -212,8 +307,12 @@ class SQLiteDockerCreateAttemptJournal:
             raise DockerCreateAttemptError("Duplicate candidate IDs make inventory ambiguous.")
         if not isinstance(inventory_complete, bool) or not isinstance(force_ambiguous, bool):
             raise DockerCreateAttemptError("Inventory and ambiguity evidence flags must be boolean.")
-        if not isinstance(observed_daemon_id, str) or not observed_daemon_id.strip():
-            raise DockerCreateAttemptError("Observed daemon identity is required.")
+        if (
+            not isinstance(observed_daemon_id, str)
+            or not observed_daemon_id.strip()
+            or len(observed_daemon_id) > 256
+        ):
+            raise DockerCreateAttemptError("Observed daemon identity must be non-empty and at most 256 characters.")
         if isinstance(resolved_at, bool) or not isinstance(resolved_at, int) or not 0 <= resolved_at <= _MAX_SQLITE_INTEGER:
             raise DockerCreateAttemptError("resolved_at must be a non-negative SQLite INTEGER.")
         try:
@@ -223,6 +322,12 @@ class SQLiteDockerCreateAttemptJournal:
             ).fetchone()
             if intent is None:
                 raise DockerCreateAttemptError("Create intent must be persisted before resolution.")
+            if resolved_at < self._db.execute(
+                "SELECT created_at FROM docker_create_attempts WHERE attempt_id=?", (attempt_id,)
+            ).fetchone()["created_at"]:
+                raise DockerCreateAttemptError(
+                    "Resolution time must not precede the persisted create intent."
+                )
             same_daemon = intent["daemon_id"] == observed_daemon_id
             if force_ambiguous or not inventory_complete or not same_daemon or len(candidate_ids) > 1:
                 status, container_id = "ambiguous", None
@@ -244,13 +349,13 @@ class SQLiteDockerCreateAttemptJournal:
                 requested_evidence = values[:-1]
                 if existing_evidence != requested_evidence:
                     raise DockerCreateAttemptError("Attempt already has a different immutable resolution.")
+                # Validate the persisted row even on the idempotent replay path;
+                # a matching subset of fields must not bypass readback validation.
+                persisted = self.get_resolution(attempt_id)
+                if persisted is None:
+                    raise DockerCreateAttemptError("Persisted resolution disappeared during replay.")
                 self._db.commit()
-                return DockerCreateResolution(
-                    existing["attempt_id"], existing["status"], existing["container_id"],
-                    tuple(json.loads(existing["candidate_ids_json"])),
-                    bool(existing["inventory_complete"]), existing["observed_daemon_id"],
-                    existing["resolved_at"],
-                )
+                return persisted
             self._db.execute("""
                 INSERT INTO docker_create_attempt_resolutions
                 (attempt_id,status,container_id,candidate_ids_json,inventory_complete,
@@ -294,14 +399,87 @@ class SQLiteDockerCreateAttemptJournal:
             ids = json.loads(row["candidate_ids_json"])
         except (TypeError, ValueError) as exc:
             raise DockerCreateAttemptError("Persisted candidate inventory is malformed.") from exc
-        if not isinstance(ids, list) or any(not isinstance(cid, str) or not _CONTAINER_ID.fullmatch(cid) for cid in ids):
+        if not isinstance(ids, list) or len(ids) > 100 or any(
+            not isinstance(cid, str) or not _CONTAINER_ID.fullmatch(cid) for cid in ids
+        ):
             raise DockerCreateAttemptError("Persisted candidate inventory is invalid.")
-        if row["status"] not in ("matched", "not_found", "ambiguous"):
+        if len(set(ids)) != len(ids):
+            raise DockerCreateAttemptError("Persisted candidate inventory contains duplicates.")
+        status = row["status"]
+        if not isinstance(status, str) or status not in ("matched", "not_found", "ambiguous"):
             raise DockerCreateAttemptError("Persisted resolution status is invalid.")
+        complete_raw = row["inventory_complete"]
+        if isinstance(complete_raw, bool) or not isinstance(complete_raw, int) or complete_raw not in (0, 1):
+            raise DockerCreateAttemptError("Persisted inventory-completeness flag is invalid.")
+        observed_daemon_id = row["observed_daemon_id"]
+        if not isinstance(observed_daemon_id, str) or not observed_daemon_id.strip() or len(observed_daemon_id) > 256:
+            raise DockerCreateAttemptError("Persisted observed daemon identity is invalid.")
+        resolved_at = row["resolved_at"]
+        if isinstance(resolved_at, bool) or not isinstance(resolved_at, int) or not 0 <= resolved_at <= _MAX_SQLITE_INTEGER:
+            raise DockerCreateAttemptError("Persisted resolution timestamp is invalid.")
+        container_id = row["container_id"]
+        if container_id is not None and (
+            not isinstance(container_id, str) or not _CONTAINER_ID.fullmatch(container_id)
+        ):
+            raise DockerCreateAttemptError("Persisted container ID is invalid.")
+        intent = self.get_intent(attempt_id)
+        if intent is None or resolved_at < intent.created_at:
+            raise DockerCreateAttemptError("Persisted resolution predates its create intent.")
+        complete = complete_raw == 1
+        same_daemon = observed_daemon_id == intent.daemon_id
+        if status == "matched" and not (
+            complete and same_daemon and len(ids) == 1 and container_id == ids[0]
+        ):
+            raise DockerCreateAttemptError("Persisted matched resolution has inconsistent evidence.")
+        if status == "not_found" and not (
+            complete and same_daemon and not ids and container_id is None
+        ):
+            raise DockerCreateAttemptError("Persisted not-found resolution has inconsistent evidence.")
+        if status == "ambiguous" and container_id is not None:
+            raise DockerCreateAttemptError("Persisted ambiguous resolution cannot authorize a container ID.")
         return DockerCreateResolution(
             row["attempt_id"], row["status"], row["container_id"], tuple(ids),
-            bool(row["inventory_complete"]), row["observed_daemon_id"], row["resolved_at"],
+            bool(row["inventory_complete"]), observed_daemon_id, resolved_at,
         )
+
+    def list_intent_ids_for_audit(self) -> tuple[object, ...]:
+        """Return persisted intent keys for a diagnostic audit.
+
+        Rows remain subject to get_intent() validation; this method deliberately
+        preserves malformed SQLite values so the auditor can report corruption.
+        """
+        rows = self._db.execute(
+            "SELECT attempt_id FROM docker_create_attempts ORDER BY attempt_id"
+        ).fetchall()
+        return tuple(row["attempt_id"] for row in rows)
+
+    def list_resolution_ids_for_audit(self) -> tuple[object, ...]:
+        """Return persisted resolution keys for a diagnostic audit."""
+        rows = self._db.execute(
+            "SELECT attempt_id FROM docker_create_attempt_resolutions ORDER BY attempt_id"
+        ).fetchall()
+        return tuple(row["attempt_id"] for row in rows)
+
+    @contextmanager
+    def audit_snapshot(self):
+        """Own a read-only transaction for one diagnostic snapshot."""
+        if self._db.in_transaction:
+            raise RuntimeError("recovery journal audit requires idle SQLite connections")
+        previous_query_only = self._db.execute("PRAGMA query_only").fetchone()[0]
+        transaction_started = False
+        try:
+            self._db.execute("PRAGMA query_only=ON")
+            self._db.execute("BEGIN")
+            transaction_started = True
+            yield
+        finally:
+            try:
+                if transaction_started and self._db.in_transaction:
+                    self._db.rollback()
+            finally:
+                self._db.execute(
+                    f"PRAGMA query_only={int(bool(previous_query_only))}"
+                )
 
     def close(self) -> None:
         self._db.close()

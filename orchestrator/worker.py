@@ -420,10 +420,40 @@ def run_registered_worker_loop(
         SQLiteWorkerFleet, WorkerFleetError, _FleetHeartbeatThread,
     )
 
+    if not isinstance(queue, SQLiteTaskQueue):
+        raise WorkerError("An explicit SQLiteTaskQueue is required.")
+    if not isinstance(store, SQLiteRunStore):
+        raise WorkerError("An explicit SQLiteRunStore is required.")
+    if not isinstance(approvals, SQLiteApprovalLedger):
+        raise WorkerError("An explicit SQLiteApprovalLedger is required.")
     if not isinstance(fleet, SQLiteWorkerFleet):
         raise WorkerError("An explicit SQLiteWorkerFleet is required.")
-    if Path(fleet.db_path).expanduser().resolve() != Path(queue.db_path).expanduser().resolve():
-        raise WorkerError("Worker Fleet registry and task queue must share one SQLite database for atomic generation fencing.")
+
+    # All worker coordination state must share one durable, file-backed SQLite database.
+    # SQLite's ":memory:" and empty-filename modes create a separate database
+    # per connection, even when their Path.resolve() values compare equal.
+    raw_database_paths = {
+        "queue": str(queue.db_path).strip(),
+        "run store": str(store.db_path).strip(),
+        "approval ledger": str(approvals.db_path).strip(),
+        "worker fleet": str(fleet.db_path).strip(),
+    }
+    if any(not value or value == ":memory:" for value in raw_database_paths.values()):
+        raise WorkerError(
+            "Queue, run store, approval ledger, and worker fleet require one "
+            "durable file-backed SQLite database; empty and :memory: paths are unsupported."
+        )
+    # Compare resolved paths before registering presence or starting heartbeat.
+    database_paths = {
+        name: Path(value).expanduser().resolve()
+        for name, value in raw_database_paths.items()
+    }
+    if len(set(database_paths.values())) != 1:
+        details = ", ".join(f"{name}={path}" for name, path in database_paths.items())
+        raise WorkerError(
+            "Queue, run store, approval ledger, and worker fleet must share one "
+            f"SQLite database for worker coordination ({details})."
+        )
     registration = None
     heartbeat = None
     try:

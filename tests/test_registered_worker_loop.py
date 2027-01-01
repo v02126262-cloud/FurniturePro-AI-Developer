@@ -68,6 +68,52 @@ class RegisteredWorkerLoopTests(unittest.TestCase):
         finally:
             other_fleet.close()
 
+    def test_registered_loop_rejects_memory_sqlite_paths_before_registration(self):
+        database_path = ":memory:"
+        queue = SQLiteTaskQueue(database_path)
+        store = SQLiteRunStore(database_path)
+        approvals = SQLiteApprovalLedger(database_path)
+        fleet = SQLiteWorkerFleet(database_path, stale_after_seconds=30)
+        try:
+            with self.assertRaisesRegex(WorkerError, "durable file-backed SQLite database"):
+                run_registered_worker_loop(
+                    "worker-nondurable-db", NeverCalledGateway(),
+                    queue, store, approvals, fleet, max_iterations=1,
+                )
+            self.assertEqual(fleet.list_workers(), ())
+        finally:
+            fleet.close()
+            approvals.close()
+            store.close()
+            queue.close()
+
+    def test_registered_loop_rejects_separate_run_store_before_registration(self):
+        other_db = str(Path(self.temp.name) / "separate-store.sqlite3")
+        other_store = SQLiteRunStore(other_db)
+        try:
+            with self.assertRaisesRegex(WorkerError, "run store"):
+                run_registered_worker_loop(
+                    "worker-separate-store", NeverCalledGateway(), self.queue,
+                    other_store, self.approvals, self.fleet, max_iterations=1,
+                )
+            self.assertEqual(self.fleet.list_workers(), ())
+        finally:
+            other_store.close()
+
+    def test_registered_loop_rejects_separate_approval_ledger_before_registration(self):
+        other_db = str(Path(self.temp.name) / "separate-approvals.sqlite3")
+        other_approvals = SQLiteApprovalLedger(other_db)
+        try:
+            with self.assertRaisesRegex(WorkerError, "approval ledger"):
+                run_registered_worker_loop(
+                    "worker-separate-approvals", NeverCalledGateway(),
+                    self.queue, self.store, other_approvals, self.fleet,
+                    max_iterations=1,
+                )
+            self.assertEqual(self.fleet.list_workers(), ())
+        finally:
+            other_approvals.close()
+
     def test_registered_loop_passes_generation_guard_into_active_iteration(self):
         from orchestrator.worker import run_one_iteration
         observed = []

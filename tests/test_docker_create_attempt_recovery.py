@@ -195,6 +195,26 @@ class DockerCreateAttemptRecoveryTests(unittest.TestCase):
             self.assertEqual(result.status, "ambiguous")
             self.assertIsNone(result.container_id)
 
+    def test_non_created_attempt_matches_are_ambiguous(self):
+        # A unique attempt label is insufficient: only Docker's initial
+        # created state can establish a create-only recovery match.
+        for state in ("running", "exited", "paused"):
+            with self.subTest(state=state):
+                with tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "attempt.sqlite"
+                    summary = dict(self.summary, State=state)
+                    inspected = dict(self.inspect, State={"Status": state})
+                    with SQLiteDockerCreateAttemptJournal(path) as journal:
+                        journal.record_intent(self.intent)
+                        result = resolve_docker_create_attempt(
+                            self.make_probe([summary], {self.container_id: inspected}),
+                            journal, self.attempt_id, expected_daemon_id="daemon-A",
+                            now_epoch=1_700_000_100,
+                        )
+                        self.assertEqual(result.status, "ambiguous")
+                        self.assertIsNone(result.container_id)
+                        self.assertEqual(result.candidate_ids, (self.container_id,))
+
     def test_changed_operator_pinned_daemon_is_ambiguous(self):
         with SQLiteDockerCreateAttemptJournal(self.path) as journal:
             journal.record_intent(self.intent)

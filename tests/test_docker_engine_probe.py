@@ -4,6 +4,7 @@ from orchestrator.docker_engine_probe import (
     DockerEngineAPIProbe,
     DockerEngineProbeError,
 )
+from orchestrator.docker_endpoint import DockerDaemonEndpoint
 
 
 class FakeResponse:
@@ -41,6 +42,17 @@ class DockerEngineAPIProbeTests(unittest.TestCase):
             connection_factory=lambda path, timeout: connection,
         )
         return probe, connection
+
+
+    def test_probe_retains_shared_endpoint_identity(self):
+        endpoint = DockerDaemonEndpoint("/run/user/1000/docker.sock")
+        connection = FakeConnection(FakeResponse())
+        probe = DockerEngineAPIProbe(
+            endpoint,
+            connection_factory=lambda path, timeout: connection,
+        )
+        self.assertIs(probe.endpoint, endpoint)
+        self.assertEqual(probe.endpoint.docker_host, "unix:///run/user/1000/docker.sock")
 
     def test_daemon_info_uses_only_get_and_closes_connection(self):
         probe, connection = self.make_probe(FakeResponse())

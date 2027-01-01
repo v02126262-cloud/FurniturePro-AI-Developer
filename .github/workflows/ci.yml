@@ -36,5 +36,58 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Inspect Docker recovery SQLite schema descriptors
+        run: python scripts/inspect_docker_recovery_schema.py
+
+      - name: Inspect historical Docker recovery SQLite schema fixtures
+        run: python scripts/inspect_docker_recovery_legacy_fixtures.py
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+  sqlite-compatibility-floor:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.10"
+
+      - name: Verify SQLite runtime floor
+        run: |
+          python - <<'PY'
+          import json
+          import sqlite3
+          import sys
+
+          actual = sqlite3.sqlite_version_info
+          required = (3, 37, 0)
+          if actual < required:
+              raise SystemExit(
+                  f"SQLite {sqlite3.sqlite_version} is below required 3.37.0"
+              )
+          print(json.dumps({
+              "python": sys.version.split()[0],
+              "sqlite": sqlite3.sqlite_version,
+              "sqlite_source_id": sqlite3.connect(":memory:").execute(
+                  "SELECT sqlite_source_id()"
+              ).fetchone()[0],
+              "required_minimum": "3.37.0",
+              "pass": True,
+          }, sort_keys=True))
+          PY
+
+      - name: Inspect Docker recovery SQLite schema descriptors
+        run: python scripts/inspect_docker_recovery_schema.py
+
+      - name: Inspect historical Docker recovery SQLite schema fixtures
+        run: python scripts/inspect_docker_recovery_legacy_fixtures.py
+
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
