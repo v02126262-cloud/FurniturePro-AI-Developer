@@ -42,6 +42,38 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
                 journal.record_intent(self.intent)
         self.assertEqual(self.path.read_bytes(), before)
 
+    def test_read_only_open_with_active_wal_does_not_change_wal_contents(self):
+        writer = sqlite3.connect(self.path)
+        try:
+            writer.execute("PRAGMA journal_mode=WAL")
+            writer.execute("PRAGMA wal_autocheckpoint=0")
+            writer.execute("CREATE TABLE wal_probe (value TEXT NOT NULL)")
+            writer.commit()
+            writer.execute("INSERT INTO wal_probe VALUES ('committed-before-read')")
+            writer.commit()
+
+            wal_path = Path(str(self.path) + "-wal")
+            shm_path = Path(str(self.path) + "-shm")
+            self.assertTrue(wal_path.exists())
+            self.assertTrue(shm_path.exists())
+            wal_before = wal_path.read_bytes()
+
+            with SQLiteDockerCreateAttemptJournal(self.path, read_only=True) as journal:
+                self.assertEqual(
+                    journal._db.execute("SELECT value FROM wal_probe").fetchone()[0],
+                    "committed-before-read",
+                )
+                with self.assertRaises(sqlite3.OperationalError):
+                    journal._db.execute(
+                        "INSERT INTO wal_probe VALUES ('must-not-be-written')"
+                    )
+
+            self.assertEqual(wal_path.read_bytes(), wal_before)
+            self.assertTrue(wal_path.exists())
+            self.assertTrue(shm_path.exists())
+        finally:
+            writer.close()
+
     def test_read_only_open_rejects_empty_database_without_initializing_it(self):
         with sqlite3.connect(self.path):
             pass
