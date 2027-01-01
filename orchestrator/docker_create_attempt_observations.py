@@ -60,16 +60,6 @@ class SQLiteDockerCreateObservationJournal:
                 raise DockerCreateObservationError(
                     "SQLite journal failed integrity_check."
                 )
-            deadline = time.monotonic() + 10
-            while True:
-                try:
-                    self._db.execute("PRAGMA journal_mode=WAL")
-                    break
-                except sqlite3.OperationalError as exc:
-                    if not any(x in str(exc).lower() for x in ("locked", "busy")) or time.monotonic() >= deadline:
-                        raise
-                    time.sleep(0.025)
-            self._db.execute("PRAGMA synchronous=FULL")
             self._db.execute("BEGIN IMMEDIATE")
             existing = {r["name"] for r in self._db.execute(
                 "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
@@ -171,6 +161,18 @@ class SQLiteDockerCreateObservationJournal:
                         f"Observation journal trigger definition is invalid: {name}."
                     )
             self._db.commit()
+            # Change persistent journal mode only after the complete schema has
+            # passed validation and its initialization transaction has committed.
+            deadline = time.monotonic() + 10
+            while True:
+                try:
+                    self._db.execute("PRAGMA journal_mode=WAL")
+                    break
+                except sqlite3.OperationalError as exc:
+                    if not any(x in str(exc).lower() for x in ("locked", "busy")) or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.025)
+            self._db.execute("PRAGMA synchronous=FULL")
         except Exception:
             if self._db.in_transaction:
                 self._db.rollback()
