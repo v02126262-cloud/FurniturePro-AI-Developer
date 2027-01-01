@@ -68,6 +68,45 @@ class DockerCreateAttemptObservationTests(unittest.TestCase):
         self.assertEqual(self.observation_path.read_bytes(), before)
         self.journal = SQLiteDockerCreateObservationJournal(self.observation_path)
 
+    def test_read_only_open_with_active_wal_does_not_change_wal_contents(self):
+        self.journal.close()
+        writer = sqlite3.connect(self.observation_path)
+        try:
+            self.assertEqual(writer.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
+            writer.execute("PRAGMA wal_autocheckpoint=0")
+
+            with SQLiteDockerCreateObservationJournal(self.observation_path) as journal:
+                journal.append_observation(
+                    self.base, self.intent.attempt_id,
+                    observation_id="a" * 32, candidate_ids=(),
+                    inventory_complete=True, observed_daemon_id="daemon-pinned-001",
+                    observed_at=101, source="resolver",
+                )
+
+            wal_path = Path(str(self.observation_path) + "-wal")
+            shm_path = Path(str(self.observation_path) + "-shm")
+            self.assertTrue(wal_path.exists())
+            self.assertTrue(shm_path.exists())
+            wal_before = wal_path.read_bytes()
+
+            with SQLiteDockerCreateObservationJournal(
+                self.observation_path, read_only=True
+            ) as journal:
+                observations = journal.list_observations(self.intent.attempt_id)
+                self.assertEqual(len(observations), 1)
+                self.assertEqual(observations[0].observation_id, "a" * 32)
+                with self.assertRaises(sqlite3.OperationalError):
+                    journal._db.execute(
+                        "DELETE FROM docker_create_attempt_observations"
+                    )
+
+            self.assertEqual(wal_path.read_bytes(), wal_before)
+            self.assertTrue(wal_path.exists())
+            self.assertTrue(shm_path.exists())
+        finally:
+            writer.close()
+        self.journal = SQLiteDockerCreateObservationJournal(self.observation_path)
+
     def test_read_only_open_rejects_partial_schema_without_mutation(self):
         partial = Path(self.temp.name) / "read-only-partial.sqlite"
         with sqlite3.connect(partial) as connection:
