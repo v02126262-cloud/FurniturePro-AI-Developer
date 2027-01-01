@@ -12,6 +12,8 @@ import socket
 from typing import Callable, Mapping
 from urllib.parse import quote
 
+from .docker_endpoint import DockerDaemonEndpoint
+
 _API_VERSION = re.compile(r"^v[0-9]+[.][0-9]+$")
 _MAX_RESPONSE_BYTES = 1024 * 1024
 _CONTAINER_ID = re.compile(r"^[0-9a-f]{64}$")
@@ -44,20 +46,21 @@ class DockerEngineAPIProbe:
     """Minimal read-only adapter compatible with DockerPreflight's probe protocol."""
 
     def __init__(
-        self, socket_path: str, *, api_version: str = "v1.41",
+        self, socket_path: str | DockerDaemonEndpoint, *, api_version: str = "v1.41",
         timeout: float = 2.0, connection_factory: ConnectionFactory = _UnixHTTPConnection,
     ) -> None:
-        if not isinstance(socket_path, str) or not socket_path.startswith("/"):
-            raise ValueError("Docker socket path must be absolute.")
-        if chr(0) in socket_path or "/../" in socket_path or socket_path.endswith("/.."):
-            raise ValueError("Docker socket path contains an invalid component.")
+        endpoint = (
+            socket_path if isinstance(socket_path, DockerDaemonEndpoint)
+            else DockerDaemonEndpoint(socket_path)
+        )
         if not isinstance(api_version, str) or not _API_VERSION.fullmatch(api_version):
             raise ValueError("Docker API version must have the form vMAJOR.MINOR.")
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 10:
             raise ValueError("Docker API timeout must be greater than zero and at most 10 seconds.")
         if not callable(connection_factory):
             raise ValueError("A connection factory is required.")
-        self._socket_path = socket_path
+        self.endpoint = endpoint
+        self._socket_path = endpoint.socket_path
         self._api_version = api_version
         self._timeout = float(timeout)
         self._connection_factory = connection_factory
