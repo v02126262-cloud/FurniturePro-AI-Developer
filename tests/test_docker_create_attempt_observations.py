@@ -51,6 +51,34 @@ class DockerCreateAttemptObservationTests(unittest.TestCase):
             force_ambiguous=force_ambiguous,
         )
 
+    def test_read_only_open_validates_without_mutation_and_blocks_writes(self):
+        self.journal.close()
+        before = self.observation_path.read_bytes()
+        with SQLiteDockerCreateObservationJournal(
+            self.observation_path, read_only=True
+        ) as journal:
+            self.assertEqual(journal.list_observations(), ())
+            with self.assertRaises(sqlite3.OperationalError):
+                journal.append_observation(
+                    self.base, self.intent.attempt_id,
+                    observation_id="9" * 32, candidate_ids=(),
+                    inventory_complete=True, observed_daemon_id="daemon-pinned-001",
+                    observed_at=101, source="resolver",
+                )
+        self.assertEqual(self.observation_path.read_bytes(), before)
+        self.journal = SQLiteDockerCreateObservationJournal(self.observation_path)
+
+    def test_read_only_open_rejects_partial_schema_without_mutation(self):
+        partial = Path(self.temp.name) / "read-only-partial.sqlite"
+        with sqlite3.connect(partial) as connection:
+            connection.execute("CREATE TABLE unrelated (value INTEGER)")
+        before = partial.read_bytes()
+        with self.assertRaisesRegex(
+            DockerCreateObservationError, "unexpected schema objects"
+        ):
+            SQLiteDockerCreateObservationJournal(partial, read_only=True)
+        self.assertEqual(partial.read_bytes(), before)
+
     def test_ambiguous_first_observation_can_be_followed_by_later_match(self):
         first = self.append(complete=False, at=101, force_ambiguous=True)
         second = self.append(
