@@ -20,6 +20,7 @@ from .docker_inventory_adapter import DockerInventoryProbe
 from .process_supervisor import ProcessResult, supervise_process
 from .process_supervisor import ProcessHandle
 from .subprocess_adapter import PosixSubprocessLauncher
+from .docker_endpoint import DockerDaemonEndpoint
 
 
 _CONTAINER_ID = re.compile(r"^[0-9a-f]{64}$")
@@ -238,11 +239,15 @@ class DockerCliBackend:
     ) -> None:
         if not callable(launcher):
             raise TypeError("A trusted POSIX subprocess launcher is required.")
+        endpoint = getattr(launcher, "docker_endpoint", None)
+        if not isinstance(endpoint, DockerDaemonEndpoint):
+            raise TypeError("Docker CLI lifecycle requires an explicitly pinned DockerDaemonEndpoint.")
         if not 0.1 <= cleanup_timeout_seconds <= 30:
             raise ValueError("Cleanup timeout must be between 0.1 and 30 seconds.")
         if not 1 <= cleanup_output_limit_bytes <= 65536:
             raise ValueError("Cleanup output limit is outside the permitted range.")
         self._launcher = launcher
+        self.endpoint = endpoint
         self._cleanup_timeout = float(cleanup_timeout_seconds)
         self._cleanup_output_limit = int(cleanup_output_limit_bytes)
 
