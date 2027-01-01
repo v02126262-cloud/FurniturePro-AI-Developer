@@ -32,6 +32,24 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_read_only_open_validates_without_mutation_and_blocks_writes(self):
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            journal.record_intent(self.intent)
+        before = self.path.read_bytes()
+        with SQLiteDockerCreateAttemptJournal(self.path, read_only=True) as journal:
+            self.assertEqual(journal.get_intent(self.intent.attempt_id), self.intent)
+            with self.assertRaises(sqlite3.OperationalError):
+                journal.record_intent(self.intent)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_read_only_open_rejects_empty_database_without_initializing_it(self):
+        with sqlite3.connect(self.path):
+            pass
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(DockerCreateAttemptError, "unexpected schema objects"):
+            SQLiteDockerCreateAttemptJournal(self.path, read_only=True)
+        self.assertEqual(self.path.read_bytes(), before)
+
     def test_intent_is_persisted_before_any_resolution(self):
         with SQLiteDockerCreateAttemptJournal(self.path) as journal:
             self.assertTrue(journal.record_intent(self.intent))
