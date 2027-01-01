@@ -319,3 +319,36 @@ Therefore the existing journal and `execute_docker_container()` must not be pres
 Before implementing even a fake-backend-only create-only controller, add migration/compatibility tests for the new event schema, append-only trigger and readback validation, idempotent exact replay, conflicting replay, crash immediately after daemon success but before outcome commit, and timeout reconciliation followed by a late direct response. The late-response conflict must become blocked/ambiguous rather than overwrite existing evidence. The controller's backend protocol must expose only `create`; tests must assert that start/wait/logs/stop/remove are not reachable from this interface. A fake backend proves controller call boundaries only; it does not prove daemon fencing or authorize a real Docker transport.
 
 Until these persistence and race semantics are implemented and reviewed, do not add a nominal create-only function that merely wraps `backend.create()` and returns an ID. That would create an apparent safety boundary without durable outcome semantics. No runtime code or SQLite schema was changed by this audit.
+
+
+### Proposed create-outcome event ledger: schema and transition invariants
+
+The next implementation should extend the existing create-attempt journal in place only through an explicit, versioned migration. Do not silently add tables to the current exact-schema validator: it intentionally rejects unknown schema objects, and an older database must not be mistaken for a fully upgraded one. The migration must preserve all existing intent and resolution rows and validate the complete post-migration schema before it becomes writable.
+
+Proposed append-only event record (names are design-level, not implemented):
+
+- `event_id`: stable 32-character lowercase hex idempotency key, unique globally.
+- `attempt_id`: foreign key to the immutable create intent.
+- `event_type`: closed enum such as `create_response_received`, `create_response_invalid`, `create_response_unknown`, `reconciliation_observed`.
+- `payload_json`: canonical, bounded JSON containing only event-specific evidence; no credentials, environment values, or arbitrary CLI output.
+- `payload_sha256`: digest of the canonical payload and event type.
+- `observed_at`: non-negative SQLite integer timestamp.
+- `schema_version`: explicit event payload version.
+
+The event table needs immutable update/delete triggers, exact column/constraint/foreign-key validation, bounded payload sizes, strict canonical serialization, and readback verification. Exact replay of the same event ID and digest is a no-op; reuse of an event ID with a different digest is a hard conflict. A second distinct create-response event for the same attempt must be retained as evidence and force the derived attempt state to `RECONCILIATION_REQUIRED`; it must never overwrite or silently prefer one response.
+
+A `create_response_received` event may be recorded only after validating a canonical full 64-character container ID and the request's exact attempt, daemon, and invocation fingerprint. It is evidence that the client received a response, not proof that the daemon still hosts that container or that it is safe to start. A `create_response_invalid` event preserves malformed-response evidence without storing unsafe command material. If the daemon may have accepted create but the client cannot establish the outcome, record `create_response_unknown` and reconcile read-only. Reconciliation evidence must include completeness, daemon identity, bounded candidate full IDs, exact labels/state/creation metadata and inspection outcome; an incomplete or conflicting observation remains blocked.
+
+Derived state is a deterministic projection over immutable intent, event history, and validated reconciliation evidence:
+
+| Evidence | Derived state | Permitted action |
+| --- | --- | --- |
+| Intent only | `CREATE_REQUEST_PENDING` | No automatic retry; read-only reconcile if request may have been sent |
+| One valid create response, no conflict | `CREATED_UNVERIFIED` | Read-only exact inspect only |
+| One complete exact inspect matching daemon, attempt, labels, fingerprint and `created` state | `CREATED_UNSTARTED` | May proceed to a separate start-authorization gate; not itself authorization |
+| Timeout/unknown outcome, incomplete inventory, daemon mismatch, duplicate candidates, conflicting response, or malformed evidence | `RECONCILIATION_REQUIRED` | Read-only investigation only |
+| No candidate in one complete inventory | `CREATE_NOT_FOUND_OBSERVED` | No retry without a new attempt and fresh authorization |
+
+A process crash after daemon acceptance but before event commit leaves only the durable intent; recovery must discover the exact attempt read-only. If a delayed response arrives after reconciliation has already recorded a different observation, append both observations and derive a blocked state. Never rewrite a prior immutable resolution or event to make the history look consistent. If SQLite is busy, corrupt, unavailable, or schema migration is incomplete, no Docker mutation is allowed.
+
+The event projection must be tested against permutations and crash points, not only happy-path calls: duplicate exact event; event ID collision; two distinct valid IDs for one attempt; response after `not_found`; response after `matched`; daemon swap; incomplete inventory; process exit after daemon success and before commit; process exit after event commit; and replay after restart. Each test must assert deterministic state and zero start/stop/remove calls. The event ledger is evidence storage only and cannot solve the daemon-acceptance lease race described above.
