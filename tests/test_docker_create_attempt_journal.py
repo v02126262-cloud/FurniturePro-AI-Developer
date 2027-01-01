@@ -561,6 +561,19 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
             SQLiteDockerCreateAttemptJournal(self.path)
 
 
+    def test_write_open_rejects_partial_expected_schema_without_mutation(self):
+        partial = Path(self.temp.name) / "partial-expected-journal.sqlite"
+        with sqlite3.connect(partial) as connection:
+            connection.execute(
+                "CREATE TABLE docker_create_attempts (attempt_id TEXT PRIMARY KEY)"
+            )
+        before = partial.read_bytes()
+        with self.assertRaisesRegex(
+            DockerCreateAttemptError, "schema is incomplete"
+        ):
+            SQLiteDockerCreateAttemptJournal(partial)
+        self.assertEqual(partial.read_bytes(), before)
+
     def test_startup_rejects_replaced_table_definition(self):
         with SQLiteDockerCreateAttemptJournal(self.path):
             pass
