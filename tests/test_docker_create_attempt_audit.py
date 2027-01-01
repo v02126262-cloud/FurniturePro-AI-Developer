@@ -58,7 +58,7 @@ class DockerCreateAttemptAuditTests(unittest.TestCase):
         report = audit_docker_recovery_journals(self.base, self.obs)
         self.assertEqual(
             [issue.code for issue in report.issues],
-            ["resolution_observation_unverified"],
+            ["cross_database_snapshot_inconclusive", "resolution_observation_unverified"],
         )
         self.assertTrue(report.diagnostic_only)
         self.assertFalse(report.cross_database_atomicity)
@@ -71,6 +71,13 @@ class DockerCreateAttemptAuditTests(unittest.TestCase):
         ).fetchall()))
         self.assertFalse(self.base._db.in_transaction)
         self.assertFalse(self.obs._db.in_transaction)
+
+    def test_report_always_marks_cross_database_snapshot_as_inconclusive(self):
+        report = audit_docker_recovery_journals(self.base, self.obs)
+        issues = [i for i in report.issues if i.code == "cross_database_snapshot_inconclusive"]
+        self.assertEqual(len(issues), 1)
+        self.assertFalse(report.cross_database_atomicity)
+        self.assertIn("independent SQLite snapshots", issues[0].detail)
 
     def test_unrelated_observation_does_not_claim_resolution_correlation(self):
         self.base.record_resolution(
