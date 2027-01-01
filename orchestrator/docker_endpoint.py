@@ -27,7 +27,7 @@ class DockerDaemonEndpoint:
         if not isinstance(path, str) or not path.startswith("/") or path.startswith("//") or "\x00" in path:
             raise DockerDaemonEndpointError("Docker socket path must be an absolute valid path.")
         pure = PurePosixPath(path)
-        if str(pure) != path or ".." in pure.parts or "." in pure.parts:
+        if str(pure) != path or not pure.name or ".." in pure.parts or "." in pure.parts:
             raise DockerDaemonEndpointError("Docker socket path must be normalized and contain no dot segments.")
         if os.path.realpath(path) != path:
             raise DockerDaemonEndpointError("Docker socket path must not use symlink aliases.")
