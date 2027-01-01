@@ -429,13 +429,24 @@ def run_registered_worker_loop(
     if not isinstance(fleet, SQLiteWorkerFleet):
         raise WorkerError("An explicit SQLiteWorkerFleet is required.")
 
-    # All worker coordination state must share one local SQLite database.
+    # All worker coordination state must share one durable, file-backed SQLite database.
+    # SQLite's ":memory:" and empty-filename modes create a separate database
+    # per connection, even when their Path.resolve() values compare equal.
+    raw_database_paths = {
+        "queue": str(queue.db_path).strip(),
+        "run store": str(store.db_path).strip(),
+        "approval ledger": str(approvals.db_path).strip(),
+        "worker fleet": str(fleet.db_path).strip(),
+    }
+    if any(not value or value == ":memory:" for value in raw_database_paths.values()):
+        raise WorkerError(
+            "Queue, run store, approval ledger, and worker fleet require one "
+            "durable file-backed SQLite database; empty and :memory: paths are unsupported."
+        )
     # Compare resolved paths before registering presence or starting heartbeat.
     database_paths = {
-        "queue": Path(queue.db_path).expanduser().resolve(),
-        "run store": Path(store.db_path).expanduser().resolve(),
-        "approval ledger": Path(approvals.db_path).expanduser().resolve(),
-        "worker fleet": Path(fleet.db_path).expanduser().resolve(),
+        name: Path(value).expanduser().resolve()
+        for name, value in raw_database_paths.items()
     }
     if len(set(database_paths.values())) != 1:
         details = ", ".join(f"{name}={path}" for name, path in database_paths.items())
