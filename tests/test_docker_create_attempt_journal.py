@@ -458,6 +458,22 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
         with self.assertRaises(sqlite3.DatabaseError):
             SQLiteDockerCreateAttemptJournal(corrupt_path)
 
+    def test_rejected_partial_schema_does_not_change_journal_mode(self):
+        partial_path = Path(self.temp.name) / "partial.sqlite"
+        with sqlite3.connect(partial_path) as connection:
+            connection.execute("CREATE TABLE unrelated (value INTEGER)")
+            self.assertEqual(connection.execute("PRAGMA journal_mode").fetchone()[0], "delete")
+        with self.assertRaisesRegex(DockerCreateAttemptError, "schema is incomplete"):
+            SQLiteDockerCreateAttemptJournal(partial_path)
+        with sqlite3.connect(partial_path) as connection:
+            self.assertEqual(connection.execute("PRAGMA journal_mode").fetchone()[0], "delete")
+            self.assertEqual(
+                connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name='unrelated'"
+                ).fetchone()[0],
+                "unrelated",
+            )
+
     def test_startup_rejects_replaced_immutable_trigger(self):
         with SQLiteDockerCreateAttemptJournal(self.path):
             pass
