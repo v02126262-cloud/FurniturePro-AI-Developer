@@ -83,7 +83,7 @@ class DockerCliBackendTests(unittest.TestCase):
 
     def test_cli_backend_rejects_mismatched_probe_endpoint(self):
         class OtherProbe:
-            endpoint = DockerDaemonEndpoint("/var/run/docker.sock")
+            endpoint = DockerDaemonEndpoint("/tmp/other-docker.sock")
         with self.assertRaises(TypeError):
             DockerCliBackend(self.launcher, read_only_probe=OtherProbe())
 
