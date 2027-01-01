@@ -420,10 +420,29 @@ def run_registered_worker_loop(
         SQLiteWorkerFleet, WorkerFleetError, _FleetHeartbeatThread,
     )
 
+    if not isinstance(queue, SQLiteTaskQueue):
+        raise WorkerError("An explicit SQLiteTaskQueue is required.")
+    if not isinstance(store, SQLiteRunStore):
+        raise WorkerError("An explicit SQLiteRunStore is required.")
+    if not isinstance(approvals, SQLiteApprovalLedger):
+        raise WorkerError("An explicit SQLiteApprovalLedger is required.")
     if not isinstance(fleet, SQLiteWorkerFleet):
         raise WorkerError("An explicit SQLiteWorkerFleet is required.")
-    if Path(fleet.db_path).expanduser().resolve() != Path(queue.db_path).expanduser().resolve():
-        raise WorkerError("Worker Fleet registry and task queue must share one SQLite database for atomic generation fencing.")
+
+    # All worker coordination state must share one local SQLite database.
+    # Compare resolved paths before registering presence or starting heartbeat.
+    database_paths = {
+        "queue": Path(queue.db_path).expanduser().resolve(),
+        "run store": Path(store.db_path).expanduser().resolve(),
+        "approval ledger": Path(approvals.db_path).expanduser().resolve(),
+        "worker fleet": Path(fleet.db_path).expanduser().resolve(),
+    }
+    if len(set(database_paths.values())) != 1:
+        details = ", ".join(f"{name}={path}" for name, path in database_paths.items())
+        raise WorkerError(
+            "Queue, run store, approval ledger, and worker fleet must share one "
+            f"SQLite database for worker coordination ({details})."
+        )
     registration = None
     heartbeat = None
     try:
