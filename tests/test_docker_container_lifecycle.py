@@ -69,12 +69,23 @@ class DockerCliBackendTests(unittest.TestCase):
             docker_endpoint = DockerDaemonEndpoint("/tmp/furniturepro-test-docker.sock")
             def __call__(self, argv):
                 raise AssertionError("CLI launcher must remain mocked in these tests")
-        self.backend = DockerCliBackend(FakePinnedLauncher())
+        class FakeReadOnlyProbe:
+            endpoint = FakePinnedLauncher.docker_endpoint
+        self.launcher = FakePinnedLauncher()
+        self.probe = FakeReadOnlyProbe()
+        self.backend = DockerCliBackend(self.launcher, read_only_probe=self.probe)
 
 
     def test_cli_backend_rejects_launcher_without_pinned_endpoint(self):
         with self.assertRaises(TypeError):
-            DockerCliBackend(lambda argv: None)
+            DockerCliBackend(lambda argv: None, read_only_probe=object())
+
+
+    def test_cli_backend_rejects_mismatched_probe_endpoint(self):
+        class OtherProbe:
+            endpoint = DockerDaemonEndpoint("/var/run/docker.sock")
+        with self.assertRaises(TypeError):
+            DockerCliBackend(self.launcher, read_only_probe=OtherProbe())
 
     @patch("orchestrator.docker_container_lifecycle.supervise_process")
     def test_create_converts_run_to_create_and_removes_auto_remove(self, supervise):
