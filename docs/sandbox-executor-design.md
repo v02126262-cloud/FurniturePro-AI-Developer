@@ -258,3 +258,22 @@ Unit tests cover canonical path validation, symlink-alias rejection, exact DOCKE
 This establishes configuration-level socket-path agreement, not a proof of daemon identity at the daemon's mutation-acceptance boundary. The socket pathname can potentially be replaced after preflight, and a CLI subprocess connecting later does not expose a cryptographic or linearizable proof that the daemon accepting the mutation is still the daemon observed by the probe. Path canonicalization also does not pin the socket inode or daemon process lifetime. A successful preflight remains insufficient to authorize create/start by itself.
 
 Before any create-only or start-only runtime is considered, the remaining work is to close this time-of-check/time-of-use gap. The preferred design is a mutation adapter using the same trusted Engine API transport and pinned connection identity as inspection, or another mechanism that proves the daemon identity at request acceptance. Tests must inject daemon/socket substitution between preflight and mutation acceptance and prove that no mutation is issued when the binding cannot be maintained. Until this is independently implemented and reviewed, Docker lifecycle execution remains disconnected from Worker Fleet and production start remains disabled.
+
+
+### Unix-socket replacement race: required transport boundary
+
+The endpoint object currently validates a pathname, not a live socket identity. In particular, `os.path.realpath()` does not pin an inode, prove that the path currently names a Unix socket, or prevent replacement after validation. A later `connect(path)` resolves the pathname again. A pre-connect `lstat()` check can reject an absent path, symlink, or non-socket at that instant, but it cannot close the race between the check and `connect()`; checking the pathname again after connect is useful diagnostics, not proof of which listener accepted the connection.
+
+Do not treat device/inode snapshots, repeated `lstat()`, or a matching `DOCKER_HOST` string as a daemon-acceptance fence. They may be defense-in-depth checks, but they are not a linearizable binding between the earlier read-only probe and a later CLI mutation. Likewise, checking daemon ID in a separate Engine API request does not prove that a different CLI process later reached the same daemon.
+
+The safer architectural direction is to remove the separate CLI transport from the privileged mutation boundary: implement create-only and start-only operations through one trusted Engine API transport abstraction, with endpoint configuration, request construction, daemon identity verification, and mutation submission owned by that adapter. If the transport uses a persistent connection, its lifecycle and reconnect behavior must be explicit; reconnecting must re-establish and re-verify the pinned daemon before any mutation. If the Docker API cannot provide a sufficiently strong daemon-acceptance fence for the threat model, keep mutations disabled rather than claiming the race is solved.
+
+Required deterministic tests before reconsidering the gate:
+
+- Socket path absent, replaced by a regular file, replaced by a symlink, or replaced by a different socket between validation and connect: reject or prove the connected peer identity; never fall back to another endpoint.
+- A transport disconnects after daemon verification and reconnects to a substituted daemon: the mutation must be blocked until identity is re-established.
+- A daemon identity changes between read-only preflight and mutation submission: no create/start request is sent to the new daemon.
+- A mocked mutation transport records every request; all failure injections must assert that the mutation request count remains zero.
+- The CLI path, if retained for non-privileged diagnostics, cannot be used as a fallback for create/start when the trusted Engine API transport is unavailable.
+
+This section records a design constraint, not an implemented mitigation. No socket inode pinning, live daemon validation, mutation transport, or Docker operation is introduced by this documentation change. Worker Fleet integration and production Docker start remain blocked.
