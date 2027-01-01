@@ -43,14 +43,18 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), before)
 
     def test_read_only_open_with_active_wal_does_not_change_wal_contents(self):
+        # Initialize the allowlisted journal schema before switching its database
+        # into WAL mode; an unrelated probe table would correctly fail schema checks.
+        with SQLiteDockerCreateAttemptJournal(self.path):
+            pass
+
         writer = sqlite3.connect(self.path)
         try:
-            writer.execute("PRAGMA journal_mode=WAL")
+            self.assertEqual(writer.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
             writer.execute("PRAGMA wal_autocheckpoint=0")
-            writer.execute("CREATE TABLE wal_probe (value TEXT NOT NULL)")
-            writer.commit()
-            writer.execute("INSERT INTO wal_probe VALUES ('committed-before-read')")
-            writer.commit()
+
+            with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+                journal.record_intent(self.intent)
 
             wal_path = Path(str(self.path) + "-wal")
             shm_path = Path(str(self.path) + "-shm")
@@ -59,14 +63,9 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
             wal_before = wal_path.read_bytes()
 
             with SQLiteDockerCreateAttemptJournal(self.path, read_only=True) as journal:
-                self.assertEqual(
-                    journal._db.execute("SELECT value FROM wal_probe").fetchone()[0],
-                    "committed-before-read",
-                )
+                self.assertEqual(journal.get_intent(self.intent.attempt_id), self.intent)
                 with self.assertRaises(sqlite3.OperationalError):
-                    journal._db.execute(
-                        "INSERT INTO wal_probe VALUES ('must-not-be-written')"
-                    )
+                    journal.record_intent(self.intent)
 
             self.assertEqual(wal_path.read_bytes(), wal_before)
             self.assertTrue(wal_path.exists())
