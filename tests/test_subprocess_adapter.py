@@ -4,6 +4,7 @@ import tempfile
 import unittest
 
 from orchestrator.process_supervisor import supervise_process
+from orchestrator.docker_endpoint import DockerDaemonEndpoint
 from orchestrator.subprocess_adapter import (
     PosixSubprocessLauncher,
     SubprocessAdapterError,
@@ -55,6 +56,27 @@ class PosixSubprocessAdapterTests(unittest.TestCase):
                 allowed_executables=(self.executable,),
                 cwd=self.temp.name,
                 environment={"API_KEY": "must-not-pass"},
+            )
+
+
+    def test_pinned_docker_endpoint_sets_exact_docker_host(self):
+        endpoint = DockerDaemonEndpoint("/run/user/1000/docker.sock")
+        launcher = PosixSubprocessLauncher(
+            allowed_executables=(self.executable,),
+            cwd=self.temp.name,
+            docker_endpoint=endpoint,
+        )
+        self.assertEqual(launcher.docker_endpoint, endpoint)
+        self.assertEqual(launcher._environment["DOCKER_HOST"], endpoint.docker_host)
+
+    def test_pinned_docker_endpoint_rejects_conflicting_environment(self):
+        endpoint = DockerDaemonEndpoint("/run/user/1000/docker.sock")
+        with self.assertRaises(ValueError):
+            PosixSubprocessLauncher(
+                allowed_executables=(self.executable,),
+                cwd=self.temp.name,
+                environment={"DOCKER_HOST": "unix:///var/run/docker.sock"},
+                docker_endpoint=endpoint,
             )
 
     def test_rejects_remote_docker_host(self):
