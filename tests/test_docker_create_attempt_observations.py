@@ -90,7 +90,7 @@ class DockerCreateAttemptObservationTests(unittest.TestCase):
         with sqlite3.connect(partial_path) as connection:
             connection.execute("CREATE TABLE unrelated (value INTEGER)")
             self.assertEqual(connection.execute("PRAGMA journal_mode").fetchone()[0], "delete")
-        with self.assertRaisesRegex(DockerCreateObservationError, "schema is incomplete"):
+        with self.assertRaisesRegex(DockerCreateObservationError, "unexpected schema objects"):
             SQLiteDockerCreateObservationJournal(partial_path)
         with sqlite3.connect(partial_path) as connection:
             self.assertEqual(connection.execute("PRAGMA journal_mode").fetchone()[0], "delete")
