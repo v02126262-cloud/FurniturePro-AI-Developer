@@ -239,3 +239,21 @@ Both SQLite journal constructors expose an explicit `read_only=True` mode for di
 The default `read_only=False` constructor remains the write-enabled initialization path for the existing schema. It validates the complete resulting schema before committing initialization and changing persistent journal settings. It is not a migration API: schema evolution must remain an explicit, separately reviewed operation as specified above. Callers performing audits or comparisons must opt into read-only mode; they must not instantiate a write-enabled journal merely to inspect it.
 
 Regression coverage verifies byte-for-byte preservation when opening valid journals read-only, rejection without mutation for empty/partial schemas, and failure of write attempts. CI is the execution authority for these tests; passing this suite does not establish historical schema fingerprints or authorize outbox migration, reconciliation, or Docker execution.
+
+
+## Preflight-to-migration handoff: eliminate path replacement and TOCTOU assumptions
+
+The read-only descriptor probe is a diagnostic gate, not a lock on the database file. Closing its `mode=ro` connection and then opening the same pathname for migration creates a time-of-check/time-of-use window: the path may resolve to a different file, or another writer may alter the schema after the descriptor was approved. A matching preflight fingerprint alone therefore never authorizes DDL.
+
+The explicit migration operation must independently enforce all of the following on the exact SQLite connection that will execute the migration:
+
+1. Open an existing database with URI `mode=rw` (never `rwc` and never a plain path that can silently create a missing file). Reject a missing file before any schema operation.
+2. Start `BEGIN IMMEDIATE` before reading the schema catalog. This obtains SQLite's reserved write lock and prevents another writer from changing the database between the migration's final descriptor check and its DDL/COMMIT. Do not hold this transaction while performing network, Docker, backup-copy, or other external I/O.
+3. On that same connection and inside that transaction, run `PRAGMA integrity_check`, read the full canonical descriptor and runtime metadata, and compare them with the exact reviewed allowlist. Read-only preflight results from a prior connection may be shown for diagnostics but are not trusted as the migration authorization check.
+4. If any value differs, roll back and close without issuing any DDL. In particular, do not call the ordinary journal constructor, because its initialization path executes `CREATE ... IF NOT EXISTS` before complete validation.
+5. Only after exact in-transaction validation may the migration issue its DDL. Verify the complete post-migration descriptor and logical row digests on the same connection before COMMIT. Any error rolls back the entire migration transaction.
+6. After COMMIT, close the connection and reopen through the public read-only verification path; verify the exact target descriptor, integrity, and preserved logical row digests. A failure at this stage is an operator-visible blocked state; do not silently retry DDL or repair the file.
+
+The write-capable `mode=rw` connection is not used to inspect-and-initialize opportunistically: it is opened only by the explicit migration entry point, performs no mutation before the locked preflight passes, and must never create a database. The read-only probe remains useful for audit/reporting and CI fixture inspection. These two roles must remain separate in the API and tests.
+
+Required tests include: missing path is not created; the migration connection is demonstrably in a transaction before catalog reads; unsupported/unknown schemas roll back without DDL; an external second writer cannot alter schema after `BEGIN IMMEDIATE`; a stale read-only preflight fingerprint is ignored if the locked same-connection descriptor differs; injected failure after every DDL statement rolls back; and a post-commit read-only reopen validates the exact target schema. Do not claim protection against arbitrary filesystem replacement by a privileged process that can replace the database file itself while SQLite has it open; that is a separate filesystem/operational trust boundary and must be documented for deployment.
