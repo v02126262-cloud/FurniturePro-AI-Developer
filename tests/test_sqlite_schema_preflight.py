@@ -79,5 +79,46 @@ class SQLiteSchemaPreflightTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), before)
 
 
+    def test_active_wal_is_read_without_changing_wal_bytes(self):
+        with SQLiteDockerCreateAttemptJournal(self.path):
+            pass
+        writer = sqlite3.connect(self.path)
+        try:
+            self.assertEqual(
+                writer.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal"
+            )
+            writer.execute("PRAGMA wal_autocheckpoint=0")
+            writer.execute(
+                "INSERT INTO docker_create_attempts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                ("a" * 32, "daemon", "execution", "task", "worker", 1, 1, "b" * 64, 1),
+            )
+            wal_path = Path(str(self.path) + "-wal")
+            shm_path = Path(str(self.path) + "-shm")
+            self.assertTrue(wal_path.exists())
+            self.assertTrue(shm_path.exists())
+            wal_before = wal_path.read_bytes()
+            inspect_sqlite_schema_read_only(self.path)
+            self.assertEqual(wal_path.read_bytes(), wal_before)
+            self.assertTrue(shm_path.exists())
+        finally:
+            writer.close()
+
+    def test_trigger_definition_change_changes_schema_fingerprint(self):
+        with SQLiteDockerCreateAttemptJournal(self.path):
+            pass
+        expected = inspect_sqlite_schema_read_only(self.path).schema_sha256
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER docker_create_attempts_no_update")
+            connection.execute("""
+                CREATE TRIGGER docker_create_attempts_no_update
+                BEFORE UPDATE ON docker_create_attempts
+                BEGIN SELECT RAISE(ABORT, 'changed immutable rule'); END
+            """)
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(SQLiteSchemaPreflightError, "fingerprint mismatch"):
+            inspect_sqlite_schema_read_only(self.path, expected_sha256=expected)
+        self.assertEqual(self.path.read_bytes(), before)
+
+
 if __name__ == "__main__":
     unittest.main()
