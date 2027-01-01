@@ -63,7 +63,13 @@ def _audit_journal_snapshots(
     observations: SQLiteDockerCreateObservationJournal,
 ) -> DockerJournalAuditReport:
     """Compare records while both journal-owned read snapshots are active."""
-    issues: list[DockerJournalAuditIssue] = []
+    issues: list[DockerJournalAuditIssue] = [
+        DockerJournalAuditIssue(
+            "cross_database_snapshot_inconclusive",
+            "<all>",
+            "The journals were read in independent SQLite snapshots; cross-database atomic consistency cannot be established.",
+        )
+    ]
     intent_ids = base.list_intent_ids_for_audit()
     resolution_ids = base.list_resolution_ids_for_audit()
     observation_entries = observations.read_all_for_audit()
