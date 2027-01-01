@@ -370,3 +370,20 @@ The create-outcome implementation must therefore use one authoritative SQLite da
 Before the migration is accepted, tests must cover: migration from every supported historical base-journal schema; rollback when any DDL, copy, validation, or trigger creation step fails; preservation of all existing rows; exact schema/fingerprint validation after migration; foreign-key enforcement; event append and projection in one transaction; crash/rollback before commit; restart/readback after commit; and rejection of the old schema in writable mode until migration succeeds. If the supplemental journal remains for diagnostics, its records must be explicitly classified as non-authoritative and must never override the authoritative event stream.
 
 This section narrows the earlier event-ledger proposal: its event table belongs in the existing authoritative create-attempt database, not in the separate supplemental observations database. No migration, event table, or runtime behavior is implemented by this documentation change.
+
+
+### Historical base-journal inventory: migration must be explicit
+
+The repository's historical-fixture builder currently describes two primary-journal snapshots:
+
+- `primary_p0`: the two base tables and resolution immutability triggers exist, but the two intent immutability triggers are absent.
+- `primary_p1`: the same two tables plus all four intent/resolution immutability triggers expected by the current journal validator.
+- Both fixtures contain a representative immutable intent and resolution row and have fixture-only SHA-256 fingerprints. Those fingerprints detect test-fixture drift; they are not production migration allowlists and do not establish that either schema was deployed.
+
+The current `SQLiteDockerCreateAttemptJournal` constructor has no explicit schema-version metadata or migration path. It creates a fresh schema when empty and otherwise requires the exact current object set. Consequently, it cannot safely distinguish a known historical P0/P1 database from a partially initialized, corrupted, or unknown database that happens to contain some familiar object names. It must not be changed to auto-upgrade merely because a subset of expected objects is present.
+
+Before coding the event-ledger migration, define a migration preflight that classifies databases using the complete structural descriptor: exact table SQL/columns/constraints, exact trigger SQL, foreign keys, indexes, views, and unexpected objects. Historical fixture hashes remain regression checks only. An unknown or mixed schema must be rejected without writes. A P0 migration may add only the missing intent immutability triggers as part of the same atomic upgrade; P1 must validate all existing triggers before proceeding. Both paths must preserve intent/resolution rows and then install the event ledger and explicit schema-version marker in one transaction.
+
+The migration must be idempotent after a successful commit, but a second invocation must not treat a partially applied or unversioned intermediate state as a successful upgrade. Inject failures after each DDL/data step and prove rollback leaves the original database byte-for-byte/schema-and-row equivalent (accounting for SQLite journal sidecars), with no writable journal object returned. A successful upgrade must be reopened through the normal journal constructor in strict writable and read-only modes and pass exact post-migration schema validation.
+
+This inventory does not establish a production migration allowlist or modify runtime behavior. The historical fixture script remains a test tool only; it does not inspect or mutate user databases.
