@@ -234,6 +234,7 @@ class DockerCliBackend:
         self,
         launcher: PosixSubprocessLauncher,
         *,
+        read_only_probe: object,
         cleanup_timeout_seconds: float = 10.0,
         cleanup_output_limit_bytes: int = 4096,
     ) -> None:
@@ -242,12 +243,16 @@ class DockerCliBackend:
         endpoint = getattr(launcher, "docker_endpoint", None)
         if not isinstance(endpoint, DockerDaemonEndpoint):
             raise TypeError("Docker CLI lifecycle requires an explicitly pinned DockerDaemonEndpoint.")
+        probe_endpoint = getattr(read_only_probe, "endpoint", None)
+        if probe_endpoint != endpoint:
+            raise TypeError("Docker CLI launcher and read-only probe must share the same DockerDaemonEndpoint.")
         if not 0.1 <= cleanup_timeout_seconds <= 30:
             raise ValueError("Cleanup timeout must be between 0.1 and 30 seconds.")
         if not 1 <= cleanup_output_limit_bytes <= 65536:
             raise ValueError("Cleanup output limit is outside the permitted range.")
         self._launcher = launcher
         self.endpoint = endpoint
+        self._read_only_probe = read_only_probe
         self._cleanup_timeout = float(cleanup_timeout_seconds)
         self._cleanup_output_limit = int(cleanup_output_limit_bytes)
 
