@@ -442,6 +442,20 @@ class DockerCreateAttemptObservationTests(unittest.TestCase):
         self.journal = None
 
 
+    def test_write_open_rejects_partial_expected_schema_without_mutation(self):
+        partial = Path(self.temp.name) / "partial-expected-observations.sqlite"
+        with sqlite3.connect(partial) as connection:
+            connection.execute(
+                "CREATE TABLE docker_create_attempt_observations "
+                "(observation_id TEXT PRIMARY KEY)"
+            )
+        before = partial.read_bytes()
+        with self.assertRaisesRegex(
+            DockerCreateObservationError, "schema is incomplete"
+        ):
+            SQLiteDockerCreateObservationJournal(partial)
+        self.assertEqual(partial.read_bytes(), before)
+
     def test_startup_rejects_replaced_observation_table_definition(self):
         self.journal.close()
         with sqlite3.connect(self.observation_path) as connection:
