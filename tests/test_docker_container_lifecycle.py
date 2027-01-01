@@ -19,6 +19,7 @@ from orchestrator.docker_create_attempt_journal import (
     DockerCreateIntent, SQLiteDockerCreateAttemptJournal,
 )
 from orchestrator.process_supervisor import ProcessResult
+from orchestrator.docker_endpoint import DockerDaemonEndpoint
 
 
 class FakeBackend:
@@ -64,7 +65,16 @@ class DockerCliBackendTests(unittest.TestCase):
             image="image@sha256:" + "a" * 64, workspace_mount="ro",
             writable_mounts=(), workspace_root="/srv/work", cpu_count=1, pids_limit=64,
         )
-        self.backend = DockerCliBackend(lambda argv: None)
+        class FakePinnedLauncher:
+            docker_endpoint = DockerDaemonEndpoint("/tmp/furniturepro-test-docker.sock")
+            def __call__(self, argv):
+                raise AssertionError("CLI launcher must remain mocked in these tests")
+        self.backend = DockerCliBackend(FakePinnedLauncher())
+
+
+    def test_cli_backend_rejects_launcher_without_pinned_endpoint(self):
+        with self.assertRaises(TypeError):
+            DockerCliBackend(lambda argv: None)
 
     @patch("orchestrator.docker_container_lifecycle.supervise_process")
     def test_create_converts_run_to_create_and_removes_auto_remove(self, supervise):
