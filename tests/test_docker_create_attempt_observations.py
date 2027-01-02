@@ -73,6 +73,31 @@ class DockerCreateAttemptObservationTests(unittest.TestCase):
         self.assertEqual(after_schema.schema_sha256, before_schema.schema_sha256)
         self.assertEqual(fixture_path.read_bytes(), before_bytes)
 
+    def test_historical_s0_write_open_preserves_observation_and_schema(self):
+        fixture_path = Path(self.temp.name) / "historical-s0-write.sqlite"
+        build_supplemental(fixture_path)
+        before_schema = inspect_sqlite_schema_read_only(fixture_path)
+
+        with SQLiteDockerCreateObservationJournal(fixture_path) as journal:
+            observations = journal.list_observations("a" * 32)
+            self.assertEqual(len(observations), 1)
+            self.assertEqual(observations[0].observation_id, "1" * 32)
+            self.assertEqual(observations[0].status, "matched")
+            self.assertEqual(observations[0].candidate_ids, ("c" * 64,))
+
+        after_schema = inspect_sqlite_schema_read_only(fixture_path)
+        self.assertEqual(after_schema.schema_sha256, before_schema.schema_sha256)
+        with sqlite3.connect(fixture_path) as connection:
+            rows = connection.execute(
+                "SELECT observation_id, attempt_id, status, candidate_ids_json, "
+                "inventory_complete, observed_daemon_id, observed_at, source, reason, "
+                "evidence_sha256 FROM docker_create_attempt_observations"
+            ).fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][0], "1" * 32)
+        self.assertEqual(rows[0][1], "a" * 32)
+        self.assertEqual(rows[0][2], "matched")
+
     def test_read_only_open_validates_without_mutation_and_blocks_writes(self):
         self.journal.close()
         before = self.observation_path.read_bytes()
