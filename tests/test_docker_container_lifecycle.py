@@ -517,5 +517,38 @@ class DockerCreateAttemptLifecycleIntegrationTests(unittest.TestCase):
                 self.assertEqual([call[0] for call in backend.calls], ["create"])
 
 
+    def test_recovery_after_crash_between_intent_commit_and_backend_create(self):
+        class EmptyReadOnlyProbe:
+            def daemon_info(inner_self):
+                return {"ID": self.intent.daemon_id}
+
+            def list_containers(inner_self, *, all_containers=True, limit=100):
+                return ()
+
+            def inspect_container(inner_self, exact_id):
+                raise AssertionError("empty inventory must not inspect a container")
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "attempt.sqlite"
+            # Simulate the process stopping immediately after durable intent
+            # commit and before the first backend.create call.
+            with SQLiteDockerCreateAttemptJournal(path) as journal:
+                self.assertTrue(journal.record_intent(self.intent))
+
+            backend = FakeBackend()
+            with SQLiteDockerCreateAttemptJournal(path) as reopened:
+                with self.assertRaises(DockerCreateRecoveryRequired) as raised:
+                    execute_docker_container(
+                        self.invocation, backend, timeout_seconds=30,
+                        output_limit_bytes=1024, create_attempt_journal=reopened,
+                        create_attempt_intent=self.intent,
+                        create_attempt_recovery_probe=EmptyReadOnlyProbe(),
+                        create_attempt_recovery_now_epoch=200,
+                    )
+                self.assertEqual(raised.exception.resolution.status, "not_found")
+                self.assertEqual(backend.calls, [])
+                self.assertEqual(reopened.get_intent(self.intent.attempt_id), self.intent)
+
+
 if __name__ == "__main__":
     unittest.main()
