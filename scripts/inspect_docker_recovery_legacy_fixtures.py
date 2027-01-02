@@ -176,11 +176,16 @@ def build_supplemental(path: Path) -> dict:
         return schema_descriptor(connection)
 
 
-def _assert_immutable(connection: sqlite3.Connection, statement: str, expected_fragment: str) -> None:
+def _assert_immutable(
+    connection: sqlite3.Connection,
+    statement: str,
+    expected_fragment: str,
+    parameters: tuple[object, ...] = (),
+) -> None:
     connection.execute("SAVEPOINT immutability_probe")
     try:
         try:
-            connection.execute(statement)
+            connection.execute(statement, parameters)
         except sqlite3.IntegrityError as exc:
             if expected_fragment not in str(exc):
                 raise SystemExit(f"Unexpected immutable-trigger error: {exc}") from exc
@@ -212,8 +217,9 @@ def verify_primary_fixture(path: Path, *, intent_triggers: bool, expected_sha256
             raise SystemExit(f"Primary fixture has a foreign-key violation: {path.name}")
         _assert_immutable(
             connection,
-            "UPDATE docker_create_attempt_resolutions SET resolved_at=102 WHERE attempt_id=?".replace("?", "'" + "a" * 32 + "'"),
+            "UPDATE docker_create_attempt_resolutions SET resolved_at=? WHERE attempt_id=?",
             "create attempt resolutions are immutable",
+            (102, "a" * 32),
         )
         _assert_immutable(
             connection,
