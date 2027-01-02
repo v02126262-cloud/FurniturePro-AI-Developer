@@ -1,5 +1,7 @@
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -515,6 +517,87 @@ class DockerCreateAttemptLifecycleIntegrationTests(unittest.TestCase):
                 self.assertEqual(raised.exception.resolution.status, "matched")
                 self.assertEqual(raised.exception.resolution.container_id, container_id)
                 self.assertEqual([call[0] for call in backend.calls], ["create"])
+
+
+    def test_recovery_after_crash_between_intent_commit_and_backend_create(self):
+        class EmptyReadOnlyProbe:
+            def daemon_info(inner_self):
+                return {"ID": self.intent.daemon_id}
+
+            def list_containers(inner_self, *, all_containers=True, limit=100):
+                return ()
+
+            def inspect_container(inner_self, exact_id):
+                raise AssertionError("empty inventory must not inspect a container")
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "attempt.sqlite"
+            # Simulate the process stopping immediately after durable intent
+            # commit and before the first backend.create call.
+            with SQLiteDockerCreateAttemptJournal(path) as journal:
+                self.assertTrue(journal.record_intent(self.intent))
+
+            backend = FakeBackend()
+            with SQLiteDockerCreateAttemptJournal(path) as reopened:
+                with self.assertRaises(DockerCreateRecoveryRequired) as raised:
+                    execute_docker_container(
+                        self.invocation, backend, timeout_seconds=30,
+                        output_limit_bytes=1024, create_attempt_journal=reopened,
+                        create_attempt_intent=self.intent,
+                        create_attempt_recovery_probe=EmptyReadOnlyProbe(),
+                        create_attempt_recovery_now_epoch=200,
+                    )
+                self.assertEqual(raised.exception.resolution.status, "not_found")
+                self.assertEqual(backend.calls, [])
+                self.assertEqual(reopened.get_intent(self.intent.attempt_id), self.intent)
+
+
+    def test_two_process_recovery_probes_reconcile_same_attempt_without_create(self):
+        class ConcurrentEmptyProbe:
+            def daemon_info(inner_self):
+                return {"ID": self.intent.daemon_id}
+
+            def list_containers(inner_self, *, all_containers=True, limit=100):
+                # Hold both lifecycle calls until each has observed no persisted
+                # resolution, exercising the concurrent first-writer path.
+                rendezvous.wait(timeout=10)
+                return ()
+
+            def inspect_container(inner_self, exact_id):
+                raise AssertionError("empty inventory must not inspect a container")
+
+        def reconcile(journal_path):
+            with SQLiteDockerCreateAttemptJournal(journal_path) as journal:
+                backend = FakeBackend()
+                try:
+                    execute_docker_container(
+                        self.invocation, backend, timeout_seconds=30,
+                        output_limit_bytes=1024, create_attempt_journal=journal,
+                        create_attempt_intent=self.intent,
+                        create_attempt_recovery_probe=ConcurrentEmptyProbe(),
+                        create_attempt_recovery_now_epoch=200,
+                    )
+                except DockerCreateRecoveryRequired as exc:
+                    return exc.resolution, backend.calls
+                self.fail("recovery must stop before any lifecycle operation")
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "attempt.sqlite"
+            with SQLiteDockerCreateAttemptJournal(path) as journal:
+                self.assertTrue(journal.record_intent(self.intent))
+
+            rendezvous = Barrier(2)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                outcomes = list(pool.map(reconcile, (path, path)))
+
+            first, second = outcomes
+            self.assertEqual(first[0].status, "not_found")
+            self.assertEqual(second[0].status, "not_found")
+            self.assertEqual(first[0], second[0])
+            self.assertEqual(first[1], [])
+            self.assertEqual(second[1], [])
+            with SQLiteDockerCreateAttemptJournal(path) as reopened:
+                self.assertEqual(reopened.get_resolution(self.intent.attempt_id), first[0])
 
 
 if __name__ == "__main__":
