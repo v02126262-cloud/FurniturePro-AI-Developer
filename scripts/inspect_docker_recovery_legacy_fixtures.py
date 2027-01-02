@@ -223,19 +223,22 @@ def verify_primary_fixture(path: Path, *, intent_triggers: bool, expected_sha256
         )
         _assert_immutable(
             connection,
-            "DELETE FROM docker_create_attempt_resolutions WHERE attempt_id='" + "a" * 32 + "'",
+            "DELETE FROM docker_create_attempt_resolutions WHERE attempt_id=?",
             "create attempt resolutions are immutable",
+            ("a" * 32,),
         )
         if intent_triggers:
             _assert_immutable(
                 connection,
-                "UPDATE docker_create_attempts SET created_at=102 WHERE attempt_id='" + "a" * 32 + "'",
+                "UPDATE docker_create_attempts SET created_at=? WHERE attempt_id=?",
                 "create attempt intents are immutable",
+                (102, "a" * 32),
             )
             _assert_immutable(
                 connection,
-                "DELETE FROM docker_create_attempts WHERE attempt_id='" + "a" * 32 + "'",
+                "DELETE FROM docker_create_attempts WHERE attempt_id=?",
                 "create attempt intents are immutable",
+                ("a" * 32,),
             )
 
 
@@ -269,13 +272,15 @@ def verify_supplemental_fixture(path: Path, expected_sha256: str) -> None:
             raise SystemExit("Supplemental observation evidence digest or payload is invalid.")
         _assert_immutable(
             connection,
-            "UPDATE docker_create_attempt_observations SET observed_at=102 WHERE observation_id='" + "1" * 32 + "'",
+            "UPDATE docker_create_attempt_observations SET observed_at=? WHERE observation_id=?",
             "recovery observations are immutable",
+            (102, "1" * 32),
         )
         _assert_immutable(
             connection,
-            "DELETE FROM docker_create_attempt_observations WHERE observation_id='" + "1" * 32 + "'",
+            "DELETE FROM docker_create_attempt_observations WHERE observation_id=?",
             "recovery observations are immutable",
+            ("1" * 32,),
         )
 
 
