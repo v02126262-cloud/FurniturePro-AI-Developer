@@ -66,6 +66,24 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
         self.assertEqual(after_rows, before_rows)
         self.assertEqual(self.path.read_bytes(), before_bytes)
 
+    def test_legacy_p1_read_only_open_accepts_schema_without_mutation(self):
+        build_primary(self.path, intent_triggers=True)
+        before_bytes = self.path.read_bytes()
+        before_schema = inspect_sqlite_schema_read_only(self.path)
+
+        with SQLiteDockerCreateAttemptJournal(self.path, read_only=True) as journal:
+            intent = journal.get_intent("a" * 32)
+            resolution = journal.get_resolution("a" * 32)
+            self.assertIsNotNone(intent)
+            self.assertEqual(intent.daemon_id, "daemon-pinned-001")
+            self.assertIsNotNone(resolution)
+            self.assertEqual(resolution.status, "matched")
+            self.assertEqual(resolution.container_id, "c" * 64)
+
+        after_schema = inspect_sqlite_schema_read_only(self.path)
+        self.assertEqual(after_schema.schema_sha256, before_schema.schema_sha256)
+        self.assertEqual(self.path.read_bytes(), before_bytes)
+
     def test_read_only_open_validates_without_mutation_and_blocks_writes(self):
         with SQLiteDockerCreateAttemptJournal(self.path) as journal:
             journal.record_intent(self.intent)
