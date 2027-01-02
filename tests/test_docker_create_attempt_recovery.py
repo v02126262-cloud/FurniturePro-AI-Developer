@@ -215,6 +215,27 @@ class DockerCreateAttemptRecoveryTests(unittest.TestCase):
                         self.assertIsNone(result.container_id)
                         self.assertEqual(result.candidate_ids, (self.container_id,))
 
+    def test_unavailable_daemon_identity_is_ambiguous_not_not_found(self):
+        class UnavailableDaemonProbe(FakeDockerProbe):
+            def daemon_info(self):
+                raise OSError("daemon identity endpoint unavailable")
+
+            def list_containers(self, *, all_containers=True, limit=100):
+                raise AssertionError("inventory must not be trusted without daemon identity")
+
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            journal.record_intent(self.intent)
+            result = resolve_docker_create_attempt(
+                UnavailableDaemonProbe([], {}), journal, self.attempt_id,
+                expected_daemon_id="daemon-A", now_epoch=1_700_000_100,
+            )
+            self.assertEqual(result.status, "ambiguous")
+            self.assertIsNone(result.container_id)
+            self.assertEqual(result.candidate_ids, ())
+            self.assertFalse(result.inventory_complete)
+            self.assertEqual(result.observed_daemon_id, "unavailable")
+            self.assertEqual(journal.get_resolution(self.attempt_id), result)
+
     def test_changed_operator_pinned_daemon_is_ambiguous(self):
         with SQLiteDockerCreateAttemptJournal(self.path) as journal:
             journal.record_intent(self.intent)
