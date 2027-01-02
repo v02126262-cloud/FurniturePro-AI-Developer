@@ -322,6 +322,15 @@ class DockerCreateAttemptLifecycleIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             with SQLiteDockerCreateAttemptJournal(Path(temp) / "attempt.sqlite") as journal:
                 backend = TimeoutBackend()
+                with self.assertRaises(DockerContainerTimeout):
+                    execute_docker_container(
+                        self.invocation, backend, timeout_seconds=30,
+                        output_limit_bytes=1024, create_attempt_journal=journal,
+                        create_attempt_intent=self.intent,
+                    )
+
+                # A later invocation must reconcile the durable attempt without
+                # calling backend.create a second time.
                 with self.assertRaises(DockerCreateRecoveryRequired) as raised:
                     execute_docker_container(
                         self.invocation, backend, timeout_seconds=30,
@@ -332,6 +341,18 @@ class DockerCreateAttemptLifecycleIntegrationTests(unittest.TestCase):
                     )
                 self.assertEqual(raised.exception.resolution.status, "matched")
                 self.assertEqual(raised.exception.resolution.container_id, container_id)
+
+                # Repeated reconciliation reuses the immutable resolution and
+                # still never reaches the Docker backend.
+                with self.assertRaises(DockerCreateRecoveryRequired) as repeated:
+                    execute_docker_container(
+                        self.invocation, backend, timeout_seconds=30,
+                        output_limit_bytes=1024, create_attempt_journal=journal,
+                        create_attempt_intent=self.intent,
+                        create_attempt_recovery_probe=ReadOnlyProbe(),
+                        create_attempt_recovery_now_epoch=201,
+                    )
+                self.assertEqual(repeated.exception.resolution, raised.exception.resolution)
                 self.assertEqual([call[0] for call in backend.calls], ["create"])
                 self.assertEqual(journal.get_resolution(self.intent.attempt_id).status, "matched")
 
