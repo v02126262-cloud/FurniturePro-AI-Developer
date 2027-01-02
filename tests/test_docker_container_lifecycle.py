@@ -322,6 +322,15 @@ class DockerCreateAttemptLifecycleIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             with SQLiteDockerCreateAttemptJournal(Path(temp) / "attempt.sqlite") as journal:
                 backend = TimeoutBackend()
+                with self.assertRaises(DockerContainerTimeout):
+                    execute_docker_container(
+                        self.invocation, backend, timeout_seconds=30,
+                        output_limit_bytes=1024, create_attempt_journal=journal,
+                        create_attempt_intent=self.intent,
+                    )
+
+                # A later invocation must reconcile the durable attempt without
+                # calling backend.create a second time.
                 with self.assertRaises(DockerCreateRecoveryRequired) as raised:
                     execute_docker_container(
                         self.invocation, backend, timeout_seconds=30,
