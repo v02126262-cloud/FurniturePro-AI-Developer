@@ -615,6 +615,28 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
         with self.assertRaisesRegex(DockerCreateAttemptError, "trigger definition is invalid"):
             SQLiteDockerCreateAttemptJournal(self.path)
 
+    def test_replaced_immutable_trigger_rejection_does_not_mutate_database(self):
+        with SQLiteDockerCreateAttemptJournal(self.path):
+            pass
+        with sqlite3.connect(self.path) as connection:
+            connection.execute("DROP TRIGGER docker_create_attempts_no_update")
+            connection.execute("""
+                CREATE TRIGGER docker_create_attempts_no_update
+                BEFORE UPDATE ON docker_create_attempts
+                BEGIN SELECT 1; END
+            """)
+        before_bytes = self.path.read_bytes()
+        before_schema = inspect_sqlite_schema_read_only(self.path)
+
+        with self.assertRaisesRegex(
+            DockerCreateAttemptError, "trigger definition is invalid"
+        ):
+            SQLiteDockerCreateAttemptJournal(self.path)
+
+        after_schema = inspect_sqlite_schema_read_only(self.path)
+        self.assertEqual(after_schema.schema_sha256, before_schema.schema_sha256)
+        self.assertEqual(self.path.read_bytes(), before_bytes)
+
     def test_startup_rejects_unexpected_schema_objects(self):
         with SQLiteDockerCreateAttemptJournal(self.path):
             pass
