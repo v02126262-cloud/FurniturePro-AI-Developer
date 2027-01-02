@@ -126,14 +126,6 @@ def execute_docker_container(
                 or create_attempt_intent.worker_registration_generation != identity.worker_registration_generation
                 or create_attempt_intent.invocation_fingerprint != docker_invocation_fingerprint(invocation)):
             raise DockerLifecycleError("Create-attempt intent does not match the invocation's fenced identity and fingerprint.")
-        # A previously persisted attempt is never permission to replay Docker
-        # create: the earlier process may have reached the daemon before losing
-        # its response. Recovery must reconcile that exact attempt instead.
-        if not create_attempt_journal.record_intent(create_attempt_intent):
-            raise DockerLifecycleError(
-                "Create attempt already exists; duplicate Docker create is blocked pending recovery."
-            )
-
     if create_attempt_recovery_probe is not None:
         if invocation.create_attempt_id is None or create_attempt_journal is None:
             raise DockerLifecycleError("Read-only create recovery requires a durable attempt journal.")
@@ -143,6 +135,24 @@ def execute_docker_container(
             raise DockerLifecycleError("A valid recovery observation epoch is required.")
     elif create_attempt_recovery_now_epoch is not None:
         raise DockerLifecycleError("A recovery observation epoch requires a recovery probe.")
+
+    if invocation.create_attempt_id is not None:
+        # A persisted attempt never authorizes another Docker create. A caller
+        # may, however, supply a read-only probe to reconcile that exact attempt.
+        if not create_attempt_journal.record_intent(create_attempt_intent):
+            if create_attempt_recovery_probe is None:
+                raise DockerLifecycleError(
+                    "Create attempt already exists; duplicate Docker create is blocked pending recovery."
+                )
+            resolution = create_attempt_journal.get_resolution(invocation.create_attempt_id)
+            if resolution is None:
+                resolution = resolve_docker_create_attempt(
+                    create_attempt_recovery_probe, create_attempt_journal,
+                    invocation.create_attempt_id,
+                    expected_daemon_id=create_attempt_intent.daemon_id,
+                    now_epoch=create_attempt_recovery_now_epoch,
+                )
+            raise DockerCreateRecoveryRequired(resolution)
 
     deadline = clock() + float(timeout_seconds)
     container_id = ""
