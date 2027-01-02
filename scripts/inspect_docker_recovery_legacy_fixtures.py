@@ -223,19 +223,22 @@ def verify_primary_fixture(path: Path, *, intent_triggers: bool, expected_sha256
         )
         _assert_immutable(
             connection,
-            "DELETE FROM docker_create_attempt_resolutions WHERE attempt_id='" + "a" * 32 + "'",
+            "DELETE FROM docker_create_attempt_resolutions WHERE attempt_id=?",
             "create attempt resolutions are immutable",
+            ("a" * 32,),
         )
         if intent_triggers:
             _assert_immutable(
                 connection,
-                "UPDATE docker_create_attempts SET created_at=102 WHERE attempt_id='" + "a" * 32 + "'",
+                "UPDATE docker_create_attempts SET created_at=? WHERE attempt_id=?",
                 "create attempt intents are immutable",
+                (102, "a" * 32),
             )
             _assert_immutable(
                 connection,
-                "DELETE FROM docker_create_attempts WHERE attempt_id='" + "a" * 32 + "'",
+                "DELETE FROM docker_create_attempts WHERE attempt_id=?",
                 "create attempt intents are immutable",
+                ("a" * 32,),
             )
 
 
@@ -269,17 +272,61 @@ def verify_supplemental_fixture(path: Path, expected_sha256: str) -> None:
             raise SystemExit("Supplemental observation evidence digest or payload is invalid.")
         _assert_immutable(
             connection,
-            "UPDATE docker_create_attempt_observations SET observed_at=102 WHERE observation_id='" + "1" * 32 + "'",
+            "UPDATE docker_create_attempt_observations SET observed_at=? WHERE observation_id=?",
             "recovery observations are immutable",
+            (102, "1" * 32),
         )
         _assert_immutable(
             connection,
-            "DELETE FROM docker_create_attempt_observations WHERE observation_id='" + "1" * 32 + "'",
+            "DELETE FROM docker_create_attempt_observations WHERE observation_id=?",
             "recovery observations are immutable",
+            ("1" * 32,),
         )
 
 
+HISTORICAL_SOURCE_BLOBS = {
+    "primary_p0": (
+        "7402b98e036aafd3ca641b7571c52580437f6cd9",
+        "orchestrator/docker_create_attempt_journal.py",
+        "0ae20cb7b81d7bb37f46f9b302f5a18502d4fb2b",
+    ),
+    "primary_p1": (
+        "251b0eab134475895fead1eb8da54b5e3890cdc2",
+        "orchestrator/docker_create_attempt_journal.py",
+        "893eb80e7103a8b604c4b5cc869d154a7107882e",
+    ),
+    "supplemental_s0": (
+        "f4c62ee745c59871e52cc897a9c545d591e3ff38",
+        "orchestrator/docker_create_attempt_observations.py",
+        "e4a926e31fde17cc2370e8e85c61f04d5745626c",
+    ),
+}
+
+
+def verify_historical_source_blobs() -> dict:
+    """Verify fixture provenance refs resolve to the reviewed Git source blobs."""
+    import subprocess
+
+    verified = {}
+    for name, (commit, path, expected_blob) in HISTORICAL_SOURCE_BLOBS.items():
+        result = subprocess.run(
+            ["git", "rev-parse", f"{commit}:{path}"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        actual_blob = result.stdout.strip()
+        if result.returncode != 0 or actual_blob != expected_blob:
+            raise SystemExit(
+                f"Historical source blob mismatch for {name}: "
+                f"expected {expected_blob}, got {actual_blob or result.stderr.strip()}"
+            )
+        verified[name] = {"commit": commit, "path": path, "blob": actual_blob}
+    return verified
+
+
 def main() -> None:
+    verified_source_blobs = verify_historical_source_blobs()
     with tempfile.TemporaryDirectory(prefix="docker-recovery-legacy-") as temp:
         root = Path(temp)
         primary_p0 = root / "primary-p0.sqlite"
@@ -312,11 +359,7 @@ def main() -> None:
         verify_read_only(supplemental_s0, s0["sha256"])
 
         print(json.dumps({
-            "fixture_source_commits": {
-                "primary_p0": "7402b98e036aafd3ca641b7571c52580437f6cd9",
-                "primary_p1": "251b0eab134475895fead1eb8da54b5e3890cdc2",
-                "supplemental_s0": "f4c62ee745c59871e52cc897a9c545d591e3ff38",
-            },
+            "fixture_source_commits": verified_source_blobs,
             "fixtures": {
                 "primary_p0": p0,
                 "primary_p1": p1,
