@@ -5,6 +5,9 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from pathlib import Path
 
+from scripts.inspect_docker_recovery_legacy_fixtures import build_primary
+from orchestrator.sqlite_schema_preflight import inspect_sqlite_schema_read_only
+
 from orchestrator.docker_create_attempt_journal import (
     DockerCreateAttemptError,
     DockerCreateIntent,
@@ -31,6 +34,37 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_legacy_p0_open_fails_closed_without_schema_or_row_mutation(self):
+        build_primary(self.path, intent_triggers=False)
+        before_bytes = self.path.read_bytes()
+        before_schema = inspect_sqlite_schema_read_only(self.path)
+        with sqlite3.connect(self.path) as connection:
+            before_rows = {
+                "intents": connection.execute(
+                    "SELECT * FROM docker_create_attempts ORDER BY attempt_id"
+                ).fetchall(),
+                "resolutions": connection.execute(
+                    "SELECT * FROM docker_create_attempt_resolutions ORDER BY attempt_id"
+                ).fetchall(),
+            }
+
+        with self.assertRaisesRegex(DockerCreateAttemptError, "schema is incomplete"):
+            SQLiteDockerCreateAttemptJournal(self.path)
+
+        after_schema = inspect_sqlite_schema_read_only(self.path)
+        with sqlite3.connect(self.path) as connection:
+            after_rows = {
+                "intents": connection.execute(
+                    "SELECT * FROM docker_create_attempts ORDER BY attempt_id"
+                ).fetchall(),
+                "resolutions": connection.execute(
+                    "SELECT * FROM docker_create_attempt_resolutions ORDER BY attempt_id"
+                ).fetchall(),
+            }
+        self.assertEqual(after_schema.schema_sha256, before_schema.schema_sha256)
+        self.assertEqual(after_rows, before_rows)
+        self.assertEqual(self.path.read_bytes(), before_bytes)
 
     def test_read_only_open_validates_without_mutation_and_blocks_writes(self):
         with SQLiteDockerCreateAttemptJournal(self.path) as journal:
