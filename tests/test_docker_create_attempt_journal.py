@@ -66,6 +66,37 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
         self.assertEqual(after_rows, before_rows)
         self.assertEqual(self.path.read_bytes(), before_bytes)
 
+    def test_legacy_p0_read_only_open_fails_closed_without_mutation(self):
+        build_primary(self.path, intent_triggers=False)
+        before_bytes = self.path.read_bytes()
+        before_schema = inspect_sqlite_schema_read_only(self.path)
+        with sqlite3.connect(self.path) as connection:
+            before_rows = {
+                "intents": connection.execute(
+                    "SELECT * FROM docker_create_attempts ORDER BY attempt_id"
+                ).fetchall(),
+                "resolutions": connection.execute(
+                    "SELECT * FROM docker_create_attempt_resolutions ORDER BY attempt_id"
+                ).fetchall(),
+            }
+
+        with self.assertRaisesRegex(DockerCreateAttemptError, "schema is incomplete"):
+            SQLiteDockerCreateAttemptJournal(self.path, read_only=True)
+
+        after_schema = inspect_sqlite_schema_read_only(self.path)
+        with sqlite3.connect(self.path) as connection:
+            after_rows = {
+                "intents": connection.execute(
+                    "SELECT * FROM docker_create_attempts ORDER BY attempt_id"
+                ).fetchall(),
+                "resolutions": connection.execute(
+                    "SELECT * FROM docker_create_attempt_resolutions ORDER BY attempt_id"
+                ).fetchall(),
+            }
+        self.assertEqual(after_schema.schema_sha256, before_schema.schema_sha256)
+        self.assertEqual(after_rows, before_rows)
+        self.assertEqual(self.path.read_bytes(), before_bytes)
+
     def test_legacy_p1_read_only_open_accepts_schema_without_mutation(self):
         build_primary(self.path, intent_triggers=True)
         before_bytes = self.path.read_bytes()
