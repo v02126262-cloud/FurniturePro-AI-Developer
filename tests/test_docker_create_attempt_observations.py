@@ -3,6 +3,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from scripts.inspect_docker_recovery_legacy_fixtures import build_supplemental
+from orchestrator.sqlite_schema_preflight import inspect_sqlite_schema_read_only
+
 from orchestrator.docker_create_attempt_journal import (
     DockerCreateIntent,
     SQLiteDockerCreateAttemptJournal,
@@ -50,6 +53,25 @@ class DockerCreateAttemptObservationTests(unittest.TestCase):
             observed_at=at, source=source, reason=reason,
             force_ambiguous=force_ambiguous,
         )
+
+    def test_historical_s0_read_only_open_accepts_schema_without_mutation(self):
+        fixture_path = Path(self.temp.name) / "historical-s0.sqlite"
+        build_supplemental(fixture_path)
+        before_bytes = fixture_path.read_bytes()
+        before_schema = inspect_sqlite_schema_read_only(fixture_path)
+
+        with SQLiteDockerCreateObservationJournal(
+            fixture_path, read_only=True
+        ) as journal:
+            observations = journal.list_observations("a" * 32)
+            self.assertEqual(len(observations), 1)
+            self.assertEqual(observations[0].observation_id, "1" * 32)
+            self.assertEqual(observations[0].status, "matched")
+            self.assertEqual(observations[0].candidate_ids, ("c" * 64,))
+
+        after_schema = inspect_sqlite_schema_read_only(fixture_path)
+        self.assertEqual(after_schema.schema_sha256, before_schema.schema_sha256)
+        self.assertEqual(fixture_path.read_bytes(), before_bytes)
 
     def test_read_only_open_validates_without_mutation_and_blocks_writes(self):
         self.journal.close()
