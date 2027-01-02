@@ -552,7 +552,7 @@ class DockerCreateAttemptLifecycleIntegrationTests(unittest.TestCase):
                 self.assertEqual(reopened.get_intent(self.intent.attempt_id), self.intent)
 
 
-    def test_two_process_recovery_probes_reconcile_same_attempt_without_create(self):
+    def test_concurrent_recovery_probes_reconcile_same_attempt_without_create(self):
         class ConcurrentEmptyProbe:
             def daemon_info(inner_self):
                 return {"ID": self.intent.daemon_id}
