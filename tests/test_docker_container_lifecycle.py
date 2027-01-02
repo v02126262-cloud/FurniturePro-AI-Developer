@@ -358,6 +358,34 @@ class DockerCreateAttemptLifecycleIntegrationTests(unittest.TestCase):
                 ).fetchone()
                 self.assertEqual(tuple(row), (self.intent.attempt_id, "pinned-daemon", 2))
 
+    def test_existing_create_attempt_blocks_duplicate_backend_create(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with SQLiteDockerCreateAttemptJournal(Path(temp) / "attempt.sqlite") as journal:
+                class TimeoutBackend(FakeBackend):
+                    def create(inner_self, invocation, timeout_seconds):
+                        inner_self._call("create", timeout_seconds)
+                        raise DockerContainerTimeout("create timed out before returning ID")
+
+                backend = TimeoutBackend()
+                with self.assertRaises(DockerContainerTimeout):
+                    execute_docker_container(
+                        self.invocation, backend, timeout_seconds=30,
+                        output_limit_bytes=1024, create_attempt_journal=journal,
+                        create_attempt_intent=self.intent,
+                    )
+
+                with self.assertRaisesRegex(
+                    DockerLifecycleError, "duplicate Docker create is blocked"
+                ):
+                    execute_docker_container(
+                        self.invocation, backend, timeout_seconds=30,
+                        output_limit_bytes=1024, create_attempt_journal=journal,
+                        create_attempt_intent=self.intent,
+                    )
+
+                self.assertEqual([call[0] for call in backend.calls], ["create"])
+                self.assertIsNone(journal.get_resolution(self.intent.attempt_id))
+
     def test_mismatched_invocation_fingerprint_is_rejected_before_backend_create(self):
         with tempfile.TemporaryDirectory() as temp:
             with SQLiteDockerCreateAttemptJournal(Path(temp) / "attempt.sqlite") as journal:

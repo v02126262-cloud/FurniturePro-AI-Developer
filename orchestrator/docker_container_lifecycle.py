@@ -126,8 +126,13 @@ def execute_docker_container(
                 or create_attempt_intent.worker_registration_generation != identity.worker_registration_generation
                 or create_attempt_intent.invocation_fingerprint != docker_invocation_fingerprint(invocation)):
             raise DockerLifecycleError("Create-attempt intent does not match the invocation's fenced identity and fingerprint.")
-        # Commit the durable intent before any Docker create request can occur.
-        create_attempt_journal.record_intent(create_attempt_intent)
+        # A previously persisted attempt is never permission to replay Docker
+        # create: the earlier process may have reached the daemon before losing
+        # its response. Recovery must reconcile that exact attempt instead.
+        if not create_attempt_journal.record_intent(create_attempt_intent):
+            raise DockerLifecycleError(
+                "Create attempt already exists; duplicate Docker create is blocked pending recovery."
+            )
 
     if create_attempt_recovery_probe is not None:
         if invocation.create_attempt_id is None or create_attempt_journal is None:
