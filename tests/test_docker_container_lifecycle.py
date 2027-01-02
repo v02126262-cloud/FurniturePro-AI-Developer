@@ -341,6 +341,18 @@ class DockerCreateAttemptLifecycleIntegrationTests(unittest.TestCase):
                     )
                 self.assertEqual(raised.exception.resolution.status, "matched")
                 self.assertEqual(raised.exception.resolution.container_id, container_id)
+
+                # Repeated reconciliation reuses the immutable resolution and
+                # still never reaches the Docker backend.
+                with self.assertRaises(DockerCreateRecoveryRequired) as repeated:
+                    execute_docker_container(
+                        self.invocation, backend, timeout_seconds=30,
+                        output_limit_bytes=1024, create_attempt_journal=journal,
+                        create_attempt_intent=self.intent,
+                        create_attempt_recovery_probe=ReadOnlyProbe(),
+                        create_attempt_recovery_now_epoch=201,
+                    )
+                self.assertEqual(repeated.exception.resolution, raised.exception.resolution)
                 self.assertEqual([call[0] for call in backend.calls], ["create"])
                 self.assertEqual(journal.get_resolution(self.intent.attempt_id).status, "matched")
 
