@@ -84,6 +84,33 @@ class DockerCreateAttemptJournalTests(unittest.TestCase):
         self.assertEqual(after_schema.schema_sha256, before_schema.schema_sha256)
         self.assertEqual(self.path.read_bytes(), before_bytes)
 
+    def test_legacy_p1_write_open_preserves_intent_resolution_and_schema(self):
+        build_primary(self.path, intent_triggers=True)
+        before_schema = inspect_sqlite_schema_read_only(self.path)
+
+        with SQLiteDockerCreateAttemptJournal(self.path) as journal:
+            intent = journal.get_intent("a" * 32)
+            resolution = journal.get_resolution("a" * 32)
+            self.assertIsNotNone(intent)
+            self.assertEqual(intent.daemon_id, "daemon-pinned-001")
+            self.assertIsNotNone(resolution)
+            self.assertEqual(resolution.status, "matched")
+            self.assertEqual(resolution.container_id, "c" * 64)
+
+        after_schema = inspect_sqlite_schema_read_only(self.path)
+        self.assertEqual(after_schema.schema_sha256, before_schema.schema_sha256)
+        with sqlite3.connect(self.path) as connection:
+            intent_rows = connection.execute(
+                "SELECT * FROM docker_create_attempts ORDER BY attempt_id"
+            ).fetchall()
+            resolution_rows = connection.execute(
+                "SELECT * FROM docker_create_attempt_resolutions ORDER BY attempt_id"
+            ).fetchall()
+        self.assertEqual(len(intent_rows), 1)
+        self.assertEqual(len(resolution_rows), 1)
+        self.assertEqual(intent_rows[0][0], "a" * 32)
+        self.assertEqual(resolution_rows[0][0], "a" * 32)
+
     def test_read_only_open_validates_without_mutation_and_blocks_writes(self):
         with SQLiteDockerCreateAttemptJournal(self.path) as journal:
             journal.record_intent(self.intent)
